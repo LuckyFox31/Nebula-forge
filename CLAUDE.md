@@ -76,6 +76,7 @@ Filet de sécurité : la console KVM / de secours de l'hébergeur.
 - Un rôle = une responsabilité. Pas de rôles Galaxy ; les collections officielles ou largement maintenues (`ansible.posix`, `community.general`, `community.docker`) sont autorisées, épinglées dans `requirements.yml`.
 - Modules natifs plutôt que `shell`/`command`. Si `command` est inévitable : `creates`, `removes` ou `changed_when`.
 - Variables par défaut dans `roles/<rôle>/defaults/main.yml` ; valeurs d'une installation dans l'inventaire du dépôt de configuration.
+- Inventaire : groupe `nebula`, hôte `server`. Variables préfixées `nebula_` dans `group_vars/nebula/main.yml` ; chaque secret est une variable `vault_*` de `group_vars/nebula/vault.yml`, référencée depuis `main.yml` (`nebula_x: "{{ vault_x }}"`). Toute nouvelle variable est documentée dans `inventory.example/`.
 - Handlers pour les redémarrages de services.
 - Templates Jinja2 pour les fichiers de configuration, avec l'en-tête `# Managed by Ansible (nebula-forge) — do not edit by hand`.
 - Ubuntu 26.04 : `sudo` et une partie des coreutils sont réécrits en Rust ; piste à garder en tête face à un comportement inattendu.
@@ -84,7 +85,13 @@ Filet de sécurité : la console KVM / de secours de l'hébergeur.
 
 ## Commandes
 
+Toujours depuis la racine de `nebula-forge`, avec l'inventaire du dépôt privé `nebula-config` passé par `-i` (jamais d'inventaire par défaut). Le mot de passe du Vault est lu dans le trousseau macOS (service `nebula-vault`) par `scripts/vault-password-from-keychain.sh`, déclaré dans `ansible.cfg` : sans cette entrée, même `ansible-lint` échoue.
+
 ```bash
+ansible-galaxy collection install -r requirements.yml                    # collections épinglées, dans .ansible/collections
+security add-generic-password -a "$USER" -s nebula-vault -w              # une seule fois : range le mot de passe du Vault
+ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
+ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification, ne modifie rien
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
