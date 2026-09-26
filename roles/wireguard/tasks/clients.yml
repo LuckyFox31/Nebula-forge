@@ -1,0 +1,21 @@
+---
+# Prints, for each Device, the configuration to complete in its WireGuard app.
+# It never contains a private key: the Device generated its own and keeps it.
+
+- name: Derive the server public key
+  ansible.builtin.command:
+    cmd: wg pubkey
+    stdin: "{{ nebula_wireguard_server_private_key }}"
+  register: wireguard_server_public_key
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when: wireguard_tools_available
+
+- name: Show the client configuration of each Device
+  ansible.builtin.debug:
+    msg: "{{ lookup('ansible.builtin.template', 'client.conf.j2') }}"
+  loop: "{{ nebula_devices }}"
+  loop_control:
+    loop_var: wireguard_device
+    label: "{{ wireguard_device.name }}"
