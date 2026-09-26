@@ -1,0 +1,13 @@
+---
+# wireguard_tools_available is set by tasks/server.yml (false on a fresh server in --check mode).
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: wireguard_tools_available
+
+# A reload applies new peers and keys, then the port, without dropping the tunnels in use.
+- name: Reload WireGuard
+  ansible.builtin.systemd_service:
+    name: "wg-quick@{{ wireguard_interface }}"
+    state: reloaded
+  when: wireguard_tools_available

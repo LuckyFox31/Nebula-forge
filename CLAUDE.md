@@ -93,6 +93,7 @@ security add-generic-password -a "$USER" -s nebula-vault -w              # une s
 ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification, ne modifie rien
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
+scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --tags docker

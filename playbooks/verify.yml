@@ -79,3 +79,76 @@
           - "'kbdinteractiveauthentication no' in verify_sshd_config.stdout_lines"
         fail_msg: "the SSH server still allows root login or passwords"
         quiet: true
+
+    # --- WireGuard ---------------------------------------------------------
+
+    - name: Read the WireGuard port the server listens on
+      ansible.builtin.command: wg show wg0 listen-port
+      become: true
+      register: verify_wireguard_port
+      changed_when: false
+
+    - name: Assert that WireGuard listens on the configured port
+      ansible.builtin.assert:
+        that: verify_wireguard_port.stdout | int == nebula_wireguard_port | default(443) | int
+        fail_msg: "WireGuard listens on {{ verify_wireguard_port.stdout }}, expected {{ nebula_wireguard_port | default(443) }}"
+        quiet: true
+
+    - name: Read the WireGuard peers of the server
+      ansible.builtin.command: wg show wg0 allowed-ips
+      become: true
+      register: verify_wireguard_peers
+      changed_when: false
+
+    # Each line of "wg show allowed-ips" reads "<public key><tab><address>/32".
+    - name: Assert that the peers are exactly the Devices of the inventory
+      vars:
+        verify_actual_peers: "{{ verify_wireguard_peers.stdout_lines | map('split') | map('join', ' ') | sort }}"
+        verify_expected_peers: >-
+          {{ nebula_devices | map(attribute='wireguard_public_key')
+             | zip(nebula_devices | map(attribute='wireguard_ip') | map('regex_replace', '$', '/32'))
+             | map('join', ' ') | sort }}
+      ansible.builtin.assert:
+        that: verify_actual_peers == verify_expected_peers
+        fail_msg: "the WireGuard peers differ from nebula_devices: {{ verify_wireguard_peers.stdout_lines }}"
+        quiet: true
+
+    - name: From the Mac, log in as ops through WireGuard and use sudo
+      ansible.builtin.command: "{{ verify_ssh }} ops@10.8.0.1 sudo -n true"
+      delegate_to: localhost
+      connection: local
+      register: verify_ops_wireguard_login
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that ops logs in through WireGuard
+      ansible.builtin.assert:
+        that: verify_ops_wireguard_login.rc == 0
+        fail_msg: >-
+          ops cannot log in through WireGuard (is the Mac connected to the VPN?):
+          {{ verify_ops_wireguard_login.stderr }}
+        quiet: true
+
+    # Partial tunnel: only the Nebula network goes through WireGuard. macOS route lookups.
+    - name: From the Mac, find the interfaces used to reach Nebula and the Internet
+      ansible.builtin.command: "route -n get {{ item }}"
+      delegate_to: localhost
+      connection: local
+      loop:
+        - 10.8.0.1
+        - 1.1.1.1
+      register: verify_routes
+      changed_when: false
+
+    - name: Assert that only the Nebula network goes through the tunnel
+      vars:
+        verify_nebula_interface: "{{ verify_routes.results[0].stdout | regex_search('interface: (\\S+)', '\\1') | first }}"
+        verify_internet_interface: "{{ verify_routes.results[1].stdout | regex_search('interface: (\\S+)', '\\1') | first }}"
+      ansible.builtin.assert:
+        that:
+          - verify_nebula_interface is match('utun')
+          - verify_internet_interface != verify_nebula_interface
+        fail_msg: >-
+          Nebula goes through {{ verify_nebula_interface }} and the Internet through
+          {{ verify_internet_interface }}: the tunnel must carry 10.8.0.0/24 only
+        quiet: true
