@@ -4,11 +4,9 @@
 #
 # Store the password once (you will be prompted for it):
 #   security add-generic-password -a "$USER" -s nebula-vault -w
-#
-# The Keychain item name can be changed with NEBULA_VAULT_KEYCHAIN_SERVICE.
 set -euo pipefail
 
-service="${NEBULA_VAULT_KEYCHAIN_SERVICE:-nebula-vault}"
+service="nebula-vault"
 
 if ! command -v security >/dev/null 2>&1; then
   echo "error: the macOS 'security' command is missing; nebula-forge must run from a Mac" >&2
