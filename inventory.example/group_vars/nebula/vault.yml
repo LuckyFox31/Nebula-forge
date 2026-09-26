@@ -1,0 +1,10 @@
+---
+# Secrets of your Nebula installation. In your private configuration repository,
+# fill in this file then encrypt it (the password comes from the macOS Keychain):
+#   ansible-vault encrypt ../nebula-config/inventory/group_vars/nebula/vault.yml
+# Edit it later with:
+#   ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
+# Never commit this file unencrypted.
+
+# Private key of the WireGuard server, generated with: wg genkey
+vault_wireguard_server_private_key: "REPLACE_WITH_THE_SERVER_WIREGUARD_PRIVATE_KEY="

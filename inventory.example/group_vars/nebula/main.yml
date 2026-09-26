@@ -1,0 +1,53 @@
+---
+# Settings of your Nebula installation.
+# Copy inventory.example/ into your private configuration repository
+# (for example ../nebula-config/inventory) and replace every value below.
+# Secrets never go in this file: they live in vault.yml, encrypted with Ansible Vault.
+
+# --- Identity --------------------------------------------------------------
+
+# Domain managed by Cloudflare. Previews are served on <subdomain>.<domain>,
+# code-server on code.<domain> and the Observatory on nebula.<domain>.
+nebula_domain: example.com
+
+# Your email address. It is the only identity allowed by Cloudflare Access.
+nebula_email: you@example.com
+
+# GitHub organization dedicated to Protos. The server can only reach this organization.
+nebula_github_org: my-protos
+
+# --- Server ----------------------------------------------------------------
+
+# Public IP address of the server, used by the bootstrap playbook only.
+nebula_public_ip: 203.0.113.10
+
+# User created by your hosting provider on a fresh install (ubuntu, root, debian...).
+# The bootstrap connects with it; the main playbook deletes it at the end.
+nebula_initial_user: ubuntu
+
+# --- WireGuard -------------------------------------------------------------
+
+# Optional: UDP port of WireGuard, the only port open on the public IP.
+# Defaults to 443, which gets through most restrictive networks (hotels, companies).
+# nebula_wireguard_port: 443
+
+# Your Devices: each one generates its own WireGuard key pair in the WireGuard app.
+# Only the public key goes here; the private key never leaves the Device.
+#   name: short identifier, lowercase letters, digits and dashes
+#   wireguard_ip: address of the Device in 10.8.0.0/24 (10.8.0.1 is the server)
+#   wireguard_public_key: public key shown by the WireGuard app
+#   ssh_public_key: optional, SSH public key authorized for the ops user
+nebula_devices:
+  - name: mac
+    wireguard_ip: 10.8.0.2
+    wireguard_public_key: "REPLACE_WITH_THE_DEVICE_WIREGUARD_PUBLIC_KEY="
+    ssh_public_key: "ssh-ed25519 AAAA... mac"
+  - name: phone
+    wireguard_ip: 10.8.0.3
+    wireguard_public_key: "REPLACE_WITH_THE_DEVICE_WIREGUARD_PUBLIC_KEY="
+
+# --- Secrets (values in vault.yml) -----------------------------------------
+
+# Private key of the WireGuard server. Keeping it in the Vault lets a rebuilt
+# server keep the same identity, so the Devices need no change.
+nebula_wireguard_server_private_key: "{{ vault_wireguard_server_private_key }}"

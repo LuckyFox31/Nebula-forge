@@ -1,0 +1,7 @@
+---
+# Checks the observable behaviour of a Nebula server, from the Mac.
+# It never changes anything. Each phase adds its own checks.
+- name: Verify Nebula
+  hosts: nebula
+  gather_facts: false
+  tasks: []
