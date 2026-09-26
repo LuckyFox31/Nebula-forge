@@ -1,0 +1,8 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# On Ubuntu 26.04 the AppArmor profile of wg-quick does not let "ip" bind a port below 1024
+# when the interface goes up, and a reload ("wg syncconf") picks a random port when the file
+# has no ListenPort. /usr/bin/wg runs under its own profile, which may bind it: the service
+# sets the port after starting and after every reload.
+[Service]
+ExecStartPost=/usr/bin/wg set %i listen-port {{ wireguard_port }}
+ExecReload=/usr/bin/wg set %i listen-port {{ wireguard_port }}

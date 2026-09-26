@@ -1,0 +1,59 @@
+---
+# The kernel of Ubuntu 26.04 ships WireGuard: only the userspace tools are needed.
+# The peers are built from the public keys of the inventory only.
+
+- name: Install the WireGuard tools
+  ansible.builtin.apt:
+    name: wireguard-tools
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# On a fresh server in --check mode, nothing is installed: skip what needs the tools.
+- name: Check whether the WireGuard tools are installed
+  ansible.builtin.stat:
+    path: /usr/bin/wg
+  register: wireguard_tools
+
+- name: Note whether the WireGuard tools are available
+  ansible.builtin.set_fact:
+    wireguard_tools_available: "{{ wireguard_tools.stat.exists }}"
+
+- name: Write the WireGuard server configuration
+  ansible.builtin.template:
+    src: wg0.conf.j2
+    dest: "/etc/wireguard/{{ wireguard_interface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  # The file holds the server private key: never print it, even with --diff.
+  no_log: true
+  diff: false
+  notify: Reload WireGuard
+
+- name: Create the drop-in directory of the WireGuard service
+  ansible.builtin.file:
+    path: "/etc/systemd/system/wg-quick@{{ wireguard_interface }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Let the WireGuard service set the port
+  ansible.builtin.template:
+    src: listen-port.conf.j2
+    dest: "/etc/systemd/system/wg-quick@{{ wireguard_interface }}.service.d/listen-port.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Reload WireGuard
+
+- name: Start WireGuard now and at boot
+  ansible.builtin.systemd_service:
+    name: "wg-quick@{{ wireguard_interface }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: wireguard_tools_available

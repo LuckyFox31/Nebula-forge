@@ -35,8 +35,12 @@ nebula_initial_user: ubuntu
 # Defaults to 443, which gets through most restrictive networks (hotels, companies).
 # nebula_wireguard_port: 443
 
-# Your Devices: each one generates its own WireGuard key pair in the WireGuard app.
-# Only the public key goes here; the private key never leaves the Device.
+# Your Devices: each one generates its own WireGuard key pair in the WireGuard app
+# (add an empty tunnel: the app creates the keys). Only the public key goes here;
+# the private key never leaves the Device. The bootstrap then prints, for each Device,
+# the rest of the tunnel configuration to complete in the app. Only 10.8.0.0/24 goes
+# through the tunnel: the rest of your traffic does not use the server.
+# scripts/wizard-wireguard.sh walks you through all these steps.
 #   name: short identifier, lowercase letters, digits and dashes
 #   wireguard_ip: address of the Device in 10.8.0.0/24 (10.8.0.1 is the server)
 #   wireguard_public_key: public key shown by the WireGuard app

@@ -6,5 +6,6 @@
 #   ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
 # Never commit this file unencrypted.
 
-# Private key of the WireGuard server, generated with: wg genkey
+# Private key of the WireGuard server, generated on the Mac with: wg genkey
+# (install the tool with: brew install wireguard-tools), or let scripts/wizard-wireguard.sh do it.
 vault_wireguard_server_private_key: "REPLACE_WITH_THE_SERVER_WIREGUARD_PRIVATE_KEY="
