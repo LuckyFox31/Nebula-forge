@@ -1,0 +1,133 @@
+# Nebula — nebula-forge
+
+Ce dépôt (`nebula-forge`) décrit et construit entièrement un serveur Nebula avec Ansible. **Il est la source de vérité du socle du serveur** : toute modification de configuration passe par ce dépôt, jamais à la main sur le serveur. Il ne gère pas les Protos (ADR 0001).
+
+Avant d'explorer : lire `CONTEXT.md` (vocabulaire : Nebula, Proto, Stellar, Preview, Observatory, Nursery, Device, First Light) et les ADR de `docs/adr/`. `docs/notes/conception-initiale.md` est historique : en cas de contradiction, `CONTEXT.md`, les ADR et les tickets font foi.
+
+## Langue
+
+- **En anglais** : tout ce qui est livré aux utilisateurs (code, noms de variables, commentaires, modèles, README, messages, interface).
+- **En français** : les documents de travail (`CLAUDE.md`, définitions de `CONTEXT.md`, ADR, tickets GitHub) et les échanges avec le mainteneur.
+
+## Cible
+
+| Élément | Valeur |
+|---|---|
+| OS | **Ubuntu 26.04 LTS** uniquement (noyau 7.x, cgroup v2, containerd 2.x) |
+| Hébergeur | N'importe lequel (accès SSH initial avec un utilisateur configurable) |
+| DNS | **Cloudflare obligatoire** (tunnel + Access) |
+| Utilisateurs | **Une seule personne par installation** |
+| Réseau WireGuard | `10.8.0.0/24`, serveur en `10.8.0.1`, port **443/udp**, tunnel **partiel** |
+
+Aucune valeur propre à une installation (domaine, email, clés, organisation GitHub) n'est écrite dans ce dépôt : tout passe par des variables. La configuration de chaque installation vit dans un dépôt privé séparé (ADR 0007) ; le dépôt fournit `inventory.example/`.
+
+## Architecture d'accès (décidée, ne pas modifier sans validation explicite)
+
+| Service | Accès | Exposition publique |
+|---|---|---|
+| SSH, administration, Ansible | WireGuard uniquement | Aucune |
+| code-server (`code.<domaine>`, avec mot de passe), Observatory (`nebula.<domaine>`) | WireGuard uniquement (DNS pointant vers `10.8.0.1`) | Aucune |
+| Previews (`<sous-domaine>.<domaine>`) | Cloudflare Tunnel + Cloudflare Access (wildcard) | Via Cloudflare uniquement |
+| Claude | Remote Control (connexion sortante) + SSH via WireGuard | Aucune |
+
+Seul port ouvert sur l'IP publique : **le port UDP de WireGuard**. Aucun port TCP (ADR 0002).
+
+Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`, `dash`, `vpn`, `admin`.
+
+## Utilisateurs du serveur
+
+- **`ops`** : administration, clé SSH uniquement, sudo. Utilisé par Ansible.
+- **`dev`** : Claude Code, code-server, Protos. **Pas de sudo.** Membre du groupe `docker`, ce qui équivaut à root : accepté parce qu'il n'y a **aucun secret de production** sur le serveur (ADR 0003).
+- `root` : connexion SSH interdite.
+
+## Protos
+
+- Un Proto est un projet Docker ordinaire dans `/home/dev/protos/<nom>`, avec son propre `docker-compose.yml`. Tout ce qui lui appartient (dépendances, serveur de dev, tests, base de données) tourne dans ses conteneurs. Le système ne fournit que des outils génériques (git, gh, Docker, Claude Code, code-server, Node LTS pour l'outillage de Claude, dépendances Playwright).
+- Ansible ne crée, ne déclare ni n'active aucun Proto, sauf `first-light`, créé une seule fois à l'installation (ADR 0001).
+- Les Protos se gèrent avec la CLI `nebula` installée sur le serveur (`nebula proto create/expose/list`), appelée depuis la Nursery, puis plus tard par l'Observatory.
+- Une Preview est exposée par un `compose.override.yml` généré, jamais en modifiant le compose de l'utilisateur (ADR 0005).
+- Les sessions Claude par Proto tournent via le modèle d'unité `claude-rc@.service`, en mode `same-dir`.
+
+## Règles de sécurité NON NÉGOCIABLES
+
+1. **Aucun port de conteneur joignable depuis l'IP publique.** Docker contourne UFW : le rôle `docker` pose `"ip": "127.0.0.1"` dans `daemon.json` et des règles `DOCKER-USER` qui rejettent le trafic entrant par l'interface publique (ADR 0006). Tout le trafic web passe par Traefik sur le réseau `proxy`.
+2. **SSH n'écoute que sur l'interface WireGuard** (après la bascule de fin de `site.yml`). Clés uniquement, `PermitRootLogin no`, `PasswordAuthentication no`.
+3. **Pare-feu en « deny incoming »** (UFW, backend iptables-nft). Jamais de règles `nft` directes : Docker ne les supporte pas.
+4. **Aucun secret en clair dans un dépôt.** Les secrets sont dans Ansible Vault, dans le dépôt de configuration privé, jamais dans `nebula-forge`.
+5. **Aucune clé personnelle sur le serveur.** L'accès GitHub du serveur passe par `gh auth` avec un token fine-grained limité à l'organisation GitHub dédiée aux Protos.
+6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, sauvegardes). Tout nouveau secret sur le serveur exige un ADR.
+7. **Tout ce qui passe par Cloudflare est protégé par Access** (wildcard). Aucune exception sans validation explicite.
+8. **Les clés privées WireGuard des Devices ne quittent jamais les Devices** : seules les clés publiques entrent dans l'inventaire. La clé privée du serveur est dans Vault.
+9. **Le Vault ne s'ouvre jamais depuis le serveur** : Ansible tourne uniquement depuis le Mac.
+
+### Règles anti-blocage (modifications SSH / pare-feu / WireGuard)
+
+Une erreur sur ces rôles peut couper l'accès au serveur. Toujours :
+- valider la config SSH avec `sshd -t` avant tout rechargement ;
+- ne jamais retirer un accès avant d'avoir vérifié que le nouveau fonctionne ;
+- `bootstrap.yml` durcit SSH mais ne ferme rien ; la bascule de SSH sur WireGuard et la suppression de l'utilisateur initial se font à la fin de `site.yml`, après vérification que la connexion passe par WireGuard ;
+- rappeler à l'utilisateur de garder une session SSH ouverte pendant l'application.
+
+Filet de sécurité : la console KVM / de secours de l'hébergeur.
+
+## Conventions Ansible
+
+- **Idempotence obligatoire** : un second passage affiche `changed=0`.
+- Un rôle = une responsabilité. Pas de rôles Galaxy ; les collections officielles ou largement maintenues (`ansible.posix`, `community.general`, `community.docker`) sont autorisées, épinglées dans `requirements.yml`.
+- Modules natifs plutôt que `shell`/`command`. Si `command` est inévitable : `creates`, `removes` ou `changed_when`.
+- Variables par défaut dans `roles/<rôle>/defaults/main.yml` ; valeurs d'une installation dans l'inventaire du dépôt de configuration.
+- Handlers pour les redémarrages de services.
+- Templates Jinja2 pour les fichiers de configuration, avec l'en-tête `# Managed by Ansible (nebula-forge) — do not edit by hand`.
+- Ubuntu 26.04 : `sudo` et une partie des coreutils sont réécrits en Rust ; piste à garder en tête face à un comportement inattendu.
+- Les ressources Cloudflare (tunnel, DNS wildcard, Access) sont créées par l'API depuis le Mac, avec un token administrateur qui ne quitte jamais le Mac.
+- Tests : `ansible-lint` et `--check --diff` en local, puis la vraie preuve sur le VPS réinstallé. Pas de Molecule.
+
+## Commandes
+
+```bash
+ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
+ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
+ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
+ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --tags docker
+ansible-lint
+```
+
+## Méthode de travail
+
+- **Commits au format [gitmoji](https://gitmoji.dev)** : chaque message commence par l'emoji gitmoji correspondant (en Unicode, pas en `:code:`), suivi d'un résumé en français. Exemples : `🎉 Initialise le dépôt`, `✨ Ajoute le rôle wireguard`, `🐛 Corrige l'ordre de bascule SSH`, `🔒️ Durcit sshd_config`, `📝 Ajoute l'ADR 0009`.
+- **Un ticket = une branche = une PR.** Les tickets d'une phase sont regroupés dans un milestone GitHub ; le critère de validation de la phase est le ticket final du milestone.
+- Le ticket est le plan validé. En cas d'ambiguïté ou de doute sur une règle de sécurité : **demander**, ne jamais contourner.
+- Après chaque rôle : appliquer, vérifier le critère de validation, relancer pour vérifier l'idempotence.
+- Toute nouvelle décision d'architecture qui remplit les critères fait l'objet d'un ADR dans `docs/adr/`.
+- Les étapes que seul un humain peut faire (connexion Claude, clés WireGuard des Devices, comptes et tokens, réinstallation du VPS) passent par l'assistant d'installation (`/wizard`).
+
+## Phases
+
+- [x] Phase 0 — Décisions et comptes
+- [x] Phase 1 — Essai manuel (Remote Control et SSH Desktop validés)
+- [ ] Phase 2 — Socle sécurisé : `nebula-config`, `bootstrap.yml`, `site.yml`, rôles `base`, `users`, `security`, `wireguard`
+  - Validé si : aucun port TCP visible sur l'IP publique ; SSH via WireGuard
+- [ ] Phase 3 — Docker et exposition : `docker` (deux verrous), `traefik`, `cloudflared`, tunnel + DNS wildcard + Access
+  - Validé si : un conteneur de test servi derrière Access ; un `0.0.0.0:8080` volontaire reste invisible
+- [ ] Phase 4 — Outils et Claude : `devtools`, `code-server`, `claude`, CLI `nebula`, Nursery, `first-light`
+  - Validé si : un Proto créé depuis le téléphone via la Nursery, avec une Preview exposée et le hot reload
+- [ ] Phase 5 — Sauvegardes et alertes : `backup` (restic), `monitoring` (ntfy.sh)
+  - Validé si : une restauration réelle réussie
+- [ ] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
+  - Validé si : réinstallation, puis assistant, puis Ansible, puis restauration = environnement complet ; dépôt rendu public
+- [ ] Phase 7 — Observatory V1
+- [ ] Phase 8 — Tâches de nuit
+
+## Compétences des agents
+
+### Suivi des tickets
+
+Les tickets sont suivis dans les GitHub Issues de LuckyFox31/Nebula-forge, via la CLI `gh`. Voir `docs/agents/issue-tracker.md`.
+
+### Labels de triage
+
+Les cinq labels par défaut : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. Voir `docs/agents/triage-labels.md`.
+
+### Documentation du domaine
+
+Contexte unique : un seul `CONTEXT.md` et un dossier `docs/adr/` à la racine du dépôt. Voir `docs/agents/domain.md`.

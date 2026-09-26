@@ -1,0 +1,41 @@
+# Nebula
+
+Nebula est un environnement de développement distant, piloté par Claude et utilisable depuis n'importe quel appareil, où des Protos sont développés avant de devenir des Stellars en production. Les noms de la plateforme sont en anglais.
+
+## Langage
+
+### Le système
+
+**Nebula** :
+L'environnement de développement complet d'une seule personne : le serveur, ses services et l'ensemble des Protos qu'il héberge.
+_À éviter_ : devbox, le VPS (pour désigner le système entier)
+
+**Observatory** :
+L'application maison de supervision et de pilotage de Nebula, servie sur `nebula.<domaine>`.
+_À éviter_ : Dashboard, Observatoire, Nebula (pour désigner l'application), panneau d'admin
+
+**Nursery** (de *stellar nursery*, pouponnière d'étoiles) :
+La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle on fait naître de nouveaux Protos.
+_À éviter_ : Pouponnière, Atelier, session d'accueil
+
+**Device** :
+Un appareil personnel autorisé à rejoindre le réseau WireGuard de Nebula (Mac, PC fixe, téléphone), avec sa propre paire de clés.
+_À éviter_ : Appareil, client, machine, poste
+
+### Le cycle de vie du travail
+
+**Proto** (de *protostar*, protoétoile) :
+Une application, un site ou un script en cours de développement sur Nebula avec Claude.
+_À éviter_ : projet, prototype, app
+
+**Stellar** :
+Le déploiement en production d'un Proto, hors de Nebula. Le Proto continue d'exister et d'évoluer sur Nebula ; un même dépôt peut être à la fois Proto et Stellar.
+_À éviter_ : projet en prod, release
+
+**Preview** :
+Un conteneur d'un Proto que l'utilisateur a choisi d'exposer sur un sous-domaine du domaine de Nebula, servi en direct (hot reload inclus). Un Proto a zéro, une ou plusieurs Previews.
+_À éviter_ : démo, staging, URL du projet
+
+**First Light** (`first-light`) :
+Le Proto d'exemple créé une seule fois à l'installation de Nebula, pour montrer et vérifier la chaîne complète ; supprimable.
+_À éviter_ : Proto de test, demo, hello-world

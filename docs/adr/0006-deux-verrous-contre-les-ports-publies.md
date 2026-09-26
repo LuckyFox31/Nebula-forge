@@ -1,0 +1,3 @@
+# Deux verrous empêchent les conteneurs des Protos d'ouvrir un port sur l'IP publique
+
+Les compose des Protos sont écrits par l'utilisateur ou par Claude, et Docker contourne UFW : un simple `ports: "5432:5432"` publierait une base de données sur Internet. Le rôle `docker` pose donc deux verrous indépendants de la bonne volonté des Protos : `daemon.json` avec `"ip": "127.0.0.1"` (un port publié sans adresse explicite reste local) et des règles dans la chaîne `DOCKER-USER` qui rejettent tout trafic entrant par l'interface publique vers un conteneur (y compris un `0.0.0.0:…` explicite). Ces règles sont écrites en iptables et non en nft, que Docker ne supporte pas.
