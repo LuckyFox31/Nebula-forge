@@ -1,1 +1,4 @@
 .DS_Store
+
+# Collections installed from requirements.yml, ansible-lint cache
+.ansible/
