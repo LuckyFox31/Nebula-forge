@@ -40,6 +40,7 @@ nebula_initial_user: ubuntu
 # the private key never leaves the Device. The bootstrap then prints, for each Device,
 # the rest of the tunnel configuration to complete in the app. Only 10.8.0.0/24 goes
 # through the tunnel: the rest of your traffic does not use the server.
+# scripts/wizard-wireguard.sh walks you through all these steps.
 #   name: short identifier, lowercase letters, digits and dashes
 #   wireguard_ip: address of the Device in 10.8.0.0/24 (10.8.0.1 is the server)
 #   wireguard_public_key: public key shown by the WireGuard app
