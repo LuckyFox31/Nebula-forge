@@ -100,13 +100,16 @@
       register: verify_wireguard_peers
       changed_when: false
 
+    # Each line of "wg show allowed-ips" reads "<public key><tab><address>/32".
     - name: Assert that the peers are exactly the Devices of the inventory
-      ansible.builtin.assert:
-        that: >-
-          verify_wireguard_peers.stdout_lines | map('split') | map('join', ' ') | sort
-          == nebula_devices | map(attribute='wireguard_public_key')
+      vars:
+        verify_actual_peers: "{{ verify_wireguard_peers.stdout_lines | map('split') | map('join', ' ') | sort }}"
+        verify_expected_peers: >-
+          {{ nebula_devices | map(attribute='wireguard_public_key')
              | zip(nebula_devices | map(attribute='wireguard_ip') | map('regex_replace', '$', '/32'))
-             | map('join', ' ') | sort
+             | map('join', ' ') | sort }}
+      ansible.builtin.assert:
+        that: verify_actual_peers == verify_expected_peers
         fail_msg: "the WireGuard peers differ from nebula_devices: {{ verify_wireguard_peers.stdout_lines }}"
         quiet: true
 

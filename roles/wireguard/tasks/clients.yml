@@ -14,7 +14,7 @@
 
 - name: Show the client configuration of each Device
   ansible.builtin.debug:
-    msg: "{{ lookup('ansible.builtin.template', 'client.conf.j2') }}"
+    msg: "{{ lookup('ansible.builtin.template', 'client-instructions.txt.j2') }}"
   loop: "{{ nebula_devices }}"
   loop_control:
     loop_var: wireguard_device
