@@ -1,0 +1,12 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+[Interface]
+Address = {{ wireguard_server_ip }}/{{ wireguard_network | split('/') | last }}
+ListenPort = {{ wireguard_port }}
+PrivateKey = {{ nebula_wireguard_server_private_key }}
+{% for device in nebula_devices %}
+
+# {{ device.name }}
+[Peer]
+PublicKey = {{ device.wireguard_public_key }}
+AllowedIPs = {{ device.wireguard_ip }}/32
+{% endfor %}
