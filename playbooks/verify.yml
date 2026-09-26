@@ -1,7 +1,79 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It never changes anything. Each phase adds its own checks.
+#
+# Checks marked "from the Mac" open real SSH connections with the Mac's own keys,
+# the way a Device or an attacker would. The others read the server's effective state as ops.
 - name: Verify Nebula
   hosts: nebula
   gather_facts: false
-  tasks: []
+  vars:
+    ansible_host: "{{ nebula_public_ip }}"
+    ansible_user: ops
+    ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
+    verify_ssh: >-
+      ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
+  tasks:
+    # --- Bootstrap ---------------------------------------------------------
+
+    - name: From the Mac, log in as ops with a Device key and use sudo
+      ansible.builtin.command: "{{ verify_ssh }} ops@{{ nebula_public_ip }} sudo -n true"
+      delegate_to: localhost
+      connection: local
+      register: verify_ops_login
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that ops logs in with a Device key and has sudo
+      ansible.builtin.assert:
+        that: verify_ops_login.rc == 0
+        fail_msg: "ops cannot log in or cannot use sudo: {{ verify_ops_login.stderr }}"
+        quiet: true
+
+    - name: From the Mac, try to log in as root with the Mac's keys
+      ansible.builtin.command: "{{ verify_ssh }} root@{{ nebula_public_ip }} true"
+      delegate_to: localhost
+      connection: local
+      register: verify_root_login
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the root login is refused
+      ansible.builtin.assert:
+        that:
+          - verify_root_login.rc != 0
+          - "'Permission denied' in verify_root_login.stderr"
+        fail_msg: "root login was not refused: rc={{ verify_root_login.rc }} {{ verify_root_login.stderr }}"
+        quiet: true
+
+    - name: From the Mac, ask the server which authentication methods it offers
+      ansible.builtin.command: >-
+        {{ verify_ssh }} -o PreferredAuthentications=none -o PubkeyAuthentication=no
+        root@{{ nebula_public_ip }} true
+      delegate_to: localhost
+      connection: local
+      register: verify_auth_methods
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that only public key authentication is offered
+      ansible.builtin.assert:
+        that:
+          - "'Permission denied (publickey)' in verify_auth_methods.stderr"
+        fail_msg: "the server offers more than public keys: {{ verify_auth_methods.stderr }}"
+        quiet: true
+
+    - name: Read the effective SSH server configuration
+      ansible.builtin.command: sshd -T
+      become: true
+      register: verify_sshd_config
+      changed_when: false
+
+    - name: Assert that root login and passwords are disabled in the SSH server
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in verify_sshd_config.stdout_lines"
+          - "'passwordauthentication no' in verify_sshd_config.stdout_lines"
+          - "'kbdinteractiveauthentication no' in verify_sshd_config.stdout_lines"
+        fail_msg: "the SSH server still allows root login or passwords"
+        quiet: true

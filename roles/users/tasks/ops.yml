@@ -1,0 +1,36 @@
+---
+# ops administers the server and runs Ansible: SSH keys only, passwordless sudo.
+# Its authorized keys are exactly the SSH keys of the Devices declared in the inventory.
+
+- name: Check that at least one Device has an SSH public key
+  ansible.builtin.assert:
+    that: nebula_devices | selectattr('ssh_public_key', 'defined') | list | length > 0
+    fail_msg: >-
+      No Device has an ssh_public_key in nebula_devices: ops would be unreachable.
+      Add the SSH public key of at least one Device to the inventory.
+    quiet: true
+
+- name: Create the ops user
+  ansible.builtin.user:
+    name: ops
+    shell: /bin/bash
+    create_home: true
+
+- name: Authorize the SSH keys of the Devices for ops
+  ansible.posix.authorized_key:
+    user: ops
+    # A full path keeps --check working on a fresh server, where ops does not exist yet.
+    path: /home/ops/.ssh/authorized_keys
+    key: "{{ nebula_devices | selectattr('ssh_public_key', 'defined') | map(attribute='ssh_public_key') | join('\n') }}"
+    exclusive: true
+
+- name: Give ops passwordless sudo
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (nebula-forge) — do not edit by hand
+      ops ALL=(ALL:ALL) NOPASSWD: ALL
+    dest: /etc/sudoers.d/ops
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -c -f %s

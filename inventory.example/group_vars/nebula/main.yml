@@ -22,7 +22,9 @@ nebula_github_org: my-protos
 nebula_public_ip: 203.0.113.10
 
 # User created by your hosting provider on a fresh install (ubuntu, root, debian...).
-# The bootstrap connects with it; the main playbook deletes it at the end.
+# The first bootstrap connects with it, so it must accept your Mac's SSH key
+# (give that public key to your hosting provider when reinstalling).
+# The main playbook deletes it at the end.
 nebula_initial_user: ubuntu
 
 # --- WireGuard -------------------------------------------------------------
