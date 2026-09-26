@@ -30,6 +30,8 @@
         fail_msg: "ops cannot log in or cannot use sudo: {{ verify_ops_login.stderr }}"
         quiet: true
 
+    # Only conclusive when the Mac's key was authorized for root (initial user root):
+    # the sshd -T check below proves the root login ban in every case.
     - name: From the Mac, try to log in as root with the Mac's keys
       ansible.builtin.command: "{{ verify_ssh }} root@{{ nebula_public_ip }} true"
       delegate_to: localhost
