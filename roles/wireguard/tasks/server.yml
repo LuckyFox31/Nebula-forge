@@ -8,12 +8,16 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
-  register: wireguard_tools
 
 # On a fresh server in --check mode, nothing is installed: skip what needs the tools.
+- name: Check whether the WireGuard tools are installed
+  ansible.builtin.stat:
+    path: /usr/bin/wg
+  register: wireguard_tools
+
 - name: Note whether the WireGuard tools are available
   ansible.builtin.set_fact:
-    wireguard_tools_available: "{{ not (ansible_check_mode and wireguard_tools is changed) }}"
+    wireguard_tools_available: "{{ wireguard_tools.stat.exists }}"
 
 - name: Write the WireGuard server configuration
   ansible.builtin.template:
