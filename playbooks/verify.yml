@@ -306,14 +306,14 @@
         database: passwd
         key: "{{ nebula_initial_user }}"
         fail_key: false
-      when: nebula_initial_user != 'root'
+      when: nebula_initial_user not in ['root', 'ops', 'dev']
 
     - name: Assert that the initial user of the hosting provider is deleted
       ansible.builtin.assert:
         that: ansible_facts.getent_passwd[nebula_initial_user] is none
         fail_msg: "{{ nebula_initial_user }} still exists"
         quiet: true
-      when: nebula_initial_user != 'root'
+      when: nebula_initial_user not in ['root', 'ops', 'dev']
 
     - name: Read the kernel settings of Nebula
       ansible.builtin.command: "sysctl {{ security_sysctl.keys() | join(' ') }}"

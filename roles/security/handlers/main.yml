@@ -4,7 +4,9 @@
 - name: Validate the complete sshd configuration
   ansible.builtin.command: /usr/sbin/sshd -t
   changed_when: false
-  listen: Reload sshd
+  listen:
+    - Reload sshd
+    - Move SSH to WireGuard
 
 - name: Reload the SSH server
   ansible.builtin.systemd_service:
@@ -12,18 +14,9 @@
     state: reloaded
   listen: Reload sshd
 
-- name: Apply the kernel settings
-  ansible.builtin.command: sysctl --load /etc/sysctl.d/99-nebula.conf
-  changed_when: true
-
 # ssh.socket, not the SSH server, listens on Ubuntu: the generator turns ListenAddress into
 # socket addresses at daemon-reload. Restarting the socket also restarts ssh.service,
 # which keeps the sessions in use (KillMode=process).
-- name: Validate the complete sshd configuration before moving it
-  ansible.builtin.command: /usr/sbin/sshd -t
-  changed_when: false
-  listen: Move SSH to WireGuard
-
 - name: Move the SSH socket to the WireGuard address
   ansible.builtin.systemd_service:
     name: ssh.socket

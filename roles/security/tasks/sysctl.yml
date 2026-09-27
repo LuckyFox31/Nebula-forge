@@ -1,9 +1,11 @@
 ---
-- name: Write the kernel settings
-  ansible.builtin.template:
-    src: 99-nebula.conf.j2
-    dest: /etc/sysctl.d/99-nebula.conf
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Apply the kernel settings
+# Written to /etc/sysctl.d/99-nebula.conf and applied at once.
+- name: Apply the kernel settings
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-nebula.conf
+    reload: true
+  loop: "{{ security_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
