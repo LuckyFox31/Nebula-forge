@@ -1,0 +1,40 @@
+---
+# UDP port of WireGuard, the only port open on the public IP (ADR 0002).
+# Set nebula_wireguard_port in the inventory to change it.
+security_wireguard_port: "{{ nebula_wireguard_port | default(443) }}"
+
+# The Nebula network is fixed (see the wireguard role): SSH ends up listening on the
+# server's WireGuard address only, and only the Devices may reach it.
+security_wireguard_interface: wg0
+security_wireguard_network: 10.8.0.0/24
+security_ssh_listen_address: 10.8.0.1
+
+# Run from the Mac: proves that ops logs in through WireGuard and uses sudo.
+security_ops_probe: >-
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
+  ops@{{ security_ssh_listen_address }} sudo -n true
+
+# Kernel settings of /etc/sysctl.d/99-nebula.conf. UFW applies /etc/ufw/sysctl.conf
+# whenever it starts or reloads: never set a key here to a value that file contradicts.
+# IP forwarding is left alone: Docker turns it on for its networks.
+security_sysctl:
+  # Ignore ICMP redirects and source routing: nothing may rewrite the routes of the server.
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv6.conf.all.accept_redirects: 0
+  net.ipv6.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.secure_redirects: 0
+  net.ipv4.conf.default.secure_redirects: 0
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.default.accept_source_route: 0
+  net.ipv6.conf.all.accept_source_route: 0
+  net.ipv6.conf.default.accept_source_route: 0
+  # The server is not a router for the Internet: it never sends redirects.
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.icmp_ignore_bogus_error_responses: 1
+  # Hide kernel addresses and the kernel log from unprivileged users.
+  kernel.kptr_restrict: 2
+  kernel.dmesg_restrict: 1

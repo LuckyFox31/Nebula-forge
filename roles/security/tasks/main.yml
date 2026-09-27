@@ -1,3 +1,9 @@
 ---
 - name: Harden the SSH server
   ansible.builtin.import_tasks: sshd.yml
+
+- name: Close every incoming port but WireGuard
+  ansible.builtin.import_tasks: firewall.yml
+
+- name: Apply the kernel settings
+  ansible.builtin.import_tasks: sysctl.yml
