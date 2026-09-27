@@ -371,6 +371,22 @@ pause "Done. Press Enter to continue"
 
 # ── First login ──────────────────────────────────────────────────────────
 stage "First login to code-server"
+# Before its record existed, code.<domain> fell under the wildcard, through Cloudflare: a resolver
+# may still hold that answer for a few minutes (Cloudflare then shows error 1002).
+say "Waiting for this Mac to resolve $CODE to 10.8.0.1..."
+resolved=""
+for _ in $(seq 1 40); do
+  resolved=$(python3 -c 'import socket, sys; print(socket.gethostbyname(sys.argv[1]))' "$CODE" 2>/dev/null || true)
+  [[ "$resolved" == "10.8.0.1" ]] && break
+  sleep 10
+done
+if [[ "$resolved" == "10.8.0.1" ]]; then
+  printf '  %s✓%s %s resolves to 10.8.0.1\n' "$GREEN" "$RESET" "$CODE"
+else
+  warn "$CODE still resolves to ${resolved:-nothing}: an old answer is cached, or your router"
+  warn "refuses private addresses. Flush the cache of the Mac and try again:"
+  say "    sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
+fi
 note "The first certificate can take a minute or two: if the browser warns, wait and reload."
 open_url "https://$CODE/?folder=/home/dev"
 step "Type the password of code-server."
