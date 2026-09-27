@@ -1,0 +1,30 @@
+---
+- name: Check that the tunnel exists
+  ansible.builtin.assert:
+    that:
+      - nebula_cloudflare_account_id | default('') is match('^[0-9a-f]{32}$')
+      - nebula_cloudflare_tunnel_id | default('') is match('^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$')
+      - nebula_cloudflare_tunnel_secret is defined
+    fail_msg: >-
+      The identifiers of the tunnel are missing: run playbooks/cloudflare.yml first
+      (scripts/wizard-cloudflare.sh walks you through it).
+    quiet: true
+
+# Outgoing connections only: the tunnel opens no port on the server. Its routes live at
+# Cloudflare and send the whole wildcard to Traefik, on the proxy network.
+# The token goes through the environment, not the command line, which ps shows.
+# docker_available comes from the docker role: false on a fresh server in --check mode.
+- name: Run the tunnel connector on the proxy network
+  community.docker.docker_container:
+    name: "{{ cloudflared_container }}"
+    image: "{{ cloudflared_image }}"
+    command: tunnel --no-autoupdate run
+    env:
+      TUNNEL_TOKEN: "{{ cloudflared_token }}"
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ cloudflared_network }}"
+    security_opts:
+      - no-new-privileges:true
+  no_log: true
+  when: docker_available | default(true)
