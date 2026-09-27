@@ -1,0 +1,9 @@
+---
+# The libraries only: the browsers themselves are downloaded by Playwright, as dev, into its cache.
+- name: Install the system libraries of Playwright for Chromium
+  ansible.builtin.apt:
+    name: "{{ devtools_playwright_packages }}"
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
