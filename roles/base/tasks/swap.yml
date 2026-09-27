@@ -7,14 +7,19 @@
     cmd: "fallocate --length {{ base_swap_size_mb }}MiB /swapfile"
     creates: /swapfile
 
+# On a fresh server in --check mode, the file was not allocated: skip what needs it.
+- name: Check whether the swap file exists
+  ansible.builtin.stat:
+    path: /swapfile
+  register: base_swap_file
+
 - name: Restrict the swap file to root
   ansible.builtin.file:
     path: /swapfile
     owner: root
     group: root
     mode: "0600"
-  # On a fresh server in --check mode, the file was not allocated.
-  when: not ansible_check_mode
+  when: base_swap_file.stat.exists
 
 - name: Read the format of the swap file
   ansible.builtin.command: blkid --match-tag TYPE --output value /swapfile

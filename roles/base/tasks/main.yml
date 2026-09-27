@@ -1,5 +1,5 @@
 ---
-- name: Install the base packages
+- name: Set up the base packages
   ansible.builtin.import_tasks: packages.yml
 
 - name: Set the time zone
