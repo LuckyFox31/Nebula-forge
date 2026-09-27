@@ -13,10 +13,12 @@ cloudflare_wildcard: "*.{{ nebula_domain }}"
 cloudflare_tunnel_name: nebula
 cloudflare_tunnel_origin: http://traefik:80
 
-# Access: one application protects the whole wildcard, one policy lets the owner in.
-# Nothing on the server holds a token able to change them.
+# Access: one application protects the whole wildcard, one policy lets the owner in with MFA.
+# A second policy, with the email code only, opens the App Launcher where the second factor is
+# enrolled. Nothing on the server holds a token able to change them.
 cloudflare_access_app_name: Nebula Previews
 cloudflare_access_policy_name: Nebula owner
+cloudflare_access_enrollment_policy_name: Nebula owner, MFA enrollment
 cloudflare_access_session_duration: 24h
 
 # Independent MFA of Access, asked after the one-time PIN sent by email. The first login
