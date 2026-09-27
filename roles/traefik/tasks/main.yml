@@ -1,0 +1,34 @@
+---
+- name: Create the configuration directory of Traefik
+  ansible.builtin.file:
+    path: "{{ traefik_config | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the static configuration of Traefik
+  ansible.builtin.template:
+    src: traefik.yml.j2
+    dest: "{{ traefik_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Traefik
+
+# No published port: only the containers of the proxy network, the tunnel first, reach it.
+# The Docker socket, read-only, lets it read the labels (dev drives Docker anyway: ADR 0003).
+# docker_available comes from the docker role: false on a fresh server in --check mode.
+- name: Run Traefik on the proxy network
+  community.docker.docker_container:
+    name: "{{ traefik_container }}"
+    image: "{{ traefik_image }}"
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ traefik_network }}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - "{{ traefik_config }}:/etc/traefik/traefik.yml:ro"
+    security_opts:
+      - no-new-privileges:true
+  when: docker_available | default(true)

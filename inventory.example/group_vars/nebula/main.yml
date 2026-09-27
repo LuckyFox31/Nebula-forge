@@ -10,7 +10,8 @@
 # code-server on code.<domain> and the Observatory on nebula.<domain>.
 nebula_domain: example.com
 
-# Your email address. It is the only identity allowed by Cloudflare Access.
+# Your email address. It is the only identity allowed by Cloudflare Access: every Preview
+# asks for a code sent to it, then for your second factor (independent MFA of Access).
 nebula_email: you@example.com
 
 # GitHub organization dedicated to Protos. The server can only reach this organization.
@@ -67,3 +68,16 @@ nebula_devices:
 # Private key of the WireGuard server. Keeping it in the Vault lets a rebuilt
 # server keep the same identity, so the Devices need no change.
 nebula_wireguard_server_private_key: "{{ vault_wireguard_server_private_key }}"
+
+# Cloudflare administrator token. It only serves on this Mac (playbooks/cloudflare.yml and the
+# verification): it never reaches the server. Permissions, scoped to your account and zone:
+#   Account > Cloudflare Tunnel > Edit
+#   Account > Access: Apps and Policies > Edit
+#   Account > Access: Organizations, Identity Providers, and Groups > Edit
+#   Zone > DNS > Edit
+nebula_cloudflare_admin_token: "{{ vault_cloudflare_admin_token }}"
+
+# Secret of the Cloudflare tunnel. The server rebuilds the tunnel token from it, with the
+# identifiers that playbooks/cloudflare.yml writes in group_vars/nebula/cloudflare.yml
+# (nebula_cloudflare_account_id, nebula_cloudflare_tunnel_id): commit that file too.
+nebula_cloudflare_tunnel_secret: "{{ vault_cloudflare_tunnel_secret }}"
