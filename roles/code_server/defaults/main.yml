@@ -1,0 +1,27 @@
+---
+# Pinned on purpose: bump the version and the checksums together, by hand. The checksums are the
+# digests GitHub shows for the assets of the release (gh release view --repo coder/code-server).
+code_server_version: 4.139.1
+code_server_checksums:
+  amd64: sha256:9f841557bfb5926eadce253a6c899b064cc9919f91cafb7b676245919d1a68a3
+  arm64: sha256:05dc61157214a7bc4ca2106e66e7a6314244c6cb743471ba87e4233c0c80888a
+code_server_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
+code_server_deb: "code-server_{{ code_server_version }}_{{ code_server_arch }}.deb"
+code_server_url: "https://github.com/coder/code-server/releases/download/v{{ code_server_version }}/{{ code_server_deb }}"
+code_server_download_dir: /var/cache/nebula
+
+# code-server runs as dev, with the unit the package ships (code-server@<user>).
+code_server_user: dev
+code_server_service: "code-server@{{ code_server_user }}.service"
+code_server_config: "/home/{{ code_server_user }}/.config/code-server/config.yaml"
+
+# Served by Traefik on code.<domain>, on the entry point of the Devices only (WireGuard).
+code_server_host: "code.{{ nebula_domain }}"
+code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
+
+# code-server listens on the server side of the proxy network, where only the containers of that
+# network, Traefik first, reach it: never on loopback (out of reach of Traefik) nor on a public
+# address. The address is read from Docker: if the proxy network is ever recreated, run the
+# code_server role again.
+code_server_network: "{{ docker_proxy_network }}"
+code_server_port: 8080

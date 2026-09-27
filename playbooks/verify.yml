@@ -15,6 +15,7 @@
     - ../roles/traefik/defaults/main.yml
     - ../roles/cloudflared/defaults/main.yml
     - ../roles/cloudflare/defaults/main.yml
+    - ../roles/code_server/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -32,6 +33,9 @@
         port: 8081
     verify_preview_container: nebula-verify-preview
     verify_preview_host: "nebula-verify.{{ nebula_domain }}"
+    verify_code_server_url: "https://{{ code_server_host }}"
+    # Opened by the verification, then the folder code-server had open is opened again.
+    verify_code_server_folder: /home/dev
     # Directories where a copy of the administrator token could hide, container settings included.
     verify_secret_directories: >-
       /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
@@ -272,13 +276,30 @@
       register: verify_iptables_version
       changed_when: false
 
-    - name: Assert that the firewall refuses everything but WireGuard, and SSH from the Devices
+    - name: As dev, read the address and the network of the proxy network on the server side
+      ansible.builtin.command: >-
+        docker network inspect {{ docker_proxy_network }}
+        --format '{{ '{{' }}(index .IPAM.Config 0).Gateway{{ '}}' }} {{ '{{' }}(index .IPAM.Config 0).Subnet{{ '}}' }}'
+      become: true
+      become_user: dev
+      register: verify_proxy_network
+      changed_when: false
+
+    - name: Note where code-server listens and who may reach it
+      ansible.builtin.set_fact:
+        verify_code_server_address: "{{ verify_proxy_network.stdout.split()[0] }}"
+        verify_code_server_clients: "{{ verify_proxy_network.stdout.split()[1] }}"
+
+    - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and code-server from Traefik
       vars:
         verify_expected_rules:
           - "ufw allow {{ security_wireguard_port }}/udp comment 'WireGuard'"
           - >-
             ufw allow in on {{ security_wireguard_interface }} from {{ security_wireguard_network }}
             to any port 22 proto tcp comment 'SSH from the Devices'
+          - >-
+            ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
+            port {{ code_server_port }} proto tcp comment 'code-server from the proxy network'
       ansible.builtin.assert:
         that:
           - "'Status: active' in verify_ufw_status.stdout_lines"
@@ -305,15 +326,16 @@
       register: verify_tcp_listeners
       changed_when: false
 
-    # Local column of "ss": 0.0.0.0:22, [::]:22, 127.0.0.53%lo:53... Only loopback and
-    # the WireGuard address are allowed, so nothing waits behind a firewall mistake.
+    # Local column of "ss": 0.0.0.0:22, [::]:22, 127.0.0.53%lo:53... Only loopback, the WireGuard
+    # address and code-server on the proxy network are allowed, so nothing waits behind a
+    # firewall mistake.
     - name: Assert that no TCP socket listens on a public address
       vars:
         verify_listen_addresses: >-
           {{ verify_tcp_listeners.stdout_lines | map('split') | map(attribute=3)
              | map('regex_replace', ':[0-9*]+$', '') | map('regex_replace', '%.*$', '') | unique }}
         verify_public_listen_addresses: >-
-          {{ verify_listen_addresses | reject('match', '127[.]') | reject('in', ['[::1]', security_ssh_listen_address]) }}
+          {{ verify_listen_addresses | reject('match', '127[.]') | reject('in', ['[::1]', security_ssh_listen_address, verify_code_server_address]) }}
       ansible.builtin.assert:
         that: verify_public_listen_addresses == []
         fail_msg: "TCP sockets listen on public addresses: {{ verify_public_listen_addresses }}"
@@ -614,3 +636,195 @@
           register: verify_preview_cleanup
           changed_when: true
           failed_when: verify_preview_cleanup.rc != 0 and 'No such container' not in verify_preview_cleanup.stderr
+
+    # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010) ----
+
+    # The resolver of the Mac, like a browser: some routers refuse answers with private addresses.
+    - name: From the Mac, resolve the services of the Devices
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - import socket, sys; print(socket.gethostbyname(sys.argv[1]))
+          - "{{ item }}.{{ nebula_domain }}"
+      delegate_to: localhost
+      connection: local
+      loop: "{{ cloudflare_wireguard_hosts }}"
+      register: verify_wireguard_hosts
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the services of the Devices resolve to the WireGuard address
+      ansible.builtin.assert:
+        that: verify_wireguard_hosts.results | map(attribute='stdout') | unique == [cloudflare_wireguard_address]
+        fail_msg: >-
+          {{ cloudflare_wireguard_hosts | join(', ') }} resolve to
+          {{ verify_wireguard_hosts.results | map(attribute='stdout') | list }}
+          {{ verify_wireguard_hosts.results | map(attribute='stderr') | select | list }},
+          expected {{ cloudflare_wireguard_address }}
+        quiet: true
+
+    - name: Read the state of code-server
+      ansible.builtin.systemd_service:
+        name: "{{ code_server_service }}"
+      register: verify_code_server_service
+
+    - name: Assert that code-server runs as dev and starts at boot
+      ansible.builtin.assert:
+        that:
+          - verify_code_server_service.status.UnitFileState == 'enabled'
+          - verify_code_server_service.status.ActiveState == 'active'
+          - verify_code_server_service.status.User == 'dev'
+        fail_msg: >-
+          {{ code_server_service }} is {{ verify_code_server_service.status.UnitFileState | default('missing') }}
+          and {{ verify_code_server_service.status.ActiveState | default('missing') }},
+          as {{ verify_code_server_service.status.User | default('nobody') }}
+        quiet: true
+
+    # validate_certs is on: the certificate must be a valid one for code.<domain>. The first one
+    # can take a minute to come from Let's Encrypt.
+    - name: From the Mac, through WireGuard, open code-server in HTTPS without a password
+      ansible.builtin.uri:
+        url: "{{ verify_code_server_url }}/"
+        follow_redirects: none
+        status_code: [302]
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_code_server_anonymous
+      until: verify_code_server_anonymous.status == 302
+      retries: 12
+      delay: 5
+
+    - name: Assert that code-server asks for the password
+      ansible.builtin.assert:
+        that: verify_code_server_anonymous.location is search('/login$')
+        fail_msg: "code-server does not ask for a password: {{ verify_code_server_anonymous.location | default('no redirection') }}"
+        quiet: true
+
+    - name: From the Mac, log in to code-server with the password of the Vault
+      ansible.builtin.uri:
+        url: "{{ verify_code_server_url }}/login"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          password: "{{ nebula_code_server_password }}"
+        follow_redirects: none
+        status_code: [302]
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_code_server_login
+      no_log: true
+
+    # code-server remembers the last folder opened: the one in the address, when there is one.
+    # Opening it again then sends to it. The folder that was open is opened again at the end.
+    - name: Check that code-server opens the folder given in the address
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        verify_code_server_cookie:
+          # Without following the redirection, uri gives the raw Set-Cookie header, not cookies_string.
+          Cookie: "{{ verify_code_server_login.set_cookie | regex_search('code-server-session=[^;]+') }}"
+      block:
+        - name: From the Mac, read the folder code-server has open
+          ansible.builtin.uri:
+            url: "{{ verify_code_server_url }}/"
+            headers: "{{ verify_code_server_cookie }}"
+            follow_redirects: none
+            status_code: [200, 302]
+          delegate_to: localhost
+          connection: local
+          register: verify_code_server_before
+          no_log: true
+
+        - name: From the Mac, open a folder given in the address
+          ansible.builtin.uri:
+            url: "{{ verify_code_server_url }}/?folder={{ verify_code_server_folder | urlencode }}"
+            headers: "{{ verify_code_server_cookie }}"
+            follow_redirects: none
+            return_content: true
+          delegate_to: localhost
+          connection: local
+          register: verify_code_server_folder_page
+          no_log: true
+
+        - name: From the Mac, open code-server again without a folder
+          ansible.builtin.uri:
+            url: "{{ verify_code_server_url }}/"
+            headers: "{{ verify_code_server_cookie }}"
+            follow_redirects: none
+            status_code: [302]
+          delegate_to: localhost
+          connection: local
+          register: verify_code_server_after
+          no_log: true
+
+        - name: Assert that code-server opened the folder given in the address
+          ansible.builtin.assert:
+            that:
+              - verify_code_server_folder_page.content is search('vscode-workbench-web-configuration')
+              - >-
+                verify_code_server_after.location | urlsplit('query') | replace('%2F', '/')
+                == 'folder=' ~ verify_code_server_folder
+            fail_msg: >-
+              code-server did not open {{ verify_code_server_folder }}: it sends to
+              {{ verify_code_server_after.location | default('nowhere') }}
+            quiet: true
+
+      always:
+        # "ew" tells code-server that no folder was open.
+        - name: From the Mac, open again the folder code-server had open
+          ansible.builtin.uri:
+            url: >-
+              {{ verify_code_server_before.location
+                 if verify_code_server_before.status | default(0) == 302
+                 else verify_code_server_url ~ '/?ew=true' }}
+            headers: "{{ verify_code_server_cookie }}"
+            follow_redirects: none
+          delegate_to: localhost
+          connection: local
+          no_log: true
+          when: verify_code_server_before.status is defined
+
+    # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
+    # other way in: ask it for code.<domain> directly, at the address of the Previews. Any answer
+    # but the login of code-server, a timeout included, means it is not served.
+    - name: From the Mac, find the address Cloudflare serves the Previews on
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - import socket, sys; print(socket.gethostbyname(sys.argv[1]))
+          - "{{ verify_preview_host }}"
+      delegate_to: localhost
+      connection: local
+      register: verify_cloudflare_address
+      changed_when: false
+
+    - name: From the Mac, ask Cloudflare for code-server
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --silent
+          - --output
+          - /dev/null
+          - --max-time
+          - "15"
+          - --write-out
+          - "%{http_code} %{redirect_url}"
+          - --resolve
+          - "{{ code_server_host }}:443:{{ verify_cloudflare_address.stdout }}"
+          - "{{ verify_code_server_url }}/"
+      delegate_to: localhost
+      connection: local
+      register: verify_code_server_cloudflare
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Cloudflare does not serve code-server
+      ansible.builtin.assert:
+        that: verify_code_server_cloudflare.stdout is not search('/login$')
+        fail_msg: "Cloudflare serves code-server: {{ verify_code_server_cloudflare.stdout }}"
+        quiet: true

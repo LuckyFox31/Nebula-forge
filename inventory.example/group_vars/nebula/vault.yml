@@ -17,3 +17,9 @@ vault_cloudflare_admin_token: "REPLACE_WITH_THE_CLOUDFLARE_ADMINISTRATOR_TOKEN"
 #   openssl rand -base64 32
 # Keep it: the tunnel is created with it, and a new one would need a new tunnel.
 vault_cloudflare_tunnel_secret: "REPLACE_WITH_THE_CLOUDFLARE_TUNNEL_SECRET="
+
+# Cloudflare DNS token of Traefik (see its permission in main.yml). It goes to the server.
+vault_cloudflare_dns_token: "REPLACE_WITH_THE_CLOUDFLARE_DNS_TOKEN"
+
+# Password of code-server, 12 characters or more. scripts/wizard-code-server.sh can generate one.
+vault_code_server_password: "REPLACE_WITH_THE_CODE_SERVER_PASSWORD"

@@ -1,0 +1,11 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Traefik serves code-server in HTTPS on {{ code_server_host }}, for the Devices only (WireGuard).
+# It listens on the server side of the {{ code_server_network }} network, where only its containers reach it.
+bind-addr: {{ code_server_address }}:{{ code_server_port }}
+auth: password
+# SHA-256 digest of the password of the Vault (ADR 0010).
+hashed-password: {{ nebula_code_server_password | hash('sha256') }}
+cert: false
+# Versions are pinned by nebula-forge.
+disable-update-check: true
+disable-telemetry: true
