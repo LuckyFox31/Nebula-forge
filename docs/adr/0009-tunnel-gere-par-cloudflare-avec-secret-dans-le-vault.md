@@ -14,4 +14,4 @@ Le jeton du tunnel est un secret présent sur le serveur, lisible par `dev` (ADR
 
 - Un tunnel garde le secret avec lequel il a été créé : changer le secret du Vault impose de supprimer le tunnel puis de relancer `cloudflare.yml`.
 - `group_vars/nebula/cloudflare.yml` est écrit par Ansible dans le dépôt de configuration privé et doit y être commité.
-- Access exige le code envoyé par email puis le MFA indépendant d'Access (application d'authentification, passkey ou clé de sécurité), activé sur l'organisation Zero Trust par le même playbook.
+- Access exige le code envoyé par email puis le MFA indépendant d'Access (application d'authentification, passkey ou clé de sécurité), activé sur l'organisation Zero Trust par le même playbook. Le second facteur s'enrôle dans l'App Launcher de l'équipe, que Cloudflare impose joignable sans MFA : il a sa propre politique, limitée à l'email de base avec le seul code par email.

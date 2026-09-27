@@ -99,6 +99,52 @@
   ansible.builtin.set_fact:
     cloudflare_policy_id: "{{ cloudflare_resource.id | default('') }}"
 
+# Independent MFA is enrolled in the App Launcher (<team>.cloudflareaccess.com/AddMfaDevice),
+# which must therefore be reachable without MFA: its own policy, with the email code only.
+# The Previews keep requiring MFA through the policy above.
+- name: Let the owner enroll a second factor, with the email code only
+  ansible.builtin.include_tasks: upsert.yml
+  vars:
+    cloudflare_upsert:
+      label: Access policy for the MFA enrollment
+      collection: "{{ cloudflare_account_api }}/access/policies"
+      body:
+        name: "{{ cloudflare_access_enrollment_policy_name }}"
+        decision: allow
+        include:
+          - email:
+              email: "{{ nebula_email }}"
+        exclude: []
+        require: []
+        session_duration: "{{ cloudflare_access_session_duration }}"
+        mfa_config:
+          mfa_disabled: true
+
+- name: Note the enrollment policy
+  ansible.builtin.set_fact:
+    cloudflare_enrollment_policy_id: "{{ cloudflare_resource.id | default('') }}"
+
+# One App Launcher per organization, whatever its name: found by its type. Its address is
+# the team domain, set by Cloudflare.
+- name: Turn on the App Launcher, where the second factor is enrolled
+  ansible.builtin.include_tasks: upsert.yml
+  when: cloudflare_enrollment_policy_id | length > 0
+  vars:
+    cloudflare_upsert:
+      label: App Launcher
+      collection: "{{ cloudflare_account_api }}/access/apps"
+      find_by: type
+      body:
+        name: App Launcher
+        type: app_launcher
+        session_duration: "{{ cloudflare_access_session_duration }}"
+        policies:
+          - id: "{{ cloudflare_enrollment_policy_id }}"
+            precedence: 1
+        allowed_idps:
+          - "{{ cloudflare_otp_id }}"
+        auto_redirect_to_identity: true
+
 # In --check mode on a fresh account, the policy does not exist yet: nothing to compare.
 - name: Put the whole wildcard behind Access
   ansible.builtin.include_tasks: upsert.yml
