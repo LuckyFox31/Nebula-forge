@@ -13,6 +13,13 @@ cloudflare_wildcard: "*.{{ nebula_domain }}"
 cloudflare_tunnel_name: nebula
 cloudflare_tunnel_origin: http://traefik:80
 
+# The services of the Devices (code-server, the Observatory) resolve to the WireGuard address of
+# the server: they answer through the VPN only. Not proxied: Cloudflare cannot reach this address.
+cloudflare_wireguard_hosts:
+  - code
+  - nebula
+cloudflare_wireguard_address: 10.8.0.1
+
 # Access: one application protects the whole wildcard, one policy lets the owner in with MFA.
 # A second policy, with the email code only, opens the App Launcher where the second factor is
 # enrolled. Nothing on the server holds a token able to change them.

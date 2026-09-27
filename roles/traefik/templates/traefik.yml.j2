@@ -1,6 +1,7 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
-# Static configuration of Traefik. The routes come from the labels of the containers on the
-# {{ traefik_network }} network: a Preview is a container with traefik.enable=true and a Host rule.
+# Static configuration of Traefik. The routes of the Previews come from the labels of the
+# containers on the {{ traefik_network }} network: a Preview is a container with traefik.enable=true
+# and a Host rule. The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
@@ -9,9 +10,12 @@ log:
   level: INFO
 
 entryPoints:
-  # Reached by the tunnel only: Traefik publishes no port on the server.
+  # Reached by the tunnel only: Traefik publishes no port on the server for it.
   web:
     address: ":80"
+    # A route that names no entry point, like the one of a Preview, is on this one only: the
+    # Previews never skip Access by the entry point of the Devices.
+    asDefault: true
     # Only containers of the {{ traefik_network }} network reach this entry point, the tunnel
     # first: keep the X-Forwarded-* headers it sets (https, address of the visitor).
     forwardedHeaders:
@@ -21,7 +25,36 @@ entryPoints:
     http:
       aliasHeadersStrategy: delete
 
+  # Published on {{ traefik_wireguard_address }}:443 only: the Devices, through WireGuard. The services
+  # of the Devices (code-server, the Observatory) name this entry point, and only this one.
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: letsencrypt
+        domains:
+          - main: "{{ nebula_domain }}"
+            sans:
+              - "*.{{ nebula_domain }}"
+
 providers:
   docker:
     exposedByDefault: false
     network: {{ traefik_network }}
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+# The DNS challenge needs no open port: Let's Encrypt only reads a TXT record at Cloudflare.
+# The token comes from a file (CF_DNS_API_TOKEN_FILE), not from the environment of the container.
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "{{ nebula_email }}"
+      storage: /acme/acme.json
+      caServer: "{{ traefik_acme_server }}"
+      dnsChallenge:
+        provider: cloudflare
+        resolvers:
+          - "1.1.1.1:53"
+          - "1.0.0.1:53"

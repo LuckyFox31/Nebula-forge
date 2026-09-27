@@ -81,3 +81,13 @@ nebula_cloudflare_admin_token: "{{ vault_cloudflare_admin_token }}"
 # identifiers that playbooks/cloudflare.yml writes in group_vars/nebula/cloudflare.yml
 # (nebula_cloudflare_account_id, nebula_cloudflare_tunnel_id): commit that file too.
 nebula_cloudflare_tunnel_secret: "{{ vault_cloudflare_tunnel_secret }}"
+
+# Cloudflare DNS token of Traefik, which gets the wildcard certificate of code.<domain> and
+# nebula.<domain> from Let's Encrypt by the DNS challenge. It lives on the server (ADR 0004): give
+# it one permission, on your zone only:
+#   Zone > DNS > Edit
+nebula_cloudflare_dns_token: "{{ vault_cloudflare_dns_token }}"
+
+# Password of code-server (code.<domain>), 12 characters or more. Only its SHA-256 digest reaches
+# the server (ADR 0010).
+nebula_code_server_password: "{{ vault_code_server_password }}"

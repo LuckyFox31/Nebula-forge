@@ -8,3 +8,18 @@ traefik_container: traefik
 traefik_network: "{{ docker_proxy_network }}"
 
 traefik_config: /etc/traefik/traefik.yml
+
+# The services of the Devices (code-server, then the Observatory) are served in HTTPS on the
+# WireGuard address of the server only: nothing reaches them from the public IP (ADR 0002).
+traefik_wireguard_address: 10.8.0.1
+traefik_wireguard_service: wg-quick@wg0.service
+
+# Routes that are not containers (code-server runs on the server itself): one file per service,
+# written by its role, read again by Traefik as soon as it changes.
+traefik_dynamic_dir: /etc/traefik/dynamic
+
+# Wildcard certificate of Let's Encrypt, obtained by the DNS challenge of Cloudflare with a token
+# limited to "Zone > DNS > Edit" on the zone of Nebula (ADR 0004). Kept across restarts.
+traefik_acme_dir: /var/lib/traefik
+traefik_acme_server: https://acme-v02.api.letsencrypt.org/directory
+traefik_dns_token_file: /etc/traefik/cloudflare-dns-token
