@@ -1,0 +1,27 @@
+---
+# Main playbook: configures the whole server, from the Mac, through WireGuard.
+# Run it as often as needed: a second run changes nothing.
+# It needs the bootstrap first (ops and the WireGuard server), and the Mac connected to the VPN.
+# Each role has its tag: --tags base, --tags users.
+- name: Configure Nebula
+  hosts: nebula
+  become: true
+  vars:
+    ansible_host: 10.8.0.1
+    ansible_user: ops
+    ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
+  pre_tasks:
+    - name: Check that the server runs Ubuntu 26.04 LTS
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '26.04'
+        fail_msg: "Nebula supports Ubuntu 26.04 LTS only, found {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+        quiet: true
+      tags: always
+
+  roles:
+    - role: base
+      tags: base
+    - role: users
+      tags: users

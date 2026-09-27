@@ -1,0 +1,4 @@
+---
+- name: Set the time zone
+  community.general.timezone:
+    name: "{{ base_timezone }}"
