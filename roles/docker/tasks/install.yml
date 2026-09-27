@@ -22,7 +22,10 @@
   ansible.builtin.apt:
     name: "{{ docker_packages }}"
     state: present
-    update_cache: "{{ docker_repository.changed }}"
+    update_cache: true
+    # Read the new repository at once; otherwise refresh at most hourly, so a run that
+    # failed after declaring the repository still finds its packages next time.
+    cache_valid_time: "{{ 0 if docker_repository.changed else 3600 }}"
   when: not (ansible_check_mode and docker_repository.changed)
 
 - name: Check whether Docker is installed
