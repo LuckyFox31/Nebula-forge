@@ -51,7 +51,8 @@
   notify: Restart Traefik
 
 # Traefik publishes on the WireGuard address, which only exists once WireGuard is up: at boot,
-# Docker waits for it. Without WireGuard, Docker still starts, and the Previews with it.
+# Docker waits for it. If WireGuard fails, Docker still starts but Traefik cannot publish and
+# stays stopped, the Previews with it: repair WireGuard (rescue console), then restart Traefik.
 - name: Create the drop-in directory of Docker
   ansible.builtin.file:
     path: /etc/systemd/system/docker.service.d
