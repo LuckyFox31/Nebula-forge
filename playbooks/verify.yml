@@ -299,7 +299,7 @@
             to any port 22 proto tcp comment 'SSH from the Devices'
           - >-
             ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
-            port {{ code_server_port }} proto tcp comment 'code-server from Traefik'
+            port {{ code_server_port }} proto tcp comment 'code-server from the proxy network'
       ansible.builtin.assert:
         that:
           - "'Status: active' in verify_ufw_status.stdout_lines"
@@ -787,8 +787,9 @@
           no_log: true
           when: verify_code_server_before.status is defined
 
-    # Hors VPN: the public IP answers on no TCP port (checked above). Cloudflare is the other
-    # way in: ask it for code.<domain> directly, at the address of the Previews.
+    # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
+    # other way in: ask it for code.<domain> directly, at the address of the Previews. Any answer
+    # but the login of code-server, a timeout included, means it is not served.
     - name: From the Mac, find the address Cloudflare serves the Previews on
       ansible.builtin.command:
         argv:

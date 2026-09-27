@@ -1,7 +1,7 @@
 ---
 # Configures Cloudflare through its API, from the Mac: the tunnel, the wildcard DNS record
-# towards it, Access in front of every Preview, and the records of the services of the Devices. Each resource is found by name before
-# being created: running again creates no duplicate.
+# towards it, Access in front of every Preview, and the records of the services of the Devices.
+# Each resource is found by name before being created: running again creates no duplicate.
 - name: Check the Cloudflare settings of the inventory
   ansible.builtin.assert:
     that:

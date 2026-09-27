@@ -21,6 +21,7 @@ code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
 
 # code-server listens on the server side of the proxy network, where only the containers of that
 # network, Traefik first, reach it: never on loopback (out of reach of Traefik) nor on a public
-# address. The address is read from Docker.
+# address. The address is read from Docker: if the proxy network is ever recreated, run the
+# code_server role again.
 code_server_network: "{{ docker_proxy_network }}"
 code_server_port: 8080
