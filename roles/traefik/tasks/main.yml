@@ -1,11 +1,33 @@
 ---
-- name: Create the configuration directory of Traefik
+- name: Check that the DNS token of Traefik is in the Vault
+  ansible.builtin.assert:
+    that:
+      - nebula_cloudflare_dns_token is defined
+      - nebula_cloudflare_dns_token | length > 0
+    fail_msg: >-
+      vault_cloudflare_dns_token must be set in the Vault: scripts/wizard-code-server.sh walks
+      you through it.
+    quiet: true
+
+- name: Create the configuration directories of Traefik
   ansible.builtin.file:
-    path: "{{ traefik_config | dirname }}"
+    path: "{{ item }}"
     state: directory
     owner: root
     group: root
     mode: "0755"
+  loop:
+    - "{{ traefik_config | dirname }}"
+    - "{{ traefik_dynamic_dir }}"
+
+# Only Traefik reads the certificates and their private keys.
+- name: Create the directory of the certificates
+  ansible.builtin.file:
+    path: "{{ traefik_acme_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
 
 - name: Write the static configuration of Traefik
   ansible.builtin.template:
@@ -16,7 +38,44 @@
     mode: "0644"
   notify: Restart Traefik
 
-# No published port: only the containers of the proxy network, the tunnel first, reach it.
+# Limited to "Zone > DNS > Edit" on the zone of Nebula: the one Cloudflare token on the server
+# able to change something (ADR 0004).
+- name: Write the DNS token of Traefik
+  ansible.builtin.copy:
+    content: "{{ nebula_cloudflare_dns_token }}"
+    dest: "{{ traefik_dns_token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart Traefik
+
+# Traefik publishes on the WireGuard address, which only exists once WireGuard is up: at boot,
+# Docker waits for it. Without WireGuard, Docker still starts, and the Previews with it.
+- name: Create the drop-in directory of Docker
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Start Docker after WireGuard
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (nebula-forge) — do not edit by hand
+      # Traefik publishes on {{ traefik_wireguard_address }}, the address of WireGuard: start Docker after it.
+      [Unit]
+      Wants={{ traefik_wireguard_service }}
+      After={{ traefik_wireguard_service }}
+    dest: /etc/systemd/system/docker.service.d/nebula-wireguard.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Load the new order of Docker
+
+# Port 80 is published nowhere: only the containers of the proxy network, the tunnel first,
+# reach it. Port 443 is published on the WireGuard address only, for the Devices.
 # The Docker socket, read-only, lets it read the labels (dev drives Docker anyway: ADR 0003).
 # docker_available comes from the docker role: false on a fresh server in --check mode.
 - name: Run Traefik on the proxy network
@@ -26,9 +85,16 @@
     restart_policy: unless-stopped
     networks:
       - name: "{{ traefik_network }}"
+    published_ports:
+      - "{{ traefik_wireguard_address }}:443:443"
+    env:
+      CF_DNS_API_TOKEN_FILE: /run/secrets/cloudflare-dns-token
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - "{{ traefik_config }}:/etc/traefik/traefik.yml:ro"
+      - "{{ traefik_dynamic_dir }}:/etc/traefik/dynamic:ro"
+      - "{{ traefik_dns_token_file }}:/run/secrets/cloudflare-dns-token:ro"
+      - "{{ traefik_acme_dir }}:/acme"
     security_opts:
       - no-new-privileges:true
   when: docker_available | default(true)

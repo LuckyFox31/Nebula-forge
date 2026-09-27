@@ -1,7 +1,8 @@
 ---
 # Configures Cloudflare for the Previews, from the Mac, through the API: the tunnel, the
 # wildcard DNS record towards it, and Access (one-time PIN by email, then independent MFA)
-# in front of the whole wildcard. Nothing runs on the server: the administrator token never
+# in front of the whole wildcard. It also points code.<domain> and nebula.<domain> to the WireGuard
+# address of the server, for the Devices. Nothing runs on the server: the administrator token never
 # leaves the Mac. Run it as often as needed: a second run creates nothing.
 #
 # Run it before the main playbook: it writes the identifiers of the tunnel in
