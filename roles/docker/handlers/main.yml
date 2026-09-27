@@ -1,0 +1,17 @@
+---
+# docker_lock_installed and docker_available are set by tasks/lock.yml and tasks/install.yml
+# (false on a fresh server in --check mode).
+# A reload loads the rules again without restarting Docker (see the unit).
+- name: Reload the Docker lock
+  ansible.builtin.systemd_service:
+    name: "{{ docker_lock_service }}"
+    state: reloaded
+    daemon_reload: true
+  when: docker_lock_installed
+
+# Restarts every container: only when the daemon configuration changes.
+- name: Restart Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    state: restarted
+  when: docker_available

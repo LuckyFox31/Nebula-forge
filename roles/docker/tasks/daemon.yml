@@ -1,0 +1,24 @@
+---
+# First lock of ADR 0006. JSON has no comments: the managed-file header lives here.
+# The Docker lock, not this file, stops a port explicitly published on 0.0.0.0.
+- name: Create the configuration directory of Docker
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the configuration of the Docker daemon
+  ansible.builtin.copy:
+    content: "{{ docker_daemon_config | to_nice_json }}\n"
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    validate: dockerd --validate --config-file=%s
+  when: docker_available
+  notify: Restart Docker
+
+- name: Apply the configuration before anything uses Docker
+  ansible.builtin.meta: flush_handlers

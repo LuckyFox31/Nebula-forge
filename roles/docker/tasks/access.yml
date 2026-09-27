@@ -1,0 +1,14 @@
+---
+- name: Create the proxy network
+  community.docker.docker_network:
+    name: "{{ docker_proxy_network }}"
+  when: docker_available
+
+# The docker group is worth root: accepted because the server holds no production
+# secret (ADR 0003). dev still has no sudo.
+- name: Let dev drive Docker
+  ansible.builtin.user:
+    name: dev
+    groups: docker
+    append: true
+  when: docker_available
