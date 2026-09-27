@@ -365,7 +365,7 @@ note "vault.yml stays encrypted: git never sees its content."
 note "cloudflare.yml holds identifiers, not secrets: it belongs in the repository."
 if confirm "Commit in the configuration repository (no push)?"; then
   git -C "$CONFIG" add "$MAIN" "$VAULT" "$GENERATED"
-  git -C "$CONFIG" commit -q -m "Set up Cloudflare: tokens and tunnel" \
+  git -C "$CONFIG" commit -q -m "🔧 Configure Cloudflare : token administrateur, secret et identifiants du tunnel" \
     && printf '  %s✓ committed%s in %s\n' "$GREEN" "$RESET" "$CONFIG" \
     || note "nothing to commit"
 fi
