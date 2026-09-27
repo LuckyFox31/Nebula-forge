@@ -2,3 +2,6 @@
 
 # Collections installed from requirements.yml, ansible-lint cache
 .ansible/
+
+# Python bytecode (filter plugins, tests)
+__pycache__/

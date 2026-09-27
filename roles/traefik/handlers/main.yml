@@ -1,0 +1,10 @@
+---
+# Traefik reads its static configuration at start only. The image is only there for --check
+# on a fresh server; the other settings, left out, are not compared.
+- name: Restart Traefik
+  community.docker.docker_container:
+    name: "{{ traefik_container }}"
+    image: "{{ traefik_image }}"
+    state: started
+    restart: true
+  when: docker_available | default(true)

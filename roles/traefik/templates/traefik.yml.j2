@@ -1,0 +1,27 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Static configuration of Traefik. The routes come from the labels of the containers on the
+# {{ traefik_network }} network: a Preview is a container with traefik.enable=true and a Host rule.
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+
+entryPoints:
+  # Reached by the tunnel only: Traefik publishes no port on the server.
+  web:
+    address: ":80"
+    # Only containers of the {{ traefik_network }} network reach this entry point, the tunnel
+    # first: keep the X-Forwarded-* headers it sets (https, address of the visitor).
+    forwardedHeaders:
+      insecure: true
+    # Previews run any backend (PHP, Node, Python...): drop the headers whose name only aliases
+    # another one (X_Forwarded_For, X.Forwarded.For), so none can spoof the headers above.
+    http:
+      aliasHeadersStrategy: delete
+
+providers:
+  docker:
+    exposedByDefault: false
+    network: {{ traefik_network }}

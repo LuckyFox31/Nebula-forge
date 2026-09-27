@@ -94,10 +94,13 @@ ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs de test lancés puis supprimés
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
+scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
+ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --tags docker
 ansible-lint
+python3 -m unittest discover tests                                       # tests des filtres et scripts Python (bibliothèque standard)
 ```
 
 ## Méthode de travail

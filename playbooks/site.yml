@@ -1,8 +1,10 @@
 ---
 # Main playbook: configures the whole server, from the Mac, through WireGuard.
 # Run it as often as needed: a second run changes nothing.
-# It needs the bootstrap first (ops and the WireGuard server), and the Mac connected to the VPN.
-# Each role has its tag: --tags base, --tags users, --tags security, --tags docker.
+# It needs the bootstrap first (ops and the WireGuard server), the Cloudflare configuration
+# (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
+# Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
+# --tags traefik, --tags cloudflared.
 #
 # At the very end, it moves SSH to the WireGuard address and deletes the initial user of
 # the hosting provider: from then on, the server only answers through WireGuard.
@@ -50,6 +52,10 @@
       tags: security
     - role: docker
       tags: docker
+    - role: traefik
+      tags: traefik
+    - role: cloudflared
+      tags: cloudflared
 
   post_tasks:
     - name: Move SSH to WireGuard and delete the initial user
