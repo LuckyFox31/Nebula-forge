@@ -17,13 +17,21 @@
     quiet: true
 
 # Independent MFA must be allowed for the organization before a policy can require it.
-# The organization is written back whole, so its other settings are kept.
+# The organization is written back with its other settings, so they are kept, except for what
+# the API returns but refuses to be sent: the fields it computes, and the service token
+# inactivity rule when it is off (read back with null values it rejects).
 - name: Allow independent MFA in the organization
   vars:
     cloudflare_mfa:
       mfa_config:
         allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
         session_duration: "{{ cloudflare_mfa_session_duration }}"
+    cloudflare_organization_computed:
+      - created_at
+      - updated_at
+      - has_migrated_private_apps
+      - is_ui_read_only
+      - "{{ 'service_token_inactivity' if not cloudflare_organization.json.result.service_token_inactivity.enabled | default(false) else '' }}"
   ansible.builtin.uri:
     url: "{{ cloudflare_account_api }}/access/organizations"
     method: PUT
@@ -31,7 +39,7 @@
     body_format: json
     body: >-
       {{ cloudflare_organization.json.result | dict2items
-         | rejectattr('key', 'in', ['created_at', 'updated_at']) | items2dict
+         | rejectattr('key', 'in', cloudflare_organization_computed) | items2dict
          | combine(cloudflare_mfa) }}
   changed_when: true
   when: not cloudflare_organization.json.result | cloudflare_has_settings(cloudflare_mfa)
