@@ -55,7 +55,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 3. **Pare-feu en « deny incoming »** (UFW, backend iptables-nft). Jamais de règles `nft` directes : Docker ne les supporte pas.
 4. **Aucun secret en clair dans un dépôt.** Les secrets sont dans Ansible Vault, dans le dépôt de configuration privé, jamais dans `nebula-forge`.
 5. **Aucune clé personnelle sur le serveur.** L'accès GitHub du serveur passe par `gh auth` avec un token fine-grained limité à l'organisation GitHub dédiée aux Protos.
-6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, sauvegardes). Tout nouveau secret sur le serveur exige un ADR.
+6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, GitHub des Protos : ADR 0011, sauvegardes). Tout nouveau secret sur le serveur exige un ADR.
 7. **Tout ce qui passe par Cloudflare est protégé par Access** (wildcard). Aucune exception sans validation explicite.
 8. **Les clés privées WireGuard des Devices ne quittent jamais les Devices** : seules les clés publiques entrent dans l'inventaire. La clé privée du serveur est dans Vault.
 9. **Le Vault ne s'ouvre jamais depuis le serveur** : Ansible tourne uniquement depuis le Mac.
@@ -96,6 +96,7 @@ ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premi
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
 scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
 scripts/wizard-code-server.sh                                            # étapes humaines de code-server (token DNS, mot de passe), puis application et vérification
+scripts/wizard-github.sh                                                 # étapes humaines de GitHub (organisation des Protos, token), puis application et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff

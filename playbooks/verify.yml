@@ -1,6 +1,8 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
-# It changes nothing, except for test containers it starts and removes. Each phase adds its own checks.
+# It changes nothing, except for test containers it starts and removes, a test repository it creates
+# then deletes in the organization of the Protos, and a Playwright it installs in a temporary
+# directory then removes. Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -16,6 +18,7 @@
     - ../roles/cloudflared/defaults/main.yml
     - ../roles/cloudflare/defaults/main.yml
     - ../roles/code_server/defaults/main.yml
+    - ../roles/devtools/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -827,4 +830,226 @@
       ansible.builtin.assert:
         that: verify_code_server_cloudflare.stdout is not search('/login$')
         fail_msg: "Cloudflare serves code-server: {{ verify_code_server_cloudflare.stdout }}"
+        quiet: true
+
+    # --- Development tools and GitHub access (ADR 0001, ADR 0011) -----------
+
+    - name: As dev, read the versions of git, gh, Node and npx
+      ansible.builtin.command: "{{ item }}"
+      become: true
+      become_user: dev
+      loop:
+        - git --version
+        - gh --version
+        - node --print "process.release.lts + ' ' + process.versions.node"
+        - npx --version
+      register: verify_devtools
+      changed_when: false
+      failed_when: false
+
+    # process.release.lts holds the code name of an LTS line, and is undefined otherwise.
+    - name: Assert that git, gh, npx and a Node LTS of the configured major version are installed
+      vars:
+        verify_node: "{{ verify_devtools.results[2].stdout.split() + ['', ''] }}"
+      ansible.builtin.assert:
+        that:
+          - verify_devtools.results | map(attribute='rc') | unique == [0]
+          - verify_node[0] not in ['', 'undefined']
+          - verify_node[1].split('.')[0] == devtools_node_major | string
+        fail_msg: >-
+          a development tool is missing, or Node is not an LTS {{ devtools_node_major }}:
+          {{ verify_devtools.results | map(attribute='stdout') | list }}
+          {{ verify_devtools.results | map(attribute='stderr') | select | list }}
+        quiet: true
+
+    # Playwright and a headless Chromium go to a temporary directory of dev, removed whatever happens.
+    - name: Check that Playwright launches a browser
+      block:
+        - name: As dev, create a temporary directory for Playwright
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: nebula-verify-playwright.
+          become: true
+          become_user: dev
+          register: verify_playwright_dir
+
+        - name: As dev, install Playwright in the temporary directory
+          ansible.builtin.command: >-
+            npm install --prefix {{ verify_playwright_dir.path }} --no-save --no-package-lock
+            --no-audit --no-fund playwright@{{ devtools_playwright_version }}
+          become: true
+          become_user: dev
+          changed_when: true
+
+        # Simulated with apt-get: exits with an error and lists the libraries that are missing.
+        - name: As dev, ask Playwright whether a system library of Chromium is missing
+          ansible.builtin.command: >-
+            {{ verify_playwright_dir.path }}/node_modules/.bin/playwright install-deps --dry-run chromium
+          become: true
+          become_user: dev
+          register: verify_playwright_deps
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that no system library of Chromium is missing
+          ansible.builtin.assert:
+            that: verify_playwright_deps.rc == 0
+            fail_msg: "{{ verify_playwright_deps.stdout }} {{ verify_playwright_deps.stderr }}"
+            quiet: true
+
+        - name: As dev, download a headless Chromium and launch it
+          ansible.builtin.command: "{{ item }}"
+          args:
+            chdir: "{{ verify_playwright_dir.path }}"
+          environment:
+            PLAYWRIGHT_BROWSERS_PATH: "{{ verify_playwright_dir.path }}/browsers"
+          become: true
+          become_user: dev
+          loop:
+            - node_modules/.bin/playwright install --only-shell chromium
+            - >-
+              node --eval "require('playwright').chromium.launch().then(async browser => {
+              const page = await browser.newPage(); await page.setContent('<title>Nebula</title>');
+              console.log(await page.title()); await browser.close(); })"
+          register: verify_playwright_launch
+          changed_when: true
+
+        - name: Assert that Chromium opened a page
+          ansible.builtin.assert:
+            that: verify_playwright_launch.results[1].stdout == 'Nebula'
+            fail_msg: "Chromium did not open a page: {{ verify_playwright_launch.results[1].stdout }}"
+            quiet: true
+
+      always:
+        - name: As dev, remove the temporary directory of Playwright
+          ansible.builtin.file:
+            path: "{{ verify_playwright_dir.path }}"
+            state: absent
+          become: true
+          become_user: dev
+          when: verify_playwright_dir.path is defined
+
+    - name: As dev, read the GitHub account gh is logged in with
+      ansible.builtin.command: gh api user --jq .login
+      become: true
+      become_user: dev
+      register: verify_github_login
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that dev is logged in to GitHub
+      ansible.builtin.assert:
+        that: verify_github_login.rc == 0
+        fail_msg: "gh is not logged in as dev: {{ verify_github_login.stderr }}"
+        quiet: true
+
+    - name: Note the name of the test repository
+      ansible.builtin.set_fact:
+        verify_github_repository: "{{ nebula_github_org }}/nebula-verify-{{ now(fmt='%Y%m%d%H%M%S') }}"
+
+    # Created then deleted by dev, like a Proto would be: the deletion runs whatever happens.
+    - name: Check that dev creates a repository in the organization of the Protos
+      block:
+        - name: As dev, create a private test repository in the organization of the Protos
+          ansible.builtin.command: >-
+            gh repo create {{ verify_github_repository }} --private
+            --description 'Created then deleted by the verification of Nebula'
+          become: true
+          become_user: dev
+          register: verify_github_create
+          changed_when: true
+          failed_when: false
+
+        - name: Assert that dev created the test repository
+          ansible.builtin.assert:
+            that: verify_github_create.rc == 0
+            fail_msg: "dev cannot create a repository in {{ nebula_github_org }}: {{ verify_github_create.stderr }}"
+            quiet: true
+
+      always:
+        - name: As dev, delete the test repository
+          ansible.builtin.command: "gh repo delete {{ verify_github_repository }} --yes"
+          become: true
+          become_user: dev
+          register: verify_github_delete
+          changed_when: true
+          failed_when: verify_github_delete.rc != 0 and verify_github_create.rc | default(1) == 0
+
+    # The configuration repository is the private repository of the maintainer par excellence.
+    - name: From the Mac, read the address of the configuration repository
+      ansible.builtin.command: git -C {{ inventory_dir }} remote get-url origin  # noqa: command-instead-of-module (read only)
+      delegate_to: localhost
+      connection: local
+      register: verify_config_remote
+      changed_when: false
+      failed_when: false
+
+    - name: Note the configuration repository, when it lives on GitHub
+      ansible.builtin.set_fact:
+        verify_config_repository: >-
+          {{ verify_config_remote.stdout | regex_search('github[.]com[:/]([^/]+/[^/]+?)(?:[.]git)?/?$', '\1')
+             | default([''], true) | first }}
+
+    - name: As dev, open the configuration repository
+      ansible.builtin.command: "gh api repos/{{ verify_config_repository }}"
+      become: true
+      become_user: dev
+      register: verify_config_access
+      changed_when: false
+      failed_when: false
+      when: verify_config_repository | length > 0
+
+    - name: Assert that dev does not see the configuration repository
+      ansible.builtin.assert:
+        that:
+          - verify_config_access.rc != 0
+          - verify_config_access.stderr is search('HTTP 404')
+        fail_msg: "dev reaches {{ verify_config_repository }}: {{ verify_config_access.rc }} {{ verify_config_access.stderr }}"
+        quiet: true
+      when: verify_config_repository | length > 0
+
+    # Public repositories are readable by anyone: only private ones tell what the token was given.
+    - name: As dev, list the private repositories gh reaches
+      ansible.builtin.command: gh api --paginate 'user/repos?per_page=100' --jq '.[] | select(.private) | .full_name'
+      become: true
+      become_user: dev
+      register: verify_github_private_repositories
+      changed_when: false
+
+    - name: Assert that dev only reaches private repositories of the organization of the Protos
+      vars:
+        verify_foreign_repositories: >-
+          {{ verify_github_private_repositories.stdout_lines
+             | reject('match', '(?i)' ~ nebula_github_org ~ '/') | list }}
+      ansible.builtin.assert:
+        that: verify_foreign_repositories == []
+        fail_msg: "dev reaches private repositories outside {{ nebula_github_org }}: {{ verify_foreign_repositories }}"
+        quiet: true
+
+    # Only the Devices hold SSH private keys: none on the server, whoever the user.
+    - name: Find the SSH directories of the users
+      ansible.builtin.find:
+        paths: [/root, /home]
+        patterns: [.ssh]
+        file_type: directory
+        hidden: true
+        recurse: true
+        depth: 2
+      become: true
+      register: verify_ssh_directories
+
+    - name: Look for SSH private keys in them
+      ansible.builtin.find:
+        paths: "{{ verify_ssh_directories.files | map(attribute='path') | list }}"
+        contains: '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+        hidden: true
+        recurse: true
+      become: true
+      register: verify_ssh_private_keys
+      when: verify_ssh_directories.matched > 0
+
+    - name: Assert that no SSH private key is on the server
+      ansible.builtin.assert:
+        that: verify_ssh_private_keys.matched | default(0) == 0
+        fail_msg: "SSH private keys are on the server: {{ verify_ssh_private_keys.files | map(attribute='path') | list }}"
         quiet: true
