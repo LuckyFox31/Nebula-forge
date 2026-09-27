@@ -98,4 +98,5 @@
       - "{{ traefik_acme_dir }}:/acme"
     security_opts:
       - no-new-privileges:true
+  register: traefik_container_run
   when: docker_available | default(true)

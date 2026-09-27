@@ -1,13 +1,18 @@
 ---
 # Traefik reads its static configuration at start only. The image is only there for --check
 # on a fresh server; the other settings, left out, are not compared.
+# Never right after the container was created or recreated: it already started with the new
+# configuration, and a restart would cut a certificate request in progress, leaving its DNS
+# record behind at Cloudflare (the next request then fails on "identical record already exists").
 - name: Restart Traefik
   community.docker.docker_container:
     name: "{{ traefik_container }}"
     image: "{{ traefik_image }}"
     state: started
     restart: true
-  when: docker_available | default(true)
+  when:
+    - docker_available | default(true)
+    - traefik_container_run is not changed
 
 # Only the order at boot changes: Docker is not restarted.
 - name: Load the new order of Docker
