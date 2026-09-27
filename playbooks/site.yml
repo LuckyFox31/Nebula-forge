@@ -2,7 +2,10 @@
 # Main playbook: configures the whole server, from the Mac, through WireGuard.
 # Run it as often as needed: a second run changes nothing.
 # It needs the bootstrap first (ops and the WireGuard server), and the Mac connected to the VPN.
-# Each role has its tag: --tags base, --tags users.
+# Each role has its tag: --tags base, --tags users, --tags security.
+#
+# At the very end, it moves SSH to the WireGuard address and deletes the initial user of
+# the hosting provider: from then on, the server only answers through WireGuard.
 - name: Configure Nebula
   hosts: nebula
   become: true
@@ -20,8 +23,35 @@
         quiet: true
       tags: always
 
+    - name: Read the addresses the SSH server listens on
+      ansible.builtin.command: sshd -T
+      check_mode: false
+      register: site_sshd_config
+      changed_when: false
+      tags: always
+
+    - name: Remind to keep an SSH session open while SSH moves to WireGuard
+      ansible.builtin.debug:
+        msg: >-
+          This run moves SSH to WireGuard and deletes {{ nebula_initial_user }}. Keep an SSH
+          session open as ops@10.8.0.1 until it ends and the verification playbook passes.
+          If access is lost: the rescue console of the hosting provider.
+      when: >-
+        site_sshd_config.stdout_lines | select('match', 'listenaddress ') | list
+        != ['listenaddress 10.8.0.1:22']
+      tags: always
+
   roles:
     - role: base
       tags: base
     - role: users
       tags: users
+    - role: security
+      tags: security
+
+  post_tasks:
+    - name: Move SSH to WireGuard and delete the initial user
+      ansible.builtin.import_role:
+        name: security
+        tasks_from: wireguard-only
+      tags: security

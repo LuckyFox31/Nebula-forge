@@ -18,7 +18,8 @@ nebula_github_org: my-protos
 
 # --- Server ----------------------------------------------------------------
 
-# Public IP address of the server, used by the bootstrap playbook only.
+# Public IP address of the server: the bootstrap connects to it, the Devices reach
+# WireGuard on it, and the verification playbook checks that no TCP port answers on it.
 nebula_public_ip: 203.0.113.10
 
 # User created by your hosting provider on a fresh install (ubuntu, root, debian...).
