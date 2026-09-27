@@ -5,12 +5,16 @@
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
 # Like the main playbook, it goes through WireGuard: the Mac must be connected to the VPN.
+# The Cloudflare administrator token only serves from the Mac, to read the status of the tunnel.
 - name: Verify Nebula
   hosts: nebula
   gather_facts: false
   vars_files:
     - ../roles/security/defaults/main.yml
     - ../roles/docker/defaults/main.yml
+    - ../roles/traefik/defaults/main.yml
+    - ../roles/cloudflared/defaults/main.yml
+    - ../roles/cloudflare/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -26,6 +30,11 @@
       - name: nebula-verify-everywhere
         publish: "0.0.0.0:8081:80"
         port: 8081
+    verify_preview_container: nebula-verify-preview
+    verify_preview_host: "nebula-verify.{{ nebula_domain }}"
+    # Directories where a copy of the administrator token could hide, container settings included.
+    verify_secret_directories: >-
+      /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
   tasks:
     # --- Bootstrap ---------------------------------------------------------
 
@@ -489,3 +498,119 @@
           register: verify_docker_cleanup
           changed_when: true
           failed_when: verify_docker_cleanup.rc != 0 and 'No such container' not in verify_docker_cleanup.stderr
+
+    # --- Exposure: Traefik, the tunnel and Access (ADR 0002, ADR 0009) ------
+
+    - name: As dev, read the state of Traefik and of the tunnel connector
+      ansible.builtin.command: >-
+        docker inspect --format '{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.State.Running{{ '}}' }} {{ '{{' }}.Config.Image{{ '}}' }}'
+        {{ traefik_container }} {{ cloudflared_container }}
+      become: true
+      become_user: dev
+      register: verify_exposure_containers
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Traefik and the tunnel connector run the pinned images
+      ansible.builtin.assert:
+        that: >-
+          verify_exposure_containers.stdout_lines == [
+            '/' ~ traefik_container ~ ' true ' ~ traefik_image,
+            '/' ~ cloudflared_container ~ ' true ' ~ cloudflared_image]
+        fail_msg: "Traefik or the tunnel connector is not running: {{ verify_exposure_containers.stdout_lines }} {{ verify_exposure_containers.stderr }}"
+        quiet: true
+
+    # The administrator token stays on the Mac: only the tunnel status is read with it.
+    - name: From the Mac, read the status of the tunnel at Cloudflare
+      ansible.builtin.uri:
+        url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/cfd_tunnel/{{ nebula_cloudflare_tunnel_id }}"
+        headers: "{{ cloudflare_headers }}"
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_tunnel
+      until: verify_tunnel.json.result.status == 'healthy'
+      retries: 6
+      delay: 5
+
+    # Nothing else knows the administrator token: only its hash goes to the server.
+    - name: Look for the administrator token on the server
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../scripts/find-secret-files.py
+        {{ nebula_cloudflare_admin_token | hash('sha256') }} {{ nebula_cloudflare_admin_token | length }}
+        {{ verify_secret_directories }}
+      args:
+        executable: python3
+      become: true
+      register: verify_admin_token_files
+      changed_when: false
+
+    - name: Assert that the administrator token is nowhere on the server
+      ansible.builtin.assert:
+        that: verify_admin_token_files.stdout_lines == []
+        fail_msg: "the Cloudflare administrator token is on the server: {{ verify_admin_token_files.stdout_lines }}"
+        quiet: true
+
+    # A test Preview, started by dev like a Proto would: a container on the proxy network with
+    # Traefik labels, and nothing else. It is removed whatever happens.
+    - name: Check a test Preview
+      block:
+        - name: As dev, start a test Preview
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --detach
+              - --rm
+              - --name={{ verify_preview_container }}
+              - --network={{ docker_proxy_network }}
+              - --label=traefik.enable=true
+              - --label=traefik.http.routers.{{ verify_preview_container }}.rule=Host(`{{ verify_preview_host }}`)
+              - --label=traefik.http.services.{{ verify_preview_container }}.loadbalancer.server.port=80
+              - "{{ verify_docker_test_image }}"
+          become: true
+          become_user: dev
+          changed_when: true
+
+        # Control check: the Preview is routed, so the redirection below means Access is in front.
+        - name: Wait for Traefik to route the test Preview
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_preview_host }}' http://127.0.0.1/
+          become: true
+          become_user: dev
+          register: verify_preview_routed
+          until: "'Welcome to nginx' in verify_preview_routed.stdout"
+          retries: 10
+          delay: 1
+          changed_when: false
+
+        - name: From the Mac, open the test Preview without logging in
+          ansible.builtin.uri:
+            url: "https://{{ verify_preview_host }}/"
+            follow_redirects: none
+            status_code: [302]
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_preview_anonymous
+          until: verify_preview_anonymous.status == 302
+          retries: 6
+          delay: 5
+
+        - name: Assert that the test Preview sends to the Access login
+          ansible.builtin.assert:
+            that: verify_preview_anonymous.location is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
+            fail_msg: "{{ verify_preview_host }} does not send to the Access login: {{ verify_preview_anonymous.location | default('no redirection') }}"
+            quiet: true
+
+      always:
+        - name: As dev, remove the test Preview
+          ansible.builtin.command: "docker rm --force {{ verify_preview_container }}"
+          become: true
+          become_user: dev
+          register: verify_preview_cleanup
+          changed_when: true
+          failed_when: verify_preview_cleanup.rc != 0 and 'No such container' not in verify_preview_cleanup.stderr

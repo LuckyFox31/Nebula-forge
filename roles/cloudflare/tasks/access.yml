@@ -1,0 +1,110 @@
+---
+- name: Read the Zero Trust organization
+  ansible.builtin.uri:
+    url: "{{ cloudflare_account_api }}/access/organizations"
+    headers: "{{ cloudflare_headers }}"
+  check_mode: false
+  register: cloudflare_organization
+  failed_when: false
+
+- name: Check that Zero Trust is set up on the account
+  ansible.builtin.assert:
+    that: cloudflare_organization.status == 200
+    fail_msg: >-
+      Zero Trust is not set up on this account, or the administrator token cannot read it
+      ({{ cloudflare_organization.json.errors | default(cloudflare_organization.msg) }}):
+      scripts/wizard-cloudflare.sh walks you through it.
+    quiet: true
+
+# Independent MFA must be allowed for the organization before a policy can require it.
+# The organization is written back whole, so its other settings are kept.
+- name: Allow independent MFA in the organization
+  vars:
+    cloudflare_mfa:
+      mfa_config:
+        allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
+        session_duration: "{{ cloudflare_mfa_session_duration }}"
+  ansible.builtin.uri:
+    url: "{{ cloudflare_account_api }}/access/organizations"
+    method: PUT
+    headers: "{{ cloudflare_headers }}"
+    body_format: json
+    body: >-
+      {{ cloudflare_organization.json.result | dict2items
+         | rejectattr('key', 'in', ['created_at', 'updated_at']) | items2dict
+         | combine(cloudflare_mfa) }}
+  changed_when: true
+  when: not cloudflare_organization.json.result | cloudflare_has_settings(cloudflare_mfa)
+
+- name: List the login methods of Access
+  ansible.builtin.uri:
+    url: "{{ cloudflare_account_api }}/access/identity_providers"
+    headers: "{{ cloudflare_headers }}"
+  check_mode: false
+  register: cloudflare_identity_providers
+
+# The one-time PIN sends a code to the email address: no identity provider to set up.
+- name: Add the one-time PIN login method
+  ansible.builtin.uri:
+    url: "{{ cloudflare_account_api }}/access/identity_providers"
+    method: POST
+    headers: "{{ cloudflare_headers }}"
+    body_format: json
+    body:
+      name: One-time PIN
+      type: onetimepin
+      config: {}
+  register: cloudflare_otp_created
+  changed_when: true
+  when: cloudflare_identity_providers.json.result | selectattr('type', 'equalto', 'onetimepin') | list | length == 0
+
+- name: Note the one-time PIN login method
+  ansible.builtin.set_fact:
+    cloudflare_otp_id: >-
+      {{ cloudflare_otp_created.json.result.id if cloudflare_otp_created.json is defined
+         else cloudflare_identity_providers.json.result | selectattr('type', 'equalto', 'onetimepin')
+              | map(attribute='id') | first | default('') }}
+
+# A reusable policy of its own: the owner's access never depends on another rule.
+- name: Let the owner in, with independent MFA
+  ansible.builtin.include_tasks: upsert.yml
+  vars:
+    cloudflare_upsert:
+      label: Access policy
+      collection: "{{ cloudflare_account_api }}/access/policies"
+      body:
+        name: "{{ cloudflare_access_policy_name }}"
+        decision: allow
+        include:
+          - email:
+              email: "{{ nebula_email }}"
+        exclude: []
+        require: []
+        session_duration: "{{ cloudflare_access_session_duration }}"
+        mfa_config:
+          mfa_disabled: false
+          allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
+          session_duration: "{{ cloudflare_mfa_session_duration }}"
+
+- name: Note the policy
+  ansible.builtin.set_fact:
+    cloudflare_policy_id: "{{ cloudflare_resource.id | default('') }}"
+
+- name: Put the whole wildcard behind Access
+  ansible.builtin.include_tasks: upsert.yml
+  vars:
+    cloudflare_upsert:
+      label: Access application
+      collection: "{{ cloudflare_account_api }}/access/apps"
+      body:
+        name: "{{ cloudflare_access_app_name }}"
+        type: self_hosted
+        domain: "{{ cloudflare_wildcard }}"
+        session_duration: "{{ cloudflare_access_session_duration }}"
+        policies:
+          - id: "{{ cloudflare_policy_id }}"
+            precedence: 1
+        allowed_idps:
+          - "{{ cloudflare_otp_id }}"
+        auto_redirect_to_identity: true
+        app_launcher_visible: false

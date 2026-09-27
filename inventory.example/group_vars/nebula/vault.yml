@@ -9,3 +9,11 @@
 # Private key of the WireGuard server, generated on the Mac with: wg genkey
 # (install the tool with: brew install wireguard-tools), or let scripts/wizard-wireguard.sh do it.
 vault_wireguard_server_private_key: "REPLACE_WITH_THE_SERVER_WIREGUARD_PRIVATE_KEY="
+
+# Cloudflare administrator token (see its permissions in main.yml). It stays on the Mac.
+vault_cloudflare_admin_token: "REPLACE_WITH_THE_CLOUDFLARE_ADMINISTRATOR_TOKEN"
+
+# Secret of the Cloudflare tunnel: 32 random bytes, generated on the Mac with:
+#   openssl rand -base64 32
+# Keep it: the tunnel is created with it, and a new one would need a new tunnel.
+vault_cloudflare_tunnel_secret: "REPLACE_WITH_THE_CLOUDFLARE_TUNNEL_SECRET="

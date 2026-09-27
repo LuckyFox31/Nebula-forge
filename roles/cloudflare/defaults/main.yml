@@ -1,0 +1,31 @@
+---
+# Every task of this role runs on the Mac: the administrator token never reaches the server
+# (ADR 0004, ADR 0009).
+cloudflare_api: https://api.cloudflare.com/client/v4
+cloudflare_headers:
+  Authorization: "Bearer {{ nebula_cloudflare_admin_token }}"
+
+# Every Preview is a subdomain of this wildcard: a new Preview needs no call to the API.
+cloudflare_wildcard: "*.{{ nebula_domain }}"
+
+# Remotely managed tunnel: its routes live at Cloudflare, the server only runs the connector.
+# Everything goes to Traefik, the container of the traefik role on the proxy network.
+cloudflare_tunnel_name: nebula
+cloudflare_tunnel_origin: http://traefik:80
+
+# Access: one application protects the whole wildcard, one policy lets the owner in.
+# Nothing on the server holds a token able to change them.
+cloudflare_access_app_name: Nebula Previews
+cloudflare_access_policy_name: Nebula owner
+cloudflare_access_session_duration: 24h
+
+# Independent MFA of Access, asked after the one-time PIN sent by email. The first login
+# enrolls an authenticator (app, passkey or security key).
+cloudflare_mfa_authenticators:
+  - totp
+  - biometrics
+  - security_key
+cloudflare_mfa_session_duration: 24h
+
+# Identifiers of the tunnel, written next to the inventory for the cloudflared role.
+cloudflare_generated_vars: "{{ inventory_dir }}/group_vars/nebula/cloudflare.yml"
