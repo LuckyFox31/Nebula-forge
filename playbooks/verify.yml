@@ -2,13 +2,16 @@
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It never changes anything. Each phase adds its own checks.
 #
-# Checks marked "from the Mac" open real SSH connections with the Mac's own keys,
+# Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
+# Like the main playbook, it goes through WireGuard: the Mac must be connected to the VPN.
 - name: Verify Nebula
   hosts: nebula
   gather_facts: false
+  vars_files:
+    - ../roles/security/defaults/main.yml
   vars:
-    ansible_host: "{{ nebula_public_ip }}"
+    ansible_host: 10.8.0.1
     ansible_user: ops
     ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
     verify_timezone_expected: "{{ nebula_timezone | default('Europe/Paris') }}"
@@ -17,24 +20,10 @@
   tasks:
     # --- Bootstrap ---------------------------------------------------------
 
-    - name: From the Mac, log in as ops with a Device key and use sudo
-      ansible.builtin.command: "{{ verify_ssh }} ops@{{ nebula_public_ip }} sudo -n true"
-      delegate_to: localhost
-      connection: local
-      register: verify_ops_login
-      changed_when: false
-      failed_when: false
-
-    - name: Assert that ops logs in with a Device key and has sudo
-      ansible.builtin.assert:
-        that: verify_ops_login.rc == 0
-        fail_msg: "ops cannot log in or cannot use sudo: {{ verify_ops_login.stderr }}"
-        quiet: true
-
     # Only conclusive when the Mac's key was authorized for root (initial user root):
     # the sshd -T check below proves the root login ban in every case.
     - name: From the Mac, try to log in as root with the Mac's keys
-      ansible.builtin.command: "{{ verify_ssh }} root@{{ nebula_public_ip }} true"
+      ansible.builtin.command: "{{ verify_ssh }} root@10.8.0.1 true"
       delegate_to: localhost
       connection: local
       register: verify_root_login
@@ -52,7 +41,7 @@
     - name: From the Mac, ask the server which authentication methods it offers
       ansible.builtin.command: >-
         {{ verify_ssh }} -o PreferredAuthentications=none -o PubkeyAuthentication=no
-        root@{{ nebula_public_ip }} true
+        root@10.8.0.1 true
       delegate_to: localhost
       connection: local
       register: verify_auth_methods
@@ -114,7 +103,7 @@
         fail_msg: "the WireGuard peers differ from nebula_devices: {{ verify_wireguard_peers.stdout_lines }}"
         quiet: true
 
-    - name: From the Mac, log in as ops through WireGuard and use sudo
+    - name: From the Mac, log in as ops with a Device key through WireGuard and use sudo
       ansible.builtin.command: "{{ verify_ssh }} ops@10.8.0.1 sudo -n true"
       delegate_to: localhost
       connection: local
@@ -122,11 +111,11 @@
       changed_when: false
       failed_when: false
 
-    - name: Assert that ops logs in through WireGuard
+    - name: Assert that ops logs in through WireGuard and has sudo
       ansible.builtin.assert:
         that: verify_ops_wireguard_login.rc == 0
         fail_msg: >-
-          ops cannot log in through WireGuard (is the Mac connected to the VPN?):
+          ops cannot log in through WireGuard or cannot use sudo (is the Mac connected to the VPN?):
           {{ verify_ops_wireguard_login.stderr }}
         quiet: true
 
@@ -223,4 +212,121 @@
           - ansible_facts.getent_passwd.dev is not none
           - verify_dev_sudo.stdout is search('User dev is not allowed to run sudo')
         fail_msg: "dev is missing or may use sudo: {{ verify_dev_sudo.stdout }} {{ verify_dev_sudo.stderr }}"
+        quiet: true
+
+    # --- Firewall and SSH on WireGuard (ADR 0002) ---------------------------
+
+    # Scans the 65535 TCP ports of the public IP, like a bot would: about a minute.
+    - name: From the Mac, scan every TCP port of the public IP
+      ansible.builtin.command: >-
+        {{ ansible_playbook_python }} {{ playbook_dir }}/../scripts/scan-tcp-ports.py {{ nebula_public_ip }}
+      delegate_to: localhost
+      connection: local
+      register: verify_public_tcp_ports
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that no TCP port answers on the public IP
+      ansible.builtin.assert:
+        that:
+          - verify_public_tcp_ports.rc == 0
+          - verify_public_tcp_ports.stdout_lines == []
+        fail_msg: >-
+          TCP ports open on {{ nebula_public_ip }}: {{ verify_public_tcp_ports.stdout_lines }}
+          {{ verify_public_tcp_ports.stderr }}
+        quiet: true
+
+    - name: Read the state of the firewall
+      ansible.builtin.command: ufw status verbose
+      become: true
+      register: verify_ufw_status
+      changed_when: false
+
+    - name: Read the firewall rules
+      ansible.builtin.command: ufw show added
+      become: true
+      register: verify_ufw_rules
+      changed_when: false
+
+    - name: Read the backend of iptables
+      ansible.builtin.command: iptables --version
+      become: true
+      register: verify_iptables_version
+      changed_when: false
+
+    - name: Assert that the firewall refuses everything but WireGuard, and SSH from the Devices
+      vars:
+        verify_expected_rules:
+          - "ufw allow {{ security_wireguard_port }}/udp comment 'WireGuard'"
+          - >-
+            ufw allow in on {{ security_wireguard_interface }} from {{ security_wireguard_network }}
+            to any port 22 proto tcp comment 'SSH from the Devices'
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in verify_ufw_status.stdout_lines"
+          - "'Default: deny (incoming)' in verify_ufw_status.stdout"
+          - verify_ufw_rules.stdout_lines[1:] == verify_expected_rules
+          - verify_iptables_version.stdout is search('nf_tables')
+        fail_msg: >-
+          the firewall differs from the expected one: {{ verify_ufw_status.stdout_lines }}
+          {{ verify_ufw_rules.stdout_lines }} {{ verify_iptables_version.stdout }}
+        quiet: true
+
+    - name: Assert that the SSH server listens on the WireGuard address only
+      ansible.builtin.assert:
+        that: >-
+          verify_sshd_config.stdout_lines | select('match', 'listenaddress ') | list
+          == ['listenaddress ' ~ security_ssh_listen_address ~ ':22']
+        fail_msg: >-
+          the SSH server listens on
+          {{ verify_sshd_config.stdout_lines | select('match', 'listenaddress ') | list }}
+        quiet: true
+
+    - name: Read the TCP sockets listening on the server
+      ansible.builtin.command: ss --tcp --listening --numeric --no-header
+      register: verify_tcp_listeners
+      changed_when: false
+
+    # Local column of "ss": 0.0.0.0:22, [::]:22, 127.0.0.53%lo:53... Only loopback and
+    # the WireGuard address are allowed, so nothing waits behind a firewall mistake.
+    - name: Assert that no TCP socket listens on a public address
+      vars:
+        verify_listen_addresses: >-
+          {{ verify_tcp_listeners.stdout_lines | map('split') | map(attribute=3)
+             | map('regex_replace', ':[0-9*]+$', '') | map('regex_replace', '%.*$', '') | unique }}
+        verify_public_listen_addresses: >-
+          {{ verify_listen_addresses | reject('match', '127[.]') | reject('in', ['[::1]', security_ssh_listen_address]) }}
+      ansible.builtin.assert:
+        that: verify_public_listen_addresses == []
+        fail_msg: "TCP sockets listen on public addresses: {{ verify_public_listen_addresses }}"
+        quiet: true
+
+    - name: Read the account of the initial user of the hosting provider
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ nebula_initial_user }}"
+        fail_key: false
+      when: nebula_initial_user != 'root'
+
+    - name: Assert that the initial user of the hosting provider is deleted
+      ansible.builtin.assert:
+        that: ansible_facts.getent_passwd[nebula_initial_user] is none
+        fail_msg: "{{ nebula_initial_user }} still exists"
+        quiet: true
+      when: nebula_initial_user != 'root'
+
+    - name: Read the kernel settings of Nebula
+      ansible.builtin.command: "sysctl {{ security_sysctl.keys() | join(' ') }}"
+      register: verify_sysctl
+      changed_when: false
+
+    - name: Assert that the kernel settings are applied
+      vars:
+        verify_expected_sysctl: >-
+          {{ security_sysctl | dict2items | map(attribute='key')
+             | zip(security_sysctl | dict2items | map(attribute='value') | map('string'))
+             | map('join', ' = ') | list }}
+      ansible.builtin.assert:
+        that: verify_sysctl.stdout_lines == verify_expected_sysctl
+        fail_msg: "the kernel settings differ: {{ verify_sysctl.stdout_lines | difference(verify_expected_sysctl) }}"
         quiet: true

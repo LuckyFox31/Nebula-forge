@@ -1,0 +1,47 @@
+---
+# UFW refuses every incoming connection but the WireGuard port on the public IP, and SSH
+# from the Devices through the tunnel (ADR 0002). Replies to outgoing traffic still get in.
+# The backend is iptables-nft, which Docker supports: never add direct nft rules.
+# The rules are added before UFW is turned on, so the SSH session in use (through
+# WireGuard) is never cut.
+
+- name: Install UFW
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+- name: Make iptables use the nftables backend
+  community.general.alternatives:
+    name: "{{ item }}"
+    path: "/usr/sbin/{{ item }}-nft"
+  loop:
+    - iptables
+    - ip6tables
+
+- name: Allow WireGuard on the public IP
+  community.general.ufw:
+    rule: allow
+    port: "{{ security_wireguard_port }}"
+    proto: udp
+    comment: WireGuard
+
+- name: Allow SSH from the Devices through WireGuard
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ security_wireguard_interface }}"
+    from_ip: "{{ security_wireguard_network }}"
+    port: "22"
+    proto: tcp
+    comment: SSH from the Devices
+
+- name: Allow outgoing traffic
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+
+- name: Refuse incoming traffic and turn the firewall on
+  community.general.ufw:
+    default: deny
+    direction: incoming
+    state: enabled

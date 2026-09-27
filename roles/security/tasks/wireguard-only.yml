@@ -1,0 +1,90 @@
+---
+# Runs at the very end of site.yml. Moves SSH to the WireGuard address, then deletes the
+# initial user of the hosting provider. Anti-lockout: nothing is closed before the SSH
+# connection in use, and a new one from the Mac, are proven to go through WireGuard.
+# Safety net if it goes wrong: the rescue console of the hosting provider.
+
+# Without become: sudo drops SSH_CONNECTION ("client port server port").
+- name: Read the addresses of the SSH connection in use
+  ansible.builtin.command: printenv SSH_CONNECTION
+  become: false
+  check_mode: false
+  register: security_ssh_connection
+  changed_when: false
+
+- name: Check that the connection in use comes from a Device through WireGuard
+  vars:
+    security_connection: "{{ security_ssh_connection.stdout.split() }}"
+  ansible.builtin.assert:
+    that:
+      - security_connection | length == 4
+      - security_connection[0] in nebula_devices | map(attribute='wireguard_ip')
+      - security_connection[2] == security_ssh_listen_address
+    fail_msg: >-
+      The connection in use does not go through WireGuard ({{ security_ssh_connection.stdout }}):
+      SSH stays where it is and the initial user is kept.
+    quiet: true
+
+- name: Check from the Mac that ops logs in through WireGuard and uses sudo
+  ansible.builtin.command: "{{ security_ops_probe }}"
+  delegate_to: localhost
+  connection: local
+  become: false
+  check_mode: false
+  changed_when: false
+
+- name: Make SSH listen on the WireGuard address only
+  ansible.builtin.template:
+    src: 01-nebula-listen.conf.j2
+    dest: /etc/ssh/sshd_config.d/01-nebula-listen.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Move SSH to WireGuard
+
+- name: Move SSH now
+  ansible.builtin.meta: flush_handlers
+
+- name: Check from the Mac that ops still logs in through WireGuard
+  ansible.builtin.command: "{{ security_ops_probe }}"
+  delegate_to: localhost
+  connection: local
+  become: false
+  check_mode: false
+  changed_when: false
+
+# root cannot be deleted: its SSH login is refused instead (see sshd.yml).
+- name: Delete the initial user of the hosting provider
+  when: nebula_initial_user not in ['root', 'ops', 'dev']
+  block:
+    - name: Read the account of the initial user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ nebula_initial_user }}"
+        fail_key: false
+
+    # Its sessions are never killed: one may be the maintainer's way back in.
+    - name: Look for processes of the initial user
+      ansible.builtin.command: "pgrep --uid {{ nebula_initial_user }} --list-full"
+      check_mode: false
+      register: security_initial_user_processes
+      changed_when: false
+      failed_when: security_initial_user_processes.rc > 1
+      when: ansible_facts.getent_passwd[nebula_initial_user] is not none
+
+    - name: Check that the initial user is logged out
+      ansible.builtin.assert:
+        that: security_initial_user_processes.rc == 1
+        fail_msg: >-
+          {{ nebula_initial_user }} still runs processes (an open SSH session?):
+          {{ security_initial_user_processes.stdout_lines }}. Open a session as
+          ops@{{ security_ssh_listen_address }}, log {{ nebula_initial_user }} out, then run site.yml again.
+        quiet: true
+      when: ansible_facts.getent_passwd[nebula_initial_user] is not none
+
+    - name: Delete the initial user
+      ansible.builtin.user:
+        name: "{{ nebula_initial_user }}"
+        state: absent
+        remove: true

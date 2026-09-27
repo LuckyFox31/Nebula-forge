@@ -1,0 +1,4 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+{% for key, value in security_sysctl.items() %}
+{{ key }} = {{ value }}
+{% endfor %}
