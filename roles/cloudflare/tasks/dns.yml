@@ -1,0 +1,19 @@
+---
+# An explicit record wins over the wildcard: code.<domain> never goes through the tunnel.
+- name: Point the services of the Devices to the WireGuard address
+  ansible.builtin.include_tasks: upsert.yml
+  loop: "{{ cloudflare_wireguard_hosts }}"
+  loop_control:
+    loop_var: cloudflare_wireguard_host
+  vars:
+    cloudflare_upsert:
+      label: "DNS record of {{ cloudflare_wireguard_host }}"
+      collection: "{{ cloudflare_api }}/zones/{{ cloudflare_zone_id }}/dns_records"
+      query: "?name={{ (cloudflare_wireguard_host ~ '.' ~ nebula_domain) | urlencode }}"
+      body:
+        name: "{{ cloudflare_wireguard_host }}.{{ nebula_domain }}"
+        type: A
+        content: "{{ cloudflare_wireguard_address }}"
+        proxied: false
+        ttl: 1
+        comment: Nebula, through WireGuard only (managed by nebula-forge)

@@ -4,7 +4,7 @@
 # It needs the bootstrap first (ops and the WireGuard server), the Cloudflare configuration
 # (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
 # Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
-# --tags traefik, --tags cloudflared.
+# --tags traefik, --tags code_server, --tags cloudflared.
 #
 # At the very end, it moves SSH to the WireGuard address and deletes the initial user of
 # the hosting provider: from then on, the server only answers through WireGuard.
@@ -54,6 +54,8 @@
       tags: docker
     - role: traefik
       tags: traefik
+    - role: code_server
+      tags: code_server
     - role: cloudflared
       tags: cloudflared
 
