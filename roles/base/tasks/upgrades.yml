@@ -1,0 +1,22 @@
+---
+# Ubuntu's default unattended-upgrades policy installs security updates only.
+# This file turns it on; the apt-daily-upgrade timer runs it once a day.
+
+- name: Install unattended-upgrades
+  ansible.builtin.apt:
+    name: unattended-upgrades
+    state: present
+
+- name: Turn on the daily security updates
+  ansible.builtin.template:
+    src: 20auto-upgrades.j2
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start the daily upgrade timer now and at boot
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+    enabled: true
+    state: started

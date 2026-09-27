@@ -1,0 +1,17 @@
+---
+# Set nebula_timezone and nebula_swap_size_mb in the inventory to change them.
+base_timezone: "{{ nebula_timezone | default('Europe/Paris') }}"
+
+# Size of /swapfile, in megabytes. It is created once: changing it later has no effect
+# on an existing swap file.
+base_swap_size_mb: "{{ nebula_swap_size_mb | default(2048) }}"
+
+# Generic tools of the server. What a Proto needs lives in its own containers (ADR 0001).
+base_packages:
+  - ca-certificates
+  - curl
+  - htop
+  - jq
+  - rsync
+  - tmux
+  - unzip
