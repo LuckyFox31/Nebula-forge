@@ -1,0 +1,5 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# SSH only listens on the WireGuard address of the server: it no longer answers on the
+# public IP. On Ubuntu, ssh.socket takes this address from a systemd generator, and its
+# FreeBind option lets it listen before WireGuard is up at boot.
+ListenAddress {{ security_ssh_listen_address }}

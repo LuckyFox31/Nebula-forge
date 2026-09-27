@@ -1,0 +1,33 @@
+---
+# Anti-lockout: proves that the SSH connection in use comes from a Device through WireGuard,
+# and that a new one from the Mac works, before anything closes the public access.
+# Fails otherwise, so the firewall and the SSH move never run from the public IP.
+
+# Without become: sudo drops SSH_CONNECTION ("client port server port").
+- name: Read the addresses of the SSH connection in use
+  ansible.builtin.command: printenv SSH_CONNECTION
+  become: false
+  check_mode: false
+  register: security_ssh_connection
+  changed_when: false
+
+- name: Check that the connection in use comes from a Device through WireGuard
+  vars:
+    security_connection: "{{ security_ssh_connection.stdout.split() }}"
+  ansible.builtin.assert:
+    that:
+      - security_connection | length == 4
+      - security_connection[0] in nebula_devices | map(attribute='wireguard_ip')
+      - security_connection[2] == security_ssh_listen_address
+    fail_msg: >-
+      The connection in use does not go through WireGuard ({{ security_ssh_connection.stdout }}):
+      nothing is closed. Connect the Mac to the VPN and run the main playbook again.
+    quiet: true
+
+- name: Check from the Mac that ops logs in through WireGuard and uses sudo
+  ansible.builtin.command: "{{ security_ops_probe }}"
+  delegate_to: localhost
+  connection: local
+  become: false
+  check_mode: false
+  changed_when: false

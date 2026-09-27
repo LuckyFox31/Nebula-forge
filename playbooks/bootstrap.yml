@@ -9,6 +9,8 @@
 # (most hosting providers ask for a public key when reinstalling). If that user needs
 # a password for sudo, add --ask-become-pass.
 # Later runs connect as ops, because the hardening refuses root and passwords.
+# Once site.yml has moved SSH to WireGuard, the public IP no longer answers: the bootstrap
+# is for a freshly installed server only.
 - name: Bootstrap a freshly installed server
   hosts: nebula
   gather_facts: false
