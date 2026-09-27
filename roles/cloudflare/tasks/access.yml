@@ -56,6 +56,7 @@
   ansible.builtin.uri:
     url: "{{ cloudflare_account_api }}/access/identity_providers"
     method: POST
+    status_code: [200, 201]
     headers: "{{ cloudflare_headers }}"
     body_format: json
     body:
