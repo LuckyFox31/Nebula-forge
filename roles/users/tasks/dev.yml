@@ -1,0 +1,10 @@
+---
+# dev runs Claude Code, code-server and the Protos. It never gets sudo: no sudoers entry,
+# no sudo group. The docker role adds it to the docker group (ADR 0003).
+# No password and no SSH key: it is reached through ops for now.
+
+- name: Create the dev user
+  ansible.builtin.user:
+    name: dev
+    shell: /bin/bash
+    create_home: true

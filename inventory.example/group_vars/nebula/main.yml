@@ -29,6 +29,13 @@ nebula_public_ip: 203.0.113.10
 # The main playbook deletes it at the end.
 nebula_initial_user: ubuntu
 
+# Optional: time zone of the server. Defaults to Europe/Paris.
+# nebula_timezone: Europe/Paris
+
+# Optional: size of the swap file, in megabytes. Defaults to 2048.
+# Only used when the swap file is created: it is never resized afterwards.
+# nebula_swap_size_mb: 2048
+
 # --- WireGuard -------------------------------------------------------------
 
 # Optional: UDP port of WireGuard, the only port open on the public IP.

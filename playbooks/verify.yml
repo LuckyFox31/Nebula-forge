@@ -11,6 +11,7 @@
     ansible_host: "{{ nebula_public_ip }}"
     ansible_user: ops
     ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
+    verify_timezone_expected: "{{ nebula_timezone | default('Europe/Paris') }}"
     verify_ssh: >-
       ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
   tasks:
@@ -151,4 +152,75 @@
         fail_msg: >-
           Nebula goes through {{ verify_nebula_interface }} and the Internet through
           {{ verify_internet_interface }}: the tunnel must carry 10.8.0.0/24 only
+        quiet: true
+
+    # --- Main playbook -----------------------------------------------------
+
+    - name: Read the time zone of the server
+      ansible.builtin.command: timedatectl show --property=Timezone --value
+      register: verify_timezone
+      changed_when: false
+
+    - name: Assert that the server uses the configured time zone
+      ansible.builtin.assert:
+        that: verify_timezone.stdout == verify_timezone_expected
+        fail_msg: "the time zone is {{ verify_timezone.stdout }}, expected {{ verify_timezone_expected }}"
+        quiet: true
+
+    - name: Read the active swap areas
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: verify_swap
+      changed_when: false
+
+    - name: Assert that the swap file is active
+      ansible.builtin.assert:
+        that: "'/swapfile' in verify_swap.stdout_lines"
+        fail_msg: "/swapfile is not an active swap area: {{ verify_swap.stdout_lines }}"
+        quiet: true
+
+    - name: Read the automatic upgrade settings of APT
+      ansible.builtin.command: >-
+        apt-config dump --format '%f=%v%n'
+        APT::Periodic::Update-Package-Lists APT::Periodic::Unattended-Upgrade
+      register: verify_auto_upgrades
+      changed_when: false
+
+    - name: Read the state of the automatic upgrade timer
+      ansible.builtin.systemd_service:
+        name: apt-daily-upgrade.timer
+      register: verify_upgrade_timer
+
+    - name: Assert that security updates are installed automatically
+      ansible.builtin.assert:
+        that:
+          - "'APT::Periodic::Update-Package-Lists=1' in verify_auto_upgrades.stdout_lines"
+          - "'APT::Periodic::Unattended-Upgrade=1' in verify_auto_upgrades.stdout_lines"
+          - verify_upgrade_timer.status.UnitFileState == 'enabled'
+          - verify_upgrade_timer.status.ActiveState == 'active'
+        fail_msg: >-
+          automatic security updates are off: {{ verify_auto_upgrades.stdout_lines }},
+          apt-daily-upgrade.timer {{ verify_upgrade_timer.status.UnitFileState }}
+          and {{ verify_upgrade_timer.status.ActiveState }}
+        quiet: true
+
+    - name: Read the account of dev
+      ansible.builtin.getent:
+        database: passwd
+        key: dev
+        fail_key: false
+
+    - name: Read the sudo rights of dev
+      ansible.builtin.command: sudo --list --other-user=dev
+      become: true
+      register: verify_dev_sudo
+      changed_when: false
+      failed_when: false
+
+    # sudo-rs and sudo both print "User dev is not allowed to run sudo on <host>."
+    - name: Assert that dev exists and has no sudo
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_passwd.dev is not none
+          - verify_dev_sudo.stdout is search('User dev is not allowed to run sudo')
+        fail_msg: "dev is missing or may use sudo: {{ verify_dev_sudo.stdout }} {{ verify_dev_sudo.stderr }}"
         quiet: true
