@@ -11,6 +11,7 @@
     ansible_host: "{{ nebula_public_ip }}"
     ansible_user: ops
     ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
+    verify_timezone_expected: "{{ nebula_timezone | default('Europe/Paris') }}"
     verify_ssh: >-
       ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
   tasks:
@@ -162,8 +163,8 @@
 
     - name: Assert that the server uses the configured time zone
       ansible.builtin.assert:
-        that: verify_timezone.stdout == nebula_timezone | default('Europe/Paris')
-        fail_msg: "the time zone is {{ verify_timezone.stdout }}, expected {{ nebula_timezone | default('Europe/Paris') }}"
+        that: verify_timezone.stdout == verify_timezone_expected
+        fail_msg: "the time zone is {{ verify_timezone.stdout }}, expected {{ verify_timezone_expected }}"
         quiet: true
 
     - name: Read the active swap areas
