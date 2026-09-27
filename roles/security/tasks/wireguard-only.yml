@@ -1,37 +1,12 @@
 ---
 # Runs at the very end of site.yml. Moves SSH to the WireGuard address, then deletes the
 # initial user of the hosting provider. Anti-lockout: nothing is closed before the SSH
-# connection in use, and a new one from the Mac, are proven to go through WireGuard.
+# connection in use, and a new one from the Mac, are proven to go through WireGuard
+# (checked again here, so this file never runs without it).
 # Safety net if it goes wrong: the rescue console of the hosting provider.
 
-# Without become: sudo drops SSH_CONNECTION ("client port server port").
-- name: Read the addresses of the SSH connection in use
-  ansible.builtin.command: printenv SSH_CONNECTION
-  become: false
-  check_mode: false
-  register: security_ssh_connection
-  changed_when: false
-
-- name: Check that the connection in use comes from a Device through WireGuard
-  vars:
-    security_connection: "{{ security_ssh_connection.stdout.split() }}"
-  ansible.builtin.assert:
-    that:
-      - security_connection | length == 4
-      - security_connection[0] in nebula_devices | map(attribute='wireguard_ip')
-      - security_connection[2] == security_ssh_listen_address
-    fail_msg: >-
-      The connection in use does not go through WireGuard ({{ security_ssh_connection.stdout }}):
-      SSH stays where it is and the initial user is kept.
-    quiet: true
-
-- name: Check from the Mac that ops logs in through WireGuard and uses sudo
-  ansible.builtin.command: "{{ security_ops_probe }}"
-  delegate_to: localhost
-  connection: local
-  become: false
-  check_mode: false
-  changed_when: false
+- name: Check that the connection in use goes through WireGuard
+  ansible.builtin.import_tasks: through-wireguard.yml
 
 - name: Make SSH listen on the WireGuard address only
   ansible.builtin.template:
