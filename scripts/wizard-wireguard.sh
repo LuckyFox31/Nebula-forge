@@ -375,7 +375,7 @@ say ""
 note "vault.yml shows as modified but stays encrypted: git never sees its content."
 if confirm "Commit in the configuration repository (no push)?"; then
   git -C "$CONFIG" add "$MAIN" "$VAULT"
-  git -C "$CONFIG" commit -q -m "Set the WireGuard keys of the server and the Devices" \
+  git -C "$CONFIG" commit -q -m "🔧 Renseigne les clés WireGuard du serveur et des Devices" \
     && printf '  %s✓ committed%s in %s\n' "$GREEN" "$RESET" "$CONFIG" \
     || note "nothing to commit"
 fi
