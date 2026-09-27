@@ -1,0 +1,13 @@
+---
+# The second lock is in place before Docker is installed: no container ever runs without it.
+- name: Drop the traffic from the public interface to the containers
+  ansible.builtin.import_tasks: lock.yml
+
+- name: Install Docker from its official repository
+  ansible.builtin.import_tasks: install.yml
+
+- name: Keep the published ports on loopback
+  ansible.builtin.import_tasks: daemon.yml
+
+- name: Create the proxy network and let dev drive Docker
+  ansible.builtin.import_tasks: access.yml

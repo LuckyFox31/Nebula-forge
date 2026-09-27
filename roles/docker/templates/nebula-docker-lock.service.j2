@@ -1,0 +1,21 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Loads the DOCKER-USER rules (ADR 0006) before Docker starts, at every boot. Docker keeps
+# the rules of this chain when it starts or restarts. Docker requires this unit: if the rules
+# cannot be loaded, Docker does not start. Reload it to apply a new rules file: a restart
+# would restart Docker, and every container, with it.
+[Unit]
+Description=Nebula: no traffic from the public interface to the containers
+After=ufw.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables-restore --noflush {{ docker_lock_rules }}
+ExecStart=/usr/sbin/ip6tables-restore --noflush {{ docker_lock_rules }}
+ExecReload=/usr/sbin/iptables-restore --noflush {{ docker_lock_rules }}
+ExecReload=/usr/sbin/ip6tables-restore --noflush {{ docker_lock_rules }}
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=docker.service

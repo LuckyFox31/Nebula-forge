@@ -1,0 +1,10 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Second lock of ADR 0006, for IPv4 and IPv6: nothing that enters by the public interface
+# reaches a container, whatever its compose publishes (even 0.0.0.0:...). Only the replies
+# to the containers' own connections get through. Dropped rather than refused, like UFW does.
+# Declaring the chain empties it first: loading this file again never duplicates a rule.
+*filter
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -i {{ docker_public_interface }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -i {{ docker_public_interface }} -j DROP
+COMMIT

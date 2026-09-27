@@ -1,0 +1,48 @@
+---
+# Second lock of ADR 0006, in iptables (Docker does not support direct nft rules).
+# UFW does not see the traffic Docker forwards to its containers: this lock does.
+
+- name: Create the configuration directory of Nebula
+  ansible.builtin.file:
+    path: "{{ docker_lock_rules | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the DOCKER-USER rules
+  ansible.builtin.template:
+    src: docker-user.rules.j2
+    dest: "{{ docker_lock_rules }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: iptables-restore --noflush --test %s
+  notify: Reload the Docker lock
+
+- name: Write the unit that loads them before Docker
+  ansible.builtin.template:
+    src: nebula-docker-lock.service.j2
+    dest: "/etc/systemd/system/{{ docker_lock_service }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload the Docker lock
+
+# On a fresh server in --check mode, the unit was not written: skip what needs it.
+- name: Check whether the unit is installed
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ docker_lock_service }}"
+  register: docker_lock_unit
+
+- name: Note whether the unit is installed
+  ansible.builtin.set_fact:
+    docker_lock_installed: "{{ docker_lock_unit.stat.exists }}"
+
+- name: Load the rules now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ docker_lock_service }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: docker_lock_installed

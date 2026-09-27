@@ -2,7 +2,7 @@
 # Main playbook: configures the whole server, from the Mac, through WireGuard.
 # Run it as often as needed: a second run changes nothing.
 # It needs the bootstrap first (ops and the WireGuard server), and the Mac connected to the VPN.
-# Each role has its tag: --tags base, --tags users, --tags security.
+# Each role has its tag: --tags base, --tags users, --tags security, --tags docker.
 #
 # At the very end, it moves SSH to the WireGuard address and deletes the initial user of
 # the hosting provider: from then on, the server only answers through WireGuard.
@@ -48,6 +48,8 @@
       tags: users
     - role: security
       tags: security
+    - role: docker
+      tags: docker
 
   post_tasks:
     - name: Move SSH to WireGuard and delete the initial user
