@@ -2,8 +2,8 @@
 - name: Check that the tunnel exists
   ansible.builtin.assert:
     that:
-      - nebula_cloudflare_account_id is defined
-      - nebula_cloudflare_tunnel_id is defined
+      - nebula_cloudflare_account_id | default('') is match('^[0-9a-f]{32}$')
+      - nebula_cloudflare_tunnel_id | default('') is match('^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$')
       - nebula_cloudflare_tunnel_secret is defined
     fail_msg: >-
       The identifiers of the tunnel are missing: run playbooks/cloudflare.yml first

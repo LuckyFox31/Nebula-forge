@@ -5,6 +5,6 @@ traefik_image: traefik:v3.7.13
 # The tunnel reaches Traefik by this name (cloudflare_tunnel_origin), on the network the docker
 # role creates for Traefik and the Previews (docker_proxy_network).
 traefik_container: traefik
-traefik_network: proxy
+traefik_network: "{{ docker_proxy_network }}"
 
 traefik_config: /etc/traefik/traefik.yml
