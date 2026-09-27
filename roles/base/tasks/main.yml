@@ -1,0 +1,12 @@
+---
+- name: Install the base packages
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Set the time zone
+  ansible.builtin.import_tasks: timezone.yml
+
+- name: Set up the swap file
+  ansible.builtin.import_tasks: swap.yml
+
+- name: Turn on automatic security updates
+  ansible.builtin.import_tasks: upgrades.yml
