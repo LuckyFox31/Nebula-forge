@@ -1,0 +1,26 @@
+---
+# Docker CE and its plugins, from Docker's own repository (Ubuntu ships an older docker.io).
+docker_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+
+# Network shared by Traefik and the Previews it serves.
+docker_proxy_network: proxy
+
+# Interface the Internet comes in by: the one of the default route. The second lock drops
+# everything that enters by it towards a container (ADR 0006).
+docker_public_interface: "{{ ansible_facts.default_ipv4.interface }}"
+
+# First lock (ADR 0006): a port published without an address stays on loopback.
+# The rules of the second lock live in the DOCKER-USER chain of iptables: Docker must keep
+# its iptables backend, the nftables one has no such chain.
+docker_daemon_config:
+  ip: 127.0.0.1
+  firewall-backend: iptables
+
+# Second lock (ADR 0006): loads the DOCKER-USER rules before Docker starts.
+docker_lock_service: nebula-docker-lock.service
+docker_lock_rules: /etc/nebula/docker-user.rules
