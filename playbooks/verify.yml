@@ -725,7 +725,8 @@
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
         verify_code_server_cookie:
-          Cookie: "{{ verify_code_server_login.cookies_string }}"
+          # Without following the redirection, uri gives the raw Set-Cookie header, not cookies_string.
+          Cookie: "{{ verify_code_server_login.set_cookie | regex_search('code-server-session=[^;]+') }}"
       block:
         - name: From the Mac, read the folder code-server has open
           ansible.builtin.uri:
@@ -765,8 +766,8 @@
             that:
               - verify_code_server_folder_page.content is search('vscode-workbench-web-configuration')
               - >-
-                verify_code_server_after.location | urlsplit('query')
-                == 'folder=' ~ (verify_code_server_folder | urlencode | replace('/', '%2F'))
+                verify_code_server_after.location | urlsplit('query') | replace('%2F', '/')
+                == 'folder=' ~ verify_code_server_folder
             fail_msg: >-
               code-server did not open {{ verify_code_server_folder }}: it sends to
               {{ verify_code_server_after.location | default('nowhere') }}
