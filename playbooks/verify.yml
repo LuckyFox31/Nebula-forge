@@ -1,6 +1,6 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
-# It never changes anything. Each phase adds its own checks.
+# It changes nothing, except for test containers it starts and removes. Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -10,6 +10,7 @@
   gather_facts: false
   vars_files:
     - ../roles/security/defaults/main.yml
+    - ../roles/docker/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -17,6 +18,14 @@
     verify_timezone_expected: "{{ nebula_timezone | default('Europe/Paris') }}"
     verify_ssh: >-
       ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
+    verify_docker_test_image: nginx:alpine
+    verify_docker_test_containers:
+      - name: nebula-verify-default
+        publish: "8080:80"
+        port: 8080
+      - name: nebula-verify-everywhere
+        publish: "0.0.0.0:8081:80"
+        port: 8081
   tasks:
     # --- Bootstrap ---------------------------------------------------------
 
@@ -330,3 +339,153 @@
         that: verify_sysctl.stdout_lines == verify_expected_sysctl
         fail_msg: "the kernel settings differ: {{ verify_sysctl.stdout_lines | difference(verify_expected_sysctl) }}"
         quiet: true
+
+    # --- Docker and its two locks (ADR 0003, ADR 0006) ----------------------
+
+    - name: Read the installed Docker packages
+      ansible.builtin.command: >-
+        dpkg-query --show --showformat '${Package} ${db:Status-Status}\n' {{ docker_packages | join(' ') }}
+      register: verify_docker_packages
+      changed_when: false
+      failed_when: false
+
+    # These package names only exist in Docker's own repository (Ubuntu ships docker.io).
+    - name: Assert that Docker CE and the compose plugin come from Docker's repository
+      ansible.builtin.assert:
+        that: verify_docker_packages.stdout_lines | sort == docker_packages | map('regex_replace', '$', ' installed') | sort
+        fail_msg: "Docker packages missing: {{ verify_docker_packages.stdout_lines }} {{ verify_docker_packages.stderr }}"
+        quiet: true
+
+    - name: As dev, read the versions of Docker and compose
+      ansible.builtin.command: "docker {{ item }}"
+      become: true
+      become_user: dev
+      loop:
+        - version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
+        - compose version --short
+        - network inspect --format '{{ '{{' }}.Name{{ '}}' }}' {{ docker_proxy_network }}
+      register: verify_docker_as_dev
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that dev drives Docker and that the proxy network exists
+      ansible.builtin.assert:
+        that: verify_docker_as_dev.results | map(attribute='rc') | unique == [0]
+        fail_msg: "dev cannot use Docker, or the proxy network is missing: {{ verify_docker_as_dev.results | map(attribute='stderr') | select }}"
+        quiet: true
+
+    - name: Read the public network interface
+      ansible.builtin.setup:
+        gather_subset: [default_ipv4]
+
+    - name: Read the DOCKER-USER chain and the jumps of FORWARD, in IPv4 and IPv6
+      ansible.builtin.command: "{{ item }}"
+      become: true
+      loop:
+        - iptables -S DOCKER-USER
+        - ip6tables -S DOCKER-USER
+        - iptables -S FORWARD
+        - ip6tables -S FORWARD
+      register: verify_docker_chains
+      changed_when: false
+
+    - name: Assert that DOCKER-USER drops what enters by the public interface, in IPv4 and IPv6
+      vars:
+        verify_expected_docker_user:
+          - -N DOCKER-USER
+          - -A DOCKER-USER -i {{ docker_public_interface }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+          - -A DOCKER-USER -i {{ docker_public_interface }} -j DROP
+      ansible.builtin.assert:
+        that:
+          - verify_docker_chains.results[0].stdout_lines == verify_expected_docker_user
+          - verify_docker_chains.results[1].stdout_lines == verify_expected_docker_user
+          - "'-A FORWARD -j DOCKER-USER' in verify_docker_chains.results[2].stdout_lines"
+          - "'-A FORWARD -j DOCKER-USER' in verify_docker_chains.results[3].stdout_lines"
+        fail_msg: "the DOCKER-USER lock is missing: {{ verify_docker_chains.results | map(attribute='stdout_lines') }}"
+        quiet: true
+
+    - name: Read the state of the lock and of Docker at boot
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      loop:
+        - "{{ docker_lock_service }}"
+        - docker.service
+      register: verify_docker_services
+
+    - name: Assert that the lock and Docker start at boot, the lock first
+      ansible.builtin.assert:
+        that:
+          - verify_docker_services.results | map(attribute='status.UnitFileState') | unique == ['enabled']
+          - verify_docker_services.results | map(attribute='status.ActiveState') | unique == ['active']
+          - docker_lock_service in verify_docker_services.results[1].status.Requires.split()
+          - docker_lock_service in verify_docker_services.results[1].status.After.split()
+        fail_msg: "the lock or Docker does not start at boot, or Docker does not wait for the lock"
+        quiet: true
+
+    # Two test containers, started by dev: one publishes a port the usual way, the other
+    # asks for every address on purpose. Both are removed whatever happens.
+    - name: Check what a Proto can publish
+      block:
+        - name: As dev, start the test containers
+          ansible.builtin.command: >-
+            docker run --detach --rm --name {{ item.name }} --publish {{ item.publish }}
+            {{ verify_docker_test_image }}
+          become: true
+          become_user: dev
+          loop: "{{ verify_docker_test_containers }}"
+          loop_control:
+            label: "{{ item.name }}"
+          changed_when: true
+
+        - name: Read the address Docker published the default port on
+          ansible.builtin.command: "docker port {{ verify_docker_test_containers[0].name }} 80"
+          become: true
+          become_user: dev
+          register: verify_docker_default_port
+          changed_when: false
+
+        - name: Assert that a port published without an address is on loopback only
+          ansible.builtin.assert:
+            that: verify_docker_default_port.stdout_lines == ['127.0.0.1:' ~ verify_docker_test_containers[0].port]
+            fail_msg: "{{ verify_docker_test_containers[0].publish }} is published on {{ verify_docker_default_port.stdout_lines }}"
+            quiet: true
+
+        # Control checks: the containers really answer, so silence on the public IP means something.
+        - name: Wait for the test container to answer on loopback
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ verify_docker_test_containers[0].port }}/"
+          register: verify_docker_loopback
+          until: verify_docker_loopback.status == 200
+          retries: 10
+          delay: 1
+
+        - name: From the Mac, reach the container published on every address through WireGuard
+          ansible.builtin.wait_for:
+            host: 10.8.0.1
+            port: "{{ verify_docker_test_containers[1].port }}"
+            timeout: 10
+          delegate_to: localhost
+          connection: local
+
+        # A dropped connection attempt fails after a few seconds: the port counts as stopped.
+        - name: From the Mac, assert that no test container is visible on the public IP
+          ansible.builtin.wait_for:
+            host: "{{ nebula_public_ip }}"
+            port: "{{ item.port }}"
+            state: stopped
+            timeout: 15
+            msg: "a container answers on {{ nebula_public_ip }}:{{ item.port }}"
+          delegate_to: localhost
+          connection: local
+          loop: "{{ verify_docker_test_containers }}"
+          loop_control:
+            label: "{{ item.port }}"
+
+      always:
+        - name: As dev, remove the test containers
+          ansible.builtin.command: "docker rm --force {{ verify_docker_test_containers | map(attribute='name') | join(' ') }}"
+          become: true
+          become_user: dev
+          register: verify_docker_cleanup
+          changed_when: true
+          failed_when: verify_docker_cleanup.rc != 0 and 'No such container' not in verify_docker_cleanup.stderr
