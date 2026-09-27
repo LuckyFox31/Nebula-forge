@@ -530,7 +530,7 @@
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
       register: verify_tunnel
-      until: verify_tunnel.json.result.status == 'healthy'
+      until: verify_tunnel.json.result.status | default('') == 'healthy'
       retries: 6
       delay: 5
 

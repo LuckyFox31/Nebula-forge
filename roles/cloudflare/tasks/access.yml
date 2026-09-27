@@ -90,8 +90,10 @@
   ansible.builtin.set_fact:
     cloudflare_policy_id: "{{ cloudflare_resource.id | default('') }}"
 
+# In --check mode on a fresh account, the policy does not exist yet: nothing to compare.
 - name: Put the whole wildcard behind Access
   ansible.builtin.include_tasks: upsert.yml
+  when: cloudflare_policy_id | length > 0
   vars:
     cloudflare_upsert:
       label: Access application
