@@ -1,0 +1,57 @@
+---
+- name: Install the generic packages (git)
+  ansible.builtin.apt:
+    name: "{{ devtools_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Download the signing keys of the GitHub CLI and NodeSource repositories
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - url: "{{ devtools_github_cli_key_url }}"
+      dest: "{{ devtools_github_cli_key }}"
+    - url: "{{ devtools_node_key_url }}"
+      dest: "{{ devtools_node_key }}"
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Prefer NodeSource to Ubuntu's archive for Node
+  ansible.builtin.template:
+    src: nodesource.pref.j2
+    dest: /etc/apt/preferences.d/nodesource.pref
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Declare the GitHub CLI and NodeSource repositories
+  ansible.builtin.template:
+    src: "{{ item }}.sources.j2"
+    dest: "/etc/apt/sources.list.d/{{ item }}.sources"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - github-cli
+    - nodesource
+  register: devtools_repositories
+
+# In --check mode on a fresh server, the repositories are not really added: their packages are
+# unknown, so the installation is skipped.
+# "nodejs=<major>.*" also replaces an older major version once devtools_node_major is bumped.
+- name: Install gh and Node LTS
+  ansible.builtin.apt:
+    name:
+      - gh
+      - "nodejs={{ devtools_node_major }}.*"
+    state: present
+    update_cache: true
+    # Read a new repository at once; otherwise refresh at most hourly, so a run that failed
+    # after declaring a repository still finds its packages next time.
+    cache_valid_time: "{{ 0 if devtools_repositories.changed else 3600 }}"
+  when: not (ansible_check_mode and devtools_repositories.changed)

@@ -14,7 +14,8 @@ nebula_domain: example.com
 # asks for a code sent to it, then for your second factor (independent MFA of Access).
 nebula_email: you@example.com
 
-# GitHub organization dedicated to Protos. The server can only reach this organization.
+# GitHub organization dedicated to Protos. The server can only reach this organization: it creates
+# the repositories of the Protos there. scripts/wizard-github.sh walks you through creating it.
 nebula_github_org: my-protos
 
 # --- Server ----------------------------------------------------------------
@@ -91,3 +92,14 @@ nebula_cloudflare_dns_token: "{{ vault_cloudflare_dns_token }}"
 # Password of code-server (code.<domain>), 12 characters or more. Only its SHA-256 digest reaches
 # the server (ADR 0010).
 nebula_code_server_password: "{{ vault_code_server_password }}"
+
+# Fine-grained GitHub token of dev, whose resource owner is nebula_github_org: it reaches the
+# repositories of that organization only, never your personal ones (ADR 0011). It lives on the
+# server. Repository access: All repositories. Repository permissions:
+#   Administration > Read and write (to create the repositories of the Protos)
+#   Contents > Read and write
+#   Issues > Read and write
+#   Pull requests > Read and write
+#   Workflows > Read and write
+#   Metadata > Read-only (added by GitHub)
+nebula_github_token: "{{ vault_github_token }}"

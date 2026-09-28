@@ -23,3 +23,7 @@ vault_cloudflare_dns_token: "REPLACE_WITH_THE_CLOUDFLARE_DNS_TOKEN"
 
 # Password of code-server, 12 characters or more. scripts/wizard-code-server.sh can generate one.
 vault_code_server_password: "REPLACE_WITH_THE_CODE_SERVER_PASSWORD"
+
+# Fine-grained GitHub token of dev (github_pat_..., see its permissions in main.yml). It goes to
+# the server. scripts/wizard-github.sh walks you through creating it.
+vault_github_token: "REPLACE_WITH_THE_GITHUB_TOKEN"
