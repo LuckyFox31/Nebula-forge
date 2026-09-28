@@ -1,0 +1,9 @@
+---
+- name: Install Claude Code under dev
+  ansible.builtin.import_tasks: install.yml
+
+- name: Deploy the settings of Claude and trust the folder of the Protos
+  ansible.builtin.import_tasks: settings.yml
+
+- name: Run the Nursery as a service of dev
+  ansible.builtin.import_tasks: nursery.yml

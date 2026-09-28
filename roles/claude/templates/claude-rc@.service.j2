@@ -1,0 +1,20 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Remote Control server of a Proto, in {{ claude_protos_dir }}/<Proto>, as a user unit of {{ claude_user }}:
+#   systemctl --user enable --now claude-rc@<Proto>
+# Its sessions work in the folder of the Proto itself (same-dir): the Preview shows their changes
+# live. Settings come from ~/.claude/settings.json, not from flags (ADR 0012 for the trust).
+[Unit]
+Description=Claude Remote Control for %i
+# Never give up: a network outage or an update of Claude must not leave the Proto without Claude.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=CLAUDE_RC_NAME=%i
+WorkingDirectory={{ claude_protos_dir }}/%i
+ExecStart={{ claude_binary }} remote-control --name ${CLAUDE_RC_NAME} --spawn same-dir
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
