@@ -46,7 +46,8 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 - Ansible ne crée, ne déclare ni n'active aucun Proto, sauf `first-light`, créé une seule fois à l'installation (ADR 0001).
 - Les Protos se gèrent avec la CLI `nebula` installée sur le serveur (`nebula proto create/expose/list`), appelée depuis la Nursery, puis plus tard par l'Observatory.
 - Une Preview est exposée par un `compose.override.yml` généré, jamais en modifiant le compose de l'utilisateur (ADR 0005).
-- Les sessions Claude par Proto tournent via le modèle d'unité `claude-rc@.service`, en mode `same-dir`.
+- Les sessions Claude par Proto tournent via le modèle d'unité `claude-rc@.service`, en mode `same-dir`. L'instance `claude-rc@nursery` est la Nursery, ouverte sur le dossier des Protos : `nursery` n'est donc jamais un nom de Proto.
+- Claude ne s'ouvre sans interaction que dans un dossier dont la confiance est acceptée dans `~/.claude.json` de `dev` (ADR 0012) : `nebula proto create` doit l'accepter pour chaque Proto.
 
 ## Règles de sécurité NON NÉGOCIABLES
 
@@ -97,6 +98,7 @@ scripts/wizard-wireguard.sh                                              # étap
 scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
 scripts/wizard-code-server.sh                                            # étapes humaines de code-server (token DNS, mot de passe), puis application et vérification
 scripts/wizard-github.sh                                                 # étapes humaines de GitHub (organisation des Protos, token), puis application et vérification
+scripts/wizard-claude.sh                                                 # étape humaine de Claude (claude auth login sous dev), puis Nursery et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff

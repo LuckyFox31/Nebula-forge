@@ -1,0 +1,64 @@
+---
+# Claude writes both files itself too: Ansible merges its own keys into them, and writes them only
+# when one of its keys is missing or different. A second run changes nothing.
+
+- name: Create the configuration directory of Claude
+  ansible.builtin.file:
+    path: "{{ claude_home }}/.claude"
+    state: directory
+    owner: "{{ claude_user }}"
+    group: "{{ claude_user }}"
+    mode: "0700"
+
+# Missing on a fresh server: read as an empty object ("e30=" is {} in base64).
+- name: Read the settings of Claude
+  ansible.builtin.slurp:
+    src: "{{ claude_home }}/.claude/settings.json"
+  register: claude_settings_file
+  failed_when: false
+
+- name: Enforce the settings of Nebula in the settings of Claude
+  vars:
+    claude_settings_current: "{{ claude_settings_file.content | default('e30=') | b64decode | from_json }}"
+    claude_settings_wanted: "{{ claude_settings_current | combine(claude_settings, recursive=true) }}"
+  ansible.builtin.copy:
+    content: "{{ claude_settings_wanted | to_nice_json(indent=2) }}\n"
+    dest: "{{ claude_home }}/.claude/settings.json"
+    owner: "{{ claude_user }}"
+    group: "{{ claude_user }}"
+    mode: "0600"
+  when: claude_settings_wanted != claude_settings_current
+  notify: Restart the Nursery
+
+- name: Create the folder of the Protos
+  ansible.builtin.file:
+    path: "{{ claude_protos_dir }}"
+    state: directory
+    owner: "{{ claude_user }}"
+    group: "{{ claude_user }}"
+    mode: "0755"
+
+- name: Read the global configuration of Claude
+  ansible.builtin.slurp:
+    src: "{{ claude_home }}/.claude.json"
+  register: claude_global_config_file
+  failed_when: false
+
+# Without a terminal, nobody answers the trust dialog of the folder nor the one-time confirmation
+# of Remote Control: both are accepted here, in ~/.claude.json (ADR 0012). The trust of the folder
+# of the Protos covers it only, not the Protos: each is a git repository, trusted on its own.
+- name: Trust the folder of the Protos and accept Remote Control for Claude, without interaction
+  vars:
+    claude_global_config_current: "{{ claude_global_config_file.content | default('e30=') | b64decode | from_json }}"
+    claude_global_config_wanted: >-
+      {{ claude_global_config_current | combine({
+           'remoteDialogSeen': true,
+           'projects': {claude_protos_dir: {'hasTrustDialogAccepted': true}}
+         }, recursive=true) }}
+  ansible.builtin.copy:
+    content: "{{ claude_global_config_wanted | to_nice_json(indent=2) }}\n"
+    dest: "{{ claude_home }}/.claude.json"
+    owner: "{{ claude_user }}"
+    group: "{{ claude_user }}"
+    mode: "0600"
+  when: claude_global_config_wanted != claude_global_config_current

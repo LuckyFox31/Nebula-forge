@@ -1,0 +1,16 @@
+---
+# Its sessions come back after the restart: Remote Control resumes them in the same folder.
+# Not when this run just started it: it already runs with the new unit and settings.
+- name: Restart the Nursery
+  ansible.builtin.systemd_service:
+    name: "{{ claude_nursery_service }}"
+    scope: user
+    state: restarted
+    daemon_reload: true
+  become: true
+  become_user: "{{ claude_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  when:
+    - claude_logged_in | default(false)
+    - claude_nursery_start is not changed

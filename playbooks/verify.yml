@@ -19,6 +19,7 @@
     - ../roles/cloudflare/defaults/main.yml
     - ../roles/code_server/defaults/main.yml
     - ../roles/devtools/defaults/main.yml
+    - ../roles/claude/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -1024,6 +1025,134 @@
       ansible.builtin.assert:
         that: verify_foreign_repositories == []
         fail_msg: "dev reaches private repositories outside {{ nebula_github_org }}: {{ verify_foreign_repositories }}"
+        quiet: true
+
+    # --- Claude Code and the Nursery (ADR 0012) ----------------------------
+
+    - name: As dev, read the version of Claude Code and the account it is logged in with
+      ansible.builtin.command: "{{ item }}"
+      become: true
+      become_user: "{{ claude_user }}"
+      loop:
+        - "{{ claude_binary }} --version"
+        - "{{ claude_binary }} auth status --json"
+      register: verify_claude
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Claude Code is installed and logged in with claude.ai, as Remote Control needs
+      vars:
+        verify_claude_auth: >-
+          {{ verify_claude.results[1].stdout | from_json
+             if verify_claude.results[1].stdout is match('\s*\{') else {} }}
+      ansible.builtin.assert:
+        that:
+          - verify_claude.results[0].rc == 0
+          - verify_claude_auth.loggedIn | default(false) | bool
+          - verify_claude_auth.authMethod | default('') == 'claude.ai'
+        fail_msg: >-
+          Claude Code is missing under dev, or not logged in with claude.ai (scripts/wizard-claude.sh):
+          {{ verify_claude.results | map(attribute='stdout') | list }}
+          {{ verify_claude.results | map(attribute='stderr') | select | list }}
+        quiet: true
+
+    - name: Read the binary of Claude Code
+      ansible.builtin.stat:
+        path: "{{ claude_binary }}"
+        follow: true
+      become: true
+      register: verify_claude_binary
+
+    - name: Assert that the binary of Claude Code belongs to dev, installed in its home
+      ansible.builtin.assert:
+        that: verify_claude_binary.stat.pw_name | default('') == claude_user
+        fail_msg: "{{ claude_binary }} belongs to {{ verify_claude_binary.stat.pw_name | default('nobody') }}"
+        quiet: true
+
+    - name: Read the settings and the global configuration of Claude
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      become: true
+      loop:
+        - "{{ claude_home }}/.claude/settings.json"
+        - "{{ claude_home }}/.claude.json"
+      register: verify_claude_config
+
+    - name: Assert that Claude starts in auto mode and trusts the folder of the Protos
+      vars:
+        verify_claude_settings: "{{ verify_claude_config.results[0].content | b64decode | from_json }}"
+        verify_claude_global: "{{ verify_claude_config.results[1].content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - verify_claude_settings.permissions.defaultMode | default('') == claude_settings.permissions.defaultMode
+          - verify_claude_global.projects[claude_protos_dir].hasTrustDialogAccepted | default(false)
+          - verify_claude_global.remoteDialogSeen | default(false)
+        fail_msg: >-
+          the settings of Claude or the trust of {{ claude_protos_dir }} are missing: run
+          site.yml --tags claude
+        quiet: true
+
+    - name: Read whether the services of dev start with the server
+      ansible.builtin.stat:
+        path: "/var/lib/systemd/linger/{{ claude_user }}"
+      register: verify_claude_linger
+
+    - name: Read the user id of dev
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ claude_user }}"
+
+    - name: As dev, read the state of the Nursery
+      ansible.builtin.systemd_service:
+        name: "{{ claude_nursery_service }}"
+        scope: user
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      register: verify_nursery
+
+    - name: Assert that the Nursery runs and starts with the server
+      ansible.builtin.assert:
+        that:
+          - verify_claude_linger.stat.exists
+          - verify_nursery.status.ActiveState | default('') == 'active'
+          - verify_nursery.status.SubState | default('') == 'running'
+          - verify_nursery.status.UnitFileState | default('') == 'enabled'
+        fail_msg: >-
+          the Nursery is {{ verify_nursery.status.UnitFileState | default('missing') }} and
+          {{ verify_nursery.status.ActiveState | default('missing') }}
+          ({{ verify_nursery.status.SubState | default('') }}), linger of dev:
+          {{ verify_claude_linger.stat.exists }}
+        quiet: true
+
+    - name: Read the owner and the folder of the process of the Nursery
+      ansible.builtin.stat:
+        path: "/proc/{{ verify_nursery.status.MainPID }}/cwd"
+      become: true
+      register: verify_nursery_process
+
+    - name: Assert that the Nursery runs as dev in the folder of the Protos
+      ansible.builtin.assert:
+        that:
+          - verify_nursery_process.stat.pw_name | default('') == claude_user
+          - verify_nursery_process.stat.lnk_source | default('') == claude_protos_dir
+        fail_msg: >-
+          the Nursery runs as {{ verify_nursery_process.stat.pw_name | default('?') }} in
+          {{ verify_nursery_process.stat.lnk_source | default('?') }}
+        quiet: true
+
+    # Remote Control and Claude refuse root, and Nebula never runs Claude as root.
+    - name: Look for Claude running as root
+      ansible.builtin.command: pgrep --uid root --exact claude
+      register: verify_claude_root
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Claude never runs as root
+      ansible.builtin.assert:
+        that: verify_claude_root.rc == 1
+        fail_msg: "Claude runs as root: {{ verify_claude_root.stdout_lines }}"
         quiet: true
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
