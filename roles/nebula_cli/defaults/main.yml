@@ -1,8 +1,7 @@
 ---
 # The nebula CLI manages the Protos (ADR 0001): it runs as dev, from the Nursery or a terminal.
-nebula_cli_user: dev
+# It reads its settings from /etc/nebula/nebula.conf, a path written in the CLI itself.
 nebula_cli_binary: /usr/local/bin/nebula
-nebula_cli_config_dir: /etc/nebula
 
 # The folder of the Protos, the one the Nursery is opened on (claude_protos_dir of the claude role).
-nebula_cli_protos_dir: "/home/{{ nebula_cli_user }}/protos"
+nebula_cli_protos_dir: /home/dev/protos
