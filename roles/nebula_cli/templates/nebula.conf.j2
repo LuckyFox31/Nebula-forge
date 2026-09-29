@@ -1,0 +1,7 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Settings of the nebula CLI ({{ nebula_cli_binary }}).
+[nebula]
+# One folder per Proto; the Claude session of a Proto (claude-rc@<Proto>) works in it.
+protos_dir = {{ nebula_cli_protos_dir }}
+# The GitHub organization of the Protos, the only one the server reaches (ADR 0011).
+github_org = {{ nebula_github_org }}

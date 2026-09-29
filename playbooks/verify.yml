@@ -20,6 +20,7 @@
     - ../roles/code_server/defaults/main.yml
     - ../roles/devtools/defaults/main.yml
     - ../roles/claude/defaults/main.yml
+    - ../roles/nebula_cli/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -1153,6 +1154,47 @@
       ansible.builtin.assert:
         that: verify_claude_root.rc == 1
         fail_msg: "Claude runs as root: {{ verify_claude_root.stdout_lines }}"
+        quiet: true
+
+    # --- The nebula CLI (ADR 0001, ADR 0012) --------------------------------
+
+    # Validation comes before any call to GitHub or systemd: these refusals create nothing.
+    - name: As dev, list the Protos and try to create Protos with a reserved and an invalid name
+      ansible.builtin.command:
+        argv: "{{ [nebula_cli_binary, 'proto'] + item }}"
+      become: true
+      become_user: "{{ nebula_cli_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      loop:
+        - [list]
+        - [create, --, nursery]
+        - [create, --, Not_A_Name]
+      register: verify_nebula_cli
+      changed_when: false
+      failed_when: false
+
+    - name: Read the folders the refused names would have created
+      ansible.builtin.stat:
+        path: "{{ nebula_cli_protos_dir }}/{{ item }}"
+      become: true
+      loop: [nursery, Not_A_Name]
+      register: verify_nebula_cli_refused
+
+    - name: Assert that the nebula CLI lists the Protos and refuses reserved and invalid names
+      ansible.builtin.assert:
+        that:
+          - verify_nebula_cli.results[0].rc == 0
+          - verify_nebula_cli.results[0].stdout is search('^PROTO +SESSION +PREVIEWS|^No Protos yet', multiline=true)
+          - verify_nebula_cli.results[1].rc == 1
+          - "'reserved' in verify_nebula_cli.results[1].stderr"
+          - verify_nebula_cli.results[2].rc == 1
+          - "'invalid name' in verify_nebula_cli.results[2].stderr"
+          - verify_nebula_cli_refused.results | selectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          the nebula CLI misbehaves (site.yml --tags nebula_cli):
+          {{ verify_nebula_cli.results | map(attribute='stdout') | list }}
+          {{ verify_nebula_cli.results | map(attribute='stderr') | select | list }}
         quiet: true
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
