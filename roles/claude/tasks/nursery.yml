@@ -1,0 +1,93 @@
+---
+# The unit template lives in /etc/systemd/user, owned by root: dev uses it, but never changes it.
+- name: Install the unit template of the Remote Control servers
+  ansible.builtin.template:
+    src: claude-rc@.service.j2
+    dest: "{{ claude_rc_unit_dir }}/claude-rc@.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Nursery
+
+- name: Create the drop-in directory of the Nursery
+  ansible.builtin.file:
+    path: "{{ claude_rc_unit_dir }}/{{ claude_nursery_service }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Open the Nursery on the folder of the Protos
+  ansible.builtin.template:
+    src: nursery.conf.j2
+    dest: "{{ claude_rc_unit_dir }}/{{ claude_nursery_service }}.d/nebula.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Nursery
+
+# The services of dev then start with the server, without anyone logging in.
+- name: Let the services of dev start with the server
+  ansible.builtin.command: "loginctl enable-linger {{ claude_user }}"
+  args:
+    creates: "/var/lib/systemd/linger/{{ claude_user }}"
+
+# In --check mode on a fresh server, dev does not exist yet.
+- name: Read the user id of dev
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ claude_user }}"
+    fail_key: false
+
+- name: Note the user id of dev and where its service manager listens
+  ansible.builtin.set_fact:
+    claude_uid: "{{ (ansible_facts.getent_passwd[claude_user] | default([''] * 2, true))[1] }}"
+    claude_runtime_dir: "/run/user/{{ (ansible_facts.getent_passwd[claude_user] | default([''] * 2, true))[1] }}"
+
+# Lingering starts it, but not always before the next task: wait for it.
+- name: Start the service manager of dev
+  ansible.builtin.systemd_service:
+    name: "user@{{ claude_uid }}.service"
+    state: started
+  when: claude_uid | length > 0
+
+- name: Read the account Claude is logged in with
+  ansible.builtin.command: "{{ claude_binary }} auth status --json"
+  become: true
+  become_user: "{{ claude_user }}"
+  register: claude_auth
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: claude_binary_installed.stat.exists or not ansible_check_mode
+
+# Remote Control needs a claude.ai login: an API key or a setup-token does not do.
+- name: Note whether Claude is logged in with claude.ai
+  vars:
+    claude_auth_status: >-
+      {{ claude_auth.stdout | from_json if claude_auth.stdout | default('') is match('\s*\{') else {} }}
+  ansible.builtin.set_fact:
+    claude_logged_in: >-
+      {{ claude_auth_status.loggedIn | default(false) | bool
+         and claude_auth_status.authMethod | default('') == 'claude.ai' }}
+
+- name: Remind to log Claude in
+  ansible.builtin.debug:
+    msg: >-
+      Claude is not logged in on the server: the Nursery waits. scripts/wizard-claude.sh walks you
+      through "claude auth login", then runs this role again to start it.
+  when: not claude_logged_in
+
+- name: Start the Nursery now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ claude_nursery_service }}"
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  become_user: "{{ claude_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  register: claude_nursery_start
+  when: claude_logged_in
