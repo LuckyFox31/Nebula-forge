@@ -1163,7 +1163,7 @@
       ansible.builtin.command:
         argv: "{{ [nebula_cli_binary, 'proto'] + item }}"
       become: true
-      become_user: "{{ nebula_cli_user }}"
+      become_user: "{{ claude_user }}"
       environment:
         XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
       loop:

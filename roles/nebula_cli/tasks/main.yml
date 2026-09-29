@@ -17,7 +17,7 @@
 
 - name: Create the configuration directory of Nebula
   ansible.builtin.file:
-    path: "{{ nebula_cli_config_dir }}"
+    path: /etc/nebula
     state: directory
     owner: root
     group: root
@@ -26,7 +26,7 @@
 - name: Configure the nebula CLI
   ansible.builtin.template:
     src: nebula.conf.j2
-    dest: "{{ nebula_cli_config_dir }}/nebula.conf"
+    dest: /etc/nebula/nebula.conf
     owner: root
     group: root
     mode: "0644"

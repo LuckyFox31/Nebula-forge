@@ -58,7 +58,7 @@ def session_unit(name):
     return f"claude-rc@{name}.service"
 
 
-def list_protos(protos_dir):
+def proto_folders(protos_dir):
     if not protos_dir.is_dir():
         return []
     return sorted(
@@ -73,7 +73,7 @@ def read_previews(proto_dir):
         return []
 
 
-def check_name(name, config):
+def check_available(name, config):
     if not NAME_PATTERN.fullmatch(name):
         raise NebulaError(
             f"invalid name '{name}': use 1 to 63 lowercase letters, digits and dashes, "
@@ -84,7 +84,7 @@ def check_name(name, config):
     protos_dir = config["protos_dir"]
     if (protos_dir / name).exists():
         raise NebulaError(f"a Proto named '{name}' already exists in {protos_dir}")
-    for proto in list_protos(protos_dir):
+    for proto in proto_folders(protos_dir):
         for host in read_previews(proto):
             if host.split(".")[0] == name:
                 raise NebulaError(f"'{name}' is the subdomain of a Preview of {proto.name}: {host}")
@@ -101,17 +101,17 @@ def trust_folder(folder):
     """
     config_path = pathlib.Path.home() / ".claude.json"
     try:
-        config = json.loads(config_path.read_text())
+        claude_config = json.loads(config_path.read_text())
     except FileNotFoundError:
-        config = {}
+        claude_config = {}
     except (OSError, ValueError) as error:
         raise NebulaError(f"cannot read {config_path}: {error}") from None
-    config.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})["hasTrustDialogAccepted"] = True
+    claude_config.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})["hasTrustDialogAccepted"] = True
 
     descriptor, temporary = tempfile.mkstemp(dir=config_path.parent, prefix=".claude.json.")
     try:
         with os.fdopen(descriptor, "w") as file:
-            json.dump(config, file, indent=2)
+            json.dump(claude_config, file, indent=2)
             file.write("\n")
         os.chmod(temporary, 0o600)
         os.replace(temporary, config_path)
@@ -120,8 +120,8 @@ def trust_folder(folder):
         raise
 
 
-def create(name, config):
-    check_name(name, config)
+def create_proto(name, config):
+    check_available(name, config)
     repository = f"{config['github_org']}/{name}"
     folder = config["protos_dir"] / name
 
@@ -143,12 +143,16 @@ def create(name, config):
 
     result = run("systemctl", "--user", "enable", "--now", session_unit(name))
     if result.returncode != 0:
-        raise NebulaError(f"could not start the Claude session of {name}: {result.stderr.strip()}")
+        raise NebulaError(
+            f"could not start the Claude session of {name}: {result.stderr.strip()}\n"
+            f"The repository and {folder} exist: start it with "
+            f"systemctl --user enable --now {session_unit(name)}"
+        )
     print(f"Started its Claude session: '{name}' in the Claude app")
 
 
-def list_command(config):
-    protos = list_protos(config["protos_dir"])
+def list_protos(config):
+    protos = proto_folders(config["protos_dir"])
     if not protos:
         print(f"No Protos yet in {config['protos_dir']}: create one with nebula proto create <name>")
         return
@@ -163,7 +167,7 @@ def list_command(config):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="group", required=True, metavar="proto")
+    commands = parser.add_subparsers(required=True, metavar="proto")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -179,9 +183,9 @@ def main():
     try:
         config = load_config()
         if arguments.action == "create":
-            create(arguments.name, config)
+            create_proto(arguments.name, config)
         else:
-            list_command(config)
+            list_protos(config)
     except NebulaError as error:
         print(f"nebula: error: {error}", file=sys.stderr)
         return 1
