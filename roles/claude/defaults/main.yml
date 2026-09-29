@@ -1,0 +1,26 @@
+---
+# Claude Code runs as dev, never as root: installed by the native installer in the home of dev,
+# where it updates itself.
+claude_user: dev
+claude_home: "/home/{{ claude_user }}"
+claude_binary: "{{ claude_home }}/.local/bin/claude"
+claude_installer_url: https://claude.ai/install.sh
+claude_download_dir: /var/cache/nebula
+
+# The Protos live here, one folder each. The Nursery is opened on the folder itself.
+claude_protos_dir: "{{ claude_home }}/protos"
+
+# Settings of Claude that Ansible enforces in ~/.claude/settings.json of dev. They are merged into
+# the file: whatever Claude writes there itself (plugins, /config) is kept. Only
+# ~/.claude/settings.json takes "auto" as default mode.
+claude_settings:
+  permissions:
+    defaultMode: auto
+
+# One Remote Control server per Proto (claude-rc@<Proto>), plus the Nursery (claude-rc@nursery),
+# as user units of dev, which linger to start with the server. "nursery" is therefore not a name
+# for a Proto.
+claude_rc_unit_dir: /etc/systemd/user
+claude_nursery_instance: nursery
+claude_nursery_service: "claude-rc@{{ claude_nursery_instance }}.service"
+claude_nursery_name: Nursery
