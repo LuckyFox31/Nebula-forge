@@ -1220,20 +1220,30 @@
       become: true
       become_user: "{{ claude_user }}"
       block:
-        - name: As dev, create a test Proto
+        # Written as root for dev, like the roles do: becoming dev to copy a file needs ACLs that
+        # the server lacks (Ansible then falls back to a chmod the server refuses).
+        - name: Create a test Proto for dev
           ansible.builtin.file:
             path: "{{ verify_expose_dir }}"
             state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
             mode: "0755"
+          become: true
+          become_user: root
 
-        - name: As dev, write the compose file of the test Proto
+        - name: Write the compose file of the test Proto for dev
           ansible.builtin.copy:
             content: |
               services:
                 web:
                   image: {{ verify_docker_test_image }}
             dest: "{{ verify_expose_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
             mode: "0644"
+          become: true
+          become_user: root
           register: verify_expose_compose
 
         # Like the clone of a Proto: nebula keeps its override out of git.
