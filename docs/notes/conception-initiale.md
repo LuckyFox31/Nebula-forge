@@ -39,7 +39,7 @@ Fonctionnalités attendues :
 | Type de datacenter | Datacenter classique, **pas de Local Zone** (les Local Zones ne supportent pas Docker) |
 | Distribution | **Ubuntu 26.04 LTS** (noyau 7.x, cgroup v2 uniquement, containerd 2.x) |
 | Hostname | `nebula` (inventaire Ansible : `nebula-01`) |
-| Domaine | **`<domaine>`**, acheté chez Cloudflare Registrar, DNS gérés par Cloudflare. Domaine **dédié** à Nebula. |
+| Domaine | Un domaine **dédié** à Nebula (`<domaine>`), acheté chez Cloudflare Registrar, DNS gérés par Cloudflare. |
 | Plan Claude | **Max 5x** (abonnement personnel) |
 | Repo d'infrastructure | **`Nebula-core`** (GitHub, privé) |
 | Outil de provisionnement | **Ansible** (rôles maison, pas de rôles communautaires sauf nécessité) |
@@ -155,7 +155,7 @@ Fonctionnalités attendues :
 | 6 | **Mode `--spawn`** de Remote Control : `same-dir` (défaut) ou `worktree` ? | `worktree` nécessite un repo git et évite les conflits entre sessions parallèles. |
 | 7 | **Port UDP de WireGuard** : 51820 par défaut ou un autre ? | |
 | 8 | **Datacenter OVH** choisi | À renseigner dans l'inventaire. |
-| 9 | **Prix de renouvellement** du `.xyz` et **filtrage d'entreprise** | Le `.xyz` est parfois bloqué par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
+| 9 | **Prix de renouvellement** du domaine et **filtrage d'entreprise** | Certaines extensions (`.xyz`) sont parfois bloqué par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
 | 10 | **Previews client vs internes** | Possibilité de garder certaines previews uniquement derrière WireGuard. Réglage par projet dans Traefik. |
 | 11 | **Bucket Object Storage OVH** pour restic | À créer (phase 5). |
 | 12 | **Test des demandes d'autorisation sur mobile** | Le mode auto a résolu le blocage, mais l'affichage des demandes d'autorisation sur mobile n'a pas été confirmé formellement (bug connu côté app). |
@@ -173,7 +173,7 @@ Fonctionnalités attendues :
 | **SSH via Cloudflare Access** (`cloudflared` en ProxyCommand) | Écartée | Claude Desktop utilise sa propre implémentation SSH (ssh2), compatibilité avec ProxyCommand non garantie ; confiance supplémentaire envers Cloudflare. |
 | **Port 443 auto-hébergé** (Traefik + Let's Encrypt + Authelia + CrowdSec) | Écartée | Port visible sur Internet, exposé aux bots et aux attaques. |
 | **Pangolin sur un VPS « portier »** (~5 €/mois) | **Reportée** | Alternative souveraine à Cloudflare, envisageable plus tard. Traefik étant le point de routage, seule la couche d'exposition changerait. |
-| **Utiliser `<domaine-personnel>`** | Écartée | Domaine déjà utilisé en production : migration DNS à risque, pas de wildcard Access possible, collisions de noms, risque d'impacter d'autres projets. |
+| **Utiliser le domaine personnel existant** | Écartée | Domaine déjà utilisé en production : migration DNS à risque, pas de wildcard Access possible, collisions de noms, risque d'impacter d'autres projets. |
 | **Enregistrement A vers le VPS** | Écartée | Incompatible avec un serveur sans port web ouvert ; le tunnel Cloudflare impose une zone gérée par Cloudflare. |
 | **Sous-domaines à deux niveaux** (`projet.dev.domaine`) | Écartée | Non couverts par le certificat gratuit de Cloudflare (option payante). |
 | **Homepage, Portainer, Dockge, Beszel, Netdata** | Écartées | Préférence pour un dashboard maison, plus simple et limité aux besoins réels. |
@@ -194,7 +194,7 @@ Fonctionnalités attendues :
 ### Phase 0 — Décisions et comptes ✅
 
 - VPS-3 commandé chez OVH, sous Ubuntu 26.04 LTS.
-- Domaine `<domaine>` acheté chez Cloudflare (0,85 € la première année).
+- Domaine dédié acheté chez Cloudflare.
 - Plan Claude Max 5x conservé.
 - Nom du projet : **Nebula**, repo **`Nebula-core`**.
 - Premier jet du `CLAUDE.md` du repo rédigé.
