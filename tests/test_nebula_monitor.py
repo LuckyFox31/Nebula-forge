@@ -150,10 +150,21 @@ class NebulaMonitorTest(unittest.TestCase):
         self.assertEqual(ping["headers"]["Priority"], "low")
         self.assertRegex(ping["body"], rf"^Nebula is up\. Disk {self.folder}: \d+ % full\.$")
 
+    # Started by systemd through OnFailure= (nebula-unit-failed@<unit>.service).
+    def test_a_failed_unit_raises_an_alert_naming_it(self):
+        result = self.monitor("failed", "nebula-backup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [alert] = self.ntfy.received
+        self.assertEqual(alert["headers"]["Priority"], "high")
+        self.assertEqual(
+            alert["body"], "nebula-backup failed. Read why on the server: journalctl -u nebula-backup",
+        )
+
     def test_messages_never_hold_the_topic(self):
         self.configure(threshold=0)
         self.monitor("disk")
         self.monitor("ping")
+        self.monitor("failed", "nebula-backup")
         for notification in self.ntfy.received:
             self.assertNotIn(TOPIC, notification["body"])
             self.assertNotIn(TOPIC, str(notification["headers"]))

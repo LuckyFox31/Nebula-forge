@@ -56,7 +56,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 3. **Pare-feu en « deny incoming »** (UFW, backend iptables-nft). Jamais de règles `nft` directes : Docker ne les supporte pas.
 4. **Aucun secret en clair dans un dépôt.** Les secrets sont dans Ansible Vault, dans le dépôt de configuration privé, jamais dans `nebula-forge`.
 5. **Aucune clé personnelle sur le serveur.** L'accès GitHub du serveur passe par `gh auth` avec un token fine-grained limité à l'organisation GitHub dédiée aux Protos.
-6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, GitHub des Protos : ADR 0011, sujet ntfy.sh des alertes : ADR 0013, sauvegardes). Tout nouveau secret sur le serveur exige un ADR.
+6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, GitHub des Protos : ADR 0011, sujet ntfy.sh des alertes : ADR 0013, mot de passe restic et clés du bucket des sauvegardes : ADR 0014). Tout nouveau secret sur le serveur exige un ADR.
 7. **Tout ce qui passe par Cloudflare est protégé par Access** (wildcard). Aucune exception sans validation explicite.
 8. **Les clés privées WireGuard des Devices ne quittent jamais les Devices** : seules les clés publiques entrent dans l'inventaire. La clé privée du serveur est dans Vault.
 9. **Le Vault ne s'ouvre jamais depuis le serveur** : Ansible tourne uniquement depuis le Mac.
@@ -92,7 +92,7 @@ Toujours depuis la racine de `nebula-forge`, avec l'inventaire du dépôt privé
 ansible-galaxy collection install -r requirements.yml                    # collections épinglées, dans .ansible/collections
 security add-generic-password -a "$USER" -s nebula-vault -w              # une seule fois : range le mot de passe du Vault
 ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
-ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Proto et Playwright de test, supprimés à la fin
+ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Protos et Playwright de test, supprimés à la fin, et une sauvegarde de plus
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
 scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
@@ -101,6 +101,7 @@ scripts/wizard-github.sh                                                 # étap
 scripts/wizard-claude.sh                                                 # étape humaine de Claude (claude auth login sous dev), puis Nursery et vérification
 scripts/wizard-phone.sh                                                  # la promesse depuis le téléphone : Proto par la Nursery, Preview, rechargement à chaud, demande d'autorisation
 scripts/wizard-monitoring.sh                                             # étape humaine des alertes (sujet ntfy.sh, abonnement), puis application, alerte de test et vérification
+scripts/wizard-backup.sh                                                 # étapes humaines des sauvegardes (bucket S3, clés), puis application, première sauvegarde, restauration réelle et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff

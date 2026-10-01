@@ -1,0 +1,133 @@
+# Backups and restoration
+
+Nebula backs itself up every night with [restic](https://restic.net), to a bucket of an S3-compatible
+object storage. Everything is encrypted on the server, with the password of the restic repository,
+before it leaves. Setting it up: `scripts/wizard-backup.sh`.
+
+## What is backed up
+
+| Backed up | Path on the server |
+|---|---|
+| The Protos | `/home/dev/protos` |
+| The configuration of Claude (settings, memory, sessions) | `/home/dev/.claude`, `/home/dev/.claude.json` |
+| The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
+| The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
+
+Left out:
+
+- dependencies and build caches, wherever they are: `node_modules`, `.venv`, `venv`, `__pycache__`,
+  `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.cache`… (the full list is `backup_excludes` in
+  `roles/backup/defaults/main.yml`), and every directory tagged as a cache (`CACHEDIR.TAG`). A Proto
+  rebuilds them when it starts;
+- anonymous Docker volumes, and named volumes named after a dependency (`shop_node_modules`);
+- the claude.ai login of `dev`: log in again with `scripts/wizard-claude.sh`.
+
+The backup runs at 03:00 (server time), and at boot when the server was off at that time. It keeps
+the last snapshot of each of the last 7 days, 4 weeks and 6 months. When it fails, your phone gets a
+notification through ntfy (`nebula-backup failed`).
+
+A database copied while it runs may restore in an inconsistent state. When the data of a Proto
+matters, have the Proto export it to a file in its folder (a dump), which the backup takes along.
+
+## Everyday commands
+
+On the server, as `ops` (`ssh ops@10.8.0.1`, through WireGuard). `nebula-backup restic` runs restic
+with the repository and the secrets of Nebula: every restic command works after it.
+
+```bash
+sudo nebula-backup restic snapshots                      # list the snapshots
+sudo nebula-backup restic ls latest /home/dev/protos     # list what the latest snapshot holds
+sudo nebula-backup restore-test                          # restore the witness file and compare it
+sudo systemctl start nebula-backup                       # back up now
+journalctl -u nebula-backup                              # read what the backups did
+systemctl list-timers nebula-backup                      # when the next backup runs
+```
+
+The verification playbook (`playbooks/verify.yml`) runs a backup, checks that dependencies and build
+caches are left out, and restores the witness file for real.
+
+## Restore files or a Proto
+
+Restore into a temporary folder first, then put back what you need. Restic restores the full path
+under the target: `/home/dev/protos/shop` lands in `/tmp/restore/home/dev/protos/shop`.
+
+```bash
+sudo nebula-backup restic snapshots --path /home/dev/protos     # pick a snapshot, or use latest
+sudo nebula-backup restic restore latest --target /tmp/restore --include /home/dev/protos/shop
+sudo ls -la /tmp/restore/home/dev/protos/shop
+```
+
+Then put it back, owned by `dev`, and remove the temporary folder:
+
+```bash
+sudo rsync -a /tmp/restore/home/dev/protos/shop/ /home/dev/protos/shop/
+sudo chown -R dev:dev /home/dev/protos/shop
+sudo rm -rf /tmp/restore
+```
+
+Add `--delete` to `rsync` to also remove the files created since the snapshot. Restart the Proto:
+its dependencies are installed again.
+
+## Restore a Docker volume
+
+The volume must exist in Docker before its data goes back. As `dev`, in the folder of the Proto:
+
+```bash
+docker compose down          # never -v: it would delete the volumes
+docker compose create        # creates the volumes, empty when they were missing
+```
+
+Then, as `ops`, restore the data of the volume (here `shop_db`) and put it back in place. Restic keeps
+the owners of the files, the ones the containers expect:
+
+```bash
+sudo nebula-backup restic restore latest --target /tmp/restore --include /var/lib/docker/volumes/shop_db/_data
+sudo rsync -a --delete /tmp/restore/var/lib/docker/volumes/shop_db/_data/ /var/lib/docker/volumes/shop_db/_data/
+sudo rm -rf /tmp/restore
+```
+
+Then, as `dev`: `docker compose up -d`.
+
+## Rebuild a lost server
+
+1. Reinstall the server, then follow the installation again: `bootstrap.yml`, the wizards and
+   `site.yml`. With the same Vault, the backup role finds the existing repository and keeps it.
+2. Restore the Protos and the configuration of Claude in place, as `ops`, with the sessions of
+   Claude stopped:
+
+   ```bash
+   sudo systemctl --user -M dev@ stop 'claude-rc@*'
+   sudo nebula-backup restic restore latest --target / \
+     --include /home/dev/protos --include /home/dev/.claude --include /home/dev/.claude.json
+   ```
+
+3. From the Mac, run `site.yml` again: it brings back what Ansible manages in the configuration of
+   Claude, and starts the Nursery again.
+4. For each Proto, restore its Docker volumes as above. Then, as `dev`, start its Claude session and
+   the Proto itself (its Previews come back with it):
+
+   ```bash
+   systemctl --user enable --now claude-rc@shop
+   cd ~/protos/shop && docker compose up -d
+   ```
+
+5. Run `scripts/wizard-claude.sh` if Claude asks to log in, then the verification playbook.
+
+## Restore without the server, from the Mac
+
+The backups only need the repository, its password and the keys of the bucket: the server is not
+needed. Read the values from the configuration repository (`nebula_backup_repository` in `main.yml`;
+the others with `ansible-vault view ../nebula-config/inventory/group_vars/nebula/vault.yml`), then:
+
+```bash
+brew install restic
+export RESTIC_REPOSITORY='s3:https://<endpoint>/<bucket>'
+read -rs RESTIC_PASSWORD && export RESTIC_PASSWORD               # vault_backup_password
+read -rs AWS_ACCESS_KEY_ID && export AWS_ACCESS_KEY_ID           # vault_backup_access_key_id
+read -rs AWS_SECRET_ACCESS_KEY && export AWS_SECRET_ACCESS_KEY   # vault_backup_secret_access_key
+restic snapshots
+restic restore latest --target ~/nebula-restore --include /home/dev/protos/shop
+```
+
+Without the password of the restic repository, the backups cannot be read by anyone: keep the
+password of your Vault somewhere safe besides the Mac.

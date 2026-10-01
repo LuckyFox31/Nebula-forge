@@ -22,6 +22,10 @@ monitoring_disk_schedule: "*:0/15"
 # (the server, its network, or the alerts themselves). In the time zone of the server.
 monitoring_ping_schedule: "*-*-* 09:00:00"
 
+# A unit that fails alerts the phone when it names this template in OnFailure=, as
+# OnFailure={{ monitoring_failure_unit }}@%N.service: the backup does (backup role).
+monitoring_failure_unit: nebula-unit-failed
+
 monitoring_disk_unit: nebula-disk-alert
 monitoring_ping_unit: nebula-health-ping
 monitoring_timers:
