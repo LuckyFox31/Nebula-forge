@@ -975,9 +975,11 @@
           ({{ verify_observatory_service.status.SubState | default('') }})
         quiet: true
 
+    # As root: ops cannot even list the directory, which belongs to dev alone.
     - name: Read the configuration of the Observatory and its directory
       ansible.builtin.stat:
         path: "{{ item }}"
+      become: true
       loop:
         - "{{ observatory_config | dirname }}"
         - "{{ observatory_config }}"
