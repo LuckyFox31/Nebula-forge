@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Context } from "hono";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
 
@@ -11,6 +12,10 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
 };
 
 const HOST = "nebula.example.com";
+// Every Device reaches the Observatory through Traefik: one address on the proxy network. A Preview
+// can also reach it directly, from its own address (ADR 0017).
+const TRAEFIK = "172.18.0.2";
+const PREVIEW = "172.18.0.9";
 const DAY = 24 * 60 * 60 * 1000;
 
 let directory: string;
@@ -22,16 +27,24 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "observatory-test-"));
   store = openStore(join(directory, "observatory.db"));
   clock = Date.UTC(2026, 9, 1, 12);
-  app = createApp({ store, passwordDigest: vector.digest, now: () => clock });
+  app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress });
 });
+
+// The address of the connection, which app.request() does not have: given by the test.
+function remoteAddress(c: Context) {
+  return c.req.header("X-Test-Remote-Address") ?? TRAEFIK;
+}
 
 afterEach(() => {
   store.close();
   rmSync(directory, { recursive: true, force: true });
 });
 
-function request(path: string, init: { method?: string; cookie?: string; csrf?: string; origin?: string; body?: unknown } = {}) {
-  const headers = new Headers({ Host: HOST });
+function request(
+  path: string,
+  init: { method?: string; cookie?: string; csrf?: string; origin?: string; body?: unknown; from?: string } = {},
+) {
+  const headers = new Headers({ Host: HOST, "X-Test-Remote-Address": init.from ?? TRAEFIK });
   if (init.cookie) headers.set("Cookie", init.cookie);
   if (init.csrf) headers.set("X-CSRF-Token", init.csrf);
   if (init.origin) headers.set("Origin", init.origin);
@@ -43,8 +56,8 @@ function request(path: string, init: { method?: string; cookie?: string; csrf?: 
   });
 }
 
-function login(password = vector.password) {
-  return request("/api/login", { method: "POST", body: { password } });
+function login(password = vector.password, from = TRAEFIK) {
+  return request("/api/login", { method: "POST", body: { password }, from });
 }
 
 /** Logs in and returns what a browser keeps: the cookie, and the CSRF token from the response. */
@@ -109,6 +122,18 @@ describe("limit of login attempts", () => {
     for (let attempt = 0; attempt < 5; attempt++) await login("wrong password");
     clock += 15 * 60 * 1000 + 1;
     expect((await login()).status).toBe(200);
+  });
+
+  it("counts the failures of each address apart: a Preview cannot block the Devices behind Traefik", async () => {
+    for (let attempt = 0; attempt < 5; attempt++) expect((await login("wrong password", PREVIEW)).status).toBe(401);
+    expect((await login(vector.password, PREVIEW)).status).toBe(429);
+    expect((await login()).status).toBe(200);
+  });
+
+  it("keeps blocking an address when another one logs in", async () => {
+    for (let attempt = 0; attempt < 5; attempt++) await login("wrong password", PREVIEW);
+    expect((await login()).status).toBe(200);
+    expect((await login(vector.password, PREVIEW)).status).toBe(429);
   });
 
   it("forgets the failures after a successful login", async () => {
@@ -228,7 +253,7 @@ describe("interface", () => {
     mkdirSync(join(publicDir, "assets"), { recursive: true });
     writeFileSync(join(publicDir, "index.html"), "<title>Nebula Observatory</title>");
     writeFileSync(join(publicDir, "assets", "index-abc123.js"), "console.log('nebula')");
-    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, publicDir });
+    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, publicDir });
   });
 
   it("serves the page of the interface for every route of the interface, logged in or not", async () => {

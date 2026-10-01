@@ -1,3 +1,4 @@
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -16,13 +17,18 @@ export interface AppOptions {
   /** scrypt digest of the password (ADR 0017). */
   passwordDigest: string;
   now?: () => number;
+  /**
+   * The address the connection comes from, never a header: Traefik for every Device, or a container
+   * of the proxy network that reaches the Observatory directly (ADR 0017).
+   */
+  remoteAddress?: (c: Context) => string;
   /** The built interface (dist/public): served for every route but /api. */
   publicDir?: string;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
 
-export function createApp({ store, passwordDigest, now = Date.now, publicDir }: AppOptions) {
+export function createApp({ store, passwordDigest, now = Date.now, remoteAddress = connectionAddress, publicDir }: AppOptions) {
   const app = new Hono<Env>();
 
   app.use(
@@ -70,19 +76,22 @@ export function createApp({ store, passwordDigest, now = Date.now, publicDir }: 
     if (typeof body?.password !== "string" || body.password.length === 0) {
       return c.json({ error: "Type the password." }, 400);
     }
+    // Counted per address: a Preview that reaches the Observatory directly only blocks itself, never
+    // the Devices, which all come through Traefik.
+    const address = remoteAddress(c);
     const time = now();
-    const failures = store.failuresSince(time - FAILURE_WINDOW_MS);
+    const failures = store.failuresSince(address, time - FAILURE_WINDOW_MS);
     if (failures.length >= MAX_FAILURES) {
       const retryAfter = Math.ceil((failures[failures.length - MAX_FAILURES]! + FAILURE_WINDOW_MS - time) / 1000);
       c.header("Retry-After", String(Math.max(retryAfter, 1)));
       return c.json({ error: `Too many failed attempts. Try again in ${Math.ceil(retryAfter / 60)} minutes.` }, 429);
     }
     // Counted before the check, which takes time: attempts made at the same time are counted too.
-    store.recordFailure(time);
+    store.recordFailure(address, time);
     if (!(await verifyPassword(body.password, passwordDigest))) {
       return c.json({ error: "Wrong password." }, 401);
     }
-    store.clearFailures();
+    store.clearFailures(address);
     const { token, csrfToken } = store.createSession(now());
     setSessionCookie(c, token);
     return c.json({ csrfToken });
@@ -136,6 +145,10 @@ function endSession(c: Context<Env>) {
   c.set("ended", true);
   deleteCookie(c, SESSION_COOKIE, { path: "/", secure: true });
   return c.body(null, 204);
+}
+
+function connectionAddress(c: Context): string {
+  return getConnInfo(c).remote.address ?? "unknown";
 }
 
 function cacheControl(value: string): MiddlewareHandler {

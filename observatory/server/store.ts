@@ -15,11 +15,11 @@ export interface Store {
   touchSession(token: string, now: number): Session | null;
   deleteSession(id: string): void;
   deleteAllSessions(): void;
-  /** Counts a login attempt as failed, until clearFailures(): attempts made at the same time count too. */
-  recordFailure(now: number): void;
-  /** The failed attempts since a time, oldest first. */
-  failuresSince(since: number): number[];
-  clearFailures(): void;
+  /** Counts a login attempt from an address as failed, until clearFailures(): attempts made at the same time count too. */
+  recordFailure(address: string, now: number): void;
+  /** The failed attempts of an address since a time, oldest first. */
+  failuresSince(address: string, since: number): number[];
+  clearFailures(address: string): void;
   close(): void;
 }
 
@@ -47,7 +47,8 @@ export function openStore(path: string): Store {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS login_failures (at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS login_failures (address TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS login_failures_by_address ON login_failures (address, at);
   `);
 
   const insertSession = db.prepare("INSERT INTO sessions (id, csrf_token, created_at, expires_at) VALUES (?, ?, ?, ?)");
@@ -56,9 +57,10 @@ export function openStore(path: string): Store {
   const extendSession = db.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?");
   const deleteOne = db.prepare("DELETE FROM sessions WHERE id = ?");
   const deleteAll = db.prepare("DELETE FROM sessions");
-  const insertFailure = db.prepare("INSERT INTO login_failures (at) VALUES (?)");
-  const selectFailures = db.prepare("SELECT at FROM login_failures WHERE at > ? ORDER BY at");
-  const deleteFailures = db.prepare("DELETE FROM login_failures");
+  const insertFailure = db.prepare("INSERT INTO login_failures (address, at) VALUES (?, ?)");
+  const selectFailures = db.prepare("SELECT at FROM login_failures WHERE address = ? AND at > ? ORDER BY at");
+  const deleteFailures = db.prepare("DELETE FROM login_failures WHERE address = ?");
+  const deleteOldFailures = db.prepare("DELETE FROM login_failures WHERE at <= ?");
 
   return {
     createSession(now) {
@@ -81,14 +83,16 @@ export function openStore(path: string): Store {
     deleteAllSessions() {
       deleteAll.run();
     },
-    recordFailure(now) {
-      insertFailure.run(now);
+    recordFailure(address, now) {
+      insertFailure.run(address, now);
     },
-    failuresSince(since) {
-      return (selectFailures.all(since) as { at: number }[]).map((row) => row.at);
+    failuresSince(address, since) {
+      // Older failures no longer count, for any address.
+      deleteOldFailures.run(since);
+      return (selectFailures.all(address, since) as { at: number }[]).map((row) => row.at);
     },
-    clearFailures() {
-      deleteFailures.run();
+    clearFailures(address) {
+      deleteFailures.run(address);
     },
     close() {
       db.close();
