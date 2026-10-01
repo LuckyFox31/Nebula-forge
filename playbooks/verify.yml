@@ -1101,6 +1101,40 @@
           connection: local
           no_log: true
 
+        - name: From the Mac, read the Protos through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_protos
+
+        - name: Find the folders of the Protos
+          ansible.builtin.find:
+            paths: "{{ nebula_cli_protos_dir }}"
+            file_type: directory
+          become: true
+          register: verify_observatory_proto_dirs
+
+        # The Observatory reads the Protos through nebula proto list --json: every folder is a card,
+        # with its link to code-server opened on it.
+        - name: Assert that the Observatory shows every Proto, with code-server opened on its folder
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_protos.json.protos | map(attribute='name') | sort
+                == verify_observatory_proto_dirs.files | map(attribute='path') | map('basename') | sort
+              - verify_observatory_protos.json.protos | map(attribute='codeServerUrl')
+                | reject('match', '^' ~ (verify_code_server_url | regex_escape) ~ '/[?]folder=') | list == []
+              - verify_observatory_protos.json.protos | map(attribute='status')
+                | reject('in', ['running', 'stopped', 'partial']) | list == []
+            fail_msg: >-
+              the Observatory shows {{ verify_observatory_protos.json.protos | map(attribute='name') | list }},
+              the folder of the Protos holds
+              {{ verify_observatory_proto_dirs.files | map(attribute='path') | map('basename') | list }}:
+              {{ verify_observatory_protos.json.protos | map(attribute='codeServerUrl') | list }}
+            quiet: true
+
         - name: From the Mac, log out of the Observatory without the CSRF token
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"

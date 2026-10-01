@@ -12,6 +12,7 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
 };
 
 const HOST = "nebula.example.com";
+const CODE_SERVER = "https://code.example.com";
 // Every Device reaches the Observatory through Traefik: one address on the proxy network. A Preview
 // can also reach it directly, from its own address (ADR 0017).
 const TRAEFIK = "172.18.0.2";
@@ -27,7 +28,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "observatory-test-"));
   store = openStore(join(directory, "observatory.db"));
   clock = Date.UTC(2026, 9, 1, 12);
-  app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress });
+  app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, codeServerUrl: CODE_SERVER });
 });
 
 // The address of the connection, which app.request() does not have: given by the test.
@@ -253,7 +254,7 @@ describe("interface", () => {
     mkdirSync(join(publicDir, "assets"), { recursive: true });
     writeFileSync(join(publicDir, "index.html"), "<title>Nebula Observatory</title>");
     writeFileSync(join(publicDir, "assets", "index-abc123.js"), "console.log('nebula')");
-    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, publicDir });
+    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, publicDir, codeServerUrl: CODE_SERVER });
   });
 
   it("serves the page of the interface for every route of the interface, logged in or not", async () => {

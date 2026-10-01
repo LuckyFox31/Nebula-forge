@@ -11,6 +11,10 @@ import { openStore } from "./store.ts";
 interface Config {
   listen: { host: string; port: number };
   passwordDigest: string;
+  /** The nebula CLI, which reads the state of the Protos and acts on them. */
+  cli: string;
+  /** https://code.<domain>: each Proto links to it, opened on its folder. */
+  codeServerUrl: string;
 }
 
 function required(name: string): string {
@@ -27,6 +31,8 @@ const store = openStore(join(required("STATE_DIRECTORY"), "observatory.db"));
 const app = createApp({
   store,
   passwordDigest: config.passwordDigest,
+  cli: config.cli,
+  codeServerUrl: config.codeServerUrl,
   publicDir: fileURLToPath(new URL("./public", import.meta.url)),
 });
 

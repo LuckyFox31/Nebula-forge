@@ -3,8 +3,11 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
+import { streamSSE } from "hono/streaming";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
+import { NebulaError } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
+import { createProtoFeed, readProtos } from "./protos.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -24,12 +27,32 @@ export interface AppOptions {
   remoteAddress?: (c: Context) => string;
   /** The built interface (dist/public): served for every route but /api. */
   publicDir?: string;
+  /** The nebula CLI: found in the PATH by default. */
+  cli?: string;
+  /** code-server, https://code.<domain>: each Proto links to it, opened on its folder. */
+  codeServerUrl: string;
+  /** How often the state of the Protos is read while a Device listens to it. */
+  protosIntervalMs?: number;
+  /** How often a live stream checks that its session is still valid, and keeps the connection alive. */
+  heartbeatMs?: number;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
 
-export function createApp({ store, passwordDigest, now = Date.now, remoteAddress = connectionAddress, publicDir }: AppOptions) {
+export function createApp({
+  store,
+  passwordDigest,
+  now = Date.now,
+  remoteAddress = connectionAddress,
+  publicDir,
+  cli = "nebula",
+  codeServerUrl,
+  protosIntervalMs = 5000,
+  heartbeatMs = 25000,
+}: AppOptions) {
   const app = new Hono<Env>();
+  const protos = () => readProtos(cli, codeServerUrl);
+  const protoFeed = createProtoFeed(protos, protosIntervalMs);
 
   app.use(
     secureHeaders({
@@ -51,6 +74,8 @@ export function createApp({ store, passwordDigest, now = Date.now, remoteAddress
   const api = new Hono<Env>();
 
   api.onError((error, c) => {
+    // The CLI failed: its own message, in English, tells why.
+    if (error instanceof NebulaError) return c.json({ error: error.message }, 502);
     console.error(error);
     return c.json({ error: "Internal error." }, 500);
   });
@@ -122,6 +147,36 @@ export function createApp({ store, passwordDigest, now = Date.now, remoteAddress
   api.post("/logout-all", (c) => {
     store.deleteAllSessions();
     return endSession(c);
+  });
+
+  api.get("/protos", async (c) => c.json({ protos: await protos() }));
+
+  // The state of the Protos, live: sent at once, then at each change. The stream ends with its
+  // session: a Device logged out, or lost and logged out from another one, stops receiving it.
+  api.get("/protos/events", (c) => {
+    const session = c.get("session");
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      let wake = () => {};
+      const unsubscribe = protoFeed.subscribe((message) => {
+        void stream.writeSSE({ event: message.event, data: JSON.stringify(message.data) });
+      });
+      stream.onAbort(() => {
+        closed = true;
+        wake();
+      });
+      while (!closed && store.hasSession(session.id, now())) {
+        await stream.write(": keep-alive\n\n");
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, heartbeatMs);
+          wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
+      unsubscribe();
+    });
   });
 
   api.all("*", (c) => c.json({ error: "Not found." }, 404));

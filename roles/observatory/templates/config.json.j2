@@ -3,4 +3,6 @@
   "_about": "Read by the Observatory (" ~ observatory_service ~ ") at start. It listens on the server side of the " ~ observatory_network ~ " network, behind Traefik on " ~ observatory_host ~ ". passwordDigest is the scrypt digest of the password of the Vault (ADR 0017).",
   "listen": {"host": observatory_address, "port": observatory_port | int},
   "passwordDigest": observatory_password_digest,
+  "cli": observatory_cli,
+  "codeServerUrl": observatory_code_server_url,
 } | to_nice_json(indent=2, ensure_ascii=False) }}
