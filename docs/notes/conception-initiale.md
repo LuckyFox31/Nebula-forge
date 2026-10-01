@@ -18,7 +18,7 @@ Fonctionnalités attendues :
 
 - **Claude Code tourne sur le serveur** et se pilote à distance : depuis l'app Claude (mobile), claude.ai/code (n'importe quel navigateur) ou Claude Desktop.
 - **Plusieurs projets en parallèle**, chacun dans ses conteneurs **Docker**.
-- **Previews en temps réel** de chaque projet sur `<projet>.310703.xyz`, consultables sur ordinateur et téléphone (hot reload inclus).
+- **Previews en temps réel** de chaque projet sur `<projet>.<domaine>`, consultables sur ordinateur et téléphone (hot reload inclus).
 - **git / GitHub** : push, PR, issues depuis le serveur.
 - **VS Code dans le navigateur** (code-server), ouvrable directement sur le dossier d'un projet.
 - **Un dashboard maison** : conteneurs, URL des projets, lien vers VS Code, performances du VPS.
@@ -39,7 +39,7 @@ Fonctionnalités attendues :
 | Type de datacenter | Datacenter classique, **pas de Local Zone** (les Local Zones ne supportent pas Docker) |
 | Distribution | **Ubuntu 26.04 LTS** (noyau 7.x, cgroup v2 uniquement, containerd 2.x) |
 | Hostname | `nebula` (inventaire Ansible : `nebula-01`) |
-| Domaine | **`310703.xyz`**, acheté chez Cloudflare Registrar, DNS gérés par Cloudflare. Domaine **dédié** à Nebula. |
+| Domaine | Un domaine **dédié** à Nebula (`<domaine>`), acheté chez Cloudflare Registrar, DNS gérés par Cloudflare. |
 | Plan Claude | **Max 5x** (abonnement personnel) |
 | Repo d'infrastructure | **`Nebula-core`** (GitHub, privé) |
 | Outil de provisionnement | **Ansible** (rôles maison, pas de rôles communautaires sauf nécessité) |
@@ -49,9 +49,9 @@ Fonctionnalités attendues :
 | Service | Accès | Exposition publique |
 |---|---|---|
 | SSH, administration, Ansible | **WireGuard** uniquement | Aucune |
-| code-server (`code.310703.xyz`) | **WireGuard** uniquement (DNS → IP privée `10.8.0.1`) | Aucune |
-| Dashboard (`nebula.310703.xyz`) | **WireGuard** uniquement (DNS → IP privée `10.8.0.1`) | Aucune |
-| Previews des projets (`<projet>.310703.xyz`) | **Cloudflare Tunnel + Cloudflare Access** (email + MFA, wildcard) | Via Cloudflare uniquement |
+| code-server (`code.<domaine>`) | **WireGuard** uniquement (DNS → IP privée `10.8.0.1`) | Aucune |
+| Dashboard (`nebula.<domaine>`) | **WireGuard** uniquement (DNS → IP privée `10.8.0.1`) | Aucune |
+| Previews des projets (`<projet>.<domaine>`) | **Cloudflare Tunnel + Cloudflare Access** (email + MFA, wildcard) | Via Cloudflare uniquement |
 | Claude (mode principal) | **Remote Control** (connexion sortante vers Anthropic) | Aucune |
 | Claude (mode complémentaire) | **SSH depuis Claude Desktop**, via WireGuard | Aucune |
 
@@ -62,7 +62,7 @@ Fonctionnalités attendues :
 
 ### 2.3 Accès SSH
 
-- **Une clé ed25519 dédiée par appareil** (`noah-mac@devbox`, `noah-pc@devbox`), avec passphrase, stockée dans le trousseau macOS sur le Mac.
+- **Une clé ed25519 dédiée par appareil** (`mac@devbox`, `pc@devbox`), avec passphrase, stockée dans le trousseau macOS sur le Mac.
 - Raccourci dans `~/.ssh/config` (à renommer `nebula` au lieu de `devbox`).
 - **Jamais de clé privée personnelle sur le serveur** (en particulier la clé GitHub).
 - SSH : clés uniquement, `PermitRootLogin no`, `PasswordAuthentication no`, écoute **uniquement sur l'interface WireGuard** (à partir de la phase 2).
@@ -116,7 +116,7 @@ Fonctionnalités attendues :
 5. **Aucune clé personnelle ni aucun secret de production sur le serveur.**
 6. **Accès GitHub du serveur via `gh auth`** avec des droits limités (token fine-grained limité aux repos concernés) + **protection de branche sur `main`** (Claude passe par des PR).
 7. **2FA** sur OVH, Cloudflare, GitHub. DNSSEC activé sur le domaine.
-8. **Cloudflare Access** sur `*.310703.xyz` : tout sous-domaine exposé est protégé par défaut.
+8. **Cloudflare Access** sur `*.<domaine>` : tout sous-domaine exposé est protégé par défaut.
 9. **Sauvegardes** : sauvegarde quotidienne OVH incluse + restic vers Object Storage. Une sauvegarde n'est validée qu'après une restauration réussie.
 10. **Risque d'injection de prompt** assumé et limité par l'isolation du serveur, l'absence de secrets et les listes blanches d'outils pour les tâches autonomes.
 
@@ -155,7 +155,7 @@ Fonctionnalités attendues :
 | 6 | **Mode `--spawn`** de Remote Control : `same-dir` (défaut) ou `worktree` ? | `worktree` nécessite un repo git et évite les conflits entre sessions parallèles. |
 | 7 | **Port UDP de WireGuard** : 51820 par défaut ou un autre ? | |
 | 8 | **Datacenter OVH** choisi | À renseigner dans l'inventaire. |
-| 9 | **Prix de renouvellement** du `.xyz` et **filtrage d'entreprise** | Le `.xyz` est parfois bloqué par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
+| 9 | **Prix de renouvellement** du domaine et **filtrage d'entreprise** | Certaines extensions (`.xyz`) sont parfois bloqué par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
 | 10 | **Previews client vs internes** | Possibilité de garder certaines previews uniquement derrière WireGuard. Réglage par projet dans Traefik. |
 | 11 | **Bucket Object Storage OVH** pour restic | À créer (phase 5). |
 | 12 | **Test des demandes d'autorisation sur mobile** | Le mode auto a résolu le blocage, mais l'affichage des demandes d'autorisation sur mobile n'a pas été confirmé formellement (bug connu côté app). |
@@ -173,7 +173,7 @@ Fonctionnalités attendues :
 | **SSH via Cloudflare Access** (`cloudflared` en ProxyCommand) | Écartée | Claude Desktop utilise sa propre implémentation SSH (ssh2), compatibilité avec ProxyCommand non garantie ; confiance supplémentaire envers Cloudflare. |
 | **Port 443 auto-hébergé** (Traefik + Let's Encrypt + Authelia + CrowdSec) | Écartée | Port visible sur Internet, exposé aux bots et aux attaques. |
 | **Pangolin sur un VPS « portier »** (~5 €/mois) | **Reportée** | Alternative souveraine à Cloudflare, envisageable plus tard. Traefik étant le point de routage, seule la couche d'exposition changerait. |
-| **Utiliser `luckyfox.dev`** | Écartée | Domaine déjà utilisé en production : migration DNS à risque, pas de wildcard Access possible, collisions de noms, risque d'impacter d'autres projets. |
+| **Utiliser le domaine personnel existant** | Écartée | Domaine déjà utilisé en production : migration DNS à risque, pas de wildcard Access possible, collisions de noms, risque d'impacter d'autres projets. |
 | **Enregistrement A vers le VPS** | Écartée | Incompatible avec un serveur sans port web ouvert ; le tunnel Cloudflare impose une zone gérée par Cloudflare. |
 | **Sous-domaines à deux niveaux** (`projet.dev.domaine`) | Écartée | Non couverts par le certificat gratuit de Cloudflare (option payante). |
 | **Homepage, Portainer, Dockge, Beszel, Netdata** | Écartées | Préférence pour un dashboard maison, plus simple et limité aux besoins réels. |
@@ -194,7 +194,7 @@ Fonctionnalités attendues :
 ### Phase 0 — Décisions et comptes ✅
 
 - VPS-3 commandé chez OVH, sous Ubuntu 26.04 LTS.
-- Domaine `310703.xyz` acheté chez Cloudflare (0,85 € la première année).
+- Domaine dédié acheté chez Cloudflare.
 - Plan Claude Max 5x conservé.
 - Nom du projet : **Nebula**, repo **`Nebula-core`**.
 - Premier jet du `CLAUDE.md` du repo rédigé.
