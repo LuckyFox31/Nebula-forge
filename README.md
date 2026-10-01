@@ -75,7 +75,7 @@ the secrets encrypted by Ansible Vault and the Vault password in the macOS Keych
 installation runs from macOS only. Install:
 
 ```bash
-brew install ansible wireguard-tools
+brew install ansible wireguard-tools gh
 python3 -m pip install pyyaml
 ```
 
@@ -109,7 +109,8 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    3. asks for your domain, your email and your Devices, and finds the SSH key of your Mac;
    4. reminds you to turn on two-factor authentication everywhere, and DNSSEC on your domain;
    5. has you reinstall the server with Ubuntu 26.04 LTS and your SSH key, then asks for its public
-      IP and initial user;
+      IP and initial user, and, if your hosting provider filters traffic with a network firewall,
+      which rules it needs;
    6. then runs one wizard per service, each of which you can also run alone later:
 
       | Wizard | What it does |
@@ -177,7 +178,9 @@ becomes your Nebula again.
 
 [`inventory.example/`](inventory.example/) holds every setting of an installation, each one
 commented: `group_vars/nebula/main.yml` for the settings, `group_vars/nebula/vault.yml` for the
-secrets. The wizard copies it into your configuration repository and fills it in with you.
+secrets, and `group_vars/nebula/cloudflare.yml`, the identifiers that `playbooks/cloudflare.yml`
+writes for you (commit it with the rest). The wizard copies it into your configuration repository
+and fills it in with you.
 
 Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
 token, a GitHub token scoped to the organization of the Protos, the ntfy topic and the backup
