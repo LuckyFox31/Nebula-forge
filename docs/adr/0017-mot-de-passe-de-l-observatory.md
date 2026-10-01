@@ -10,6 +10,6 @@ L'Observatory (`nebula.<domaine>`) pilote tout Nebula : Protos, Previews, sessio
 
 ## Consequences
 
-- La route Traefik de l'Observatory n'accepte que les adresses WireGuard (`10.8.0.0/24`) : un conteneur de Preview est refusé avant même le mot de passe. La route de code-server reçoit la même restriction.
+- La route Traefik de l'Observatory n'accepte que les adresses WireGuard des Devices (`10.8.0.0/24` sauf `10.8.0.1`, celle du serveur, d'où viennent ses processus et les conteneurs sur le réseau de l'hôte) : un conteneur de Preview est refusé avant même le mot de passe. La route de code-server reçoit la même restriction.
 - Session par cookie `HttpOnly`, `Secure`, `SameSite=Strict`, valable 7 jours glissants, protection CSRF, limite de tentatives, déconnexion de toutes les sessions.
 - Changer le mot de passe se fait dans le Vault, puis `site.yml --tags observatory`.

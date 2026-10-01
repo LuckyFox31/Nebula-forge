@@ -659,7 +659,7 @@
           changed_when: true
           failed_when: verify_preview_cleanup.rc != 0 and 'No such container' not in verify_preview_cleanup.stderr
 
-    # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010) ----
+    # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010, ADR 0017)
 
     # The resolver of the Mac, like a browser: some routers refuse answers with private addresses.
     - name: From the Mac, resolve the services of the Devices
@@ -809,6 +809,75 @@
           connection: local
           no_log: true
           when: verify_code_server_before.status is defined
+
+    # A Preview reaches port 443 of Traefik on the proxy network, and could ask it for code.<domain>:
+    # only the WireGuard network gets in (ADR 0017). The Mac got the login above through WireGuard;
+    # a container started by dev gets a 403 from the middleware, before code-server is asked. It
+    # claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
+    - name: As dev, from a container of the proxy network, ask Traefik for code-server
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --network={{ docker_proxy_network }}
+          - "{{ verify_docker_test_image }}"
+          - curl
+          - --silent
+          - --insecure
+          - --output
+          - /dev/null
+          - --max-time
+          - "15"
+          - --write-out
+          - "%{http_code}"
+          - --header
+          - "X-Forwarded-For: 10.8.0.2"
+          - --connect-to
+          - "{{ code_server_host }}:443:{{ traefik_container }}:443"
+          - "{{ verify_code_server_url }}/"
+      become: true
+      become_user: dev
+      register: verify_code_server_from_proxy
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Traefik refuses code-server to the containers of the proxy network
+      ansible.builtin.assert:
+        that: verify_code_server_from_proxy.stdout == '403'
+        fail_msg: >-
+          a container of the proxy network gets {{ verify_code_server_from_proxy.stdout | default('nothing') }}
+          for code-server, expected 403: {{ verify_code_server_from_proxy.stderr }}
+        quiet: true
+
+    # A process of the server, or a container on the network of the host, comes from the WireGuard
+    # address of the server: it is not a Device either.
+    - name: From the server itself, ask Traefik for code-server
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --silent
+          - --insecure
+          - --output
+          - /dev/null
+          - --max-time
+          - "15"
+          - --write-out
+          - "%{http_code}"
+          - --resolve
+          - "{{ code_server_host }}:443:{{ traefik_wireguard_address }}"
+          - "{{ verify_code_server_url }}/"
+      register: verify_code_server_from_server
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Traefik refuses code-server to the server itself
+      ansible.builtin.assert:
+        that: verify_code_server_from_server.stdout == '403'
+        fail_msg: >-
+          the server itself gets {{ verify_code_server_from_server.stdout | default('nothing') }}
+          for code-server, expected 403: {{ verify_code_server_from_server.stderr }}
+        quiet: true
 
     # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
     # other way in: ask it for code.<domain> directly, at the address of the Previews. Any answer

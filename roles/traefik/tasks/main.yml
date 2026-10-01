@@ -38,6 +38,16 @@
     mode: "0644"
   notify: Restart Traefik
 
+# Read again by Traefik as soon as it changes: no restart. A route that names it while it is
+# missing is not served at all.
+- name: Write the middleware of the routes of the Devices
+  ansible.builtin.template:
+    src: devices-only.yml.j2
+    dest: "{{ traefik_devices_middleware_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
 # Limited to "Zone > DNS > Edit" on the zone of Nebula: the one Cloudflare token on the server
 # able to change something (ADR 0004).
 - name: Write the DNS token of Traefik
