@@ -22,14 +22,19 @@ TIMEOUT = float(os.environ.get("LIVE_RELOAD_TIMEOUT", "25"))
 LIVE_RELOAD_SCRIPT = """<script>
 (async () => {
   const version = %s;
-  for (;;) {
+  // When the login to Cloudflare Access expires, its redirection makes every request fail: after a
+  // few failures in a row, reloading the page goes through the login again.
+  for (let failures = 0; failures < 3;) {
     try {
       const response = await fetch("/__live-reload?version=" + encodeURIComponent(version), {cache: "no-store"});
       if ((await response.json()).version !== version) return location.reload();
+      failures = 0;
     } catch (error) {
+      failures += 1;
       await new Promise((resume) => setTimeout(resume, 2000));
     }
   }
+  location.reload();
 })();
 </script>
 """
