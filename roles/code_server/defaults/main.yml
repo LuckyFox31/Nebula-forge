@@ -18,6 +18,8 @@ code_server_config: "/home/{{ code_server_user }}/.config/code-server/config.yam
 # Served by Traefik on code.<domain>, on the entry point of the Devices only (WireGuard).
 code_server_host: "code.{{ nebula_domain }}"
 code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
+# Lets the WireGuard network only in: a container of the proxy network is refused (ADR 0017).
+code_server_middleware: "{{ traefik_devices_middleware }}"
 
 # code-server listens on the server side of the proxy network, where only the containers of that
 # network, Traefik first, reach it: never on loopback (out of reach of Traefik) nor on a public

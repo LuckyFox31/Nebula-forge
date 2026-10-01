@@ -659,7 +659,7 @@
           changed_when: true
           failed_when: verify_preview_cleanup.rc != 0 and 'No such container' not in verify_preview_cleanup.stderr
 
-    # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010, ADR 0017) ---
+    # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010, ADR 0017)
 
     # The resolver of the Mac, like a browser: some routers refuse answers with private addresses.
     - name: From the Mac, resolve the services of the Devices
@@ -812,7 +812,8 @@
 
     # A Preview reaches port 443 of Traefik on the proxy network, and could ask it for code.<domain>:
     # only the WireGuard network gets in (ADR 0017). The Mac got the login above through WireGuard;
-    # a container started by dev gets a 403 from the middleware, before code-server is asked.
+    # a container started by dev gets a 403 from the middleware, before code-server is asked. It
+    # claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
     - name: As dev, from a container of the proxy network, ask Traefik for code-server
       ansible.builtin.command:
         argv:
@@ -830,6 +831,8 @@
           - "15"
           - --write-out
           - "%{http_code}"
+          - --header
+          - "X-Forwarded-For: 10.8.0.2"
           - --connect-to
           - "{{ code_server_host }}:443:{{ traefik_container }}:443"
           - "{{ verify_code_server_url }}/"

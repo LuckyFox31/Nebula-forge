@@ -10,7 +10,7 @@ http:
       entryPoints:
         - websecure
       middlewares:
-        - {{ traefik_devices_middleware }}
+        - {{ code_server_middleware }}
       service: code-server
   services:
     code-server:
