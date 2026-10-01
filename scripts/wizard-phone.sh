@@ -214,7 +214,8 @@ NEBULA=$(role_default nebula_cli nebula_cli_binary)
 TRAEFIK=$(role_default traefik traefik_container)
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 SERVER=ops@10.8.0.1
-# The same rule as the nebula CLI: a Proto name is one DNS label, and not a reserved name.
+# The same rule as the nebula CLI, checked here too because the name goes into commands run on the
+# server: one DNS label, and not a reserved name.
 NAME_PATTERN='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 RESERVED_NAMES=" code nebula dash vpn admin $NURSERY_INSTANCE "
 
@@ -243,17 +244,33 @@ behind_access() {
     | grep -qE '^302 https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/'
 }
 
-# result PROMISE OK: records whether PROMISE held, for the summary.
+# exposed: is the Preview of the Proto listed, routed by Traefik and behind Cloudflare Access?
+exposed() {
+  local row
+  row=$(proto_row "$PROTO") && [[ " ${row#* }," == *" $HOST,"* ]] && routed "$HOST" && behind_access "$HOST"
+}
+
+FAILED=0
+# result PROMISE held|failed: records whether PROMISE held, for the summary.
 result() {
-  if [[ "$2" == yes ]]; then RESULTS+=("${GREEN}✓${RESET} $1")
-  else RESULTS+=("${RED}✗${RESET} $1"); SKIPPED+=("$1: not confirmed"); fi
+  if [[ "$2" == held ]]; then RESULTS+=("${GREEN}✓${RESET} $1")
+  else RESULTS+=("${RED}✗${RESET} $1"); FAILED=$((FAILED + 1)); fi
+}
+
+# show_results: what held and what did not, then what is left to do by hand.
+show_results() {
+  for line in "${RESULTS[@]}"; do say "$line"; done
+  if (( ${#SKIPPED[@]} )); then
+    say ""; warn "still to do by hand:"
+    for item in "${SKIPPED[@]}"; do note "  - $item"; done
+  fi
 }
 
 for tool in ssh curl python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
 
-TOTAL_STAGES=6
+TOTAL_STAGES=7
 
 banner "Nebula · The promise, from the phone"
 
@@ -265,7 +282,7 @@ step "the ${BOLD}$NURSERY${RESET} creates a new Proto;"
 step "the session of the Proto builds a small page with a dev server, and exposes it as a Preview;"
 step "the Preview opens on the phone, after the Cloudflare Access login;"
 step "a change asked to Claude shows up in the Preview by itself;"
-step "a permission request of Claude shows up in the app, and you can answer it."
+step "a permission request from Claude shows up in the app, and you can answer it."
 note "The phone needs no WireGuard for any of it: you can turn it off there to prove it."
 say ""
 say "First, the $NURSERY must be running on the server:"
@@ -306,15 +323,13 @@ say ""
 pause "Press Enter once Claude says the Proto is created"
 while ! ROW=$(proto_row "$PROTO") || [[ "${ROW%% *}" != active ]]; do
   warn "$PROTO is not listed yet with a running Claude session: ${ROW:-not listed}."
-  if ! confirm "Check again?"; then break; fi
+  if ! confirm "Check again?"; then
+    warn "Without a Proto, nothing else can be tested: run the wizard again once it exists."
+    exit 1
+  fi
 done
-if [[ "${ROW%% *}" == active ]]; then
-  printf '  %s✓%s %s is created, with its Claude session.\n' "$GREEN" "$RESET" "$PROTO"
-  result "A Proto created from the phone through the $NURSERY" yes
-else
-  result "A Proto created from the phone through the $NURSERY" no
-  finish; exit 1
-fi
+printf '  %s✓%s %s is created, with its Claude session.\n' "$GREEN" "$RESET" "$PROTO"
+result "A Proto created from the phone through the $NURSERY" held
 pause "Press Enter to continue"
 
 # ── Expose ───────────────────────────────────────────────────────────────
@@ -327,46 +342,49 @@ step "accept what Claude asks along the way."
 note "The Preview is served on https://$HOST."
 say ""
 pause "Press Enter once Claude says the page is exposed"
-while ! { ROW=$(proto_row "$PROTO") && [[ " ${ROW#* }," == *" $HOST,"* ]] && routed "$HOST" \
-  && behind_access "$HOST"; }; do
-  warn "https://$HOST is not yet served behind Cloudflare Access (previews: ${ROW#* })."
+PREVIEW=held
+until exposed; do
+  warn "https://$HOST is not yet served behind Cloudflare Access."
   note "Read the error above: a page that answers with an error does not count either."
   note "Exposure on another subdomain does not count: ask Claude to expose it on $HOST."
-  if ! confirm "Check again?"; then break; fi
+  if ! confirm "Check again?"; then PREVIEW=failed; break; fi
 done
-if routed "$HOST" && behind_access "$HOST"; then
+if [[ "$PREVIEW" == held ]]; then
   printf '  %s✓%s https://%s is served, behind Cloudflare Access.\n' "$GREEN" "$RESET" "$HOST"
-  EXPOSED=yes
-else
-  EXPOSED=no
 fi
 pause "Press Enter to continue"
 
 # ── Preview ──────────────────────────────────────────────────────────────
 stage "Open the Preview on the phone"
-say "On your phone, in its browser:"
-step "open ${BOLD}https://$HOST${RESET};"
-step "log in through Cloudflare Access: your email, then the code it sends you;"
-step "the page Claude built shows up. Keep it open for the next stage."
-say ""
-if [[ "$EXPOSED" == yes ]] && confirm "Does the page show up on the phone?"; then
-  result "Its Preview opens on the phone after the Access login" yes
+if [[ "$PREVIEW" == held ]]; then
+  say "On your phone, in its browser:"
+  step "open ${BOLD}https://$HOST${RESET};"
+  step "log in through Cloudflare Access: your email, then the code it sends you;"
+  step "the page Claude built shows up. Keep it open for the next stage."
+  say ""
+  confirm "Does the page show up on the phone?" || PREVIEW=failed
 else
-  result "Its Preview opens on the phone after the Access login" no
+  warn "The Preview is not served: there is nothing to open on the phone."
+  pause "Press Enter to continue"
 fi
+result "Its Preview opens on the phone after the Access login" "$PREVIEW"
 
 # ── Hot reload ───────────────────────────────────────────────────────────
 stage "See a change live"
-say "Keep the Preview open in the browser of the phone, then, in the Claude app:"
-step "in the session ${BOLD}$PROTO${RESET}, send: ${BOLD}Change the title of the page to \"Hello from my phone\".${RESET}"
-step "go back to the browser, without reloading the page."
-note "Some phones pause a page in the background: the new title must show up on its own once back."
-say ""
-if confirm "Did the new title show up without reloading the page?"; then
-  result "A change asked to Claude shows up live in the Preview" yes
+if [[ "$PREVIEW" == held ]]; then
+  say "Keep the Preview open in the browser of the phone, then, in the Claude app:"
+  step "in the session ${BOLD}$PROTO${RESET}, send: ${BOLD}Change the title of the page to \"Hello from my phone\".${RESET}"
+  step "go back to the browser, without reloading the page."
+  note "Some phones pause a page in the background: the new title must show up on its own once back."
+  say ""
+  LIVE=held
+  confirm "Did the new title show up without reloading the page?" || LIVE=failed
 else
-  result "A change asked to Claude shows up live in the Preview" no
+  warn "Without the Preview open on the phone, there is no change to see."
+  pause "Press Enter to continue"
+  LIVE=failed
 fi
+result "A change asked to Claude shows up live in the Preview" "$LIVE"
 
 # ── Permission request ───────────────────────────────────────────────────
 stage "Answer a permission request on the phone"
@@ -376,23 +394,32 @@ step "in the session ${BOLD}$PROTO${RESET}, send: ${BOLD}Create the file .claude
 step "a request to allow the write shows up in the app: read it, then ${BOLD}deny${RESET} it."
 say ""
 pause "Press Enter once you have answered the request"
+REQUEST=held
 if as_dev "test -e $PROTOS_DIR/$PROTO/.claude/phone-test.txt"; then
-  warn "The file was written: either the request was allowed, or no request was shown."
+  warn "The file was written, although the request was to be denied."
+  REQUEST=failed
+elif ! confirm "Was the request shown in full, and could you deny it from the phone?"; then
+  REQUEST=failed
 fi
-if confirm "Was the request shown in full, and could you answer it from the phone?"; then
-  result "The permission requests of Claude show up on the phone and can be answered" yes
-else
+if [[ "$REQUEST" == failed ]]; then
   ask PROBLEM "What went wrong, in a few words?"
-  result "The permission requests of Claude show up on the phone and can be answered" no
   SKIPPED+=("open a ticket about the permission requests on the phone: ${PROBLEM:-no details given}")
 fi
+result "The permission requests from Claude show up on the phone and can be answered" "$REQUEST"
 pause "Press Enter to see the results"
 
 # ── Results ──────────────────────────────────────────────────────────────
 stage "Results"
-for line in "${RESULTS[@]}"; do say "$line"; done
+note "$PROTO stays: it is a Proto like any other."
 say ""
-note "$PROTO stays: it is a Proto like any other, with its repository in the organization of the Protos."
+if (( FAILED )); then
+  show_results
+  say ""
+  warn "$FAILED promise(s) did not hold."
+  exit 1
+fi
 pause "Press Enter to finish"
 
 finish
+for line in "${RESULTS[@]}"; do say "$line"; done
+printf '\n'
