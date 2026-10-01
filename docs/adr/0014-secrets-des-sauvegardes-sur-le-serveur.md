@@ -6,6 +6,7 @@ Le serveur se sauvegarde chaque nuit, seul, avec restic, vers un bucket d'un sto
 
 - Sauvegarde lancée depuis le Mac (Ansible ou script local) : écartée, elle ne tourne que si le Mac est allumé et connecté au VPN ; une sauvegarde quotidienne doit être automatique.
 - Sauvegarde poussée vers le Mac ou un disque à la maison : écartée, une machine de plus à garder allumée et joignable, et une copie hors site absente.
+- Stockage chez un fournisseur précis, codé en dur : écarté, le rôle accepte tout stockage compatible S3 (dépôt et région dans l'inventaire). L'assistant d'installation guide sur OVHcloud Object Storage, choisi par le mainteneur, où une politique JSON limite un utilisateur S3 à un seul bucket.
 - Clés en écriture seule (sans suppression), pour qu'un serveur compromis ne puisse pas effacer les sauvegardes : écartée pour l'instant, restic doit supprimer ses verrous et appliquer la rétention (`forget --prune`). Un bucket avec versionnement ou verrouillage d'objets, réglé chez l'hébergeur du stockage, donne cette protection sans rien changer ici.
 
 ## Consequences

@@ -1,7 +1,7 @@
 # Backups and restoration
 
 Nebula backs itself up every night with [restic](https://restic.net), to a bucket of an S3-compatible
-object storage. Everything is encrypted on the server, with the password of the restic repository,
+object storage: OVHcloud Object Storage with the wizard, any other S3-compatible storage by hand. Everything is encrypted on the server, with the password of the restic repository,
 before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 
 ## What is backed up
@@ -116,12 +116,13 @@ Then, as `dev`: `docker compose up -d`.
 ## Restore without the server, from the Mac
 
 The backups only need the repository, its password and the keys of the bucket: the server is not
-needed. Read the values from the configuration repository (`nebula_backup_repository` in `main.yml`;
-the others with `ansible-vault view ../nebula-config/inventory/group_vars/nebula/vault.yml`), then:
+needed. Read the values from the configuration repository (`nebula_backup_repository` and
+`nebula_backup_region` in `main.yml`; the others with `ansible-vault view ../nebula-config/inventory/group_vars/nebula/vault.yml`), then:
 
 ```bash
 brew install restic
-export RESTIC_REPOSITORY='s3:https://<endpoint>/<bucket>'
+export RESTIC_REPOSITORY='s3:https://s3.<region>.io.cloud.ovh.net/<bucket>'
+export AWS_DEFAULT_REGION='<region>'
 read -rs RESTIC_PASSWORD && export RESTIC_PASSWORD               # vault_backup_password
 read -rs AWS_ACCESS_KEY_ID && export AWS_ACCESS_KEY_ID           # vault_backup_access_key_id
 read -rs AWS_SECRET_ACCESS_KEY && export AWS_SECRET_ACCESS_KEY   # vault_backup_secret_access_key

@@ -183,9 +183,9 @@ finish() {
 # STAGES: author this section. One stage() per step the human takes.
 
 
-# Human steps of the backups: a bucket and its keys at an S3-compatible object storage, the repository,
-# the keys and a generated restic password in the configuration, the backup timer on the server, a
-# first backup with a real restoration, a test of the failure alert, verification.
+# Human steps of the backups: a bucket, its user and the policy limiting it at OVHcloud Object Storage,
+# the repository, the keys and a generated restic password in the configuration, the backup timer on
+# the server, a first backup with a real restoration, a test of the failure alert, verification.
 # Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-monitoring.sh (a failed
 # backup alerts the phone through ntfy), at any time: it keeps what is already done.
 #
@@ -203,7 +203,6 @@ cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
 
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 SERVER=ops@10.8.0.1
-REPOSITORY_PATTERN='^s3:https://[^/]+/[^/]+'
 
 # vault_has KEY REGEX: does the Vault hold KEY with a value matching REGEX? Never shows it.
 vault_has() {
@@ -271,14 +270,14 @@ for tool in ansible-playbook ansible-vault python3 openssl ssh; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
 
-TOTAL_STAGES=9
+TOTAL_STAGES=10
 
 banner "Nebula · daily backups with restic"
 
 # ── What and why ─────────────────────────────────────────────────────────
 stage "What we are about to do"
-say "Every night at 3, the server will back up, with ${BOLD}restic${RESET}, to a bucket of an"
-say "S3-compatible object storage (Cloudflare R2, Backblaze B2, Scaleway, OVH, AWS...):"
+say "Every night at 3, the server will back up, with ${BOLD}restic${RESET}, to a bucket of"
+say "${BOLD}OVHcloud Object Storage${RESET} (S3 API):"
 step "the Protos, without their dependencies and build caches (node_modules, .venv, .next...);"
 step "the data of the named Docker volumes;"
 step "the configuration of Claude (settings, memory, sessions), without its claude.ai login."
@@ -291,43 +290,67 @@ note "Keep the WireGuard tunnel active on the Mac: the last stages go through it
 pause "Press Enter to continue"
 
 # ── Bucket ───────────────────────────────────────────────────────────────
-stage "Create the bucket and its keys"
-say "At the object storage of your choice, in its dashboard:"
-step "create a ${BOLD}private bucket${RESET} for Nebula alone, for example ${BOLD}nebula-backups${RESET};"
-step "create ${BOLD}keys${RESET} (an S3 access key ID and secret access key) that read and write"
-say "    this bucket only, with no expiry;"
-step "note the ${BOLD}S3 endpoint${RESET} of the bucket (an https:// address)."
-say ""
-say "With Cloudflare R2, already used by Nebula for its domain:"
-step "R2 Object Storage → Create bucket → name it, keep the default location → Create;"
-step "R2 Object Storage → API → Manage API tokens → Create Account API token → permission"
-say "    ${BOLD}Object Read & Write${RESET}, ${BOLD}Apply to specific buckets only${RESET}: your bucket → Create;"
-step "keep the page open: it shows the keys once, and the endpoint"
-say "    https://<account id>.r2.cloudflarestorage.com."
-note "R2 asks to enable its plan (with a payment method) once; its free tier covers 10 GB."
-if confirm "Open the Cloudflare dashboard on R2?"; then
-  open_url "https://dash.cloudflare.com/?to=/:account/r2/overview"
+stage "Create the bucket and its user at OVHcloud"
+say "In the OVHcloud Control Panel, Public Cloud (the wording may differ slightly):"
+step "open your Public Cloud project, or create one;"
+step "${BOLD}Object Storage${RESET} → create a bucket: offer ${BOLD}Standard (S3 API)${RESET}, the region of your"
+say "    choice (gra, sbg, rbx... note it), and a name for Nebula alone, for example ${BOLD}nebula-backups${RESET};"
+step "when asked to link a user: create a ${BOLD}new S3 user${RESET}, for example ${BOLD}nebula-backup${RESET};"
+step "keep the page that shows its ${BOLD}access key${RESET} and ${BOLD}secret key${RESET} open: you paste them below."
+note "Versioning, if you turn it on, keeps every deleted file and bills it: safer against a"
+note "compromised server, at the cost of storage. Decide at creation, Object Lock can only be set then."
+if confirm "Open the OVHcloud Control Panel on Public Cloud?"; then
+  open_url "https://www.ovh.com/manager/#/public-cloud/"
 fi
-warn "Optional, but safer: turn on versioning or object lock on the bucket, if offered, so that"
-warn "a compromised server cannot erase the backups for good."
-pause "Press Enter once the bucket and its keys exist"
+pause "Press Enter once the bucket and its user exist"
 
 # ── Repository ───────────────────────────────────────────────────────────
 stage "Repository of the backups, in main.yml"
-say "The restic repository is ${BOLD}s3:${RESET} followed by the endpoint and the bucket, for example:"
-note "  s3:https://<account id>.r2.cloudflarestorage.com/nebula-backups"
+say "The restic repository is built from the region and the name of the bucket:"
+note "  s3:https://s3.<region>.io.cloud.ovh.net/<bucket>"
 current=$(main_value backup_repository)
-if [[ "$current" =~ $REPOSITORY_PATTERN && "$current" != *example.com* ]]; then
+region=$(main_value backup_region)
+bucket=""
+if [[ "$current" =~ ^s3:https://s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net/([a-z0-9.-]+)$ ]]; then
+  region="${BASH_REMATCH[1]}"; bucket="${BASH_REMATCH[2]}"
   printf '  %s✓%s main.yml already holds %s\n' "$GREEN" "$RESET" "$current"
-  if confirm "Replace it?"; then current=""; fi
+  if confirm "Replace it?"; then region=""; bucket=""; fi
 fi
-while ! [[ "$current" =~ $REPOSITORY_PATTERN && "$current" != *example.com* ]]; do
-  printf '  %sRepository (s3:https://<endpoint>/<bucket>):%s ' "$BOLD" "$RESET"
-  read -r current || true
-  current="${current%/}"
+while ! [[ "$region" =~ ^[a-z0-9-]+$ ]]; do
+  printf '  %sRegion of the bucket (gra, sbg, rbx, de, uk, waw, bhs, eu-west-par...):%s ' "$BOLD" "$RESET"
+  read -r region || true
 done
-main_set backup_repository "$current"
+while ! [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; do
+  printf '  %sName of the bucket:%s ' "$BOLD" "$RESET"
+  read -r bucket || true
+done
+main_set backup_repository "s3:https://s3.$region.io.cloud.ovh.net/$bucket"
+main_set backup_region "$region"
 pause "Press Enter to continue"
+
+# ── Policy ───────────────────────────────────────────────────────────────
+stage "Limit the user to this bucket"
+say "By default, an S3 user of OVHcloud reaches every bucket of the project. This policy limits it"
+say "to ${BOLD}$bucket${RESET}, with just what restic needs (read, write, delete, list):"
+POLICY=$(mktemp -d)/nebula-backup-policy.json
+trap 'rm -rf "$(dirname "$POLICY")"' EXIT
+BUCKET="$bucket" python3 -c '
+import json, os
+bucket = os.environ["BUCKET"]
+print(json.dumps({"Statement": [{
+    "Sid": "NebulaBackups",
+    "Effect": "Allow",
+    "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket", "s3:GetBucketLocation",
+               "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload"],
+    "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"],
+}]}, indent=2))' > "$POLICY"
+sed 's/^/    /' "$POLICY"
+say ""
+step "Object Storage → ${BOLD}Users${RESET} tab → the menu ${BOLD}…${RESET} of your user → ${BOLD}Import JSON policy${RESET};"
+step "choose this file: ${BOLD}$POLICY${RESET}"
+if command -v open >/dev/null 2>&1; then open -R "$POLICY" >/dev/null 2>&1 || true; fi
+note "(shown in the Finder; it is deleted when the wizard ends)"
+pause "Press Enter once the policy is imported"
 
 # ── Keys ─────────────────────────────────────────────────────────────────
 stage "Keys of the bucket, in the Vault"
@@ -336,7 +359,7 @@ ask_vault vault_backup_access_key_id "Access key ID:"
 ask_vault vault_backup_secret_access_key "Secret access key:"
 main_reference backup_access_key_id
 main_reference backup_secret_access_key
-note "You can close the page of the keys at your storage now."
+note "You can close the page of the keys at OVHcloud now."
 pause "Press Enter to continue"
 
 # ── Password ─────────────────────────────────────────────────────────────

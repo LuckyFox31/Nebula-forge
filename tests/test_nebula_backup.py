@@ -33,7 +33,7 @@ FAKE_RESTIC = textwrap.dedent(f"""\
     arguments = sys.argv[1:]
     command = arguments[0]
     keys = ["RESTIC_REPOSITORY", "RESTIC_PASSWORD", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
-            "RESTIC_CACHE_DIR"]
+            "AWS_DEFAULT_REGION", "RESTIC_CACHE_DIR"]
     with open(folder / "calls.jsonl", "a") as log:
         log.write(json.dumps({{"arguments": arguments, "env": {{k: os.environ.get(k) for k in keys}}}}) + "\\n")
     code = folder / f"exit-{{command}}"
@@ -83,11 +83,12 @@ class NebulaBackupTest(unittest.TestCase):
         self.state = self.folder / "state"
         self.configure()
 
-    def configure(self):
+    def configure(self, region="gra"):
         self.config = self.folder / "backup.conf"
         self.config.write_text(textwrap.dedent(f"""\
             [backup]
-            repository = s3:https://s3.example.com/nebula-backups
+            repository = s3:https://s3.gra.io.cloud.ovh.net/nebula-backups
+            region = {region}
             password = {PASSWORD}
             aws_access_key_id = {ACCESS_KEY_ID}
             aws_secret_access_key = {SECRET_ACCESS_KEY}
@@ -106,7 +107,7 @@ class NebulaBackupTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, BACKUP, *arguments], capture_output=True, text=True,
             env={
-                **os.environ,
+                **{key: value for key, value in os.environ.items() if key != "AWS_DEFAULT_REGION"},
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "NEBULA_BACKUP_CONFIG": str(self.config),
                 "FAKE_RESTIC_FOLDER": str(self.restic),
@@ -211,14 +212,21 @@ class NebulaBackupTest(unittest.TestCase):
         self.backup("run")
         for call in self.calls():
             self.assertEqual(call["env"], {
-                "RESTIC_REPOSITORY": "s3:https://s3.example.com/nebula-backups",
+                "RESTIC_REPOSITORY": "s3:https://s3.gra.io.cloud.ovh.net/nebula-backups",
                 "RESTIC_PASSWORD": PASSWORD,
                 "AWS_ACCESS_KEY_ID": ACCESS_KEY_ID,
                 "AWS_SECRET_ACCESS_KEY": SECRET_ACCESS_KEY,
+                "AWS_DEFAULT_REGION": "gra",
                 "RESTIC_CACHE_DIR": str(self.folder / "cache"),
             })
             for secret in (PASSWORD, SECRET_ACCESS_KEY):
                 self.assertNotIn(secret, " ".join(call["arguments"]))
+
+    # Without a region, restic signs for us-east-1, which most storages but AWS refuse.
+    def test_an_empty_region_leaves_the_region_to_restic(self):
+        self.configure(region="")
+        self.backup("run")
+        self.assertIsNone(self.calls()[0]["env"]["AWS_DEFAULT_REGION"])
 
     def test_never_shows_the_secrets(self):
         self.restic_fails("backup")
