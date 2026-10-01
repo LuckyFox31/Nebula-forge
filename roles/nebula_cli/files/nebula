@@ -109,6 +109,10 @@ def session_unit(name):
     return f"claude-rc@{name}.service"
 
 
+def session_state(name):
+    return run("systemctl", "--user", "is-active", session_unit(name)).stdout.strip() or "unknown"
+
+
 def proto_folders(protos_dir):
     if not protos_dir.is_dir():
         return []
@@ -216,8 +220,7 @@ def list_protos(config):
         return
     rows = [("PROTO", "SESSION", "PREVIEWS")]
     for proto in protos:
-        state = run("systemctl", "--user", "is-active", session_unit(proto.name)).stdout.strip()
-        rows.append((proto.name, state or "unknown", ", ".join(read_previews(proto)) or "-"))
+        rows.append((proto.name, session_state(proto.name), ", ".join(read_previews(proto)) or "-"))
     widths = [max(len(row[column]) for row in rows) for column in range(2)]
     for row in rows:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]}")
@@ -235,9 +238,11 @@ never renamed nor removed:
      "services": [                     the services of its compose file, in order of their names
        {"name": "web",
         "state": "running",            the state of its container (running, exited, created,
-                                       restarting, paused, dead...), or absent without one
+                                       restarting, paused, dead...), absent without one, or
+                                       unknown when Docker cannot tell (see error)
         "health": "healthy"}],         healthy, unhealthy or starting with a healthcheck; else null
-     "error": null,                    why Docker Compose cannot read its compose file; else null
+     "error": null,                    why Docker cannot read its compose file or its containers;
+                                       else null
      "previews": [                     its Previews, in the order they were exposed
        {"service": "web",              null, with port, for a route of an override that nebula
         "url": "https://shop.example.com",   did not generate
@@ -258,8 +263,11 @@ def compose_state(folder):
     except NebulaError as error:
         return [], str(error)
     result = run("docker", "compose", "ps", "--all", "--format", "json", cwd=folder)
+    if result.returncode != 0:
+        unknown = [{"name": name, "state": "unknown", "health": None} for name in names]
+        return unknown, f"Docker cannot tell the state of the containers of {folder.name}: {result.stderr.strip()}"
     containers = []
-    if result.returncode == 0 and result.stdout.strip():
+    if result.stdout.strip():
         # One JSON object per line; a JSON array from Docker Compose before 2.21.
         if result.stdout.lstrip().startswith("["):
             containers = json.loads(result.stdout)
@@ -308,7 +316,7 @@ def describe_proto(folder, config):
         "services": services,
         "error": error,
         "previews": preview_entries(folder, config),
-        "session": run("systemctl", "--user", "is-active", session_unit(folder.name)).stdout.strip() or "unknown",
+        "session": session_state(folder.name),
         "github": github_repository(folder),
     }
 

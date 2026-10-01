@@ -85,6 +85,10 @@ case "$1 $2" in
     printf '%s\\n' "$FAKE_IMAGE_PORTS" ;;
   "compose ps")
     if [ "$3" = "--all" ]; then
+      if [ -n "$FAKE_DOCKER_DOWN" ]; then
+        echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
+        exit 1
+      fi
       [ -f fake-ps.json ] && cat fake-ps.json
       exit 0
     fi
@@ -724,6 +728,12 @@ class NebulaCliTest(unittest.TestCase):
         proto = self.list_json()[0]
         self.assertEqual((proto["status"], proto["services"]), ("stopped", []))
         self.assertIn("no configuration file provided", proto["error"])
+
+    def test_says_why_docker_cannot_tell_the_state_of_the_containers(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}}, [self.container("web", "running")])
+        proto = self.list_json(FAKE_DOCKER_DOWN="1")[0]
+        self.assertIn("Cannot connect to the Docker daemon", proto["error"])
+        self.assertEqual(proto["services"], [{"name": "web", "state": "unknown", "health": None}])
 
     def test_gives_the_state_of_the_claude_session(self):
         self.add_proto("blog")

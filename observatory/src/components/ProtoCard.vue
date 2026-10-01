@@ -10,7 +10,7 @@ const props = defineProps<{ proto: Proto }>();
 
 function servicesSummary() {
   const { services, error } = props.proto;
-  if (error) return "Docker Compose cannot read it";
+  if (error) return "Docker cannot read its state";
   if (services.length === 0) return "No services yet";
   const running = services.filter((service) => service.state === "running").length;
   return `${running} of ${services.length} service${services.length === 1 ? "" : "s"} running`;

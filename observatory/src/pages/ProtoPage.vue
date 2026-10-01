@@ -5,6 +5,7 @@ import { ArrowLeft } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
+import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useProtosStore } from "@/stores/protos";
@@ -16,12 +17,6 @@ const proto = computed(() => protos.protos?.find((candidate) => candidate.name =
 
 onMounted(protos.listen);
 onUnmounted(protos.stop);
-
-function stateClass(state: string) {
-  if (state === "running") return "bg-emerald-500";
-  if (state === "restarting" || state === "created" || state === "paused") return "bg-amber-500";
-  return "bg-muted-foreground";
-}
 </script>
 
 <template>
@@ -68,10 +63,7 @@ function stateClass(state: string) {
                 <span class="font-medium">{{ service.name }}</span>
                 <span class="flex items-center gap-2">
                   <Badge v-if="service.health" variant="secondary">{{ service.health }}</Badge>
-                  <Badge variant="outline">
-                    <span class="size-2 rounded-full" :class="stateClass(service.state)" aria-hidden="true" />
-                    {{ service.state }}
-                  </Badge>
+                  <StateBadge :state="service.state" />
                 </span>
               </li>
             </ul>

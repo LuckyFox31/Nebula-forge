@@ -1,22 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import type { ProtoStatus } from "../../shared/protos";
-import { Badge } from "@/components/ui/badge";
+import StateBadge from "@/components/StateBadge.vue";
 
-const props = defineProps<{ status: ProtoStatus }>();
+defineProps<{ status: ProtoStatus }>();
 
-const looks = {
-  running: { label: "Running", dot: "bg-emerald-500" },
-  partial: { label: "Partial", dot: "bg-amber-500" },
-  stopped: { label: "Stopped", dot: "bg-muted-foreground" },
-} as const;
-
-const look = computed(() => looks[props.status] ?? looks.stopped);
+const labels: Record<ProtoStatus, string> = { running: "Running", partial: "Partial", stopped: "Stopped" };
 </script>
 
 <template>
-  <Badge variant="outline">
-    <span class="size-2 rounded-full" :class="look.dot" aria-hidden="true" />
-    {{ look.label }}
-  </Badge>
+  <StateBadge :state="status" :label="labels[status] ?? status" />
 </template>

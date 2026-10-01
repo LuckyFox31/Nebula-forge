@@ -1072,6 +1072,14 @@
       register: verify_observatory_login
       no_log: true
 
+    # The Observatory must show one card per folder of the Protos.
+    - name: Find the folders of the Protos
+      ansible.builtin.find:
+        paths: "{{ nebula_cli_protos_dir }}"
+        file_type: directory
+      become: true
+      register: verify_observatory_proto_dirs
+
     # The session ends whatever happens: the verification leaves no session open.
     - name: Check the session of the Observatory
       vars:
@@ -1109,13 +1117,6 @@
           delegate_to: localhost
           connection: local
           register: verify_observatory_protos
-
-        - name: Find the folders of the Protos
-          ansible.builtin.find:
-            paths: "{{ nebula_cli_protos_dir }}"
-            file_type: directory
-          become: true
-          register: verify_observatory_proto_dirs
 
         # The Observatory reads the Protos through nebula proto list --json: every folder is a card,
         # with its link to code-server opened on it.
