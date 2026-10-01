@@ -16,7 +16,7 @@
   hosts: nebula
   become: true
   # A freshly installed Ubuntu runs unattended-upgrades within minutes, holding the dpkg lock for
-  # several minutes: every apt task waits for it instead of failing after 60 seconds.
+  # several minutes: every apt task waits up to 15 minutes for it instead of 60 seconds.
   module_defaults:
     ansible.builtin.apt:
       lock_timeout: 900
