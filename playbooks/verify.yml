@@ -47,7 +47,8 @@
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
-    verify_backup_proto: nebula-verify-backup
+    # nebula-backup restore never brings it back (backup role).
+    verify_backup_proto: "{{ backup_test_proto }}"
     verify_backup_dir: "{{ nebula_cli_protos_dir }}/{{ verify_backup_proto }}"
     verify_backup_left_out:
       - node_modules/left-out/index.js

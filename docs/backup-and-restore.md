@@ -11,6 +11,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The Protos | `/home/dev/protos` |
 | The configuration of Claude (settings, memory, sessions) | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
+| The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
 
 Left out:
@@ -38,6 +39,7 @@ with the repository and the secrets of Nebula: every restic command works after 
 sudo nebula-backup restic snapshots                      # list the snapshots
 sudo nebula-backup restic ls latest /home/dev/protos     # list what the latest snapshot holds
 sudo nebula-backup restore-test                          # restore the witness file and compare it
+sudo nebula-backup state                                 # in-service, new or awaiting-restore
 sudo systemctl start nebula-backup                       # back up now
 journalctl -u nebula-backup                              # read what the backups did
 systemctl list-timers nebula-backup                      # when the next backup runs
@@ -90,28 +92,56 @@ Then, as `dev`: `docker compose up -d`.
 
 ## Rebuild a lost server
 
-1. Reinstall the server, then follow the installation again: `bootstrap.yml`, the wizards and
-   `site.yml`. With the same Vault, the backup role finds the existing repository and keeps it.
-2. Restore the Protos and the configuration of Claude in place, as `ops`, with the sessions of
-   Claude stopped:
+A rebuilt server never backs itself up before it is restored: backed up empty, it would let the
+retention forget the backups of the previous server. As long as the repository holds snapshots and
+the server was not restored, `nebula-backup` backs nothing up, forgets nothing, and fails, which
+notifies your phone every night (`sudo nebula-backup state` prints `awaiting-restore`).
+
+1. Reinstall the server, then run the installation wizard again, `scripts/wizard.sh`. With the same
+   Vault, the backup role finds the existing repository and keeps it.
+2. At its part 8, `scripts/wizard-backup.sh` lists the snapshots and restores the one you pick (the
+   latest, by default) in place: the Protos and the configuration of Claude. It then runs `site.yml`
+   for the configuration of Claude and the Nursery, and starts the Claude session of each Proto.
+   The installation created First Light again: if you had removed it, the wizard offers to remove
+   it again. By hand, as `dev`, with `XDG_RUNTIME_DIR` exported as below:
 
    ```bash
-   sudo systemctl --user -M dev@ stop 'claude-rc@*'
-   sudo nebula-backup restic restore latest --target / \
-     --include /home/dev/protos --include /home/dev/.claude --include /home/dev/.claude.json
+   systemctl --user disable --now claude-rc@first-light
+   cd ~/protos/first-light && docker compose down && cd && rm -rf ~/protos/first-light
    ```
-
-3. From the Mac, run `site.yml` again: it brings back what Ansible manages in the configuration of
-   Claude, and starts the Nursery again.
-4. For each Proto, restore its Docker volumes as above. Then, as `dev`, start its Claude session and
-   the Proto itself (its Previews come back with it):
+3. For each Proto, restore its Docker volumes as above, then start it, as `dev` (its Previews come
+   back with it):
 
    ```bash
-   systemctl --user enable --now claude-rc@shop
    cd ~/protos/shop && docker compose up -d
    ```
 
-5. Run `scripts/wizard-claude.sh` if Claude asks to log in, then the verification playbook.
+4. Run the verification playbook.
+
+By hand, on the server as `ops`, the same restoration reads:
+
+```bash
+sudo nebula-backup restic snapshots                       # pick a snapshot
+sudo -u dev env XDG_RUNTIME_DIR=/run/user/$(id -u dev) systemctl --user stop 'claude-rc@*'
+sudo nebula-backup restore <snapshot>                     # or: latest
+```
+
+Then run `site.yml` from the Mac, and start the session of each Proto again, as `dev`:
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/$(id -u)                 # once per shell, after sudo -iu dev
+systemctl --user enable --now claude-rc@shop
+```
+
+To give the old backups up instead, and back the new server up from now on:
+`sudo nebula-backup start-fresh`. The retention forgets them over the following months.
+
+A server already in service before this check came is in the same state, with nothing to restore:
+run `sudo nebula-backup start-fresh` once on it, or `scripts/wizard-backup.sh`, which asks.
+
+restic restores the numeric owners of the files. Should `dev` have another user id on the new server,
+give the restored files back with `sudo chown -R dev:dev /home/dev/protos /home/dev/.claude
+/home/dev/.claude.json`, minding the files a Proto's containers need under another owner.
 
 ## Restore without the server, from the Mac
 
