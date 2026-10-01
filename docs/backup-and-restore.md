@@ -103,7 +103,12 @@ notifies your phone every night (`sudo nebula-backup state` prints `awaiting-res
    latest, by default) in place: the Protos and the configuration of Claude. It then runs `site.yml`
    for the configuration of Claude and the Nursery, and starts the Claude session of each Proto.
    The installation created First Light again: if you had removed it, the wizard offers to remove
-   it again.
+   it again. By hand, as `dev`, with `XDG_RUNTIME_DIR` exported as below:
+
+   ```bash
+   systemctl --user disable --now claude-rc@first-light
+   cd ~/protos/first-light && docker compose down && cd && rm -rf ~/protos/first-light
+   ```
 3. For each Proto, restore its Docker volumes as above, then start it, as `dev` (its Previews come
    back with it):
 

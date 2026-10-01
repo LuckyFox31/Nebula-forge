@@ -468,10 +468,11 @@ else
       # not know it had been removed: the snapshot tells, with the mark and without the folder.
       FIRST_LIGHT_MARK=/var/lib/nebula/first-light-created
       FIRST_LIGHT_DIR=/home/dev/protos/first-light
-      if "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_MARK")" \
-          | grep -qx "$FIRST_LIGHT_MARK" \
-        && ! "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_DIR")" \
-          | grep -qx "$FIRST_LIGHT_DIR" \
+      # Read whole, then searched: a listing that fails tells nothing, never "removed".
+      if MARK_LISTING=$("${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_MARK")") \
+        && PROTOS_LISTING=$("${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_DIR")") \
+        && grep -qx "$FIRST_LIGHT_MARK" <<< "$MARK_LISTING" \
+        && ! grep -qx "$FIRST_LIGHT_DIR" <<< "$PROTOS_LISTING" \
         && "${SSH[@]}" "$SERVER" sudo -n test -d "$FIRST_LIGHT_DIR"; then
         say ""
         say "You had removed First Light, the example Proto, from the previous server; this"

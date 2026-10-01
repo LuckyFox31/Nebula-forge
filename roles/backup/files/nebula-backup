@@ -71,7 +71,7 @@ def load_config():
         raise BackupError(f"cannot read the settings of nebula-backup in {path}")
     try:
         section = parser["backup"]
-        return {
+        config = {
             "repository": section["repository"],
             "password": section["password"],
             "aws_access_key_id": section["aws_access_key_id"],
@@ -90,6 +90,14 @@ def load_config():
         }
     except (KeyError, ValueError) as error:
         raise BackupError(f"{path} lacks or mistypes {error} in its [backup] section") from None
+    # Removed as root after a restoration: an absolute path strictly under a backed up path, no more.
+    for exclude in config["restore_excludes"]:
+        excluded = pathlib.PurePosixPath(exclude)
+        if not excluded.is_absolute() or ".." in excluded.parts or not any(
+            excluded != pathlib.PurePosixPath(kept) and excluded.is_relative_to(kept) for kept in config["paths"]
+        ):
+            raise BackupError(f"{path}: restore_excludes holds {exclude}, outside the backed up paths")
+    return config
 
 
 def restic(config, *arguments, capture=False):
@@ -215,12 +223,14 @@ def restore(config, snapshot):
     # after the restoration, unless it was there before.
     left_out = [path for path in config["restore_excludes"] if not os.path.lexists(path)]
     includes = [argument for path in config["paths"] for argument in ("--include", path)]
-    check(restic(config, "restore", snapshot, "--target", "/", *includes), "restore")
-    for path in left_out:
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path)
-        elif os.path.lexists(path):
-            os.remove(path)
+    try:
+        check(restic(config, "restore", snapshot, "--target", "/", *includes), "restore")
+    finally:
+        for path in left_out:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            elif os.path.lexists(path):
+                os.remove(path)
     mark_in_service(config)
     print(f"Snapshot {snapshot} restored: this server backs up from now on.")
 

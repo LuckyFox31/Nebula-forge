@@ -360,8 +360,28 @@ class NebulaBackupTest(unittest.TestCase):
         self.assertEqual((self.protos / "blog/index.html").read_text(), "blog\n")
         self.assertFalse((self.protos / "nebula-verify-backup").exists())
 
-    # A verification running meanwhile keeps its test Proto.
-    def test_restore_keeps_a_test_proto_that_was_there_before(self):
+    def test_a_failed_restore_still_leaves_out_the_test_proto(self):
+        self.snapshot_holds(self.protos / "nebula-verify-backup/kept.txt", "test\n")
+        self.new_server(snapshots=["b008c23f"])
+        fake = self.bin / "restic"
+        fake.write_text(fake.read_text() + "if command == 'restore':\n    sys.exit(1)\n")
+        self.assertNotEqual(self.backup("restore", "b008c23f").returncode, 0)
+        self.assertFalse((self.protos / "nebula-verify-backup").exists())
+
+    # Removed as root after a restoration: only absolute paths under what is backed up.
+    def test_restore_excludes_outside_the_backed_up_paths_are_refused(self):
+        for exclude in ["nebula-verify-backup", str(self.folder / "elsewhere"), "/"]:
+            text = self.config.read_text()
+            self.config.write_text("\n".join(
+                f"restore_excludes = {exclude}" if line.startswith("restore_excludes") else line
+                for line in text.splitlines()) + "\n")
+            result = self.backup("restore", "latest")
+            self.assertNotEqual(result.returncode, 0, exclude)
+            self.assertIn("restore_excludes", result.stderr)
+            self.assertNotIn("restore", self.commands(), exclude)
+
+    # A verification running meanwhile: its test Proto is not removed.
+    def test_restore_does_not_remove_a_test_proto_that_was_there_before(self):
         (self.protos / "nebula-verify-backup").mkdir()
         (self.protos / "nebula-verify-backup/kept.txt").write_text("running\n")
         self.snapshot_holds(self.protos / "nebula-verify-backup/kept.txt", "test\n")

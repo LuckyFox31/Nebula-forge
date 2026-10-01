@@ -19,8 +19,9 @@ backup_cache_dir: /var/cache/nebula-backup
 
 # What is backed up, when it exists: the Protos (nebula_cli role), the configuration of Claude
 # (claude role), and the mark that First Light was created once (first_light role): restored, it
-# tells a rebuilt server whether First Light had been removed. The data of the named Docker volumes is added at every run, but for anonymous
-# volumes and volumes named after an exclusion without a dot below (shop_node_modules).
+# tells a rebuilt server whether First Light had been removed. The data of the named Docker
+# volumes is added at every run, but for anonymous volumes and volumes named after an exclusion
+# without a dot below (shop_node_modules).
 backup_paths:
   - "{{ nebula_cli_protos_dir }}"
   - "{{ claude_home }}/.claude"
