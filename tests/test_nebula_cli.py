@@ -242,6 +242,33 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse((self.protos / "demo").exists())
         self.assertNotIn("enable", "\n".join(self.calls()))
 
+    # --- proto create --local -----------------------------------------------
+
+    def test_creates_a_local_proto_without_github(self):
+        result = self.nebula("proto", "create", "--local", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        folder = self.protos / "demo"
+        self.assertTrue((folder / ".git").is_dir())
+        self.assertEqual(subprocess.run(["git", "-C", folder, "remote"], capture_output=True, text=True).stdout, "")
+        self.assertFalse([call for call in self.calls() if call.startswith("gh ")])
+        self.assertTrue(self.claude_config()["projects"][os.path.realpath(folder)]["hasTrustDialogAccepted"])
+        self.assertEqual(self.calls(), ["systemctl --user enable --now claude-rc@demo.service"])
+        self.assertIn("local", result.stdout)
+
+    def test_creates_a_local_proto_even_if_github_has_a_repository_of_that_name(self):
+        result = self.nebula("proto", "create", "--local", "demo", FAKE_GH_REPOS=f"{ORG}/demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_checks_the_name_of_a_local_proto_like_any_other(self):
+        self.add_proto("demo")
+        for name, message in (("demo", "already exists"), ("nursery", "reserved"), ("Demo", "lowercase")):
+            with self.subTest(name=name):
+                result = self.nebula("proto", "create", "--local", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+        self.assertNotIn("enable", "\n".join(self.calls()))
+
     # --- proto list ---------------------------------------------------------
 
     def test_lists_the_protos_their_previews_and_the_state_of_their_session(self):

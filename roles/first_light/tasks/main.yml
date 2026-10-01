@@ -1,0 +1,9 @@
+# The marker, not the folder, says whether First Light was created: a removed First Light stays so.
+- name: Read whether First Light was created once
+  ansible.builtin.stat:
+    path: "{{ first_light_marker }}"
+  register: first_light_marker_file
+
+- name: Create First Light, once
+  ansible.builtin.import_tasks: create.yml
+  when: not first_light_marker_file.stat.exists

@@ -2,6 +2,8 @@
 """nebula: manages the Protos of a Nebula server, as dev.
 
     nebula proto create <name>   create a Proto: its GitHub repository, its folder, its Claude session
+    nebula proto create --local <name>
+                                 the same with a local git repository, without GitHub
     nebula proto list            list the Protos, their Previews and the state of their Claude session
     nebula proto expose <proto> <service> [--subdomain S] [--port P]
                                  expose a service of a Proto as a Preview, on a subdomain
@@ -136,9 +138,6 @@ def check_available(name, config):
         for host in read_previews(proto):
             if host.split(".")[0] == name:
                 raise NebulaError(f"'{name}' is the subdomain of a Preview of {proto.name}: {host}")
-    repository = f"{config['github_org']}/{name}"
-    if run("gh", "repo", "view", repository).returncode == 0:
-        raise NebulaError(f"the repository {repository} already exists on GitHub")
 
 
 def trust_folder(folder):
@@ -158,10 +157,37 @@ def trust_folder(folder):
     write_atomically(config_path, json.dumps(claude_config, indent=2) + "\n", 0o600)
 
 
-def create_proto(name, config):
+def create_proto(name, config, local=False):
     check_available(name, config)
-    repository = f"{config['github_org']}/{name}"
     folder = config["protos_dir"] / name
+    if local:
+        create_local_repository(folder)
+    else:
+        create_github_repository(name, folder, config)
+
+    trust_folder(folder)
+
+    result = run("systemctl", "--user", "enable", "--now", session_unit(name))
+    if result.returncode != 0:
+        raise NebulaError(
+            f"could not start the Claude session of {name}: {result.stderr.strip()}\n"
+            f"{folder} exists: start it with "
+            f"systemctl --user enable --now {session_unit(name)}"
+        )
+    print(f"Started its Claude session: '{name}' in the Claude app")
+
+
+def create_local_repository(folder):
+    result = run("git", "init", "--quiet", str(folder))
+    if result.returncode != 0:
+        raise NebulaError(f"could not create the git repository {folder}: {result.stderr.strip()}")
+    print(f"Created the local git repository {folder}, without GitHub")
+
+
+def create_github_repository(name, folder, config):
+    repository = f"{config['github_org']}/{name}"
+    if run("gh", "repo", "view", repository).returncode == 0:
+        raise NebulaError(f"the repository {repository} already exists on GitHub")
 
     result = run("gh", "repo", "create", repository, "--private")
     if result.returncode != 0:
@@ -176,17 +202,6 @@ def create_proto(name, config):
             f"(gh repo delete {repository})"
         )
     print(f"Cloned it into {folder}")
-
-    trust_folder(folder)
-
-    result = run("systemctl", "--user", "enable", "--now", session_unit(name))
-    if result.returncode != 0:
-        raise NebulaError(
-            f"could not start the Claude session of {name}: {result.stderr.strip()}\n"
-            f"The repository and {folder} exist: start it with "
-            f"systemctl --user enable --now {session_unit(name)}"
-        )
-    print(f"Started its Claude session: '{name}' in the Claude app")
 
 
 def list_protos(config):
@@ -463,6 +478,10 @@ def parse_arguments():
         "create", help="create a Proto: GitHub repository, folder and Claude session"
     )
     create_parser.add_argument("name", help="lowercase letters, digits and dashes; also its subdomain")
+    create_parser.add_argument(
+        "--local", action="store_true",
+        help="a local git repository, without a repository on GitHub",
+    )
     actions.add_parser("list", help="list the Protos, their Previews and their Claude session")
     expose_parser = actions.add_parser(
         "expose", help="expose a service of a Proto as a Preview, behind Cloudflare Access"
@@ -488,7 +507,7 @@ def main():
     try:
         config = load_config()
         if arguments.action == "create":
-            create_proto(arguments.name, config)
+            create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose":
             expose(arguments.proto, arguments.service, arguments.subdomain, arguments.port, config)
         elif arguments.action == "unexpose":
