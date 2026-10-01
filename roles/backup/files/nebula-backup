@@ -7,7 +7,7 @@
     nebula-backup state           print "in-service", "new" (empty repository) or "awaiting-restore"
     nebula-backup restore ID      put the backed up paths of snapshot ID (or latest) back in place,
                                   then mark the server in service
-    nebula-backup start-fresh     give up the backups of the previous server: mark this one in service
+    nebula-backup start-fresh     mark this server in service without restoring anything
     nebula-backup init            create the restic repository when it does not exist yet; prints
                                   "created" or "exists"
     nebula-backup restore-test    restore the witness file of the latest snapshot into a temporary
@@ -24,9 +24,10 @@ The witness file is written again before each backup: restore-test fails when th
 did not complete.
 
 A rebuilt server never backs itself up, empty, over the backups of the previous one: the retention
-would forget them before they are restored. Until it is marked in service (the "restored" file of the
-state directory), run refuses when the repository holds snapshots, and fails, which alerts the phone.
-restore or start-fresh marks it; on an empty repository, the first run does. A failure of run makes the command fail: systemd then alerts the phone
+would forget them before they are restored. Until it is marked in service (the in-service file of the
+state directory), run backs nothing up when the repository holds snapshots, and fails.
+restore or start-fresh marks it; on an empty repository, the first run does, even if that backup
+then fails: the next one runs again. A failure of run makes the command fail: systemd then alerts the phone
 (OnFailure=). The repository, the password and the keys of the storage reach restic through its
 environment only, never its arguments, and are never printed.
 Its settings are read from /etc/nebula/backup.conf, or from the file named by
@@ -47,7 +48,7 @@ import tempfile
 
 CONFIG_FILE = "/etc/nebula/backup.conf"
 WITNESS_FILE = "witness"
-IN_SERVICE_FILE = "restored"
+IN_SERVICE_FILE = "in-service"
 # restic exits with 10 when the repository does not exist (restic 0.17 and later).
 RESTIC_NO_REPOSITORY = 10
 ANONYMOUS_VOLUME = re.compile(r"^[0-9a-f]{64}$")
@@ -246,7 +247,7 @@ def main():
     commands.add_parser("state", help="print in-service, new or awaiting-restore")
     restoring = commands.add_parser("restore", help="restore the backed up paths of a snapshot in place")
     restoring.add_argument("snapshot", help="id of the snapshot, or latest")
-    commands.add_parser("start-fresh", help="give up the backups of the previous server")
+    commands.add_parser("start-fresh", help="mark this server in service without restoring anything")
     commands.add_parser("restore-test", help="restore the witness file of the latest snapshot and compare it")
     passthrough = commands.add_parser("restic", help="run restic with the settings of Nebula")
     passthrough.add_argument("arguments", nargs=argparse.REMAINDER, help="arguments of restic")

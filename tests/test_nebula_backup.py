@@ -91,8 +91,8 @@ class NebulaBackupTest(unittest.TestCase):
         # A server in service: restored, or installed on an empty repository. Tests of a new server
         # remove the mark.
         self.state.mkdir()
-        self.restored_mark = self.state / "restored"
-        self.restored_mark.touch()
+        self.in_service_mark = self.state / "in-service"
+        self.in_service_mark.touch()
         self.configure()
 
     def configure(self, region="gra"):
@@ -138,8 +138,8 @@ class NebulaBackupTest(unittest.TestCase):
 
     def new_server(self, snapshots=()):
         """A server just installed, on a repository holding these snapshot ids."""
-        self.restored_mark.unlink()
-        (self.restic / "snapshots.json").write_text(json.dumps([{"short_id": id} for id in snapshots]))
+        self.in_service_mark.unlink()
+        (self.restic / "snapshots.json").write_text(json.dumps([{"short_id": snapshot} for snapshot in snapshots]))
 
     def backed_up_paths(self):
         [backup] = [call for call in self.calls() if call["arguments"][0] == "backup"]
@@ -284,7 +284,7 @@ class NebulaBackupTest(unittest.TestCase):
         self.assertEqual(self.commands(), ["snapshots"])
         self.assertIn("nebula-backup restore", result.stderr)
         self.assertIn("nebula-backup start-fresh", result.stderr)
-        self.assertFalse(self.restored_mark.exists())
+        self.assertFalse(self.in_service_mark.exists())
 
     def test_lists_the_snapshots_of_nebula_only(self):
         self.new_server()
@@ -296,7 +296,7 @@ class NebulaBackupTest(unittest.TestCase):
         result = self.backup("run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands(), ["snapshots", "backup", "forget"])
-        self.assertTrue(self.restored_mark.exists())
+        self.assertTrue(self.in_service_mark.exists())
 
     def test_a_server_in_service_does_not_list_the_snapshots(self):
         self.backup("run")
@@ -333,7 +333,7 @@ class NebulaBackupTest(unittest.TestCase):
         result = self.backup("restore", "b008c23f")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.claude_json.read_text(), "{}\n")
-        self.assertTrue(self.restored_mark.exists())
+        self.assertTrue(self.in_service_mark.exists())
         restore = self.calls()[-1]["arguments"]
         self.assertEqual(restore[:4], ["restore", "b008c23f", "--target", "/"])
         includes = [restore[i + 1] for i, argument in enumerate(restore) if argument == "--include"]
@@ -343,7 +343,7 @@ class NebulaBackupTest(unittest.TestCase):
         self.new_server(snapshots=["b008c23f"])
         self.restic_fails("restore")
         self.assertNotEqual(self.backup("restore", "b008c23f").returncode, 0)
-        self.assertFalse(self.restored_mark.exists())
+        self.assertFalse(self.in_service_mark.exists())
 
     def test_restore_needs_a_snapshot(self):
         result = self.backup("restore")
@@ -356,7 +356,7 @@ class NebulaBackupTest(unittest.TestCase):
         self.new_server(snapshots=["b008c23f"])
         result = self.backup("start-fresh")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.restored_mark.exists())
+        self.assertTrue(self.in_service_mark.exists())
         self.assertEqual(self.commands(), [])
         self.assertEqual(self.backup("run").returncode, 0)
 

@@ -128,6 +128,13 @@ systemctl --user enable --now claude-rc@shop
 To give the old backups up instead, and back the new server up from now on:
 `sudo nebula-backup start-fresh`. The retention forgets them over the following months.
 
+A server already in service before this check came is in the same state, with nothing to restore:
+run `sudo nebula-backup start-fresh` once on it, or `scripts/wizard-backup.sh`, which asks.
+
+restic restores the numeric owners of the files. Should `dev` have another user id on the new server,
+give the restored files back with `sudo chown -R dev:dev /home/dev/protos /home/dev/.claude
+/home/dev/.claude.json`, minding the files a Proto's containers need under another owner.
+
 ## Restore without the server, from the Mac
 
 The backups only need the repository, its password and the keys of the bucket: the server is not

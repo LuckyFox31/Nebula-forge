@@ -271,7 +271,7 @@ for tool in ansible-playbook ansible-vault python3 openssl ssh; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
 
-TOTAL_STAGES=11
+TOTAL_STAGES=12
 
 banner "Nebula · daily backups with restic"
 
@@ -427,49 +427,64 @@ BACKUP_STATE=$("${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup state
 if [[ "$BACKUP_STATE" != awaiting-restore ]]; then
   done_line "Nothing to restore: this server backs up from now on."
 else
-  say "The repository holds the backups of a previous server, and this one was not restored yet:"
-  say "it backs nothing up until then, so that the retention forgets none of them."
+  say "The repository holds backups, and this server is not marked in service yet: it backs"
+  say "nothing up until then, so that the retention forgets none of them."
   say ""
-  "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic snapshots --tag nebula --compact | sed 's/^/    /'
+  "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic snapshots --compact | sed 's/^/    /'
   say ""
-  say "Restoring puts back the Protos and the configuration of Claude (settings, memory, sessions),"
-  say "over what this server holds now. The Claude sessions stop meanwhile, then start again."
-  note "Pick the latest snapshot, unless you want to go back further."
-  if confirm "Restore one of these snapshots now?"; then
-    SNAPSHOT=""
-    while ! [[ "$SNAPSHOT" =~ ^([0-9a-f]{8,64}|latest)$ ]]; do
-      printf '  %sSnapshot to restore (its ID, or Enter for the latest):%s ' "$BOLD" "$RESET"
-      read -r SNAPSHOT || true
-      SNAPSHOT="${SNAPSHOT:-latest}"
-    done
-    # As dev, with its service manager: systemctl --user needs XDG_RUNTIME_DIR under sudo.
-    AS_DEV='sudo -n -u dev env XDG_RUNTIME_DIR=/run/user/$(id -u dev)'
-    "${SSH[@]}" "$SERVER" "$AS_DEV systemctl --user stop 'claude-rc@*'" || true
-    if ! "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restore "$SNAPSHOT"; then
-      warn "The restoration failed: read the error above, then run the wizard again."
-      exit 1
-    fi
-    done_line "Snapshot $SNAPSHOT restored."
-    say ""
-    say "Ansible puts back what it manages in the configuration of Claude and starts the Nursery:"
-    if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude,nebula_cli; then
-      warn "The playbook failed: read the error above, fix it, then run the wizard again."
-      exit 1
-    fi
-    say ""
-    say "The Claude session of each Proto starts again:"
-    "${SSH[@]}" "$SERVER" "cd / && for proto in \$(sudo -n -u dev find /home/dev/protos -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n'); do
-      $AS_DEV systemctl --user enable --now claude-rc@\$proto && echo \"    claude-rc@\$proto\"; done"
-    say ""
-    say "Then start each Proto, as dev, in its folder (its Previews come back with it):"
-    note "    cd ~/protos/<name> && docker compose up -d"
-    note "A Proto with named Docker volumes: restore them first, see docs/backup-and-restore.md."
-  elif confirm "Give up the backups of the previous server, and back this one up from now on?"; then
+  note "A server already in service before this version of Nebula is in the same state: it was not"
+  note "reinstalled, so it has nothing to restore."
+  if ! confirm "Was this server reinstalled since these backups?"; then
     "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup start-fresh
-    note "The retention forgets the old backups over the coming months."
   else
-    warn "This server backs nothing up until it is restored: run the wizard again when ready."
-    exit 1
+    say ""
+    say "Restoring puts back the Protos and the configuration of Claude (settings, memory, sessions),"
+    say "over what this server holds now. The Claude sessions stop meanwhile, then start again."
+    note "Pick the latest snapshot, unless you want to go back further."
+    if confirm "Restore one of these snapshots now?"; then
+      SNAPSHOT=""
+      while ! [[ "$SNAPSHOT" =~ ^([0-9a-f]{8,64}|latest)$ ]]; do
+        printf '  %sSnapshot to restore (its ID, or Enter for the latest):%s ' "$BOLD" "$RESET"
+        read -r SNAPSHOT || true
+        SNAPSHOT="${SNAPSHOT:-latest}"
+      done
+      # As dev, with its service manager: systemctl --user needs XDG_RUNTIME_DIR under sudo.
+      AS_DEV='sudo -n -u dev env XDG_RUNTIME_DIR=/run/user/$(id -u dev)'
+      "${SSH[@]}" "$SERVER" "$AS_DEV systemctl --user stop 'claude-rc@*'" \
+        || warn "The Claude sessions did not all stop: the files they write may come out mixed."
+      if ! "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restore "$SNAPSHOT"; then
+        warn "The restoration failed: read the error above, then run the wizard again."
+        exit 1
+      fi
+      done_line "Snapshot $SNAPSHOT restored."
+      # restic restores the numeric owners: dev may have another uid on the reinstalled server.
+      if [[ "$("${SSH[@]}" "$SERVER" sudo -n stat -c %U /home/dev/protos)" != dev ]]; then
+        warn "The restored files belong to another user id than dev's: give them back to dev with"
+        warn "    sudo chown -R dev:dev /home/dev/protos /home/dev/.claude /home/dev/.claude.json"
+        warn "(mind the files of a Proto that its containers need under another owner)."
+        pause "Press Enter once done"
+      fi
+      say ""
+      say "Ansible puts back what it manages in the configuration of Claude and starts the Nursery:"
+      if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude,nebula_cli; then
+        warn "The playbook failed: read the error above, fix it, then run the wizard again."
+        exit 1
+      fi
+      say ""
+      say "The Claude session of each Proto starts again:"
+      "${SSH[@]}" "$SERVER" "cd / && for proto in \$(sudo -n -u dev find /home/dev/protos -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n'); do
+        $AS_DEV systemctl --user enable --now claude-rc@\$proto && echo \"    claude-rc@\$proto\"; done"
+      say ""
+      say "Then start each Proto, as dev, in its folder (its Previews come back with it):"
+      note "    cd ~/protos/<name> && docker compose up -d"
+      note "A Proto with named Docker volumes: restore them first, see docs/backup-and-restore.md."
+    elif confirm "Give up the backups of the previous server, and back this one up from now on?"; then
+      "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup start-fresh
+      note "The retention forgets the old backups over the coming months."
+    else
+      warn "This server backs nothing up until it is restored: run the wizard again when ready."
+      exit 1
+    fi
   fi
 fi
 pause "Press Enter to continue"
