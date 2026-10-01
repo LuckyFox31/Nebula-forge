@@ -99,6 +99,7 @@ scripts/wizard-cloudflare.sh                                             # étap
 scripts/wizard-code-server.sh                                            # étapes humaines de code-server (token DNS, mot de passe), puis application et vérification
 scripts/wizard-github.sh                                                 # étapes humaines de GitHub (organisation des Protos, token), puis application et vérification
 scripts/wizard-claude.sh                                                 # étape humaine de Claude (claude auth login sous dev), puis Nursery et vérification
+scripts/wizard-phone.sh                                                  # la promesse depuis le téléphone : Proto par la Nursery, Preview, rechargement à chaud, demande d'autorisation
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml        # configuration complète
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
