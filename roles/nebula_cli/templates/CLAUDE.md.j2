@@ -22,7 +22,8 @@ exposing it.
 nebula writes the exposure in a `compose.override.yml`, kept out of git, that Docker Compose merges
 at each `docker compose up`: never edit it by hand, never write Traefik labels or the
 `{{ nebula_cli_proxy_network }}` network in the `docker-compose.yml` of a Proto, and never create
-another override file.
+another override file. Never set `COMPOSE_FILE` nor run `docker compose -f`: Docker Compose would
+then skip the override, and the Previews with it.
 
 Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
 up its Claude session.
