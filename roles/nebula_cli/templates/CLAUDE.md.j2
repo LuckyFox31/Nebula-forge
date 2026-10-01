@@ -11,5 +11,19 @@ The name is also the subdomain of its first Preview: lowercase letters, digits a
 
 To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`.
 
+To expose a service of the `docker-compose.yml` of a Proto as a Preview, run
+`nebula proto expose <proto> <service>`: it is served on `https://<proto>.{{ nebula_domain }}` for
+the first Preview, `https://<proto>-<service>.{{ nebula_domain }}` for the next ones, behind
+Cloudflare Access. `--subdomain` chooses another subdomain, `--port` the port the service listens on
+inside its container when it declares none or several. The service must listen on all its
+interfaces (`0.0.0.0`), not only on `localhost`. `nebula proto unexpose <proto> <service>` stops
+exposing it.
+
+nebula writes the exposure in a `compose.override.yml`, kept out of git, that Docker Compose merges
+at each `docker compose up`: never edit it by hand, never write Traefik labels or the
+`{{ nebula_cli_proxy_network }}` network in the `docker-compose.yml` of a Proto, and never create
+another override file. Never set `COMPOSE_FILE` nor run `docker compose -f`: Docker Compose would
+then skip the override, and the Previews with it.
+
 Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
 up its Claude session.

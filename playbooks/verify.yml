@@ -1,8 +1,8 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
-# then deletes in the organization of the Protos, and a Playwright it installs in a temporary
-# directory then removes. Each phase adds its own checks.
+# then deletes in the organization of the Protos, a test Proto it exposes then removes, and a
+# Playwright it installs in a temporary directory then removes. Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -38,6 +38,10 @@
         port: 8081
     verify_preview_container: nebula-verify-preview
     verify_preview_host: "nebula-verify.{{ nebula_domain }}"
+    # A Proto made by hand for the check of nebula proto expose, then removed: no repository, no session.
+    verify_expose_proto: nebula-verify-expose
+    verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
+    verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
     verify_code_server_url: "https://{{ code_server_host }}"
     # Opened by the verification, then the folder code-server had open is opened again.
     verify_code_server_folder: /home/dev
@@ -1196,6 +1200,174 @@
           {{ verify_nebula_cli.results | map(attribute='stdout') | list }}
           {{ verify_nebula_cli.results | map(attribute='stderr') | select | list }}
         quiet: true
+
+    # The check below removes its test Proto whatever happens: never a real Proto of that name.
+    - name: Read whether a Proto has the name of the test Proto
+      ansible.builtin.stat:
+        path: "{{ verify_expose_dir }}"
+      become: true
+      register: verify_expose_existing
+
+    - name: Assert that no Proto has the name of the test Proto
+      ansible.builtin.assert:
+        that: not verify_expose_existing.stat.exists
+        fail_msg: "{{ verify_expose_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    # A Proto exposed by nebula proto expose (ADR 0005): served behind Access, back after a down and
+    # an up from a terminal, gone after unexpose; its compose file untouched. Removed whatever happens.
+    - name: Check the Previews of nebula proto expose
+      become: true
+      become_user: "{{ claude_user }}"
+      block:
+        # Written as root for dev, like the roles do: becoming dev to copy a file needs ACLs that
+        # the server lacks (Ansible then falls back to a chmod the server refuses).
+        - name: Create a test Proto for dev
+          ansible.builtin.file:
+            path: "{{ verify_expose_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file of the test Proto for dev
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+            dest: "{{ verify_expose_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+          register: verify_expose_compose
+
+        # Like the clone of a Proto: nebula keeps its override out of git.
+        - name: As dev, make the test Proto a git repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_expose_dir }}"
+            creates: "{{ verify_expose_dir }}/.git"
+
+        - name: As dev, start the test Proto
+          ansible.builtin.command:
+            cmd: docker compose up --detach --wait
+            chdir: "{{ verify_expose_dir }}"
+          changed_when: true
+
+        # No --port: the CLI takes the one port the image declares.
+        - name: As dev, expose the test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, expose, "{{ verify_expose_proto }}", web]
+          register: verify_expose
+          changed_when: true
+
+        - name: Wait for Traefik to route the exposed test Proto
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_expose_host }}' http://127.0.0.1/
+          register: verify_expose_routed
+          until: "'Welcome to nginx' in verify_expose_routed.stdout"
+          retries: 10
+          delay: 1
+          changed_when: false
+
+        - name: From the Mac, open the exposed test Proto without logging in
+          ansible.builtin.uri:
+            url: "https://{{ verify_expose_host }}/"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_expose_anonymous
+          until: verify_expose_anonymous.status == 302
+          retries: 6
+          delay: 5
+
+        - name: As dev, restart the test Proto from a terminal and list the Protos
+          ansible.builtin.command:
+            cmd: "{{ item }}"
+            chdir: "{{ verify_expose_dir }}"
+          loop:
+            - docker compose down
+            - docker compose up --detach --wait
+            - "{{ nebula_cli_binary }} proto list"
+            - git status --porcelain --untracked-files=all
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_expose_restart
+          changed_when: true
+
+        - name: Wait for Traefik to route the restarted test Proto
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_expose_host }}' http://127.0.0.1/
+          register: verify_expose_rerouted
+          until: "'Welcome to nginx' in verify_expose_rerouted.stdout"
+          retries: 10
+          delay: 1
+          changed_when: false
+
+        - name: Read the compose file of the test Proto again
+          ansible.builtin.stat:
+            path: "{{ verify_expose_dir }}/docker-compose.yml"
+          register: verify_expose_compose_after
+
+        - name: As dev, unexpose the test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, unexpose, "{{ verify_expose_proto }}", web]
+          changed_when: true
+
+        # Traefik answers 404 to a host it routes nowhere: wget then fails.
+        - name: Wait for Traefik to stop routing the test Proto
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_expose_host }}' http://127.0.0.1/
+          register: verify_expose_unrouted
+          until: "'404' in verify_expose_unrouted.stderr"
+          retries: 10
+          delay: 1
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that nebula proto expose serves the Preview behind Access and unexpose removes it
+          ansible.builtin.assert:
+            that:
+              - verify_expose.stdout is search('declared by the container')
+              - verify_expose_anonymous.location is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
+              - verify_expose_compose_after.stat.checksum == verify_expose_compose.checksum
+              - verify_expose_restart.results[2].stdout is search(verify_expose_host)
+              - verify_expose_restart.results[3].stdout_lines == ['?? docker-compose.yml']
+              - "'404' in verify_expose_unrouted.stderr"
+            fail_msg: >-
+              nebula proto expose misbehaves (site.yml --tags nebula_cli):
+              {{ verify_expose.stdout }}
+              {{ verify_expose_anonymous.location | default('no redirection to Access') }}
+              {{ verify_expose_restart.results | map(attribute='stdout') | list }}
+              {{ verify_expose_unrouted.stdout }} {{ verify_expose_unrouted.stderr }}
+            quiet: true
+
+      always:
+        - name: As dev, stop the test Proto
+          ansible.builtin.command:
+            cmd: docker compose down
+            chdir: "{{ verify_expose_dir }}"
+            removes: "{{ verify_expose_dir }}/docker-compose.yml"
+
+        # As root: the folder may hold files the containers wrote as another user.
+        - name: Remove the test Proto
+          ansible.builtin.file:
+            path: "{{ verify_expose_dir }}"
+            state: absent
+          become: true
+          become_user: root
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
     - name: Find the SSH directories of the users
