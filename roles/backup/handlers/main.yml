@@ -1,0 +1,9 @@
+---
+# backup_units_installed is set by tasks/main.yml (false on a fresh server in --check mode).
+# A restarted timer reads its new schedule.
+- name: Restart the backup timer
+  ansible.builtin.systemd_service:
+    name: "{{ backup_unit }}.timer"
+    state: restarted
+    daemon_reload: true
+  when: backup_units_installed

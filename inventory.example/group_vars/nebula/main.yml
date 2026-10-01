@@ -64,6 +64,19 @@ nebula_devices:
     wireguard_ip: 10.8.0.3
     wireguard_public_key: "REPLACE_WITH_THE_DEVICE_WIREGUARD_PUBLIC_KEY="
 
+# --- Backups ---------------------------------------------------------------
+
+# restic repository of the daily backup, in a bucket of an S3-compatible object storage:
+# s3:https://<endpoint>/<bucket>, optionally followed by /<folder>. With OVHcloud Object Storage,
+# the endpoint is s3.<region>.io.cloud.ovh.net. The bucket and its keys (in vault.yml) are created
+# by hand: scripts/wizard-backup.sh walks you through it, on OVHcloud. Any other S3-compatible
+# storage works too. Restoring: docs/backup-and-restore.md in nebula-forge.
+nebula_backup_repository: s3:https://s3.gra.io.cloud.ovh.net/my-nebula-backups
+
+# Region of the bucket, in lowercase: the one in the endpoint at OVHcloud (gra, sbg, rbx, de, uk,
+# waw, bhs, eu-west-par...). Leave it out with AWS only.
+nebula_backup_region: gra
+
 # --- Secrets (values in vault.yml) -----------------------------------------
 
 # Private key of the WireGuard server. Keeping it in the Vault lets a rebuilt
@@ -108,3 +121,12 @@ nebula_github_token: "{{ vault_github_token }}"
 # ping. Subscribe to it in the ntfy app of your phone. It lives on the server, readable by root only
 # (ADR 0013). scripts/wizard-monitoring.sh walks you through it.
 nebula_ntfy_topic: "{{ vault_ntfy_topic }}"
+
+# Password of the restic repository: it encrypts the backups. Without it, they are lost: it lives in
+# the Vault, and on the server, readable by root only (ADR 0014).
+nebula_backup_password: "{{ vault_backup_password }}"
+
+# Keys of the bucket of the backups, limited to that bucket (read and write). They live on the
+# server, readable by root only (ADR 0014).
+nebula_backup_access_key_id: "{{ vault_backup_access_key_id }}"
+nebula_backup_secret_access_key: "{{ vault_backup_secret_access_key }}"

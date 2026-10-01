@@ -1,0 +1,15 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by systemd when a unit with OnFailure={{ monitoring_failure_unit }}@%N.service fails:
+# %i is the name of that unit. Its output goes to the journal: journalctl -u {{ monitoring_failure_unit }}@*
+[Unit]
+Description=Nebula: alert the phone that %i failed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ monitoring_binary }} failed %i
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

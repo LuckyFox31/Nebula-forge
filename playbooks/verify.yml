@@ -1,8 +1,9 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
-# then deletes in the organization of the Protos, a test Proto it exposes then removes, and a
-# Playwright it installs in a temporary directory then removes. Each phase adds its own checks.
+# then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
+# Playwright it installs in a temporary directory then removes, and a backup it runs (one more
+# snapshot, forgotten by the retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -23,6 +24,7 @@
     - ../roles/nebula_cli/defaults/main.yml
     - ../roles/first_light/defaults/main.yml
     - ../roles/monitoring/defaults/main.yml
+    - ../roles/backup/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -44,6 +46,13 @@
     verify_expose_proto: nebula-verify-expose
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
+    # A Proto made by hand with dependencies and build caches, backed up, then removed.
+    verify_backup_proto: nebula-verify-backup
+    verify_backup_dir: "{{ nebula_cli_protos_dir }}/{{ verify_backup_proto }}"
+    verify_backup_left_out:
+      - node_modules/left-out/index.js
+      - .next/cache/build.json
+      - .venv/lib/site.py
     verify_first_light_host: "{{ first_light_name }}.{{ nebula_domain }}"
     verify_code_server_url: "https://{{ code_server_host }}"
     # Opened by the verification, then the folder code-server had open is opened again.
@@ -1529,32 +1538,176 @@
           {{ verify_monitoring_config.stat.mode | default('') }}.
         quiet: true
 
-    # The topic lives in the Vault only, encrypted: never in clear in nebula-forge nor in the
-    # configuration repository, now or in their history. ":/" searches the whole repository.
-    - name: From the Mac, look for the ntfy topic in the repositories
+    # --- Backups (ADR 0014) ---------------------------------------------------
+
+    - name: Read the state of the backup timer
+      ansible.builtin.systemd_service:
+        name: "{{ backup_unit }}.timer"
+      become: true
+      register: verify_backup_timer
+
+    - name: Read the service of the backup and the one that alerts when it fails
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      become: true
+      loop:
+        - "{{ backup_unit }}.service"
+        - "{{ monitoring_failure_unit }}@{{ backup_unit }}.service"
+      register: verify_backup_units
+
+    - name: Assert that the backup runs every night and alerts the phone when it fails
+      ansible.builtin.assert:
+        that:
+          - verify_backup_timer.status.ActiveState == 'active'
+          - verify_backup_timer.status.UnitFileState == 'enabled'
+          - verify_backup_timer.status.NextElapseUSecRealtime | default('') not in ['', 'n/a', '0']
+          - verify_backup_units.results[0].status.OnFailure == verify_backup_units.results[1].item
+          - verify_backup_units.results[1].status.LoadState == 'loaded'
+        fail_msg: >-
+          {{ backup_unit }}.timer is {{ verify_backup_timer.status.UnitFileState | default('missing') }}
+          and {{ verify_backup_timer.status.ActiveState | default('missing') }}, next run
+          {{ verify_backup_timer.status.NextElapseUSecRealtime | default('never') }};
+          {{ backup_unit }}.service alerts through
+          "{{ verify_backup_units.results[0].status.OnFailure | default('') }}", which is
+          {{ verify_backup_units.results[1].status.LoadState | default('missing') }}
+          (expected {{ verify_backup_units.results[1].item }}, loaded).
+        quiet: true
+
+    - name: Read the settings of nebula-backup
+      ansible.builtin.stat:
+        path: "{{ backup_config }}"
+      become: true
+      register: verify_backup_config
+
+    - name: Assert that root alone reads the secrets of the backup on the server
+      ansible.builtin.assert:
+        that:
+          - verify_backup_config.stat.exists
+          - verify_backup_config.stat.pw_name == 'root'
+          - verify_backup_config.stat.mode == '0600'
+        fail_msg: >-
+          {{ backup_config }} should belong to root, with mode 0600: it is
+          {{ verify_backup_config.stat.pw_name | default('missing') }}
+          {{ verify_backup_config.stat.mode | default('') }}.
+        quiet: true
+
+    - name: Check a real backup and a real restoration
+      become: true
+      block:
+        # Written as root for dev, like the test Proto of nebula proto expose.
+        - name: Create a test Proto with dependencies and build caches for dev
+          ansible.builtin.file:
+            path: "{{ (verify_backup_dir ~ '/' ~ item) | dirname }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          loop: "{{ verify_backup_left_out + ['kept.txt'] }}"
+
+        - name: Write the files of the test Proto
+          ansible.builtin.copy:
+            content: "{{ item }} of {{ verify_backup_proto }}\n"
+            dest: "{{ verify_backup_dir }}/{{ item }}"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          loop: "{{ verify_backup_left_out + ['kept.txt'] }}"
+
+        # The very service the timer starts. A failure here alerts the phone, as it should.
+        - name: Back up now, as the timer does every night
+          ansible.builtin.command:  # noqa: command-instead-of-module (waits for a run already started by the timer, the module does not)
+            cmd: systemctl start {{ backup_unit }}.service
+          register: verify_backup_run
+          changed_when: true
+          failed_when: false
+
+        - name: Assert that the backup succeeded
+          ansible.builtin.assert:
+            that: verify_backup_run.rc == 0
+            fail_msg: >-
+              The backup failed: {{ verify_backup_run.stderr }} Read why on the server with
+              journalctl -u {{ backup_unit }}.
+            quiet: true
+
+        - name: List the test Proto in the latest snapshot of the restic repository
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, ls, --recursive, --tag, "{{ backup_tag }}", latest, "{{ verify_backup_dir }}"]
+          register: verify_backup_listing
+          changed_when: false
+
+        - name: Assert that the snapshot holds the Proto without its dependencies and build caches
+          ansible.builtin.assert:
+            that:
+              - (verify_backup_dir ~ '/kept.txt') in verify_backup_listing.stdout_lines
+              - >-
+                verify_backup_listing.stdout_lines
+                | select('search', '/(node_modules|[.]next|[.]venv)(/|$)') | list == []
+            fail_msg: >-
+              The latest snapshot should hold {{ verify_backup_dir }}/kept.txt, and nothing of
+              {{ verify_backup_left_out | map('dirname') | map('dirname') | list }}:
+              {{ verify_backup_listing.stdout_lines }}
+            quiet: true
+
+        # A real restoration: from the bucket, into a temporary directory, then compared.
+        - name: Restore the witness file of the latest snapshot and compare it with the one on disk
+          ansible.builtin.command: "{{ backup_binary }} restore-test"
+          register: verify_backup_restore
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the restored witness file is identical
+          ansible.builtin.assert:
+            that:
+              - verify_backup_restore.rc == 0
+              - "'identical' in verify_backup_restore.stdout"
+            fail_msg: "The restoration failed: {{ verify_backup_restore.stderr }}"
+            quiet: true
+
+      always:
+        - name: Remove the test Proto of the backup
+          ansible.builtin.file:
+            path: "{{ verify_backup_dir }}"
+            state: absent
+
+    # --- Secrets in the repositories ------------------------------------------
+
+    # The secrets of the server live in the Vault only, encrypted: never in clear in nebula-forge
+    # nor in the configuration repository, now or in their history. ":/" searches the whole
+    # repository.
+    - name: From the Mac, look for the secrets of the server in the repositories
       ansible.builtin.shell: |  # noqa: command-instead-of-module (git grep and git log -S)
         git -C "$REPOSITORY" rev-parse --show-toplevel > /dev/null || exit 2
-        git -C "$REPOSITORY" grep --quiet --fixed-strings -e "$TOPIC" -- ':/' && exit 0
-        commits=$(git -C "$REPOSITORY" log --all --format=%h -S "$TOPIC") || exit 2
+        git -C "$REPOSITORY" grep --quiet --fixed-strings -e "$SECRET" -- ':/' && exit 0
+        commits=$(git -C "$REPOSITORY" log --all --format=%h -S "$SECRET") || exit 2
         test -n "$commits"
       environment:
-        REPOSITORY: "{{ item }}"
-        TOPIC: "{{ nebula_ntfy_topic }}"
-      loop:
-        - "{{ playbook_dir }}/.."
-        - "{{ inventory_dir }}"
+        REPOSITORY: "{{ item.1 }}"
+        SECRET: "{{ item.0.value }}"
+      loop: "{{ verify_server_secrets | product([playbook_dir ~ '/..', inventory_dir]) | list }}"
+      vars:
+        verify_server_secrets:
+          - name: the ntfy topic (scripts/wizard-monitoring.sh)
+            value: "{{ nebula_ntfy_topic }}"
+          - name: the password of the restic repository (docs/backup-and-restore.md)
+            value: "{{ nebula_backup_password }}"
+          - name: the access key ID of the bucket of the backups (scripts/wizard-backup.sh)
+            value: "{{ nebula_backup_access_key_id }}"
+          - name: the secret key of the bucket of the backups (scripts/wizard-backup.sh)
+            value: "{{ nebula_backup_secret_access_key }}"
       delegate_to: localhost
       connection: local
-      register: verify_topic_in_repositories
+      register: verify_secrets_in_repositories
       changed_when: false
-      failed_when: verify_topic_in_repositories.rc not in [0, 1]
+      failed_when: verify_secrets_in_repositories.rc not in [0, 1]
       no_log: true
 
-    - name: Assert that the ntfy topic is in no repository
+    - name: Assert that the secrets of the server are in no repository
       ansible.builtin.assert:
-        that: verify_topic_in_repositories.results | map(attribute='rc') | unique == [1]
+        that: verify_secrets_in_repositories.results | map(attribute='rc') | unique == [1]
         fail_msg: >-
-          The ntfy topic is in clear in
-          {{ verify_topic_in_repositories.results | selectattr('rc', '==', 0) | map(attribute='item') | join(', ') }}:
-          keep it in the Vault only, then choose a new topic (scripts/wizard-monitoring.sh).
+          In clear in a repository:
+          {% for found in verify_secrets_in_repositories.results | selectattr('rc', '==', 0) %}
+          {{ found.item.0.name }} in {{ found.item.1 }};
+          {% endfor %}
+          keep it in the Vault only, then replace it.
         quiet: true

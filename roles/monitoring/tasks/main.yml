@@ -61,6 +61,15 @@
     label: "{{ item.unit }}"
   notify: Restart the monitoring timers
 
+# Read by systemd at the next daemon reload, done below when the timers start.
+- name: Write the service that alerts when a unit fails
+  ansible.builtin.template:
+    src: nebula-unit-failed@.service.j2
+    dest: "/etc/systemd/system/{{ monitoring_failure_unit }}@.service"
+    owner: root
+    group: root
+    mode: "0644"
+
 # On a fresh server in --check mode, the units were not written: skip what needs them.
 - name: Check whether the timers are installed
   ansible.builtin.stat:
