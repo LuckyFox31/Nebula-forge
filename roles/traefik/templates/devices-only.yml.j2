@@ -1,0 +1,10 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# For the routes of the Devices ({{ traefik_devices_middleware }}): only the WireGuard network gets
+# in. A container of the {{ traefik_network }} network also reaches port 443 of Traefik, and is refused
+# here with a 403, before the service is ever asked (ADR 0017).
+http:
+  middlewares:
+    devices-only:
+      ipAllowList:
+        sourceRange:
+          - "{{ traefik_wireguard_network }}"
