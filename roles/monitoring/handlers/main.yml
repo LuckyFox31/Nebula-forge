@@ -1,0 +1,12 @@
+---
+# monitoring_units_installed is set by tasks/main.yml (false on a fresh server in --check mode).
+# A restarted timer reads its new schedule.
+- name: Restart the monitoring timers
+  ansible.builtin.systemd_service:
+    name: "{{ item.unit }}.timer"
+    state: restarted
+    daemon_reload: true
+  loop: "{{ monitoring_timers }}"
+  loop_control:
+    label: "{{ item.unit }}"
+  when: monitoring_units_installed

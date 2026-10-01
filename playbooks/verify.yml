@@ -22,6 +22,7 @@
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
     - ../roles/first_light/defaults/main.yml
+    - ../roles/monitoring/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -1464,4 +1465,90 @@
       ansible.builtin.assert:
         that: verify_ssh_private_keys.matched | default(0) == 0
         fail_msg: "SSH private keys are on the server: {{ verify_ssh_private_keys.files | map(attribute='path') | list }}"
+        quiet: true
+
+    # --- Alerts to the phone (ADR 0013) --------------------------------------
+
+    - name: Read the state of the alert timers
+      ansible.builtin.systemd_service:
+        name: "{{ item.unit }}.timer"
+      become: true
+      loop: "{{ monitoring_timers }}"
+      loop_control:
+        label: "{{ item.unit }}"
+      register: verify_monitoring_timers
+
+    # A service that never ran yet reads "success" too: only a failed run shows.
+    - name: Read the result of the last alert runs
+      ansible.builtin.systemd_service:
+        name: "{{ item.unit }}.service"
+      become: true
+      loop: "{{ monitoring_timers }}"
+      loop_control:
+        label: "{{ item.unit }}"
+      register: verify_monitoring_services
+
+    - name: Assert that the alert timers are active and their last runs succeeded
+      ansible.builtin.assert:
+        that:
+          - verify_monitoring_timers.results | map(attribute='status.ActiveState') | unique == ['active']
+          - verify_monitoring_timers.results | map(attribute='status.UnitFileState') | unique == ['enabled']
+          - verify_monitoring_services.results | map(attribute='status.Result') | unique == ['success']
+        fail_msg: >-
+          The alert timers misbehave:
+          {% for timer in verify_monitoring_timers.results %}{{ timer.item.unit }}.timer is
+          {{ timer.status.UnitFileState | default('missing') }} and {{ timer.status.ActiveState | default('missing') }};
+          {% endfor %}
+          {% for service in verify_monitoring_services.results %}the last run of {{ service.item.unit }}
+          ended in {{ service.status.Result | default('nothing') }};
+          {% endfor %}
+          read why with journalctl -u {{ monitoring_disk_unit }} -u {{ monitoring_ping_unit }}.
+        quiet: true
+
+    - name: Read the settings of nebula-monitor
+      ansible.builtin.stat:
+        path: "{{ monitoring_config }}"
+      become: true
+      register: verify_monitoring_config
+
+    - name: Assert that root alone reads the ntfy topic on the server
+      ansible.builtin.assert:
+        that:
+          - verify_monitoring_config.stat.exists
+          - verify_monitoring_config.stat.pw_name == 'root'
+          - verify_monitoring_config.stat.mode == '0600'
+        fail_msg: >-
+          {{ monitoring_config }} should belong to root, with mode 0600: it is
+          {{ verify_monitoring_config.stat.pw_name | default('missing') }}
+          {{ verify_monitoring_config.stat.mode | default('') }}.
+        quiet: true
+
+    # The topic lives in the Vault only, encrypted: never in clear in nebula-forge nor in the
+    # configuration repository, now or in their history. ":/" searches the whole repository.
+    - name: From the Mac, look for the ntfy topic in the repositories
+      ansible.builtin.shell: |  # noqa: command-instead-of-module (git grep and git log -S)
+        git -C "$REPOSITORY" rev-parse --show-toplevel > /dev/null || exit 2
+        git -C "$REPOSITORY" grep --quiet --fixed-strings -e "$TOPIC" -- ':/' && exit 0
+        commits=$(git -C "$REPOSITORY" log --all --format=%h -S "$TOPIC") || exit 2
+        test -n "$commits"
+      environment:
+        REPOSITORY: "{{ item }}"
+        TOPIC: "{{ nebula_ntfy_topic }}"
+      loop:
+        - "{{ playbook_dir }}/.."
+        - "{{ inventory_dir }}"
+      delegate_to: localhost
+      connection: local
+      register: verify_topic_in_repositories
+      changed_when: false
+      failed_when: verify_topic_in_repositories.rc not in [0, 1]
+      no_log: true
+
+    - name: Assert that the ntfy topic is in no repository
+      ansible.builtin.assert:
+        that: verify_topic_in_repositories.results | map(attribute='rc') | unique == [1]
+        fail_msg: >-
+          The ntfy topic is in clear in
+          {{ verify_topic_in_repositories.results | selectattr('rc', '==', 0) | map(attribute='item') | join(', ') }}:
+          keep it in the Vault only, then choose a new topic (scripts/wizard-monitoring.sh).
         quiet: true
