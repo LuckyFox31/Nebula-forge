@@ -27,3 +27,9 @@ vault_code_server_password: "REPLACE_WITH_THE_CODE_SERVER_PASSWORD"
 # Fine-grained GitHub token of dev (github_pat_..., see its permissions in main.yml). It goes to
 # the server. scripts/wizard-github.sh walks you through creating it.
 vault_github_token: "REPLACE_WITH_THE_GITHUB_TOKEN"
+
+# ntfy topic of the alerts sent to your phone: 32 random letters, digits, - or _, generated on the
+# Mac with:
+#   openssl rand -base64 24 | tr '+/' '-_'
+# Whoever knows it reads your alerts (ADR 0013). scripts/wizard-monitoring.sh can generate it.
+vault_ntfy_topic: "REPLACE_WITH_THE_NTFY_TOPIC"

@@ -5,7 +5,7 @@
 # (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
 # Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
 # --tags traefik, --tags code_server, --tags cloudflared, --tags devtools, --tags claude,
-# --tags nebula_cli, --tags first_light.
+# --tags nebula_cli, --tags first_light, --tags monitoring.
 #
 # First Light, the example Proto, is created once, by the first run after Claude is logged in, and
 # never again (ADR 0001, exception).
@@ -70,6 +70,8 @@
       tags: nebula_cli
     - role: first_light
       tags: first_light
+    - role: monitoring
+      tags: monitoring
 
   post_tasks:
     - name: Move SSH to WireGuard and delete the initial user
