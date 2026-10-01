@@ -442,6 +442,12 @@ fi
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "Skipped here: scripts/wizard.sh verifies the whole installation at its end."
+  pause "Press Enter to finish"
+  finish
+  exit 0
+fi
 say "The verification playbook checks what was promised, among the rest:"
 step "the timer is active, and a failed backup alerts the phone;"
 step "a backup leaves out the dependencies and build caches of a test Proto;"

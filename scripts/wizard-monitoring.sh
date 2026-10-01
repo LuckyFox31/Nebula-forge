@@ -349,6 +349,12 @@ fi
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "Skipped here: scripts/wizard.sh verifies the whole installation at its end."
+  pause "Press Enter to finish"
+  finish
+  exit 0
+fi
 say "The verification playbook checks what was promised, among the rest:"
 step "the alert timers are active and enabled, and their last runs succeeded;"
 step "root alone reads the topic on the server;"
