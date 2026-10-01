@@ -1,0 +1,53 @@
+---
+# Like the Remote Control servers: the unit lives in /etc/systemd/user, owned by root.
+- name: Install the unit of the Observatory
+  ansible.builtin.template:
+    src: nebula-observatory.service.j2
+    dest: "{{ observatory_unit_dir }}/{{ observatory_service }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Observatory
+
+# The services of dev then start with the server, without anyone logging in (also done by the
+# claude role).
+- name: Let the services of dev start with the server
+  ansible.builtin.command: "loginctl enable-linger {{ observatory_user }}"
+  args:
+    creates: "/var/lib/systemd/linger/{{ observatory_user }}"
+
+# In --check mode on a fresh server, dev does not exist yet.
+- name: Read the user id of dev
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ observatory_user }}"
+    fail_key: false
+
+- name: Note where the service manager of dev listens
+  ansible.builtin.set_fact:
+    observatory_uid: "{{ (ansible_facts.getent_passwd[observatory_user] | default([''] * 2, true))[1] }}"
+
+- name: Start the service manager of dev
+  ansible.builtin.systemd_service:
+    name: "user@{{ observatory_uid }}.service"
+    state: started
+  when: observatory_uid | length > 0
+
+- name: Check whether the Observatory is built
+  ansible.builtin.stat:
+    path: "{{ observatory_app_dir }}/server.mjs"
+  register: observatory_server
+
+- name: Start the Observatory now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ observatory_service }}"
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  become_user: "{{ observatory_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ observatory_uid }}"
+  register: observatory_start
+  when: observatory_server.stat.exists

@@ -1,0 +1,97 @@
+---
+# The list and the digest of the sources come from the Mac, where the filters run.
+- name: Note the sources of the Observatory and their digest
+  ansible.builtin.set_fact:
+    observatory_files: "{{ observatory_source | observatory_sources(observatory_source_excludes) }}"
+
+- name: Note the digest of the sources of the Observatory
+  ansible.builtin.set_fact:
+    observatory_digest: "{{ observatory_source | observatory_sources_digest(observatory_files) }}"
+
+- name: Create the directories of the sources of the Observatory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: >-
+    {{ [observatory_dir, observatory_app_dir, observatory_source_dir]
+       + (observatory_files | map('dirname') | select | unique
+          | map('regex_replace', '^', observatory_source_dir ~ '/') | list) }}
+
+- name: Copy the sources of the Observatory
+  ansible.builtin.copy:
+    src: "{{ observatory_source }}/{{ item }}"
+    dest: "{{ observatory_source_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ observatory_files }}"
+
+# A file removed from the sources must not stay in the build.
+- name: Find the sources of the Observatory on the server
+  ansible.builtin.find:
+    paths: "{{ observatory_source_dir }}"
+    recurse: true
+    hidden: true
+    file_type: file
+  register: observatory_server_files
+
+- name: Remove the sources that are no longer in nebula-forge
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ observatory_server_files.files | map(attribute='path')
+       | reject('in', observatory_files | map('regex_replace', '^', observatory_source_dir ~ '/') | list) | list }}
+
+- name: Read the digest of the sources of the last build
+  ansible.builtin.slurp:
+    src: "{{ observatory_build_stamp }}"
+  register: observatory_stamp
+  failed_when: false
+
+# Built again only when the sources or the lockfile changed, or when the last build failed.
+# npm ci installs the exact versions of the versioned lockfile, without their install scripts,
+# inside the container: nothing runs on the server itself. The interface goes to public/, the
+# server to server.mjs, a single file that the Node of the server runs (package.json).
+- name: Build the Observatory in a throwaway container
+  when: (observatory_stamp.content | default('') | b64decode | trim) != observatory_digest
+  block:
+    - name: Remove a build container left behind
+      community.docker.docker_container:
+        name: nebula-observatory-build
+        state: absent
+      when: docker_available | default(true)
+
+    - name: Build the Observatory with npm ci --ignore-scripts
+      community.docker.docker_container:
+        name: nebula-observatory-build
+        image: "{{ observatory_build_image }}"
+        detach: false
+        cleanup: true
+        volumes:
+          - "{{ observatory_source_dir }}:/src:ro"
+          - "{{ observatory_app_dir }}:/out"
+        command:
+          - sh
+          - -ec
+          - >-
+            cp -r /src /build; cd /build;
+            npm ci --ignore-scripts --no-audit --no-fund --loglevel=error;
+            npm run build;
+            find /out -mindepth 1 -delete;
+            cp -r dist/. /out/
+        security_opts:
+          - no-new-privileges:true
+      when: docker_available | default(true)
+      notify: Restart the Observatory
+
+    - name: Note the sources the build comes from
+      ansible.builtin.copy:
+        content: "{{ observatory_digest }}\n"
+        dest: "{{ observatory_build_stamp }}"
+        owner: root
+        group: root
+        mode: "0644"

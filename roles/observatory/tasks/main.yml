@@ -1,0 +1,19 @@
+---
+- name: Check that the password of the Observatory is in the Vault
+  ansible.builtin.assert:
+    that:
+      - nebula_observatory_password is defined
+      - nebula_observatory_password | length >= 12
+    fail_msg: >-
+      vault_observatory_password must be set in the Vault, with 12 characters or more:
+      scripts/wizard-observatory.sh walks you through it.
+    quiet: true
+
+- name: Build the Observatory on the server
+  ansible.builtin.import_tasks: build.yml
+
+- name: Configure the Observatory and serve it to the Devices
+  ansible.builtin.import_tasks: configure.yml
+
+- name: Run the Observatory as a service of dev
+  ansible.builtin.import_tasks: service.yml
