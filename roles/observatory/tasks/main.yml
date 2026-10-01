@@ -9,6 +9,30 @@
       scripts/wizard-observatory.sh walks you through it.
     quiet: true
 
+# The Observatory keeps its sessions with node:sqlite, built into Node since 22.13: the Node of the
+# server (devtools role) must have it. On a fresh server in --check mode, Node is not there yet.
+- name: Ask the Node of the server for node:sqlite
+  ansible.builtin.command:
+    argv:
+      - "{{ observatory_node }}"
+      - --input-type=module
+      - --eval
+      - import "node:sqlite"
+  register: observatory_node_sqlite
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check that the Node of the server has node:sqlite
+  ansible.builtin.assert:
+    that: observatory_node_sqlite.rc == 0
+    fail_msg: >-
+      {{ observatory_node }} does not provide node:sqlite, which the Observatory needs (Node 22.13
+      or later): run the devtools role, or bump devtools_node_major.
+      {{ observatory_node_sqlite.stderr | default(observatory_node_sqlite.msg | default('')) }}
+    quiet: true
+  when: not (ansible_check_mode and observatory_node_sqlite.rc != 0)
+
 - name: Build the Observatory on the server
   ansible.builtin.import_tasks: build.yml
 
