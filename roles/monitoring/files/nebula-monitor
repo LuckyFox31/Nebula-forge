@@ -8,7 +8,8 @@
 
 A disk alert is sent again after disk_repeat_hours while the disk stays too full, and at once when
 it went back below the threshold in between. A failed notification makes the command fail: the
-alert is then sent again by the next run.
+alert is then sent again by the next run. Notifications go over IPv4 when the server has it (see
+connect_ipv4_first).
 Messages hold no sensitive data: never the topic, the domain or an address.
 Its settings are read from /etc/nebula/monitoring.conf, or from the file named by
 NEBULA_MONITOR_CONFIG. Only the Python standard library is used.
@@ -16,14 +17,16 @@ NEBULA_MONITOR_CONFIG. Only the Python standard library is used.
 
 import argparse
 import configparser
+import http.client
 import json
 import math
 import os
 import pathlib
+import socket
+import ssl
 import sys
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 CONFIG_FILE = "/etc/nebula/monitoring.conf"
 STATE_FILE = "disk-alerts.json"
@@ -60,19 +63,57 @@ def disk_usage(path):
     return math.ceil(used * 100 / (used + available)) if used + available else 0
 
 
-def notify(config, message, priority, tags):
-    request = urllib.request.Request(
-        config["ntfy_url"], data=message.encode(), method="POST",
-        headers={"Title": "Nebula", "Priority": priority, "Tags": tags},
-    )
+def connect_ipv4_first(host, port, timeout):
+    """ntfy.sh counts the quota of anonymous senders per /64 in IPv6, a block some hosting providers
+    share between their customers, who then use it up: IPv4 first, IPv6 only without IPv4."""
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
-            pass
-    except urllib.error.HTTPError as error:
+        addresses = [info[4] for info in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)]
+    except socket.gaierror:
+        addresses = [(host, port)]
+    error = None
+    for address in addresses:
+        try:
+            return socket.create_connection(address, timeout)
+        except OSError as failure:
+            error = failure
+    raise error
+
+
+def notify(config, message, priority, tags):
+    url = urllib.parse.urlsplit(config["ntfy_url"])
+    secure = url.scheme == "https"
+    port = url.port or (443 if secure else 80)
+    try:
+        sock = connect_ipv4_first(url.hostname, port, TIMEOUT_SECONDS)
+        if secure:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=url.hostname)
+            connection = http.client.HTTPSConnection(url.hostname, port, timeout=TIMEOUT_SECONDS)
+        else:
+            connection = http.client.HTTPConnection(url.hostname, port, timeout=TIMEOUT_SECONDS)
+        connection.sock = sock
+        try:
+            connection.request(
+                "POST", url.path, body=message.encode(),
+                headers={"Title": "Nebula", "Priority": priority, "Tags": tags},
+            )
+            response = connection.getresponse()
+            answer = response.read()
+        finally:
+            connection.close()
+    except OSError as error:
         # The URL holds the topic: it never goes to the journal.
-        raise MonitorError(f"ntfy refused the notification: HTTP {error.code}") from None
-    except (urllib.error.URLError, OSError) as error:
-        raise MonitorError(f"cannot reach ntfy: {getattr(error, 'reason', error)}") from None
+        raise MonitorError(f"cannot reach ntfy: {error}") from None
+    if response.status >= 300:
+        raise MonitorError(f"ntfy refused the notification: HTTP {response.status}{ntfy_error(answer)}")
+
+
+def ntfy_error(answer):
+    """The reason ntfy gives, in its JSON answer ("limit reached: ..."), if any."""
+    try:
+        reason = json.loads(answer).get("error")
+    except (ValueError, AttributeError):
+        return ""
+    return f", {reason}" if isinstance(reason, str) and reason else ""
 
 
 def read_state(config):

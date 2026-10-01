@@ -9,6 +9,7 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
 
 import http.server
 import os
+import socket
 import pathlib
 import shutil
 import subprocess
@@ -23,13 +24,18 @@ TOPIC = "Xy7_kQ2-pL9mN4vR8tW1zA3bC5dE6fG0"
 
 
 class FakeNtfy(http.server.BaseHTTPRequestHandler):
-    """Records each notification; answers 500 when the server is told to fail."""
+    """Records each notification; answers like ntfy.sh over its quota when told to fail."""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         self.server.received.append({"path": self.path, "headers": dict(self.headers), "body": body})
-        self.send_response(500 if self.server.failing else 200)
-        self.end_headers()
+        if self.server.failing:
+            self.send_response(429)
+            self.end_headers()
+            self.wfile.write(b'{"code":42908,"http":429,"error":"limit reached: daily message quota reached"}')
+        else:
+            self.send_response(200)
+            self.end_headers()
 
     def log_message(self, *arguments):
         pass
@@ -46,11 +52,11 @@ class NebulaMonitorTest(unittest.TestCase):
         self.addCleanup(self.ntfy.shutdown)
         self.configure(threshold=80)
 
-    def configure(self, threshold, repeat_hours=24):
+    def configure(self, threshold, repeat_hours=24, host="127.0.0.1"):
         self.config = self.folder / "monitoring.conf"
         self.config.write_text(textwrap.dedent(f"""\
             [monitoring]
-            ntfy_url = http://127.0.0.1:{self.ntfy.server_port}/{TOPIC}
+            ntfy_url = http://{host}:{self.ntfy.server_port}/{TOPIC}
             disk_paths = {self.folder}
             disk_threshold = {threshold}
             disk_repeat_hours = {repeat_hours}
@@ -111,11 +117,31 @@ class NebulaMonitorTest(unittest.TestCase):
         self.ntfy.failing = True
         result = self.monitor("disk")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ntfy", result.stderr)
+        self.assertIn("ntfy refused the notification: HTTP 429, limit reached: daily message quota reached", result.stderr)
         self.assertNotIn(TOPIC, result.stderr)
         self.ntfy.failing = False
         self.assertEqual(self.monitor("disk").returncode, 0)
         self.assertEqual(len(self.ntfy.received), 2)
+
+    # ntfy.sh counts the quota of anonymous senders per /64 in IPv6, a block some hosting providers
+    # share between their customers: IPv4 comes first, whatever the resolver prefers.
+    def test_sends_over_ipv4_when_the_host_also_has_an_ipv6_address(self):
+        if not socket.has_ipv6:
+            self.skipTest("no IPv6 on this machine")
+
+        class FakeNtfyOverIPv6(http.server.HTTPServer):
+            address_family = socket.AF_INET6
+
+        over_ipv6 = FakeNtfyOverIPv6(("::1", self.ntfy.server_port), FakeNtfy)
+        over_ipv6.received, over_ipv6.failing = [], True
+        threading.Thread(target=over_ipv6.serve_forever, daemon=True).start()
+        self.addCleanup(over_ipv6.server_close)
+        self.addCleanup(over_ipv6.shutdown)
+        self.configure(threshold=0, host="localhost")
+        result = self.monitor("disk")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.ntfy.received), 1)
+        self.assertEqual(over_ipv6.received, [])
 
     def test_the_health_ping_is_quiet_and_gives_the_disk_usage(self):
         result = self.monitor("ping")
