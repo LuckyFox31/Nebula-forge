@@ -294,6 +294,9 @@ else
   step "\"This organization belongs to\": ${BOLD}My personal account${RESET}."
   step "Skip the invitations: you are the only member."
   say ""
+  if [[ -n "$ORG" && "$ORG" != "my-protos" ]]; then
+    warn "GitHub does not confirm the organization $ORG of main.yml (unknown, or GitHub unreachable)."
+  fi
   while :; do
     ask ORG "Name of the organization:"
     ORG="${ORG//[[:space:]]/}"
@@ -305,7 +308,11 @@ else
       break
     fi
   done
-  main_set nebula_github_org "$ORG"
+  current=$(inv nebula_github_org)
+  if [[ "$ORG" != "$current" ]] && { [[ -z "$current" || "$current" == "my-protos" ]] \
+       || confirm "Replace $current with $ORG in main.yml?"; }; then
+    main_set nebula_github_org "$ORG"
+  fi
 fi
 pause "Press Enter to continue"
 
