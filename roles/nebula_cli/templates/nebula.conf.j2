@@ -5,3 +5,7 @@
 protos_dir = {{ nebula_cli_protos_dir }}
 # The GitHub organization of the Protos, the only one the server reaches (ADR 0011).
 github_org = {{ nebula_github_org }}
+# A Preview is served on <subdomain>.<domain>, behind Cloudflare Access.
+domain = {{ nebula_domain }}
+# The network of Traefik, that an exposed service joins (ADR 0005).
+proxy_network = {{ nebula_cli_proxy_network }}
