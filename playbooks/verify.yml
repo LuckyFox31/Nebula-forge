@@ -865,9 +865,9 @@
       ansible.builtin.assert:
         that: verify_devices_from_proxy.results | map(attribute='stdout') | unique == ['403']
         fail_msg: >-
-          {% for result in verify_devices_from_proxy.results if result.stdout != '403' %}
-          a container of the proxy network gets {{ result.stdout | default('nothing') }} for
-          {{ result.item.name }}, expected 403: {{ result.stderr }};
+          a container of the proxy network must get 403, it gets:
+          {% for result in verify_devices_from_proxy.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.name }} {{ result.stderr }};
           {% endfor %}
         quiet: true
 
@@ -899,9 +899,9 @@
       ansible.builtin.assert:
         that: verify_devices_from_server.results | map(attribute='stdout') | unique == ['403']
         fail_msg: >-
-          {% for result in verify_devices_from_server.results if result.stdout != '403' %}
-          the server itself gets {{ result.stdout | default('nothing') }} for {{ result.item.name }},
-          expected 403: {{ result.stderr }};
+          the server itself must get 403, it gets:
+          {% for result in verify_devices_from_server.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.name }} {{ result.stderr }};
           {% endfor %}
         quiet: true
 
@@ -1184,9 +1184,9 @@
       ansible.builtin.assert:
         that: verify_observatory_direct.results | map(attribute='stdout') | unique == ['401']
         fail_msg: >-
-          {% for result in verify_observatory_direct.results if result.stdout != '401' %}
-          a container of the proxy network gets {{ result.stdout | default('nothing') }} for
-          {{ result.item.method }} {{ result.item.path }}, expected 401: {{ result.stderr }};
+          a container of the proxy network must get 401 from the Observatory without a session, it gets:
+          {% for result in verify_observatory_direct.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.method }} {{ result.item.path }} {{ result.stderr }};
           {% endfor %}
         quiet: true
 
