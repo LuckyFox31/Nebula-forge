@@ -14,6 +14,9 @@ SOURCES = ("roles", "playbooks", "scripts")
 VARIABLE = re.compile(r"\bnebula_[a-z0-9_]+")
 VAULT_VARIABLE = re.compile(r"\bvault_[a-z0-9_]+")
 KEY = re.compile(r"^(?:# )?([a-z0-9_]+):(?:\s|$)", re.MULTILINE)
+SET_KEY = re.compile(r"^([a-z0-9_]+):(?:\s|$)")
+# Banners such as "# --- Server ---" head a section: they document no key.
+SECTION_BANNER = "# ---"
 
 
 def role_defaults():
@@ -30,6 +33,7 @@ def used_variables():
         for path in (ROOT / source).rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts:
                 names.update(VARIABLE.findall(path.read_text(errors="ignore")))
+    # Role names, such as nebula_cli, show up in paths: they are no variables.
     roles = {path.name for path in (ROOT / "roles").iterdir()}
     return names - role_defaults() - roles
 
@@ -44,13 +48,13 @@ def undocumented(path):
     lines = path.read_text().splitlines()
     missing = []
     for index, line in enumerate(lines):
-        match = re.match(r"^([a-z0-9_]+):", line)
+        match = SET_KEY.match(line)
         if not match:
             continue
         previous = index - 1
         while previous >= 0 and not lines[previous].strip():
             previous -= 1
-        if previous < 0 or not lines[previous].startswith("#") or lines[previous].startswith("# ---"):
+        if previous < 0 or not lines[previous].startswith("#") or lines[previous].startswith(SECTION_BANNER):
             missing.append(match.group(1))
     return missing
 
@@ -61,7 +65,8 @@ class InventoryExampleTest(unittest.TestCase):
         self.assertEqual(sorted(used_variables() - documented), [])
 
     def test_the_example_holds_no_variable_unknown_to_the_roles(self):
-        self.assertEqual(sorted(keys(EXAMPLE / "main.yml") - used_variables()), [])
+        example = keys(EXAMPLE / "main.yml") | keys(EXAMPLE / "cloudflare.yml")
+        self.assertEqual(sorted(example - used_variables()), [])
 
     def test_every_setting_of_main_yml_is_commented(self):
         self.assertEqual(undocumented(EXAMPLE / "main.yml"), [])
