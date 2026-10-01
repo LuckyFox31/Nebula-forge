@@ -26,6 +26,7 @@ SECRET_ACCESS_KEY = "s3cr3t/Key+NebulaTest0123456789abcdef"
 # Records the call, then behaves as told by the files next to its log:
 #   exit-<command>    exit with this code for this command (backup, forget, cat, init, restore...)
 #   snapshot/         the files of the last backup, restored from there
+#   snapshots.json    what snapshots --json prints (no snapshot when missing)
 FAKE_RESTIC = textwrap.dedent(f"""\
     #!{sys.executable}
     import json, os, pathlib, shutil, sys
@@ -50,10 +51,16 @@ FAKE_RESTIC = textwrap.dedent(f"""\
                 shutil.copyfile(path, copy)
     elif command == "restore":
         target = pathlib.Path(arguments[arguments.index("--target") + 1])
-        include = arguments[arguments.index("--include") + 1]
-        restored = target / include.lstrip("/")
-        restored.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(snapshot / include.lstrip("/"), restored)
+        includes = [arguments[i + 1] for i, argument in enumerate(arguments) if argument == "--include"]
+        for include in includes:
+            source = snapshot / include.lstrip("/")
+            if source.is_file():
+                restored = target / include.lstrip("/")
+                restored.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, restored)
+    elif command == "snapshots":
+        listing = folder / "snapshots.json"
+        print(listing.read_text() if listing.exists() else "[]")
     """)
 
 
@@ -81,6 +88,11 @@ class NebulaBackupTest(unittest.TestCase):
             (self.volumes / volume / "_data").mkdir(parents=True)
         (self.volumes / "metadata.db").write_text("")
         self.state = self.folder / "state"
+        # A server in service: restored, or installed on an empty repository. Tests of a new server
+        # remove the mark.
+        self.state.mkdir()
+        self.restored_mark = self.state / "restored"
+        self.restored_mark.touch()
         self.configure()
 
     def configure(self, region="gra"):
@@ -123,6 +135,11 @@ class NebulaBackupTest(unittest.TestCase):
 
     def restic_fails(self, command, code=1):
         (self.restic / f"exit-{command}").write_text(str(code))
+
+    def new_server(self, snapshots=()):
+        """A server just installed, on a repository holding these snapshot ids."""
+        self.restored_mark.unlink()
+        (self.restic / "snapshots.json").write_text(json.dumps([{"short_id": id} for id in snapshots]))
 
     def backed_up_paths(self):
         [backup] = [call for call in self.calls() if call["arguments"][0] == "backup"]
@@ -255,6 +272,93 @@ class NebulaBackupTest(unittest.TestCase):
         result = self.backup("init")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.commands(), ["cat"])
+
+    # --- a new server ----------------------------------------------------------
+
+    # A rebuilt server must not back itself up, empty, over the backups of the previous one: the
+    # retention would forget them before they are restored.
+    def test_a_new_server_on_a_repository_with_snapshots_backs_nothing_up_and_forgets_nothing(self):
+        self.new_server(snapshots=["b008c23f"])
+        result = self.backup("run")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.commands(), ["snapshots"])
+        self.assertIn("nebula-backup restore", result.stderr)
+        self.assertIn("nebula-backup start-fresh", result.stderr)
+        self.assertFalse(self.restored_mark.exists())
+
+    def test_lists_the_snapshots_of_nebula_only(self):
+        self.new_server()
+        self.backup("run")
+        self.assertEqual(self.calls()[0]["arguments"], ["snapshots", "--tag", "nebula", "--json"])
+
+    def test_a_new_server_on_an_empty_repository_backs_up_and_is_marked_in_service(self):
+        self.new_server()
+        result = self.backup("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.commands(), ["snapshots", "backup", "forget"])
+        self.assertTrue(self.restored_mark.exists())
+
+    def test_a_server_in_service_does_not_list_the_snapshots(self):
+        self.backup("run")
+        self.assertEqual(self.commands(), ["backup", "forget"])
+
+    def test_a_new_server_fails_when_the_snapshots_cannot_be_listed(self):
+        self.new_server()
+        self.restic_fails("snapshots")
+        self.assertNotEqual(self.backup("run").returncode, 0)
+        self.assertEqual(self.commands(), ["snapshots"])
+
+    # --- state -----------------------------------------------------------------
+
+    def test_state_of_a_server_in_service(self):
+        result = self.backup("state")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "in-service")
+        self.assertEqual(self.commands(), [])
+
+    def test_state_of_a_new_server_on_an_empty_repository(self):
+        self.new_server()
+        self.assertEqual(self.backup("state").stdout.strip(), "new")
+
+    def test_state_of_a_new_server_waiting_for_its_restoration(self):
+        self.new_server(snapshots=["b008c23f"])
+        self.assertEqual(self.backup("state").stdout.strip(), "awaiting-restore")
+
+    # --- restore ---------------------------------------------------------------
+
+    def test_restore_puts_the_paths_of_a_snapshot_back_in_place_and_marks_the_server_in_service(self):
+        self.backup("run")
+        self.new_server(snapshots=["b008c23f"])
+        self.claude_json.write_text('{"of": "the new server"}\n')
+        result = self.backup("restore", "b008c23f")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.claude_json.read_text(), "{}\n")
+        self.assertTrue(self.restored_mark.exists())
+        restore = self.calls()[-1]["arguments"]
+        self.assertEqual(restore[:4], ["restore", "b008c23f", "--target", "/"])
+        includes = [restore[i + 1] for i, argument in enumerate(restore) if argument == "--include"]
+        self.assertEqual(includes, [str(self.protos), str(self.claude), str(self.claude_json), str(self.folder / "missing")])
+
+    def test_a_failed_restore_leaves_the_server_waiting(self):
+        self.new_server(snapshots=["b008c23f"])
+        self.restic_fails("restore")
+        self.assertNotEqual(self.backup("restore", "b008c23f").returncode, 0)
+        self.assertFalse(self.restored_mark.exists())
+
+    def test_restore_needs_a_snapshot(self):
+        result = self.backup("restore")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.commands(), [])
+
+    # --- start-fresh -----------------------------------------------------------
+
+    def test_start_fresh_marks_the_server_in_service_without_restoring(self):
+        self.new_server(snapshots=["b008c23f"])
+        result = self.backup("start-fresh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.restored_mark.exists())
+        self.assertEqual(self.commands(), [])
+        self.assertEqual(self.backup("run").returncode, 0)
 
     # --- restore-test --------------------------------------------------------
 

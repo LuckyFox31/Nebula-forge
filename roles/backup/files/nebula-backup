@@ -2,7 +2,12 @@
 """nebula-backup: backs Nebula up with restic, as root, from a systemd timer.
 
     nebula-backup run             write a new witness file, back up, then forget the snapshots the
-                                  retention no longer keeps
+                                  retention no longer keeps; on a new server, refuse while the
+                                  repository holds the backups of a previous one
+    nebula-backup state           print "in-service", "new" (empty repository) or "awaiting-restore"
+    nebula-backup restore ID      put the backed up paths of snapshot ID (or latest) back in place,
+                                  then mark the server in service
+    nebula-backup start-fresh     give up the backups of the previous server: mark this one in service
     nebula-backup init            create the restic repository when it does not exist yet; prints
                                   "created" or "exists"
     nebula-backup restore-test    restore the witness file of the latest snapshot into a temporary
@@ -16,7 +21,12 @@ data of the named Docker volumes, and the witness file. Left out: what matches a
 volumes named after an exclusion without a dot (shop_node_modules, for node_modules).
 
 The witness file is written again before each backup: restore-test fails when the latest backup
-did not complete. A failure of run makes the command fail: systemd then alerts the phone
+did not complete.
+
+A rebuilt server never backs itself up, empty, over the backups of the previous one: the retention
+would forget them before they are restored. Until it is marked in service (the "restored" file of the
+state directory), run refuses when the repository holds snapshots, and fails, which alerts the phone.
+restore or start-fresh marks it; on an empty repository, the first run does. A failure of run makes the command fail: systemd then alerts the phone
 (OnFailure=). The repository, the password and the keys of the storage reach restic through its
 environment only, never its arguments, and are never printed.
 Its settings are read from /etc/nebula/backup.conf, or from the file named by
@@ -26,6 +36,7 @@ NEBULA_BACKUP_CONFIG. Only the Python standard library is used.
 import argparse
 import configparser
 import datetime
+import json
 import os
 import pathlib
 import re
@@ -36,6 +47,7 @@ import tempfile
 
 CONFIG_FILE = "/etc/nebula/backup.conf"
 WITNESS_FILE = "witness"
+IN_SERVICE_FILE = "restored"
 # restic exits with 10 when the repository does not exist (restic 0.17 and later).
 RESTIC_NO_REPOSITORY = 10
 ANONYMOUS_VOLUME = re.compile(r"^[0-9a-f]{64}$")
@@ -117,6 +129,28 @@ def write_witness(config):
     return path
 
 
+def in_service_path(config):
+    return config["state_dir"] / IN_SERVICE_FILE
+
+
+def mark_in_service(config):
+    config["state_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    in_service_path(config).touch(mode=0o600)
+
+
+def state(config):
+    """in-service, new (nothing to restore) or awaiting-restore."""
+    if in_service_path(config).exists():
+        return "in-service"
+    listing = restic(config, "snapshots", "--tag", config["tag"], "--json", capture=True)
+    check(listing, "snapshots")
+    try:
+        snapshots = json.loads(listing.stdout or "[]")
+    except ValueError:
+        raise BackupError("restic snapshots printed no list of snapshots") from None
+    return "awaiting-restore" if snapshots else "new"
+
+
 def named_volumes(config):
     """The data directories of the named Docker volumes, but those named after an exclusion."""
     directory = config["docker_volumes_dir"]
@@ -139,6 +173,16 @@ def named_volumes(config):
 
 
 def run(config):
+    current = state(config)
+    if current == "awaiting-restore":
+        raise BackupError(
+            "this server was not restored, and the repository holds the backups of a previous one: "
+            "nothing was backed up, nothing forgotten. List them with nebula-backup restic snapshots, then "
+            "restore one with nebula-backup restore <snapshot>, or give them up with nebula-backup start-fresh "
+            "(docs/backup-and-restore.md)"
+        )
+    if current == "new":
+        mark_in_service(config)
     witness = write_witness(config)
     paths = [path for path in config["paths"] if os.path.lexists(path)]
     paths += named_volumes(config)
@@ -161,6 +205,18 @@ def init(config):
         check(found, "cat config")
     check(restic(config, "init", capture=True), "init")
     print("created")
+
+
+def restore(config, snapshot):
+    includes = [argument for path in config["paths"] for argument in ("--include", path)]
+    check(restic(config, "restore", snapshot, "--target", "/", *includes), "restore")
+    mark_in_service(config)
+    print(f"Snapshot {snapshot} restored: this server backs up from now on.")
+
+
+def start_fresh(config):
+    mark_in_service(config)
+    print("This server is in service: it backs up from now on, and the retention forgets the older backups.")
 
 
 def restore_test(config):
@@ -187,6 +243,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="back up, then forget the snapshots the retention no longer keeps")
     commands.add_parser("init", help="create the restic repository when it does not exist yet")
+    commands.add_parser("state", help="print in-service, new or awaiting-restore")
+    restoring = commands.add_parser("restore", help="restore the backed up paths of a snapshot in place")
+    restoring.add_argument("snapshot", help="id of the snapshot, or latest")
+    commands.add_parser("start-fresh", help="give up the backups of the previous server")
     commands.add_parser("restore-test", help="restore the witness file of the latest snapshot and compare it")
     passthrough = commands.add_parser("restic", help="run restic with the settings of Nebula")
     passthrough.add_argument("arguments", nargs=argparse.REMAINDER, help="arguments of restic")
@@ -197,6 +257,12 @@ def main():
             run(config)
         elif arguments.command == "init":
             init(config)
+        elif arguments.command == "state":
+            print(state(config))
+        elif arguments.command == "restore":
+            restore(config, arguments.snapshot)
+        elif arguments.command == "start-fresh":
+            start_fresh(config)
         elif arguments.command == "restore-test":
             restore_test(config)
         else:
