@@ -21,6 +21,8 @@ your browser.
 - **Previews**: any container of a Proto can be served on `<name>.<your-domain>`, with hot reload,
   behind Cloudflare Access (your email and a second factor).
 - **code-server** (VS Code in the browser) on `code.<your-domain>`, for your Devices only.
+- **The Observatory** on `nebula.<your-domain>`, for your Devices only: the web application that
+  supervises and drives Nebula, made for the phone first, behind its own password.
 - **Nightly encrypted backups** with restic, and **alerts on your phone** with ntfy.
 - **A server invisible from the Internet**: no TCP port open on its public IP, SSH through WireGuard
   only, every container locked away from the public interface.
@@ -121,6 +123,7 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
       | `scripts/wizard-code-server.sh` | DNS token of Traefik, password of code-server |
       | `scripts/wizard-github.sh` | organization of the Protos and its fine-grained token, development tools |
       | `scripts/wizard-claude.sh` | Claude Code on the server, its claude.ai login, the Nursery and First Light |
+      | `scripts/wizard-observatory.sh` | password of the Observatory, its build on the server, first login |
       | `scripts/wizard-monitoring.sh` | ntfy topic of the alerts, subscription on your phone, test alert |
       | `scripts/wizard-backup.sh` | bucket and keys of the backups, restoration of a previous server, first backup and a real restoration |
 
@@ -184,7 +187,8 @@ and fills it in with you.
 
 Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
 token, a GitHub token scoped to the organization of the Protos, the ntfy topic and the backup
-credentials. The Cloudflare administrator token and the Vault password never leave your Mac. The
+credentials. The passwords of code-server and of the Observatory never reach it: only their digests
+do, readable by `dev` only (`nebula_code_server_password`, `nebula_observatory_password`). The Cloudflare administrator token and the Vault password never leave your Mac. The
 `dev` user, which runs Claude, is in the `docker` group and therefore effectively root on the server:
 never put production secrets on it.
 
@@ -193,7 +197,8 @@ never put production secrets on it.
 | Path | Content |
 |---|---|
 | `playbooks/` | `bootstrap.yml` (first run, fresh server), `cloudflare.yml` (Cloudflare API, from the Mac), `site.yml` (full configuration), `verify.yml` (checks, changes nothing lasting) |
-| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `traefik`, `cloudflare`, `cloudflared`, `devtools`, `code_server`, `claude`, `nebula_cli`, `first_light`, `monitoring`, `backup` |
+| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `traefik`, `cloudflare`, `cloudflared`, `devtools`, `code_server`, `claude`, `nebula_cli`, `observatory`, `first_light`, `monitoring`, `backup` |
+| `observatory/` | the Observatory: Vue 3 interface and Hono server in TypeScript, built on the server by the `observatory` role. Its tests (Vitest), types and build run in a container: `scripts/observatory-npm.sh run check` |
 | `scripts/` | the installation wizards and their helpers |
 | `inventory.example/` | every setting of an installation, commented |
 | `tests/` | tests of the Python filters and scripts: `python3 -m unittest discover tests` |
