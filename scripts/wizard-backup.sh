@@ -464,6 +464,25 @@ else
         warn "(mind the files of a Proto that its containers need under another owner)."
         pause "Press Enter once done"
       fi
+      # First Light is created once (ADR 0001), but the installation, before this restoration, could
+      # not know it had been removed: the snapshot tells, with the mark and without the folder.
+      FIRST_LIGHT_MARK=/var/lib/nebula/first-light-created
+      FIRST_LIGHT_DIR=/home/dev/protos/first-light
+      if "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_MARK")" \
+          | grep -qx "$FIRST_LIGHT_MARK" \
+        && ! "${SSH[@]}" "$SERVER" sudo -n /usr/local/sbin/nebula-backup restic ls "$SNAPSHOT" "$(dirname "$FIRST_LIGHT_DIR")" \
+          | grep -qx "$FIRST_LIGHT_DIR" \
+        && "${SSH[@]}" "$SERVER" sudo -n test -d "$FIRST_LIGHT_DIR"; then
+        say ""
+        say "You had removed First Light, the example Proto, from the previous server; this"
+        say "installation created it again."
+        if confirm "Remove First Light again (its Claude session, its containers, its folder)?"; then
+          "${SSH[@]}" "$SERVER" "cd / && $AS_DEV systemctl --user disable --now claude-rc@first-light;
+            sudo -n -u dev sh -c 'cd $FIRST_LIGHT_DIR && docker compose down' && sudo -n -u dev rm -rf $FIRST_LIGHT_DIR" \
+            && done_line "First Light removed." \
+            || warn "First Light was not fully removed: see docs/backup-and-restore.md."
+        fi
+      fi
       say ""
       say "Ansible puts back what it manages in the configuration of Claude and starts the Nursery:"
       if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude,nebula_cli; then

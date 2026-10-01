@@ -14,4 +14,5 @@ Lors de la reconstruction depuis zéro (#20), l'assistant a sauvegardé le serve
 - Sur un serveur reconstruit et pas encore restauré, la sauvegarde de la nuit échoue et le téléphone est prévenu chaque nuit, jusqu'à la restauration ou à `start-fresh`.
 - Le playbook de vérification échoue au même endroit tant que le serveur attend sa restauration.
 - Un serveur en service avant cette décision n'a pas la marque : sa sauvegarde refuse de tourner tant qu'on n'y a pas lancé une fois `sudo nebula-backup start-fresh`.
+- L'installation recrée First Light avant la restauration, faute de savoir qu'il avait été supprimé (ADR 0001) : le fichier témoin de First Light est donc sauvegardé, et l'assistant propose de supprimer à nouveau First Light quand la sauvegarde restaurée contient ce fichier sans le dossier `first-light`.
 - Les volumes Docker ne sont pas restaurés par `nebula-backup restore` : un volume doit exister dans Docker avant d'y remettre ses données (`docs/backup-and-restore.md`).

@@ -11,6 +11,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The Protos | `/home/dev/protos` |
 | The configuration of Claude (settings, memory, sessions) | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
+| The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
 
 Left out:
@@ -101,6 +102,8 @@ notifies your phone every night (`sudo nebula-backup state` prints `awaiting-res
 2. At its part 8, `scripts/wizard-backup.sh` lists the snapshots and restores the one you pick (the
    latest, by default) in place: the Protos and the configuration of Claude. It then runs `site.yml`
    for the configuration of Claude and the Nursery, and starts the Claude session of each Proto.
+   The installation created First Light again: if you had removed it, the wizard offers to remove
+   it again.
 3. For each Proto, restore its Docker volumes as above, then start it, as `dev` (its Previews come
    back with it):
 
