@@ -94,6 +94,7 @@ security add-generic-password -a "$USER" -s nebula-vault -w              # une s
 ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
 ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Protos et Playwright de test, supprimés à la fin, et une sauvegarde de plus
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
+scripts/wizard.sh                                                        # assistant d'installation : toutes les étapes humaines dans l'ordre (dépôt de configuration, 2FA, DNSSEC, réinstallation, puis chaque assistant ci-dessous), puis passage complet et vérification
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
 scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
 scripts/wizard-code-server.sh                                            # étapes humaines de code-server (token DNS, mot de passe), puis application et vérification

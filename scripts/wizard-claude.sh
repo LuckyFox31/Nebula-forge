@@ -302,16 +302,20 @@ step "open it and ask, for instance: \"list the folder you are in\"."
 note "If the Claude app asks you to enable Remote Control or to trust this Device, accept."
 pause "Press Enter once the $NURSERY answers"
 say ""
-say "The verification playbook then checks what was promised, among the rest:"
-step "Claude Code is installed as $CLAUDE_USER, logged in with claude.ai, and starts in auto mode;"
-step "the $NURSERY runs as $CLAUDE_USER in the folder of the Protos, and starts with the server;"
-step "First Light has its Claude session, and its Preview is served behind Cloudflare Access;"
-step "no Claude runs as root."
-say ""
-if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
-  printf '\n  %s✓%s Everything is verified.\n' "$GREEN" "$RESET"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "The verification runs at the end of scripts/wizard.sh."
 else
-  warn "A check failed: read the message above."
+  say "The verification playbook then checks what was promised, among the rest:"
+  step "Claude Code is installed as $CLAUDE_USER, logged in with claude.ai, and starts in auto mode;"
+  step "the $NURSERY runs as $CLAUDE_USER in the folder of the Protos, and starts with the server;"
+  step "First Light has its Claude session, and its Preview is served behind Cloudflare Access;"
+  step "no Claude runs as root."
+  say ""
+  if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+    printf '\n  %s✓%s Everything is verified.\n' "$GREEN" "$RESET"
+  else
+    warn "A check failed: read the message above."
+  fi
 fi
 pause "Press Enter to continue"
 
@@ -330,12 +334,16 @@ if confirm "Reboot the server now?"; then
   done
   say "The server answers. Give the $NURSERY a minute to connect, then check:"
   step "the Claude app lists the ${BOLD}$NURSERY${RESET} again, and it answers;"
-  step "the verification playbook passes again."
-  pause "Press Enter to run the verification"
-  if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
-    printf '\n  %s✓%s The %s came back alone.\n' "$GREEN" "$RESET" "$NURSERY"
+  if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+    pause "Press Enter once the $NURSERY answers again"
   else
-    warn "A check failed after the reboot: read the message above."
+    step "the verification playbook passes again."
+    pause "Press Enter to run the verification"
+    if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+      printf '\n  %s✓%s The %s came back alone.\n' "$GREEN" "$RESET" "$NURSERY"
+    else
+      warn "A check failed after the reboot: read the message above."
+    fi
   fi
 else
   SKIPPED+=("reboot the server, then check that the $NURSERY is listed again in the Claude app")
