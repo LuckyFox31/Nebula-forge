@@ -1,3 +1,5 @@
+import { changesSomething, CSRF_HEADER } from "../../shared/csrf";
+
 // Calls to the API of the Observatory. A request that changes something carries the CSRF token
 // of the session (stores/session.ts); the session itself is an HttpOnly cookie.
 
@@ -20,7 +22,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   const method = init.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
-  if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  if (changesSomething(method) && csrfToken) headers[CSRF_HEADER] = csrfToken;
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
@@ -36,4 +38,9 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   const data = (await response.json().catch(() => ({}))) as { error?: string };
   if (!response.ok) throw new ApiError(response.status, data.error ?? `Unexpected answer (${response.status}).`);
   return data as T;
+}
+
+/** The message to show for an error caught around a call to the API. */
+export function errorMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 }

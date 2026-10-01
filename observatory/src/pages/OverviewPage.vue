@@ -4,7 +4,7 @@ import { useRouter } from "vue-router";
 import { LogOut, Telescope } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiError } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import { useSessionStore } from "@/stores/session";
 
 const session = useSessionStore();
@@ -21,7 +21,7 @@ async function logout(everywhere: boolean) {
   } catch (caught) {
     // Already signed out, from another Device for instance: nothing more to do.
     if (!(caught instanceof ApiError && caught.status === 401)) {
-      error.value = caught instanceof ApiError ? caught.message : "Something went wrong. Try again.";
+      error.value = errorMessage(caught);
       pending.value = false;
       return;
     }

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError } from "@/lib/api";
+import { errorMessage } from "@/lib/api";
 import { useSessionStore } from "@/stores/session";
 
 const session = useSessionStore();
@@ -24,7 +24,7 @@ async function submit() {
     password.value = "";
     await router.replace({ name: "overview" });
   } catch (caught) {
-    error.value = caught instanceof ApiError ? caught.message : "Something went wrong. Try again.";
+    error.value = errorMessage(caught);
   } finally {
     pending.value = false;
   }

@@ -1,7 +1,8 @@
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono, type MiddlewareHandler } from "hono";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
+import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { verifyPassword } from "./password.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
@@ -9,7 +10,6 @@ import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./stor
 const SESSION_COOKIE = "__Host-observatory_session";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
-const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export interface AppOptions {
   store: Store;
@@ -53,7 +53,7 @@ export function createApp({ store, passwordDigest, now = Date.now, publicDir }: 
   // Origin of the page on these requests, and another site cannot forge it.
   api.use(async (c, next) => {
     const origin = c.req.header("Origin");
-    if (!SAFE_METHODS.has(c.req.method) && origin !== undefined) {
+    if (changesSomething(c.req.method) && origin !== undefined) {
       let host: string | null = null;
       try {
         host = new URL(origin).host;
@@ -93,7 +93,7 @@ export function createApp({ store, passwordDigest, now = Date.now, publicDir }: 
     const token = getCookie(c, SESSION_COOKIE);
     const session = token ? store.touchSession(token, now()) : null;
     if (!session) return c.json({ error: "Not logged in." }, 401);
-    if (!SAFE_METHODS.has(c.req.method) && !sameToken(c.req.header("X-CSRF-Token") ?? "", session.csrfToken)) {
+    if (changesSomething(c.req.method) && !sameToken(c.req.header(CSRF_HEADER) ?? "", session.csrfToken)) {
       return c.json({ error: "Missing or wrong CSRF token." }, 403);
     }
     c.set("session", session);
@@ -106,17 +106,13 @@ export function createApp({ store, passwordDigest, now = Date.now, publicDir }: 
 
   api.post("/logout", (c) => {
     store.deleteSession(c.get("session").id);
-    c.set("ended", true);
-    deleteCookie(c, SESSION_COOKIE, { path: "/", secure: true });
-    return c.body(null, 204);
+    return endSession(c);
   });
 
   // Ends the sessions of every Device: a lost phone is logged out.
   api.post("/logout-all", (c) => {
     store.deleteAllSessions();
-    c.set("ended", true);
-    deleteCookie(c, SESSION_COOKIE, { path: "/", secure: true });
-    return c.body(null, 204);
+    return endSession(c);
   });
 
   api.all("*", (c) => c.json({ error: "Not found." }, 404));
@@ -133,6 +129,13 @@ export function createApp({ store, passwordDigest, now = Date.now, publicDir }: 
     app.get("*", ...page);
   }
   return app;
+}
+
+/** Clears the cookie of a session that was just ended, and keeps the sliding refresh from setting it again. */
+function endSession(c: Context<Env>) {
+  c.set("ended", true);
+  deleteCookie(c, SESSION_COOKIE, { path: "/", secure: true });
+  return c.body(null, 204);
 }
 
 function cacheControl(value: string): MiddlewareHandler {
