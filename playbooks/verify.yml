@@ -1145,6 +1145,51 @@
         fail_msg: "Cloudflare serves the Observatory: {{ verify_observatory_cloudflare.stdout }}"
         quiet: true
 
+    # The firewall opens the Observatory to the whole proxy network, as it does code-server: a
+    # Preview reaches it directly, without Traefik, and only meets the password (ADR 0017). Nothing
+    # is served to it without a session, a request that changes something included.
+    - name: As dev, from a container of the proxy network, ask the Observatory directly
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --network={{ docker_proxy_network }}
+          - "{{ verify_docker_test_image }}"
+          - curl
+          - --silent
+          - --output
+          - /dev/null
+          - --max-time
+          - "15"
+          - --write-out
+          - "%{http_code}"
+          - --request
+          - "{{ item.method }}"
+          - "http://{{ verify_code_server_address }}:{{ observatory_port }}{{ item.path }}"
+      become: true
+      become_user: dev
+      loop:
+        - method: GET
+          path: /api/session
+        - method: POST
+          path: /api/logout-all
+      loop_control:
+        label: "{{ item.method }} {{ item.path }}"
+      register: verify_observatory_direct
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the Observatory serves nothing to a container of the proxy network without the password
+      ansible.builtin.assert:
+        that: verify_observatory_direct.results | map(attribute='stdout') | unique == ['401']
+        fail_msg: >-
+          {% for result in verify_observatory_direct.results if result.stdout != '401' %}
+          a container of the proxy network gets {{ result.stdout | default('nothing') }} for
+          {{ result.item.method }} {{ result.item.path }}, expected 401: {{ result.stderr }};
+          {% endfor %}
+        quiet: true
+
     # --- Development tools and GitHub access (ADR 0001, ADR 0011) -----------
 
     - name: As dev, read the versions of git, gh, Node and npx
