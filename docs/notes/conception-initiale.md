@@ -155,7 +155,7 @@ Fonctionnalités attendues :
 | 6 | **Mode `--spawn`** de Remote Control : `same-dir` (défaut) ou `worktree` ? | `worktree` nécessite un repo git et évite les conflits entre sessions parallèles. |
 | 7 | **Port UDP de WireGuard** : 51820 par défaut ou un autre ? | |
 | 8 | **Datacenter OVH** choisi | À renseigner dans l'inventaire. |
-| 9 | **Prix de renouvellement** du domaine et **filtrage d'entreprise** | Certaines extensions (`.xyz`) sont parfois bloqué par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
+| 9 | **Prix de renouvellement** du domaine et **filtrage d'entreprise** | Certaines extensions (`.xyz`) sont parfois bloquées par les réseaux d'entreprise. Si un client ne peut pas ouvrir une preview, prévoir un domaine `.fr` / `.dev` dédié aux previews client. |
 | 10 | **Previews client vs internes** | Possibilité de garder certaines previews uniquement derrière WireGuard. Réglage par projet dans Traefik. |
 | 11 | **Bucket Object Storage OVH** pour restic | À créer (phase 5). |
 | 12 | **Test des demandes d'autorisation sur mobile** | Le mode auto a résolu le blocage, mais l'affichage des demandes d'autorisation sur mobile n'a pas été confirmé formellement (bug connu côté app). |
