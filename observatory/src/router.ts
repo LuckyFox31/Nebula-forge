@@ -1,0 +1,20 @@
+import { createRouter, createWebHistory } from "vue-router";
+import { useSessionStore } from "@/stores/session";
+import LoginPage from "@/pages/LoginPage.vue";
+import OverviewPage from "@/pages/OverviewPage.vue";
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/", name: "overview", component: OverviewPage },
+    { path: "/login", name: "login", component: LoginPage, meta: { public: true } },
+    { path: "/:path(.*)*", redirect: "/" },
+  ],
+});
+
+router.beforeEach(async (to) => {
+  const session = useSessionStore();
+  if (session.loggedIn === null) await session.check();
+  if (!session.loggedIn && !to.meta.public) return { name: "login" };
+  if (session.loggedIn && to.name === "login") return { name: "overview" };
+});
