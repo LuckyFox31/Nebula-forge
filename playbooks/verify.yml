@@ -1690,6 +1690,8 @@
             value: "{{ nebula_ntfy_topic }}"
           - name: the password of the restic repository (docs/backup-and-restore.md)
             value: "{{ nebula_backup_password }}"
+          - name: the access key ID of the bucket of the backups (scripts/wizard-backup.sh)
+            value: "{{ nebula_backup_access_key_id }}"
           - name: the secret key of the bucket of the backups (scripts/wizard-backup.sh)
             value: "{{ nebula_backup_secret_access_key }}"
       delegate_to: localhost

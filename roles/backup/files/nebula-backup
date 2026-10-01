@@ -13,7 +13,7 @@
 What is backed up: the configured paths that exist (the Protos, the configuration of Claude), the
 data of the named Docker volumes, and the witness file. Left out: what matches an exclusion
 (dependencies, build caches), directories tagged as caches (CACHEDIR.TAG), anonymous volumes, and
-volumes named after an exclusion (shop_node_modules, for node_modules).
+volumes named after an exclusion without a dot (shop_node_modules, for node_modules).
 
 The witness file is written again before each backup: restore-test fails when the latest backup
 did not complete. A failure of run makes the command fail: systemd then alerts the phone
@@ -118,8 +118,9 @@ def named_volumes(config):
     directory = config["docker_volumes_dir"]
     if not directory.is_dir():
         return []
-    # Compose names a volume <project>_<name>: shop_node_modules holds node_modules.
-    excluded = {exclude.lstrip(".") for exclude in config["excludes"] if "/" not in exclude}
+    # Compose names a volume <project>_<name>: shop_node_modules holds node_modules. Only exclusions
+    # without a dot or a slash name volumes: .cache leaves out folders, never a volume shop_cache.
+    excluded = [exclude for exclude in config["excludes"] if not exclude.startswith(".") and "/" not in exclude]
     volumes = []
     for volume in sorted(directory.iterdir()):
         data = volume / "_data"
@@ -127,6 +128,7 @@ def named_volumes(config):
         if not data.is_dir() or ANONYMOUS_VOLUME.match(name):
             continue
         if any(name == word or name.endswith((f"_{word}", f"-{word}")) for word in excluded):
+            print(f"Volume {name} left out: named after an exclusion.")
             continue
         volumes.append(str(data))
     return volumes

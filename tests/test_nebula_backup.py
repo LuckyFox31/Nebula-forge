@@ -77,7 +77,7 @@ class NebulaBackupTest(unittest.TestCase):
         self.claude_json = self.folder / "claude.json"
         self.claude_json.write_text("{}\n")
         self.volumes = self.folder / "volumes"
-        for volume in ["shop_db", "a" * 64, "shop_node_modules", "shop_venv"]:
+        for volume in ["shop_cache", "shop_db", "a" * 64, "shop_node_modules", "shop_venv"]:
             (self.volumes / volume / "_data").mkdir(parents=True)
         (self.volumes / "metadata.db").write_text("")
         self.state = self.folder / "state"
@@ -93,7 +93,7 @@ class NebulaBackupTest(unittest.TestCase):
             aws_secret_access_key = {SECRET_ACCESS_KEY}
             paths = {self.protos} {self.claude} {self.claude_json} {self.folder / "missing"}
             docker_volumes_dir = {self.volumes}
-            excludes = node_modules .venv .next {self.claude}/.credentials.json
+            excludes = node_modules venv .cache .next {self.claude}/.credentials.json
             tag = nebula
             keep_daily = 7
             keep_weekly = 4
@@ -145,13 +145,25 @@ class NebulaBackupTest(unittest.TestCase):
         _, paths = self.backed_up_paths()
         self.assertEqual(paths, [
             str(self.protos), str(self.claude), str(self.claude_json),
-            str(self.volumes / "shop_db/_data"), str(self.state / "witness"),
+            str(self.volumes / "shop_cache/_data"), str(self.volumes / "shop_db/_data"),
+            str(self.state / "witness"),
         ])
 
     def test_leaves_out_anonymous_volumes_and_volumes_named_after_dependencies(self):
         self.backup("run")
         _, paths = self.backed_up_paths()
         self.assertFalse([path for path in paths if "a" * 64 in path or "node_modules" in path or "venv" in path])
+
+    # .cache leaves out a folder named .cache, never a volume named shop_cache (a Redis, say).
+    def test_a_dotted_exclusion_leaves_no_volume_out(self):
+        result = self.backup("run")
+        _, paths = self.backed_up_paths()
+        self.assertIn(str(self.volumes / "shop_cache/_data"), paths)
+
+    def test_tells_which_volumes_it_leaves_out(self):
+        result = self.backup("run")
+        self.assertIn("shop_node_modules", result.stdout)
+        self.assertIn("shop_venv", result.stdout)
 
     def test_a_missing_path_is_skipped(self):
         self.backup("run")
@@ -163,7 +175,7 @@ class NebulaBackupTest(unittest.TestCase):
         arguments, _ = self.backed_up_paths()
         self.assertIn("--exclude-caches", arguments)
         excluded = [arguments[i + 1] for i, argument in enumerate(arguments) if argument == "--exclude"]
-        self.assertEqual(excluded, ["node_modules", ".venv", ".next", f"{self.claude}/.credentials.json"])
+        self.assertEqual(excluded, ["node_modules", "venv", ".cache", ".next", f"{self.claude}/.credentials.json"])
         self.assertEqual(arguments[arguments.index("--tag") + 1], "nebula")
 
     def test_writes_a_new_witness_readable_by_root_only_at_every_run(self):
