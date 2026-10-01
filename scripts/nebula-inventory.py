@@ -2,7 +2,7 @@
 """Reads and writes the settings of main.yml for the installation wizard, line by line.
 
 Only the line of a setting changes: the comments and the layout of the file stay as they are.
-Only the Python standard library is used, so the wizard runs before Ansible is installed.
+Only the Python standard library is used.
 
 Usage:
   nebula-inventory.py get <main.yml> <key>                          value of a top-level setting
@@ -21,6 +21,16 @@ DEVICE_RE = re.compile(r"^(\s*)-\s*name:\s*(.*)$")
 FIELD_RE = re.compile(r"^(\s+)([A-Za-z_]+):(.*)$")
 
 
+def read(path):
+    with open(path) as file:
+        return file.read()
+
+
+def write(path, text):
+    with open(path, "w") as file:
+        file.write(text)
+
+
 def parse_value(raw):
     """The scalar after "key:", without its quotes and its trailing comment."""
     raw = raw.strip()
@@ -34,7 +44,7 @@ def parse_value(raw):
 
 def get(path, key):
     pattern = re.compile("^" + re.escape(key) + r":(.*)$")
-    for line in open(path).read().split("\n"):
+    for line in read(path).split("\n"):
         match = pattern.match(line)
         if match:
             return parse_value(match.group(1))
@@ -42,20 +52,20 @@ def get(path, key):
 
 
 def set_value(path, key, value):
-    text = open(path).read()
+    text = read(path)
     line = key + ": " + json.dumps(value)
     pattern = re.compile("(?m)^" + re.escape(key) + ":.*$")
     if pattern.search(text):
         text = pattern.sub(lambda m: line, text, count=1)
     else:
         text = text.rstrip("\n") + "\n\n" + line + "\n"
-    open(path, "w").write(text)
+    write(path, text)
 
 
 def devices(path):
     """[(name, {field: value})] of nebula_devices, in their order."""
     found, inside = [], False
-    for line in open(path).read().split("\n"):
+    for line in read(path).split("\n"):
         if re.match(r"^nebula_devices:", line):
             inside = True
             continue
@@ -72,7 +82,7 @@ def devices(path):
 
 
 def set_device(path, device, field, value):
-    lines = open(path).read().split("\n")
+    lines = read(path).split("\n")
     inside, current, indent, last, start = False, None, None, None, None
     for i, line in enumerate(lines):
         if re.match(r"^nebula_devices:", line):
@@ -93,20 +103,22 @@ def set_device(path, device, field, value):
             indent, last = match.group(1), i
             if match.group(2) == field:
                 lines[i] = f"{indent}{field}: {json.dumps(value)}"
-                open(path, "w").write("\n".join(lines))
+                write(path, "\n".join(lines))
                 return
     if start is None or current != device:
         sys.exit(f"Device {device} not found in {path}")
     if last is None:
         last, indent = start, DEVICE_RE.match(lines[start]).group(1) + "  "
     lines.insert(last + 1, f"{indent}{field}: {json.dumps(value)}")
-    open(path, "w").write("\n".join(lines))
+    write(path, "\n".join(lines))
 
 
 def placeholder(value):
     """Is it empty, or one of the example values of inventory.example?"""
     value = value.strip()
     if not value or "REPLACE_WITH" in value or "AAAA..." in value or value == "my-protos":
+        return True
+    if value.endswith("/my-nebula-backups"):
         return True
     if value == "example.com" or value.endswith((".example.com", "@example.com")):
         return True
@@ -116,7 +128,12 @@ def placeholder(value):
         return False
 
 
+COMMANDS = {"get": 2, "set": 3, "devices": 1, "set-device": 4, "placeholder": 1}
+
+
 def main(argv):
+    if len(argv) < 2 or COMMANDS.get(argv[1]) != len(argv) - 2:
+        sys.exit(__doc__)
     command, args = argv[1], argv[2:]
     if command == "get":
         sys.stdout.write(get(*args))
@@ -129,8 +146,6 @@ def main(argv):
         set_device(*args)
     elif command == "placeholder":
         return 0 if placeholder(*args) else 1
-    else:
-        sys.exit(__doc__)
     return 0
 
 

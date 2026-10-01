@@ -93,9 +93,15 @@ class NebulaInventoryTest(unittest.TestCase):
 
     def test_example_values_are_placeholders(self):
         for value in ["", "example.com", "you@example.com", "203.0.113.10", "my-protos",
-                      "ssh-ed25519 AAAA... mac", "REPLACE_WITH_THE_GITHUB_TOKEN"]:
+                      "ssh-ed25519 AAAA... mac", "REPLACE_WITH_THE_GITHUB_TOKEN",
+                      "s3:https://s3.gra.io.cloud.ovh.net/my-nebula-backups"]:
             with self.subTest(value=value):
                 self.assertEqual(run("placeholder", value, check=False).returncode, 0)
+
+    def test_a_wrong_number_of_arguments_prints_the_usage(self):
+        result = run("get", self.path, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage:", result.stderr)
 
     def test_real_values_are_not_placeholders(self):
         for value in ["nebula.dev", "me@home.org", "198.51.100.7", "ubuntu", "ssh-ed25519 AAAAC3Nz me@mac"]:
@@ -103,7 +109,8 @@ class NebulaInventoryTest(unittest.TestCase):
                 self.assertEqual(run("placeholder", value, check=False).returncode, 1)
 
     def test_every_identity_value_of_the_example_inventory_is_a_placeholder(self):
-        for key in ["nebula_domain", "nebula_email", "nebula_public_ip", "nebula_github_org"]:
+        for key in ["nebula_domain", "nebula_email", "nebula_public_ip", "nebula_github_org",
+                    "nebula_backup_repository"]:
             with self.subTest(key=key):
                 value = run("get", EXAMPLE, key).stdout
                 self.assertEqual(run("placeholder", value, check=False).returncode, 0)

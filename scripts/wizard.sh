@@ -416,7 +416,8 @@ say ""
 note "Add or remove one by editing nebula_devices in main.yml: a name and an address in"
 note "10.8.0.0/24 each. Their WireGuard keys come in the WireGuard part."
 if confirm "Edit the list of Devices now?"; then
-  "${VISUAL:-${EDITOR:-nano}}" "$MAIN"
+  editor="${VISUAL:-${EDITOR:-nano}}"
+  $editor "$MAIN" || warn "The editor ended with an error: check $MAIN."
 fi
 say ""
 SSH_KEY_FILE=""
@@ -436,6 +437,10 @@ MAC_KEY=$(cat "$SSH_KEY_FILE")
 say "The SSH key of this Mac (${SSH_KEY_FILE}) lets Ansible log in as ops on the server."
 DEVICE_NAMES=()
 while IFS= read -r name; do DEVICE_NAMES+=("$name"); done < <(inventory devices "$MAIN" | cut -f1)
+if (( ${#DEVICE_NAMES[@]} == 0 )); then
+  warn "No Device is declared in nebula_devices: add at least this Mac, then run the wizard again."
+  exit 1
+fi
 MAC_DEVICE=""
 for name in "${DEVICE_NAMES[@]}"; do [[ "$name" == mac ]] && MAC_DEVICE=mac; done
 [[ -z "$MAC_DEVICE" ]] && MAC_DEVICE="${DEVICE_NAMES[0]:-}"
@@ -481,6 +486,7 @@ stage "DNSSEC on $DOMAIN"
 say "DNSSEC signs the DNS answers of $DOMAIN: nobody on the way can send your Devices to"
 say "another server than yours."
 dnssec_on() { command -v dig >/dev/null 2>&1 && [[ -n "$(dig +short DS "$DOMAIN" @1.1.1.1 2>/dev/null)" ]]; }
+command -v dig >/dev/null 2>&1 || note "dig is missing: the wizard cannot check DNSSEC, check it in Cloudflare."
 say ""
 if dnssec_on; then
   done_line "DNSSEC is already active on $DOMAIN."
@@ -642,7 +648,8 @@ stage "Part 8 · Backups"
 say "scripts/wizard-backup.sh walks you through the ${BOLD}bucket${RESET} of the backups and its keys, in the"
 say "Vault, then runs a first backup and a real restoration."
 note "It walks OVHcloud Object Storage. Any S3-compatible storage works too: create the bucket"
-note "there, then give its address and keys when the wizard asks."
+note "there, set nebula_backup_repository and nebula_backup_region in main.yml by hand (the"
+note "wizard keeps them), then give the keys when it asks."
 say ""
 run_part wizard-backup.sh
 
