@@ -275,7 +275,7 @@ run_part() {
   pause "Press Enter to go on with the installation"
 }
 
-TOTAL_STAGES=20
+TOTAL_STAGES=21
 
 banner "Nebula · Installation wizard"
 
@@ -288,7 +288,7 @@ say "    ${BOLD}Vault${RESET}, the encrypted file of its secrets. Nothing is eve
 step "the security of your accounts (two-factor authentication) and of your domain (DNSSEC);"
 step "a fresh ${BOLD}Ubuntu 26.04 LTS${RESET} on the server, at your hosting provider;"
 step "then one part per service, each with its own wizard: WireGuard and your Devices, the base"
-say "    system, Cloudflare, code-server, GitHub, Claude, the alerts and the backups;"
+say "    system, Cloudflare, code-server, GitHub, Claude, the Observatory, the alerts and the backups;"
 step "a full run of Ansible, and the verification of the whole installation."
 say ""
 say "Run it again at any time: what is already in your configuration is kept, and a value is"
@@ -638,13 +638,19 @@ say "then starts the Nursery and First Light, which you open from your phone."
 say ""
 run_part wizard-claude.sh
 
-stage "Part 7 · Alerts on your phone"
+stage "Part 7 · The Observatory"
+say "scripts/wizard-observatory.sh puts the ${BOLD}password of the Observatory${RESET} in the Vault, then"
+say "builds it on the server and serves nebula.$DOMAIN to your Devices only, through WireGuard."
+say ""
+run_part wizard-observatory.sh
+
+stage "Part 8 · Alerts on your phone"
 say "scripts/wizard-monitoring.sh generates the ${BOLD}ntfy.sh topic${RESET} in the Vault, has you subscribe"
 say "to it in the ntfy app of your phone, and sends a test alert."
 say ""
 run_part wizard-monitoring.sh
 
-stage "Part 8 · Backups"
+stage "Part 9 · Backups"
 say "scripts/wizard-backup.sh walks you through the ${BOLD}bucket${RESET} of the backups and its keys, in the"
 say "Vault, restores the backups of a previous server if any, then runs a first backup and a"
 say "real restoration."
@@ -660,7 +666,7 @@ say "The main playbook, complete, applies everything once more: on an installed 
 say "changes nothing. Then the verification playbook checks every promise of Nebula, among them:"
 step "no TCP port answers on $PUBLIC_IP, and SSH answers through WireGuard only;"
 step "no container is reachable from the public IP, every Preview is behind Access;"
-step "Claude, the Nursery, the alerts and the backups work, with a real restoration."
+step "Claude, the Nursery, the Observatory, the alerts and the backups work, with a real restoration."
 note "Keep the WireGuard tunnel active on the Mac. It takes a few minutes."
 say ""
 if confirm_yes "Run site.yml, then verify.yml, now?"; then
