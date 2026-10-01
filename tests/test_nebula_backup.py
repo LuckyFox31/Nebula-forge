@@ -50,12 +50,17 @@ FAKE_RESTIC = textwrap.dedent(f"""\
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, copy)
     elif command == "restore":
+        if "--include" in arguments and "--exclude" in arguments:
+            print("Fatal: exclude and include patterns are mutually exclusive", file=sys.stderr)
+            sys.exit(1)
         target = pathlib.Path(arguments[arguments.index("--target") + 1])
         includes = [arguments[i + 1] for i, argument in enumerate(arguments) if argument == "--include"]
         for include in includes:
             source = snapshot / include.lstrip("/")
-            if source.is_file():
-                restored = target / include.lstrip("/")
+            restored = target / include.lstrip("/")
+            if source.is_dir():
+                shutil.copytree(source, restored, dirs_exist_ok=True)
+            elif source.is_file():
                 restored.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, restored)
     elif command == "snapshots":
@@ -113,6 +118,7 @@ class NebulaBackupTest(unittest.TestCase):
             keep_monthly = 6
             state_dir = {self.state}
             cache_dir = {self.folder / "cache"}
+            restore_excludes = {self.protos}/nebula-verify-backup
             """))
 
     def backup(self, *arguments):
@@ -338,6 +344,39 @@ class NebulaBackupTest(unittest.TestCase):
         self.assertEqual(restore[:4], ["restore", "b008c23f", "--target", "/"])
         includes = [restore[i + 1] for i, argument in enumerate(restore) if argument == "--include"]
         self.assertEqual(includes, [str(self.protos), str(self.claude), str(self.claude_json), str(self.folder / "missing")])
+
+    def snapshot_holds(self, path, content):
+        copy = self.restic / "snapshot" / str(path).lstrip("/")
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(content)
+
+    # The test Proto of the verification playbook is in the snapshot of its backup: never brought back.
+    def test_restore_leaves_out_the_test_proto_of_the_verification(self):
+        self.snapshot_holds(self.protos / "nebula-verify-backup/kept.txt", "test\n")
+        self.snapshot_holds(self.protos / "blog/index.html", "blog\n")
+        self.new_server(snapshots=["b008c23f"])
+        result = self.backup("restore", "b008c23f")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.protos / "blog/index.html").read_text(), "blog\n")
+        self.assertFalse((self.protos / "nebula-verify-backup").exists())
+
+    # A verification running meanwhile keeps its test Proto.
+    def test_restore_keeps_a_test_proto_that_was_there_before(self):
+        (self.protos / "nebula-verify-backup").mkdir()
+        (self.protos / "nebula-verify-backup/kept.txt").write_text("running\n")
+        self.snapshot_holds(self.protos / "nebula-verify-backup/kept.txt", "test\n")
+        self.new_server(snapshots=["b008c23f"])
+        self.backup("restore", "b008c23f")
+        self.assertTrue((self.protos / "nebula-verify-backup").exists())
+
+    def test_restore_without_exclusions_in_the_settings(self):
+        text = self.config.read_text()
+        self.config.write_text("\n".join(line for line in text.splitlines() if not line.startswith("restore_excludes")))
+        self.snapshot_holds(self.protos / "nebula-verify-backup/kept.txt", "test\n")
+        self.new_server(snapshots=["b008c23f"])
+        result = self.backup("restore", "b008c23f")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.protos / "nebula-verify-backup/kept.txt").exists())
 
     def test_a_failed_restore_leaves_the_server_waiting(self):
         self.new_server(snapshots=["b008c23f"])

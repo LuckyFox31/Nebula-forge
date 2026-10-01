@@ -18,3 +18,5 @@ keep_weekly = {{ backup_keep_weekly }}
 keep_monthly = {{ backup_keep_monthly }}
 state_dir = {{ backup_state_dir }}
 cache_dir = {{ backup_cache_dir }}
+# Removed after nebula-backup restore unless there before, separated by spaces.
+restore_excludes = {{ backup_restore_excludes | join(' ') }}

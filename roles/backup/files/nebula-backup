@@ -42,6 +42,7 @@ import os
 import pathlib
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,7 @@ def load_config():
             "keep_monthly": section.getint("keep_monthly"),
             "state_dir": pathlib.Path(section["state_dir"]),
             "cache_dir": section["cache_dir"],
+            "restore_excludes": section.get("restore_excludes", "").split(),
         }
     except (KeyError, ValueError) as error:
         raise BackupError(f"{path} lacks or mistypes {error} in its [backup] section") from None
@@ -209,8 +211,16 @@ def init(config):
 
 
 def restore(config, snapshot):
+    # restic restore takes --include or --exclude, never both: what restore_excludes names is removed
+    # after the restoration, unless it was there before.
+    left_out = [path for path in config["restore_excludes"] if not os.path.lexists(path)]
     includes = [argument for path in config["paths"] for argument in ("--include", path)]
     check(restic(config, "restore", snapshot, "--target", "/", *includes), "restore")
+    for path in left_out:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.remove(path)
     mark_in_service(config)
     print(f"Snapshot {snapshot} restored: this server backs up from now on.")
 

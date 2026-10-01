@@ -51,6 +51,12 @@ backup_excludes:
   - .cache
   - "{{ claude_home }}/.claude/.credentials.json"
 
+# The test Proto of the verification playbook, backed up by its check: nebula-backup restore never
+# brings it back, should the latest snapshot be the one of a verification.
+backup_test_proto: nebula-verify-backup
+backup_restore_excludes:
+  - "{{ nebula_cli_protos_dir }}/{{ backup_test_proto }}"
+
 # Snapshots kept: the last one of each of the last N days, weeks and months.
 backup_tag: nebula
 backup_keep_daily: 7
