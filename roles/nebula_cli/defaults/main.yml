@@ -5,3 +5,7 @@ nebula_cli_binary: /usr/local/bin/nebula
 
 # The folder of the Protos, the one the Nursery is opened on (claude_protos_dir of the claude role).
 nebula_cli_protos_dir: /home/dev/protos
+
+# nebula proto expose puts a Preview on <subdomain>.<domain>, on the network of Traefik
+# (docker_proxy_network of the docker role).
+nebula_cli_proxy_network: "{{ docker_proxy_network }}"

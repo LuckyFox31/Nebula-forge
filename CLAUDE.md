@@ -92,7 +92,7 @@ Toujours depuis la racine de `nebula-forge`, avec l'inventaire du dépôt privé
 ansible-galaxy collection install -r requirements.yml                    # collections épinglées, dans .ansible/collections
 security add-generic-password -a "$USER" -s nebula-vault -w              # une seule fois : range le mot de passe du Vault
 ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
-ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub et Playwright de test, supprimés à la fin
+ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Proto et Playwright de test, supprimés à la fin
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
 scripts/wizard-cloudflare.sh                                             # étapes humaines de Cloudflare (Zero Trust, tokens), puis configuration Cloudflare
