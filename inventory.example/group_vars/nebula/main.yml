@@ -103,3 +103,8 @@ nebula_code_server_password: "{{ vault_code_server_password }}"
 #   Workflows > Read and write
 #   Metadata > Read-only (added by GitHub)
 nebula_github_token: "{{ vault_github_token }}"
+
+# ntfy topic the server sends its alerts to, on ntfy.sh: a disk fuller than 80 %, and a daily health
+# ping. Subscribe to it in the ntfy app of your phone. It lives on the server, readable by root only
+# (ADR 0013). scripts/wizard-monitoring.sh walks you through it.
+nebula_ntfy_topic: "{{ vault_ntfy_topic }}"
