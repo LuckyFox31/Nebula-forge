@@ -1,0 +1,35 @@
+---
+# Alerts reach the phone of the maintainer through ntfy, on a long random topic kept in the Vault
+# (ADR 0013): whoever knows the topic reads the alerts, and can send some.
+monitoring_ntfy_server: https://ntfy.sh
+monitoring_ntfy_topic: "{{ nebula_ntfy_topic }}"
+
+# nebula-monitor runs as root from two timers. Its settings hold the topic: root alone reads them.
+monitoring_binary: /usr/local/sbin/nebula-monitor
+monitoring_config: /etc/nebula/monitoring.conf
+# Created by systemd (StateDirectory=): it remembers which disk alerts were sent.
+monitoring_state_dir: /var/lib/nebula-monitor
+
+# A disk fuller than the threshold, in percent, raises an alert, sent again every
+# monitoring_disk_repeat_hours while it stays so. Checked on the schedule below (systemd OnCalendar).
+monitoring_disk_paths:
+  - /
+monitoring_disk_threshold: 80
+monitoring_disk_repeat_hours: 24
+monitoring_disk_schedule: "*:0/15"
+
+# The health ping says every day that Nebula is up: when it stops coming, something is wrong
+# (the server, its network, or the alerts themselves). In the time zone of the server.
+monitoring_ping_schedule: "*-*-* 09:00:00"
+
+monitoring_disk_unit: nebula-disk-alert
+monitoring_ping_unit: nebula-health-ping
+monitoring_timers:
+  - unit: "{{ monitoring_disk_unit }}"
+    command: disk
+    description: alert the phone when a disk is too full
+    schedule: "{{ monitoring_disk_schedule }}"
+  - unit: "{{ monitoring_ping_unit }}"
+    command: ping
+    description: tell the phone that Nebula is up
+    schedule: "{{ monitoring_ping_schedule }}"

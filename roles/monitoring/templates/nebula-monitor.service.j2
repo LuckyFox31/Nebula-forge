@@ -1,0 +1,16 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ item.unit }}.timer. Its output goes to the journal: journalctl -u {{ item.unit }}
+[Unit]
+Description=Nebula: {{ item.description }}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ monitoring_binary }} {{ item.command }}
+StateDirectory={{ monitoring_state_dir | basename }}
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

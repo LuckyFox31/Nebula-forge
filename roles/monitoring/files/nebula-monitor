@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""nebula-monitor: notifies the phone of the maintainer through ntfy, as root, from systemd timers.
+
+    nebula-monitor disk                  alert when a disk is fuller than the threshold
+    nebula-monitor disk --threshold N    the same with this threshold, to test the alert: it always
+                                         alerts when exceeded, and the next runs do not remember it
+    nebula-monitor ping                  say that Nebula is up (the health ping)
+
+A disk alert is sent again after disk_repeat_hours while the disk stays too full, and at once when
+it went back below the threshold in between. A failed notification makes the command fail: the
+alert is then sent again by the next run.
+Messages hold no sensitive data: never the topic, the domain or an address.
+Its settings are read from /etc/nebula/monitoring.conf, or from the file named by
+NEBULA_MONITOR_CONFIG. Only the Python standard library is used.
+"""
+
+import argparse
+import configparser
+import json
+import math
+import os
+import pathlib
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CONFIG_FILE = "/etc/nebula/monitoring.conf"
+STATE_FILE = "disk-alerts.json"
+TIMEOUT_SECONDS = 30
+
+
+class MonitorError(Exception):
+    """An error explained in the journal, without a traceback."""
+
+
+def load_config():
+    path = os.environ.get("NEBULA_MONITOR_CONFIG", CONFIG_FILE)
+    parser = configparser.ConfigParser()
+    if not parser.read(path):
+        raise MonitorError(f"cannot read the settings of nebula-monitor in {path}")
+    try:
+        section = parser["monitoring"]
+        return {
+            "ntfy_url": section["ntfy_url"],
+            "disk_paths": section["disk_paths"].split(),
+            "disk_threshold": section.getint("disk_threshold"),
+            "disk_repeat_hours": section.getfloat("disk_repeat_hours"),
+            "state_dir": pathlib.Path(section["state_dir"]),
+        }
+    except (KeyError, ValueError) as error:
+        raise MonitorError(f"{path} lacks or mistypes {error} in its [monitoring] section") from None
+
+
+def disk_usage(path):
+    """Percentage of the disk in use, rounded up, as df shows it (the space kept for root is not free)."""
+    stats = os.statvfs(path)
+    used = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+    available = stats.f_bavail * stats.f_frsize
+    return math.ceil(used * 100 / (used + available)) if used + available else 0
+
+
+def notify(config, message, priority, tags):
+    request = urllib.request.Request(
+        config["ntfy_url"], data=message.encode(), method="POST",
+        headers={"Title": "Nebula", "Priority": priority, "Tags": tags},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
+            pass
+    except urllib.error.HTTPError as error:
+        # The URL holds the topic: it never goes to the journal.
+        raise MonitorError(f"ntfy refused the notification: HTTP {error.code}") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise MonitorError(f"cannot reach ntfy: {getattr(error, 'reason', error)}") from None
+
+
+def read_state(config):
+    try:
+        return json.loads((config["state_dir"] / STATE_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(config, state):
+    config["state_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = config["state_dir"] / STATE_FILE
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(state) + "\n")
+    os.replace(temporary, path)
+
+
+def check_disks(config, threshold=None):
+    # A threshold given on the command line is a test: always alert, remember nothing.
+    remember = threshold is None
+    threshold = config["disk_threshold"] if threshold is None else threshold
+    state = read_state(config) if remember else {}
+    now = time.time()
+    for path in config["disk_paths"]:
+        usage = disk_usage(path)
+        if usage <= threshold:
+            state.pop(path, None)
+            continue
+        if path in state and now - state[path] < config["disk_repeat_hours"] * 3600:
+            continue
+        notify(config, f"Disk {path} is {usage} % full (alert above {threshold} %).", "high", "warning")
+        state[path] = now
+        if remember:
+            write_state(config, state)
+    if remember:
+        write_state(config, state)
+
+
+def ping(config):
+    usages = ", ".join(f"{path}: {disk_usage(path)} %" for path in config["disk_paths"])
+    notify(config, f"Nebula is up. Disk {usages} full.", "low", "white_check_mark")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="nebula-monitor", description="Notifies the phone through ntfy.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    disk = commands.add_parser("disk", help="alert when a disk is fuller than the threshold")
+    disk.add_argument("--threshold", type=int, help="test the alert with this threshold, in percent")
+    commands.add_parser("ping", help="say that Nebula is up")
+    arguments = parser.parse_args()
+    try:
+        config = load_config()
+        if arguments.command == "disk":
+            check_disks(config, arguments.threshold)
+        else:
+            ping(config)
+    except MonitorError as error:
+        print(f"nebula-monitor: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
