@@ -33,7 +33,7 @@ async function logout(everywhere: boolean) {
 
 <template>
   <header class="border-b">
-    <div class="flex items-center justify-between gap-2 px-4 py-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
       <RouterLink :to="{ name: 'overview' }" class="flex items-center gap-2 font-semibold">
         <Telescope class="size-5" aria-hidden="true" />
         <span>Observatory</span>
@@ -42,7 +42,7 @@ async function logout(everywhere: boolean) {
         <Button variant="ghost" size="sm" :disabled="pending" @click="logout(true)">Sign out everywhere</Button>
         <Button variant="outline" size="sm" :disabled="pending" @click="logout(false)">
           <LogOut aria-hidden="true" />
-          Sign out
+          <span class="sr-only sm:not-sr-only">Sign out</span>
         </Button>
       </div>
     </div>
