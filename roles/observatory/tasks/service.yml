@@ -9,29 +9,12 @@
     mode: "0644"
   notify: Restart the Observatory
 
-# The services of dev then start with the server, without anyone logging in (also done by the
-# claude role).
-- name: Let the services of dev start with the server
-  ansible.builtin.command: "loginctl enable-linger {{ observatory_user }}"
-  args:
-    creates: "/var/lib/systemd/linger/{{ observatory_user }}"
-
-# In --check mode on a fresh server, dev does not exist yet.
-- name: Read the user id of dev
-  ansible.builtin.getent:
-    database: passwd
-    key: "{{ observatory_user }}"
-    fail_key: false
-
-- name: Note where the service manager of dev listens
-  ansible.builtin.set_fact:
-    observatory_uid: "{{ (ansible_facts.getent_passwd[observatory_user] | default([''] * 2, true))[1] }}"
-
-- name: Start the service manager of dev
-  ansible.builtin.systemd_service:
-    name: "user@{{ observatory_uid }}.service"
-    state: started
-  when: observatory_uid | length > 0
+# Lingering, the user id of dev and its service manager: shared with the Nursery (claude role).
+# Sets claude_uid and claude_runtime_dir.
+- name: Let the services of dev run, and note where its service manager listens
+  ansible.builtin.import_role:
+    name: claude
+    tasks_from: dev-services
 
 - name: Check whether the Observatory is built
   ansible.builtin.stat:
@@ -48,6 +31,6 @@
   become: true
   become_user: "{{ observatory_user }}"
   environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ observatory_uid }}"
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
   register: observatory_start
   when: observatory_server.stat.exists

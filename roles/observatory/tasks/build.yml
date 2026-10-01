@@ -1,6 +1,6 @@
 ---
 # The list and the digest of the sources come from the Mac, where the filters run.
-- name: Note the sources of the Observatory and their digest
+- name: Note the sources of the Observatory
   ansible.builtin.set_fact:
     observatory_files: "{{ observatory_source | observatory_sources(observatory_source_excludes) }}"
 

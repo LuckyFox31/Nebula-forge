@@ -9,7 +9,7 @@
   become: true
   become_user: "{{ observatory_user }}"
   environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ observatory_uid }}"
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
   when:
     - observatory_server.stat.exists | default(false)
     - observatory_start is not changed
