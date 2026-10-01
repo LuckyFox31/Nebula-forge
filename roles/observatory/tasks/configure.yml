@@ -1,0 +1,76 @@
+---
+- name: Read the proxy network
+  community.docker.docker_network_info:
+    name: "{{ observatory_network }}"
+  register: observatory_network_info
+  when: docker_available | default(true)
+
+# On a fresh server in --check mode, Docker and the proxy network do not exist yet.
+- name: Note where the Observatory listens and who may reach it
+  ansible.builtin.set_fact:
+    observatory_address: "{{ observatory_network_info.network.IPAM.Config[0].Gateway | default('') }}"
+    observatory_clients: "{{ observatory_network_info.network.IPAM.Config[0].Subnet | default('') }}"
+
+# Both levels belong to dev: ~/.config may not exist yet.
+- name: Create the configuration directory of the Observatory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ observatory_user }}"
+    group: "{{ observatory_user }}"
+    mode: "0700"
+  loop:
+    - "{{ observatory_config | dirname | dirname }}"
+    - "{{ observatory_config | dirname }}"
+
+# Its salt is kept when the password did not change: a second run changes nothing.
+- name: Read the digest of the password on the server
+  ansible.builtin.slurp:
+    src: "{{ observatory_config }}"
+  register: observatory_current_config
+  failed_when: false
+
+# Only the scrypt digest of the password reaches the server, computed on the Mac (ADR 0017).
+- name: Compute the digest of the password of the Observatory
+  vars:
+    observatory_current_digest: >-
+      {{ ((observatory_current_config.content | default('') | b64decode or '{}') | from_json).passwordDigest | default('') }}
+  ansible.builtin.set_fact:
+    observatory_password_digest: >-
+      {{ nebula_observatory_password | observatory_password_digest(observatory_current_digest,
+         observatory_scrypt_n, observatory_scrypt_r, observatory_scrypt_p) }}
+  no_log: true
+
+- name: Write the configuration of the Observatory
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ observatory_config }}"
+    owner: "{{ observatory_user }}"
+    group: "{{ observatory_user }}"
+    mode: "0600"
+  diff: false
+  when: observatory_address | length > 0
+  notify: Restart the Observatory
+
+- name: Serve the Observatory to the Devices
+  when: observatory_address | length > 0
+  block:
+    # UFW refuses incoming traffic, containers included: let the proxy network reach the
+    # Observatory. Traefik, and the Previews too, which only meet the password (ADR 0017).
+    - name: Let the proxy network reach the Observatory
+      community.general.ufw:
+        rule: allow
+        direction: in
+        from_ip: "{{ observatory_clients }}"
+        to_ip: "{{ observatory_address }}"
+        port: "{{ observatory_port | string }}"
+        proto: tcp
+        comment: Observatory from the proxy network
+
+    - name: Route nebula.<domain> to the Observatory, for the Devices only
+      ansible.builtin.template:
+        src: observatory.route.yml.j2
+        dest: "{{ observatory_route }}"
+        owner: root
+        group: root
+        mode: "0644"

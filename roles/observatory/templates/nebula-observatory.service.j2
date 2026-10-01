@@ -1,0 +1,27 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The Observatory, on https://{{ observatory_host }} (ADR 0016), as a user unit of {{ observatory_user }}:
+#   systemctl --user status {{ observatory_service }}
+# It acts as {{ observatory_user }}, with the nebula CLI, Docker and systemctl --user. It listens on the
+# {{ observatory_network }} network, which Docker creates once it runs: until then it fails to listen,
+# and systemd starts it again.
+[Unit]
+Description=Nebula Observatory
+# Never give up: the Observatory must come back after a reboot or a failure.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=NODE_ENV=production
+Environment=NEBULA_OBSERVATORY_CONFIG={{ observatory_config }}
+WorkingDirectory={{ observatory_app_dir }}
+ExecStart={{ observatory_node }} {{ observatory_app_dir }}/server.mjs
+# The database (sessions): ~/.local/state/nebula-observatory, readable by {{ observatory_user }} only.
+# Not backed up: nothing there is worth restoring.
+StateDirectory=nebula-observatory
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

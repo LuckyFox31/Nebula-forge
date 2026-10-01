@@ -1,0 +1,36 @@
+---
+# Like the Remote Control servers: the unit lives in /etc/systemd/user, owned by root.
+- name: Install the unit of the Observatory
+  ansible.builtin.template:
+    src: nebula-observatory.service.j2
+    dest: "{{ observatory_unit_dir }}/{{ observatory_service }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Observatory
+
+# Lingering, the user id of dev and its service manager: shared with the Nursery (claude role).
+# Sets claude_uid and claude_runtime_dir.
+- name: Let the services of dev run, and note where its service manager listens
+  ansible.builtin.import_role:
+    name: claude
+    tasks_from: dev-services
+
+- name: Check whether the Observatory is built
+  ansible.builtin.stat:
+    path: "{{ observatory_app_dir }}/server.mjs"
+  register: observatory_server
+
+- name: Start the Observatory now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ observatory_service }}"
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  become_user: "{{ observatory_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  register: observatory_start
+  when: observatory_server.stat.exists

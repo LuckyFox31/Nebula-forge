@@ -1,0 +1,49 @@
+---
+# The Observatory (ADR 0016): its sources are in observatory/ at the root of nebula-forge. The role
+# copies them to the server and builds them there, in a throwaway container of this pinned image,
+# with npm ci --ignore-scripts from the versioned lockfile: no npm install ever runs on the server
+# itself, nor on the Mac. Bump the version and the digest together, by hand; scripts/observatory-npm.sh
+# runs the tests in the same image.
+observatory_build_image: node:24.21.0-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+observatory_source: "{{ playbook_dir }}/../observatory"
+# Only what the build needs goes to the server: never the dependencies, the build or the tests.
+observatory_source_excludes:
+  - node_modules
+  - dist
+  - test
+
+# Sources and build belong to root: dev runs the Observatory, but does not rewrite it.
+observatory_dir: /opt/nebula-observatory
+observatory_source_dir: "{{ observatory_dir }}/src"
+observatory_app_dir: "{{ observatory_dir }}/app"
+# Written last by the build: the digest of the sources it was built from. A failed build leaves
+# none, and the next run builds again.
+observatory_build_stamp: "{{ observatory_app_dir }}/.source-digest"
+
+# A user unit of dev, which lingers (claude role): it starts with the server, without anyone
+# logging in. Its unit file lives in /etc/systemd/user, owned by root.
+observatory_user: dev
+observatory_home: "/home/{{ observatory_user }}"
+observatory_unit_dir: /etc/systemd/user
+observatory_service: nebula-observatory.service
+# Holds the scrypt digest of the password: dev alone reads it (ADR 0017).
+observatory_config: "{{ observatory_home }}/.config/nebula-observatory/config.json"
+# The Node LTS of the server (devtools role) runs the server, bundled into one file.
+observatory_node: /usr/bin/node
+
+# Served by Traefik on nebula.<domain>, on the entry point of the Devices only (WireGuard).
+observatory_host: "nebula.{{ nebula_domain }}"
+observatory_route: "{{ traefik_dynamic_dir }}/observatory.yml"
+# Lets the Devices only in: a container of the proxy network, or the server itself, is refused (ADR 0017).
+observatory_middleware: "{{ traefik_devices_middleware }}"
+
+# The Observatory listens on the server side of the proxy network, like code-server: Traefik
+# reaches it there, never from loopback nor from a public address. The address is read from Docker.
+observatory_network: "{{ docker_proxy_network }}"
+observatory_port: 8090
+
+# scrypt parameters of the digest of the password: N = 2^15, r = 8, p = 1, about 32 MiB of memory.
+# Changing them changes the digest at the next run.
+observatory_scrypt_n: 32768
+observatory_scrypt_r: 8
+observatory_scrypt_p: 1

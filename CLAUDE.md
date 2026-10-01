@@ -101,6 +101,7 @@ scripts/wizard-code-server.sh                                            # étap
 scripts/wizard-github.sh                                                 # étapes humaines de GitHub (organisation des Protos, token), puis application et vérification
 scripts/wizard-claude.sh                                                 # étape humaine de Claude (claude auth login sous dev), puis Nursery et vérification
 scripts/wizard-phone.sh                                                  # la promesse depuis le téléphone : Proto par la Nursery, Preview, rechargement à chaud, demande d'autorisation
+scripts/wizard-observatory.sh                                            # étape humaine de l'Observatory (mot de passe), puis build, application et vérification
 scripts/wizard-monitoring.sh                                             # étape humaine des alertes (sujet ntfy.sh, abonnement), puis application, alerte de test et vérification
 scripts/wizard-backup.sh                                                 # étapes humaines des sauvegardes (bucket S3, clés), puis application, première sauvegarde, restauration réelle et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
@@ -109,6 +110,7 @@ ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --check --diff
 ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --tags docker
 ansible-lint
 python3 -m unittest discover tests                                       # tests des filtres et scripts Python (bibliothèque standard)
+scripts/observatory-npm.sh run check                                     # types, tests Vitest et build de l'Observatory, dans un conteneur node épinglé (jamais npm sur le Mac)
 ```
 
 ## Méthode de travail

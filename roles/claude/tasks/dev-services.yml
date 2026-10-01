@@ -1,0 +1,25 @@
+---
+# The services of dev then start with the server, without anyone logging in.
+- name: Let the services of dev start with the server
+  ansible.builtin.command: "loginctl enable-linger {{ claude_user }}"
+  args:
+    creates: "/var/lib/systemd/linger/{{ claude_user }}"
+
+# In --check mode on a fresh server, dev does not exist yet.
+- name: Read the user id of dev
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ claude_user }}"
+    fail_key: false
+
+- name: Note the user id of dev and where its service manager listens
+  ansible.builtin.set_fact:
+    claude_uid: "{{ (ansible_facts.getent_passwd[claude_user] | default([''] * 2, true))[1] }}"
+    claude_runtime_dir: "/run/user/{{ (ansible_facts.getent_passwd[claude_user] | default([''] * 2, true))[1] }}"
+
+# Lingering starts it, but not always before the next task: wait for it.
+- name: Start the service manager of dev
+  ansible.builtin.systemd_service:
+    name: "user@{{ claude_uid }}.service"
+    state: started
+  when: claude_uid | length > 0

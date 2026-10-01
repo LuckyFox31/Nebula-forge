@@ -2,8 +2,9 @@
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
-# Playwright it installs in a temporary directory then removes, and a backup it runs (one more
-# snapshot, forgotten by the retention). Each phase adds its own checks.
+# Playwright it installs in a temporary directory then removes, a session of the Observatory it
+# opens then closes, and a backup it runs (one more snapshot, forgotten by the retention). Each
+# phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -22,6 +23,7 @@
     - ../roles/devtools/defaults/main.yml
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
+    - ../roles/observatory/defaults/main.yml
     - ../roles/first_light/defaults/main.yml
     - ../roles/monitoring/defaults/main.yml
     - ../roles/backup/defaults/main.yml
@@ -58,6 +60,16 @@
     verify_code_server_url: "https://{{ code_server_host }}"
     # Opened by the verification, then the folder code-server had open is opened again.
     verify_code_server_folder: /home/dev
+    verify_observatory_url: "https://{{ observatory_host }}"
+    # The services of the Devices, which only the Devices reach (ADR 0017), and the path each one
+    # answers on without a session.
+    verify_devices_services:
+      - name: code-server
+        host: "{{ code_server_host }}"
+        url: "{{ verify_code_server_url }}/"
+      - name: the Observatory
+        host: "{{ observatory_host }}"
+        url: "{{ verify_observatory_url }}/api/session"
     # Directories where a copy of the administrator token could hide, container settings included.
     verify_secret_directories: >-
       /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
@@ -307,12 +319,13 @@
       register: verify_proxy_network
       changed_when: false
 
-    - name: Note where code-server listens and who may reach it
+    # code-server and the Observatory both listen there.
+    - name: Note where code-server and the Observatory listen and who may reach them
       ansible.builtin.set_fact:
         verify_code_server_address: "{{ verify_proxy_network.stdout.split()[0] }}"
         verify_code_server_clients: "{{ verify_proxy_network.stdout.split()[1] }}"
 
-    - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and code-server from Traefik
+    - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and code-server and the Observatory from Traefik
       vars:
         verify_expected_rules:
           - "ufw allow {{ security_wireguard_port }}/udp comment 'WireGuard'"
@@ -322,6 +335,9 @@
           - >-
             ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
             port {{ code_server_port }} proto tcp comment 'code-server from the proxy network'
+          - >-
+            ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
+            port {{ observatory_port }} proto tcp comment 'Observatory from the proxy network'
       ansible.builtin.assert:
         that:
           - "'Status: active' in verify_ufw_status.stdout_lines"
@@ -810,11 +826,11 @@
           no_log: true
           when: verify_code_server_before.status is defined
 
-    # A Preview reaches port 443 of Traefik on the proxy network, and could ask it for code.<domain>:
-    # only the WireGuard network gets in (ADR 0017). The Mac got the login above through WireGuard;
-    # a container started by dev gets a 403 from the middleware, before code-server is asked. It
-    # claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
-    - name: As dev, from a container of the proxy network, ask Traefik for code-server
+    # A Preview reaches port 443 of Traefik on the proxy network, and could ask it for code.<domain>
+    # or nebula.<domain>: only the WireGuard network gets in (ADR 0017). The Mac reaches them through
+    # WireGuard; a container started by dev gets a 403 from the middleware, before the service is
+    # asked. It claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
+    - name: As dev, from a container of the proxy network, ask Traefik for code-server and the Observatory
       ansible.builtin.command:
         argv:
           - docker
@@ -834,25 +850,30 @@
           - --header
           - "X-Forwarded-For: 10.8.0.2"
           - --connect-to
-          - "{{ code_server_host }}:443:{{ traefik_container }}:443"
-          - "{{ verify_code_server_url }}/"
+          - "{{ item.host }}:443:{{ traefik_container }}:443"
+          - "{{ item.url }}"
       become: true
       become_user: dev
-      register: verify_code_server_from_proxy
+      loop: "{{ verify_devices_services }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_devices_from_proxy
       changed_when: false
       failed_when: false
 
-    - name: Assert that Traefik refuses code-server to the containers of the proxy network
+    - name: Assert that Traefik refuses code-server and the Observatory to the containers of the proxy network
       ansible.builtin.assert:
-        that: verify_code_server_from_proxy.stdout == '403'
+        that: verify_devices_from_proxy.results | map(attribute='stdout') | unique == ['403']
         fail_msg: >-
-          a container of the proxy network gets {{ verify_code_server_from_proxy.stdout | default('nothing') }}
-          for code-server, expected 403: {{ verify_code_server_from_proxy.stderr }}
+          a container of the proxy network must get 403, it gets:
+          {% for result in verify_devices_from_proxy.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.name }} {{ result.stderr }};
+          {% endfor %}
         quiet: true
 
     # A process of the server, or a container on the network of the host, comes from the WireGuard
     # address of the server: it is not a Device either.
-    - name: From the server itself, ask Traefik for code-server
+    - name: From the server itself, ask Traefik for code-server and the Observatory
       ansible.builtin.command:
         argv:
           - curl
@@ -865,18 +886,23 @@
           - --write-out
           - "%{http_code}"
           - --resolve
-          - "{{ code_server_host }}:443:{{ traefik_wireguard_address }}"
-          - "{{ verify_code_server_url }}/"
-      register: verify_code_server_from_server
+          - "{{ item.host }}:443:{{ traefik_wireguard_address }}"
+          - "{{ item.url }}"
+      loop: "{{ verify_devices_services }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_devices_from_server
       changed_when: false
       failed_when: false
 
-    - name: Assert that Traefik refuses code-server to the server itself
+    - name: Assert that Traefik refuses code-server and the Observatory to the server itself
       ansible.builtin.assert:
-        that: verify_code_server_from_server.stdout == '403'
+        that: verify_devices_from_server.results | map(attribute='stdout') | unique == ['403']
         fail_msg: >-
-          the server itself gets {{ verify_code_server_from_server.stdout | default('nothing') }}
-          for code-server, expected 403: {{ verify_code_server_from_server.stderr }}
+          the server itself must get 403, it gets:
+          {% for result in verify_devices_from_server.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.name }} {{ result.stderr }};
+          {% endfor %}
         quiet: true
 
     # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
@@ -918,6 +944,252 @@
       ansible.builtin.assert:
         that: verify_code_server_cloudflare.stdout is not search('/login$')
         fail_msg: "Cloudflare serves code-server: {{ verify_code_server_cloudflare.stdout }}"
+        quiet: true
+
+    # --- Observatory, for the Devices only (ADR 0016, ADR 0017) --------------
+
+    - name: Read the user id of dev, for its services
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ observatory_user }}"
+
+    - name: As dev, read the state of the Observatory
+      ansible.builtin.systemd_service:
+        name: "{{ observatory_service }}"
+        scope: user
+      become: true
+      become_user: "{{ observatory_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[observatory_user][1] }}"
+      register: verify_observatory_service
+
+    - name: Assert that the Observatory runs as a service of dev and starts with the server
+      ansible.builtin.assert:
+        that:
+          - verify_observatory_service.status.ActiveState | default('') == 'active'
+          - verify_observatory_service.status.SubState | default('') == 'running'
+          - verify_observatory_service.status.UnitFileState | default('') == 'enabled'
+        fail_msg: >-
+          {{ observatory_service }} is {{ verify_observatory_service.status.UnitFileState | default('missing') }}
+          and {{ verify_observatory_service.status.ActiveState | default('missing') }}
+          ({{ verify_observatory_service.status.SubState | default('') }})
+        quiet: true
+
+    # As root: ops cannot even list the directory, which belongs to dev alone.
+    - name: Read the configuration of the Observatory and its directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      become: true
+      loop:
+        - "{{ observatory_config | dirname }}"
+        - "{{ observatory_config }}"
+      register: verify_observatory_config_files
+
+    - name: Read the configuration of the Observatory
+      ansible.builtin.slurp:
+        src: "{{ observatory_config }}"
+      become: true
+      register: verify_observatory_config
+      no_log: true
+
+    # The digest, not the password; dev alone reads it (ADR 0017).
+    - name: Assert that the server only holds the scrypt digest of the password, readable by dev only
+      vars:
+        verify_observatory_settings: "{{ verify_observatory_config.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - (verify_observatory_settings | from_json).passwordDigest is match('^scrypt\$')
+          - nebula_observatory_password not in verify_observatory_settings
+          - verify_observatory_config_files.results | map(attribute='stat.pw_name') | unique == [observatory_user]
+          - verify_observatory_config_files.results | map(attribute='stat.mode') | list == ['0700', '0600']
+        fail_msg: >-
+          the configuration of the Observatory holds the password, or is not dev's alone:
+          {{ verify_observatory_config_files.results | map(attribute='stat.pw_name') | list }}
+          {{ verify_observatory_config_files.results | map(attribute='stat.mode') | list }}
+        quiet: true
+      no_log: true
+
+    # Only a password made of token characters can be looked for (scripts/find-secret-files.py):
+    # the one the wizard generates is.
+    - name: Look for the password of the Observatory on the server
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../scripts/find-secret-files.py
+        {{ nebula_observatory_password | hash('sha256') }} {{ nebula_observatory_password | length }}
+        {{ verify_secret_directories }}
+      args:
+        executable: python3
+      become: true
+      register: verify_observatory_password_files
+      changed_when: false
+      when: nebula_observatory_password is match('^[A-Za-z0-9_-]+$')
+
+    - name: Assert that the password of the Observatory is nowhere on the server
+      ansible.builtin.assert:
+        that: verify_observatory_password_files.stdout_lines | default([]) == []
+        fail_msg: "the password of the Observatory is on the server: {{ verify_observatory_password_files.stdout_lines }}"
+        quiet: true
+
+    # validate_certs is on: the certificate must be a valid one for nebula.<domain>.
+    - name: From the Mac, through WireGuard, ask the Observatory for a session without logging in
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/session"
+        status_code: [401]
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_observatory_anonymous
+      until: verify_observatory_anonymous.status == 401
+      retries: 12
+      delay: 5
+
+    - name: From the Mac, log in to the Observatory with a wrong password
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "nebula-verify-wrong-password"
+        status_code: [401]
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_observatory_wrong
+
+    - name: From the Mac, log in to the Observatory with the password of the Vault
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_observatory_login
+      no_log: true
+
+    # The session ends whatever happens: the verification leaves no session open.
+    - name: Check the session of the Observatory
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        verify_observatory_cookie:
+          Cookie: "{{ verify_observatory_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+      block:
+        - name: Assert that the Observatory refuses a wrong password and opens a session in a cookie scripts cannot read
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_wrong.json.error == 'Wrong password.'
+              - verify_observatory_login.set_cookie is search('^__Host-observatory_session=')
+              - verify_observatory_login.set_cookie is search('; HttpOnly')
+              - verify_observatory_login.set_cookie is search('; Secure')
+              - verify_observatory_login.set_cookie is search('; SameSite=Strict')
+              - verify_observatory_login.json.csrfToken | length > 0
+            fail_msg: "the Observatory does not refuse a wrong password, or its session cookie is not protected"
+            quiet: true
+          no_log: true
+
+        - name: From the Mac, open the overview of the Observatory with the session
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/session"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          no_log: true
+
+        - name: From the Mac, log out of the Observatory without the CSRF token
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [403]
+          delegate_to: localhost
+          connection: local
+          no_log: true
+
+      always:
+        - name: From the Mac, log out of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_observatory_cookie | combine({'X-CSRF-Token': verify_observatory_login.json.csrfToken}) }}"
+            status_code: [204]
+          delegate_to: localhost
+          connection: local
+          no_log: true
+          when: verify_observatory_login.json.csrfToken is defined
+
+    # Outside the VPN, Cloudflare is the other way in: ask it for nebula.<domain> at the address of
+    # the Previews. The Observatory would answer that nobody is logged in.
+    - name: From the Mac, ask Cloudflare for the Observatory
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --silent
+          - --max-time
+          - "15"
+          - --resolve
+          - "{{ observatory_host }}:443:{{ verify_cloudflare_address.stdout }}"
+          - "{{ verify_observatory_url }}/api/session"
+      delegate_to: localhost
+      connection: local
+      register: verify_observatory_cloudflare
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Cloudflare does not serve the Observatory
+      ansible.builtin.assert:
+        that: verify_observatory_cloudflare.stdout is not search('Not logged in')
+        fail_msg: "Cloudflare serves the Observatory: {{ verify_observatory_cloudflare.stdout }}"
+        quiet: true
+
+    # The firewall opens the Observatory to the whole proxy network, as it does code-server: a
+    # Preview reaches it directly, without Traefik, and only meets the password (ADR 0017). Nothing
+    # is served to it without a session, a request that changes something included.
+    - name: As dev, from a container of the proxy network, ask the Observatory directly
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --network={{ docker_proxy_network }}
+          - "{{ verify_docker_test_image }}"
+          - curl
+          - --silent
+          - --output
+          - /dev/null
+          - --max-time
+          - "15"
+          - --write-out
+          - "%{http_code}"
+          - --request
+          - "{{ item.method }}"
+          - "http://{{ verify_code_server_address }}:{{ observatory_port }}{{ item.path }}"
+      become: true
+      become_user: dev
+      loop:
+        - method: GET
+          path: /api/session
+        - method: POST
+          path: /api/logout-all
+      loop_control:
+        label: "{{ item.method }} {{ item.path }}"
+      register: verify_observatory_direct
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the Observatory serves nothing to a container of the proxy network without the password
+      ansible.builtin.assert:
+        that: verify_observatory_direct.results | map(attribute='stdout') | unique == ['401']
+        fail_msg: >-
+          a container of the proxy network must get 401 from the Observatory without a session, it gets:
+          {% for result in verify_observatory_direct.results %}
+          {{ result.stdout | default('nothing') }} for {{ result.item.method }} {{ result.item.path }} {{ result.stderr }};
+          {% endfor %}
         quiet: true
 
     # --- Development tools and GitHub access (ADR 0001, ADR 0011) -----------
@@ -1006,6 +1278,36 @@
           ansible.builtin.assert:
             that: verify_playwright_launch.results[1].stdout == 'Nebula'
             fail_msg: "Chromium did not open a page: {{ verify_playwright_launch.results[1].stdout }}"
+            quiet: true
+
+        # Chromium runs on the server, which Traefik refuses (ADR 0017): it opens the Observatory
+        # where Traefik reaches it, on the proxy network. Without a session, the interface sends to
+        # its login page, drawn by Vue once the API answered.
+        - name: As dev, open the Observatory in Chromium
+          ansible.builtin.command:
+            argv:
+              - node
+              - --eval
+              - >-
+                require('playwright').chromium.launch().then(async browser => {
+                const page = await browser.newPage();
+                await page.goto('http://{{ verify_code_server_address }}:{{ observatory_port }}/');
+                const password = page.locator('input#password');
+                await password.waitFor({ timeout: 15000 });
+                console.log(new URL(page.url()).pathname + ' ' + await password.getAttribute('autocomplete'));
+                await browser.close(); })
+            chdir: "{{ verify_playwright_dir.path }}"
+          environment:
+            PLAYWRIGHT_BROWSERS_PATH: "{{ verify_playwright_dir.path }}/browsers"
+          become: true
+          become_user: dev
+          register: verify_observatory_page
+          changed_when: false
+
+        - name: Assert that the Observatory shows its login page in Chromium
+          ansible.builtin.assert:
+            that: verify_observatory_page.stdout == '/login current-password'
+            fail_msg: "Chromium did not get the login page of the Observatory: {{ verify_observatory_page.stdout }} {{ verify_observatory_page.stderr }}"
             quiet: true
 
       always:
