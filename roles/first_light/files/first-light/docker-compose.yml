@@ -1,0 +1,16 @@
+# First Light: everything the Proto runs is here, in its own containers.
+services:
+  web:
+    # A Debian image with Python: the dev server only needs its standard library.
+    image: python:3.13-slim-trixie
+    working_dir: /app
+    command: ["python3", "dev-server.py"]
+    # The folder of the Proto itself, read only: a saved file is served at once.
+    volumes:
+      - ./:/app:ro
+    environment:
+      PORT: "8000"
+    # The port of the Preview: never published on the server, Traefik reaches it on its network.
+    expose:
+      - "8000"
+    restart: unless-stopped

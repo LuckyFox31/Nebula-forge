@@ -21,6 +21,7 @@
     - ../roles/devtools/defaults/main.yml
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
+    - ../roles/first_light/defaults/main.yml
   vars:
     ansible_host: 10.8.0.1
     ansible_user: ops
@@ -42,6 +43,7 @@
     verify_expose_proto: nebula-verify-expose
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
+    verify_first_light_host: "{{ first_light_name }}.{{ nebula_domain }}"
     verify_code_server_url: "https://{{ code_server_host }}"
     # Opened by the verification, then the folder code-server had open is opened again.
     verify_code_server_folder: /home/dev
@@ -1368,6 +1370,73 @@
             state: absent
           become: true
           become_user: root
+
+    # --- First Light (ADR 0001, exception) -----------------------------------
+
+    # Created once, and removable: checked only while it exists.
+    - name: Read whether First Light exists
+      ansible.builtin.stat:
+        path: "{{ first_light_dir }}"
+      become: true
+      register: verify_first_light
+
+    - name: Check First Light
+      when: verify_first_light.stat.exists
+      become: true
+      become_user: "{{ claude_user }}"
+      block:
+        - name: As dev, read the state of the Claude session of First Light
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ first_light_name }}.service"
+            scope: user
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_first_light_session
+
+        - name: Wait for Traefik to route the Preview of First Light
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_first_light_host }}' http://127.0.0.1/
+          register: verify_first_light_routed
+          until: verify_first_light_routed.rc == 0
+          retries: 10
+          delay: 1
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, open the Preview of First Light without logging in
+          ansible.builtin.uri:
+            url: "https://{{ verify_first_light_host }}/"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_first_light_anonymous
+          until: verify_first_light_anonymous.status == 302
+          retries: 6
+          delay: 5
+          failed_when: false
+
+        - name: Assert that First Light has its Claude session and its Preview behind Access
+          ansible.builtin.assert:
+            that:
+              - verify_first_light_session.status.ActiveState | default('') == 'active'
+              - verify_first_light_session.status.UnitFileState | default('') == 'enabled'
+              - verify_first_light_routed.rc == 0
+              - verify_first_light_anonymous.location | default('') is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
+            fail_msg: >-
+              First Light misbehaves: its Claude session is
+              {{ verify_first_light_session.status.UnitFileState | default('missing') }} and
+              {{ verify_first_light_session.status.ActiveState | default('missing') }}; Traefik answers
+              {{ verify_first_light_routed.stderr | default('') or 'the Preview' }} for {{ verify_first_light_host }};
+              without logging in, Cloudflare sends to
+              {{ verify_first_light_anonymous.location | default('no redirection to Access') }}.
+              Start it with docker compose up --detach in {{ first_light_dir }}, and its session with
+              systemctl --user enable --now claude-rc@{{ first_light_name }}, as dev.
+            quiet: true
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
     - name: Find the SSH directories of the users
