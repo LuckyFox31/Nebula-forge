@@ -1,0 +1,23 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ backup_unit }}.timer. Its output goes to the journal: journalctl -u {{ backup_unit }}
+# When it fails, {{ monitoring_failure_unit }}@{{ backup_unit }}.service alerts the phone.
+[Unit]
+Description=Nebula: back up to the restic repository
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure={{ monitoring_failure_unit }}@%N.service
+
+[Service]
+Type=oneshot
+ExecStart={{ backup_binary }} run
+TimeoutStartSec={{ backup_timeout }}
+StateDirectory={{ backup_state_dir | basename }}
+StateDirectoryMode=0700
+CacheDirectory={{ backup_cache_dir | basename }}
+CacheDirectoryMode=0700
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""nebula-backup: backs Nebula up with restic, as root, from a systemd timer.
+
+    nebula-backup run             write a new witness file, back up, then forget the snapshots the
+                                  retention no longer keeps
+    nebula-backup init            create the restic repository when it does not exist yet; prints
+                                  "created" or "exists"
+    nebula-backup restore-test    restore the witness file of the latest snapshot into a temporary
+                                  directory, and check it is identical to the one on disk
+    nebula-backup restic ARGS...  run restic with the repository and the secrets of Nebula, to list
+                                  snapshots or restore files (see docs/backup-and-restore.md)
+
+What is backed up: the configured paths that exist (the Protos, the configuration of Claude), the
+data of the named Docker volumes, and the witness file. Left out: what matches an exclusion
+(dependencies, build caches), directories tagged as caches (CACHEDIR.TAG), anonymous volumes, and
+volumes named after an exclusion without a dot (shop_node_modules, for node_modules).
+
+The witness file is written again before each backup: restore-test fails when the latest backup
+did not complete. A failure of run makes the command fail: systemd then alerts the phone
+(OnFailure=). The repository, the password and the keys of the storage reach restic through its
+environment only, never its arguments, and are never printed.
+Its settings are read from /etc/nebula/backup.conf, or from the file named by
+NEBULA_BACKUP_CONFIG. Only the Python standard library is used.
+"""
+
+import argparse
+import configparser
+import datetime
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+
+CONFIG_FILE = "/etc/nebula/backup.conf"
+WITNESS_FILE = "witness"
+# restic exits with 10 when the repository does not exist (restic 0.17 and later).
+RESTIC_NO_REPOSITORY = 10
+ANONYMOUS_VOLUME = re.compile(r"^[0-9a-f]{64}$")
+
+
+class BackupError(Exception):
+    """An error explained in the journal, without a traceback."""
+
+
+def load_config():
+    path = os.environ.get("NEBULA_BACKUP_CONFIG", CONFIG_FILE)
+    # No interpolation: the secrets may hold a %.
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        found = parser.read(path)
+    except (OSError, configparser.Error) as error:
+        raise BackupError(f"cannot read the settings of nebula-backup in {path}: {error}") from None
+    if not found:
+        raise BackupError(f"cannot read the settings of nebula-backup in {path}")
+    try:
+        section = parser["backup"]
+        return {
+            "repository": section["repository"],
+            "password": section["password"],
+            "aws_access_key_id": section["aws_access_key_id"],
+            "aws_secret_access_key": section["aws_secret_access_key"],
+            "region": section.get("region", ""),
+            "paths": section["paths"].split(),
+            "docker_volumes_dir": pathlib.Path(section["docker_volumes_dir"]),
+            "excludes": section["excludes"].split(),
+            "tag": section["tag"],
+            "keep_daily": section.getint("keep_daily"),
+            "keep_weekly": section.getint("keep_weekly"),
+            "keep_monthly": section.getint("keep_monthly"),
+            "state_dir": pathlib.Path(section["state_dir"]),
+            "cache_dir": section["cache_dir"],
+        }
+    except (KeyError, ValueError) as error:
+        raise BackupError(f"{path} lacks or mistypes {error} in its [backup] section") from None
+
+
+def restic(config, *arguments, capture=False):
+    """Runs restic with the settings of Nebula; returns the finished process."""
+    environment = {
+        **os.environ,
+        "RESTIC_REPOSITORY": config["repository"],
+        "RESTIC_PASSWORD": config["password"],
+        "AWS_ACCESS_KEY_ID": config["aws_access_key_id"],
+        "AWS_SECRET_ACCESS_KEY": config["aws_secret_access_key"],
+        "RESTIC_CACHE_DIR": config["cache_dir"],
+    }
+    # Without a region, restic signs for us-east-1, which most storages but AWS refuse.
+    if config["region"]:
+        environment["AWS_DEFAULT_REGION"] = config["region"]
+    try:
+        return subprocess.run(["restic", *arguments], env=environment, text=True, capture_output=capture)
+    except OSError as error:
+        raise BackupError(f"cannot run restic: {error}") from None
+
+
+def check(process, action):
+    if process.returncode != 0:
+        details = f": {process.stderr.strip()}" if process.stderr else ""
+        raise BackupError(f"restic {action} failed with exit code {process.returncode}{details}")
+
+
+def witness_path(config):
+    return config["state_dir"] / WITNESS_FILE
+
+
+def write_witness(config):
+    config["state_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = witness_path(config)
+    temporary = path.with_name(f".{path.name}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as witness:
+        witness.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} {secrets.token_hex(32)}\n")
+    os.replace(temporary, path)
+    return path
+
+
+def named_volumes(config):
+    """The data directories of the named Docker volumes, but those named after an exclusion."""
+    directory = config["docker_volumes_dir"]
+    if not directory.is_dir():
+        return []
+    # Compose names a volume <project>_<name>: shop_node_modules holds node_modules. Only exclusions
+    # without a dot or a slash name volumes: .cache leaves out folders, never a volume shop_cache.
+    excluded = [exclude for exclude in config["excludes"] if not exclude.startswith(".") and "/" not in exclude]
+    volumes = []
+    for volume in sorted(directory.iterdir()):
+        data = volume / "_data"
+        name = volume.name
+        if not data.is_dir() or ANONYMOUS_VOLUME.match(name):
+            continue
+        if any(name == word or name.endswith((f"_{word}", f"-{word}")) for word in excluded):
+            print(f"Volume {name} left out: named after an exclusion.")
+            continue
+        volumes.append(str(data))
+    return volumes
+
+
+def run(config):
+    witness = write_witness(config)
+    paths = [path for path in config["paths"] if os.path.lexists(path)]
+    paths += named_volumes(config)
+    paths.append(str(witness))
+    exclusions = [argument for exclude in config["excludes"] for argument in ("--exclude", exclude)]
+    check(restic(config, "backup", "--tag", config["tag"], "--exclude-caches", *exclusions, *paths), "backup")
+    check(restic(
+        config, "forget", "--tag", config["tag"], "--group-by", "tags",
+        "--keep-daily", str(config["keep_daily"]), "--keep-weekly", str(config["keep_weekly"]),
+        "--keep-monthly", str(config["keep_monthly"]), "--prune",
+    ), "forget")
+
+
+def init(config):
+    found = restic(config, "cat", "config", capture=True)
+    if found.returncode == 0:
+        print("exists")
+        return
+    if found.returncode != RESTIC_NO_REPOSITORY:
+        check(found, "cat config")
+    check(restic(config, "init", capture=True), "init")
+    print("created")
+
+
+def restore_test(config):
+    witness = witness_path(config)
+    with tempfile.TemporaryDirectory(prefix="nebula-restore-test-") as target:
+        check(restic(
+            config, "restore", "latest", "--tag", config["tag"], "--target", target, "--include", str(witness),
+            capture=True,
+        ), "restore")
+        restored = pathlib.Path(target, str(witness).lstrip("/"))
+        try:
+            identical = restored.read_bytes() == witness.read_bytes()
+        except OSError as error:
+            raise BackupError(f"cannot compare the witness file: {error}") from None
+    if not identical:
+        raise BackupError(
+            f"the witness file of the latest snapshot differs from {witness}: the latest backup did not complete"
+        )
+    print(f"The witness file restored from the latest snapshot is identical to {witness}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="nebula-backup", description="Backs Nebula up with restic.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("run", help="back up, then forget the snapshots the retention no longer keeps")
+    commands.add_parser("init", help="create the restic repository when it does not exist yet")
+    commands.add_parser("restore-test", help="restore the witness file of the latest snapshot and compare it")
+    passthrough = commands.add_parser("restic", help="run restic with the settings of Nebula")
+    passthrough.add_argument("arguments", nargs=argparse.REMAINDER, help="arguments of restic")
+    arguments = parser.parse_args()
+    try:
+        config = load_config()
+        if arguments.command == "run":
+            run(config)
+        elif arguments.command == "init":
+            init(config)
+        elif arguments.command == "restore-test":
+            restore_test(config)
+        else:
+            sys.exit(restic(config, *arguments.arguments).returncode)
+    except BackupError as error:
+        print(f"nebula-backup: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
