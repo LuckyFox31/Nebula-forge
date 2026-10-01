@@ -1,0 +1,15 @@
+<!-- Managed by Ansible (nebula-forge) — do not edit by hand -->
+# Nursery
+
+This folder holds the Protos of Nebula: one folder per Proto, each a git repository with its own
+`docker-compose.yml`. This session is the Nursery: here, new Protos are born.
+
+To create a Proto, run `nebula proto create <name>`. It creates the private repository in the
+GitHub organization of the Protos, clones it here and starts its own Claude session, named after
+the Proto in the Claude app: the work on the Proto then goes on in that session, not here.
+The name is also the subdomain of its first Preview: lowercase letters, digits and dashes.
+
+To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`.
+
+Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
+up its Claude session.
