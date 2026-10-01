@@ -14,13 +14,13 @@ backup_config: /etc/nebula/backup.conf
 backup_state_dir: /var/lib/nebula-backup
 backup_cache_dir: /var/cache/nebula-backup
 
-# What is backed up, when it exists: the Protos (nebula_cli_protos_dir of the nebula_cli role) and
-# the configuration of Claude (claude_home of the claude role). The data of the named Docker volumes
-# is added at every run, but for anonymous volumes and volumes named after an exclusion below.
+# What is backed up, when it exists: the Protos (nebula_cli role) and the configuration of Claude
+# (claude role). The data of the named Docker volumes is added at every run, but for anonymous
+# volumes and volumes named after an exclusion without a dot below (shop_node_modules).
 backup_paths:
-  - /home/dev/protos
-  - /home/dev/.claude
-  - /home/dev/.claude.json
+  - "{{ nebula_cli_protos_dir }}"
+  - "{{ claude_home }}/.claude"
+  - "{{ claude_home }}/.claude.json"
 backup_docker_volumes_dir: /var/lib/docker/volumes
 
 # Left out of the backup, wherever they are: dependencies and build caches, rebuilt from the Proto
@@ -46,7 +46,7 @@ backup_excludes:
   - .angular
   - .gradle
   - .cache
-  - /home/dev/.claude/.credentials.json
+  - "{{ claude_home }}/.claude/.credentials.json"
 
 # Snapshots kept: the last one of each of the last N days, weeks and months.
 backup_tag: nebula
