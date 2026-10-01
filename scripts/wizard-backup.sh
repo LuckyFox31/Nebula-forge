@@ -311,21 +311,27 @@ note "  s3:https://s3.<region>.io.cloud.ovh.net/<bucket>"
 current=$(main_value backup_repository)
 region=$(main_value backup_region)
 bucket=""
-if [[ "$current" =~ ^s3:https://s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net/([a-z0-9.-]+)$ ]]; then
-  region="${BASH_REMATCH[1]}"; bucket="${BASH_REMATCH[2]}"
+# The repository of inventory.example (my-nebula-backups) is an example, never a real one.
+if [[ -n "$current" && "$current" != */my-nebula-backups ]]; then
   printf '  %s✓%s main.yml already holds %s\n' "$GREEN" "$RESET" "$current"
-  if confirm "Replace it?"; then region=""; bucket=""; fi
+  if confirm "Replace it?"; then region=""; else bucket=kept; fi
+else
+  region=""
 fi
-while ! [[ "$region" =~ ^[a-z0-9-]+$ ]]; do
-  printf '  %sRegion of the bucket (gra, sbg, rbx, de, uk, waw, bhs, eu-west-par...):%s ' "$BOLD" "$RESET"
-  read -r region || true
-done
-while ! [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; do
-  printf '  %sName of the bucket:%s ' "$BOLD" "$RESET"
-  read -r bucket || true
-done
-main_set backup_repository "s3:https://s3.$region.io.cloud.ovh.net/$bucket"
-main_set backup_region "$region"
+if [[ "$bucket" == kept ]]; then
+  note "Kept, with the region $region."
+else
+  while ! [[ "$region" =~ ^[a-z0-9-]+$ ]]; do
+    printf '  %sRegion of the bucket (gra, sbg, rbx, de, uk, waw, bhs, eu-west-par...):%s ' "$BOLD" "$RESET"
+    read -r region || true
+  done
+  while ! [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; do
+    printf '  %sName of the bucket:%s ' "$BOLD" "$RESET"
+    read -r bucket || true
+  done
+  main_set backup_repository "s3:https://s3.$region.io.cloud.ovh.net/$bucket"
+  main_set backup_region "$region"
+fi
 pause "Press Enter to continue"
 
 # ── Policy ───────────────────────────────────────────────────────────────
@@ -442,6 +448,12 @@ fi
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "Skipped here: scripts/wizard.sh verifies the whole installation at its end."
+  pause "Press Enter to finish"
+  finish
+  exit 0
+fi
 say "The verification playbook checks what was promised, among the rest:"
 step "the timer is active, and a failed backup alerts the phone;"
 step "a backup leaves out the dependencies and build caches of a test Proto;"

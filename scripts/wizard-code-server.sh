@@ -401,6 +401,12 @@ pause "Press Enter when VS Code is open"
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "Skipped here: scripts/wizard.sh verifies the whole installation at its end."
+  pause "Press Enter to finish"
+  finish
+  exit 0
+fi
 say "The verification playbook checks what was promised, among the rest:"
 step "$CODE and nebula.$DOMAIN resolve to 10.8.0.1;"
 step "$CODE answers in HTTPS with a valid certificate, and asks for the password;"

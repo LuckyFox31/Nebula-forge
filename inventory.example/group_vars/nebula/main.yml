@@ -1,7 +1,7 @@
 ---
 # Settings of your Nebula installation.
-# Copy inventory.example/ into your private configuration repository
-# (for example ../nebula-config/inventory) and replace every value below.
+# scripts/wizard.sh copies inventory.example/ into your private configuration repository
+# (../nebula-config/inventory by default) and walks you through every value below.
 # Secrets never go in this file: they live in vault.yml, encrypted with Ansible Vault.
 
 # --- Identity --------------------------------------------------------------
