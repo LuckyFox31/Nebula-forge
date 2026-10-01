@@ -467,6 +467,12 @@ pause "Press Enter to continue"
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  note "Skipped here: scripts/wizard.sh verifies the whole installation at its end."
+  pause "Press Enter to finish"
+  finish
+  exit 0
+fi
 say "The verification playbook changes nothing: it checks what was promised."
 step "WireGuard listens on port $PORT/udp;"
 step "the peers of the server are exactly your Devices;"
