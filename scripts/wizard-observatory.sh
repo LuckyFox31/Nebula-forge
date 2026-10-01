@@ -239,7 +239,7 @@ done
 DOMAIN=$(inv nebula_domain)
 OBSERVATORY="nebula.$DOMAIN"
 
-TOTAL_STAGES=6
+TOTAL_STAGES=7
 
 banner "Nebula · the Observatory, on your Devices"
 
@@ -333,10 +333,20 @@ step "Type the password of the Observatory."
 step "The overview opens: still empty, the metrics and the Protos come next."
 step "Try it on your phone too, with its WireGuard tunnel on: add it to the home screen."
 say ""
-note "Lost a Device? \"Sign out everywhere\", at the top of the overview, ends every session."
 note "If $OBSERVATORY does not resolve on a network, its router may refuse DNS answers with a"
 note "private address (DNS rebinding protection): allow $DOMAIN there, or use another DNS server."
-pause "Press Enter when the overview is open"
+pause "Press Enter when the overview is open on this Mac and on your phone"
+
+# ── Sign out everywhere ──────────────────────────────────────────────────
+stage "Sign out every Device"
+say "A lost phone must be logged out from another Device. Try it now, with two real Devices:"
+step "on your phone, tap ${BOLD}Sign out everywhere${RESET}, then confirm: the login page shows;"
+step "on this Mac, reload ${BOLD}https://$OBSERVATORY${RESET}: the login page shows too, the session"
+say "    of the Mac is gone as well."
+step "Sign in again on both, with the password of your password manager."
+say ""
+note "The verification playbook cannot do it for you: it would sign out your Devices at every run."
+pause "Press Enter once both Devices are signed in again"
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
