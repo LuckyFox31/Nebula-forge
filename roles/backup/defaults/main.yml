@@ -1,0 +1,61 @@
+---
+# A daily backup encrypted by restic, to a bucket of an S3-compatible object storage. The password
+# of the repository and the keys of the bucket come from the Vault and live on the server, readable
+# by root alone (ADR 0014). Restoring: docs/backup-and-restore.md.
+backup_repository: "{{ nebula_backup_repository }}"
+backup_password: "{{ nebula_backup_password }}"
+backup_access_key_id: "{{ nebula_backup_access_key_id }}"
+backup_secret_access_key: "{{ nebula_backup_secret_access_key }}"
+
+# nebula-backup runs as root from a timer. Its settings hold the secrets: root alone reads them.
+backup_binary: /usr/local/sbin/nebula-backup
+backup_config: /etc/nebula/backup.conf
+# Created by systemd (StateDirectory=, CacheDirectory=): the witness file, and the cache of restic.
+backup_state_dir: /var/lib/nebula-backup
+backup_cache_dir: /var/cache/nebula-backup
+
+# What is backed up, when it exists: the Protos (nebula_cli_protos_dir of the nebula_cli role) and
+# the configuration of Claude (claude_home of the claude role). The data of the named Docker volumes
+# is added at every run, but for anonymous volumes and volumes named after an exclusion below.
+backup_paths:
+  - /home/dev/protos
+  - /home/dev/.claude
+  - /home/dev/.claude.json
+backup_docker_volumes_dir: /var/lib/docker/volumes
+
+# Left out of the backup, wherever they are: dependencies and build caches, rebuilt from the Proto
+# itself. Directories tagged as caches (CACHEDIR.TAG, as cargo does) are left out too. An absolute
+# path leaves out that path only: the claude.ai login of dev, renewed by claude auth login.
+backup_excludes:
+  - node_modules
+  - bower_components
+  - .pnpm-store
+  - .yarn/cache
+  - .venv
+  - venv
+  - __pycache__
+  - .pytest_cache
+  - .mypy_cache
+  - .ruff_cache
+  - .tox
+  - .next
+  - .nuxt
+  - .svelte-kit
+  - .turbo
+  - .parcel-cache
+  - .angular
+  - .gradle
+  - .cache
+  - /home/dev/.claude/.credentials.json
+
+# Snapshots kept: the last one of each of the last N days, weeks and months.
+backup_tag: nebula
+backup_keep_daily: 7
+backup_keep_weekly: 4
+backup_keep_monthly: 6
+
+# Every night, in the time zone of the server (systemd OnCalendar). A run missed while the server
+# was off happens at boot. A run longer than the timeout fails, and alerts.
+backup_unit: nebula-backup
+backup_schedule: "*-*-* 03:00:00"
+backup_timeout: 6h

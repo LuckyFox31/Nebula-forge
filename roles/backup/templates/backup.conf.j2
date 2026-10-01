@@ -1,0 +1,19 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Settings of nebula-backup ({{ backup_binary }}). They hold the password of the restic repository
+# and the keys of the bucket (ADR 0014): root alone reads this file.
+[backup]
+repository = {{ backup_repository }}
+password = {{ backup_password }}
+aws_access_key_id = {{ backup_access_key_id }}
+aws_secret_access_key = {{ backup_secret_access_key }}
+# Backed up when they exist, separated by spaces, with the data of the named Docker volumes.
+paths = {{ backup_paths | join(' ') }}
+docker_volumes_dir = {{ backup_docker_volumes_dir }}
+# Left out wherever they are, separated by spaces.
+excludes = {{ backup_excludes | join(' ') }}
+tag = {{ backup_tag }}
+keep_daily = {{ backup_keep_daily }}
+keep_weekly = {{ backup_keep_weekly }}
+keep_monthly = {{ backup_keep_monthly }}
+state_dir = {{ backup_state_dir }}
+cache_dir = {{ backup_cache_dir }}

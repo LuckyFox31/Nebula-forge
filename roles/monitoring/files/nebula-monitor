@@ -5,6 +5,8 @@
     nebula-monitor disk --threshold N    the same with this threshold, to test the alert: it always
                                          alerts when exceeded, and the next runs do not remember it
     nebula-monitor ping                  say that Nebula is up (the health ping)
+    nebula-monitor failed UNIT           alert that the systemd unit UNIT failed: started by systemd
+                                         through OnFailure= (nebula-unit-failed@UNIT.service)
 
 A disk alert is sent again after disk_repeat_hours while the disk stays too full, and at once when
 it went back below the threshold in between. A failed notification makes the command fail: the
@@ -158,17 +160,25 @@ def ping(config):
     notify(config, f"Nebula is up. Disk {usages} full.", "low", "white_check_mark")
 
 
+def unit_failed(config, unit):
+    notify(config, f"{unit} failed. Read why on the server: journalctl -u {unit}", "high", "warning")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="nebula-monitor", description="Notifies the phone through ntfy.")
     commands = parser.add_subparsers(dest="command", required=True)
     disk = commands.add_parser("disk", help="alert when a disk is fuller than the threshold")
     disk.add_argument("--threshold", type=int, help="test the alert with this threshold, in percent")
     commands.add_parser("ping", help="say that Nebula is up")
+    failed = commands.add_parser("failed", help="alert that a systemd unit failed")
+    failed.add_argument("unit", help="name of the unit, without .service")
     arguments = parser.parse_args()
     try:
         config = load_config()
         if arguments.command == "disk":
             check_disks(config, arguments.threshold)
+        elif arguments.command == "failed":
+            unit_failed(config, arguments.unit)
         else:
             ping(config)
     except MonitorError as error:

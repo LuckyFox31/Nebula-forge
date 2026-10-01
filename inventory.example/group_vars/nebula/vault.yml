@@ -33,3 +33,13 @@ vault_github_token: "REPLACE_WITH_THE_GITHUB_TOKEN"
 #   openssl rand -base64 24 | tr '+/' '-_'
 # Whoever knows it reads your alerts (ADR 0013). scripts/wizard-monitoring.sh can generate it.
 vault_ntfy_topic: "REPLACE_WITH_THE_NTFY_TOPIC"
+
+# Password of the restic repository of the backups, 32 characters or more, generated on the Mac with:
+#   openssl rand -base64 32
+# Lose it, and the backups cannot be read: keep the password of this Vault safe outside the Mac too.
+# scripts/wizard-backup.sh can generate it.
+vault_backup_password: "REPLACE_WITH_THE_RESTIC_PASSWORD"
+
+# Keys of the bucket of the backups (S3 access key ID and secret access key), limited to that bucket.
+vault_backup_access_key_id: "REPLACE_WITH_THE_BUCKET_ACCESS_KEY_ID"
+vault_backup_secret_access_key: "REPLACE_WITH_THE_BUCKET_SECRET_ACCESS_KEY"
