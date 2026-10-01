@@ -185,7 +185,7 @@ finish() {
 
 
 # Human steps of Claude on the server: Claude Code and its settings, the claude.ai login of dev, the
-# Nursery, then verification. Run it from the Mac, connected to the WireGuard VPN, after
+# Nursery and First Light, then verification. Run it from the Mac, connected to the WireGuard VPN, after
 # scripts/wizard-github.sh, at any time: it keeps what is already done. Run it again if Claude
 # ever asks to log in again.
 #
@@ -216,9 +216,10 @@ except ValueError: sys.exit(1)
 sys.exit(0 if status.get("loggedIn") and status.get("authMethod") == "claude.ai" else 1)'
 }
 
-# apply: the main playbook, limited to the claude role.
+# apply: the main playbook, limited to Claude, the nebula CLI and First Light, which waits for the
+# login.
 apply() {
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude; then
+  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude,nebula_cli,first_light; then
     warn "The playbook failed: is the WireGuard tunnel active? Read the error above."
     exit 1
   fi
@@ -250,8 +251,9 @@ say "The main playbook, limited to the claude role, goes through WireGuard:"
 step "Claude Code, by its native installer, in the home of $CLAUDE_USER;"
 step "its settings, and the trust of the folder of the Protos, without any dialog (ADR 0012);"
 step "the service of the $NURSERY, which waits for the login."
+step "${BOLD}First Light${RESET}, the example Proto, waits for the login too."
 say ""
-if ! confirm "Run ansible-playbook site.yml --tags claude now?"; then
+if ! confirm "Run ansible-playbook site.yml --tags claude,nebula_cli,first_light now?"; then
   warn "Run the wizard again when ready."; exit 1
 fi
 apply
@@ -283,6 +285,7 @@ pause "Press Enter to continue"
 # ── Nursery ──────────────────────────────────────────────────────────────
 stage "Start the $NURSERY"
 say "Claude is logged in: the same playbook now starts the $NURSERY, and makes it start with the server."
+say "It also creates ${BOLD}First Light${RESET}, once: an example Proto with its Preview and its Claude session."
 say ""
 apply
 pause "Done. Press Enter to continue"
@@ -292,6 +295,9 @@ stage "See the $NURSERY on your Devices, then verify"
 say "On your phone, open the Claude app, then the Code tab (opening claude.ai/code here too):"
 open_url "https://claude.ai/code"
 step "a session named ${BOLD}$NURSERY${RESET} is listed, on the server;"
+step "a session named ${BOLD}first-light${RESET} too, the one of First Light;"
+step "open https://first-light.<your domain> and log in through Cloudflare Access, then ask the"
+say "    first-light session to change the title of the page: the page reloads by itself."
 step "open it and ask, for instance: \"list the folder you are in\"."
 note "If the Claude app asks you to enable Remote Control or to trust this Device, accept."
 pause "Press Enter once the $NURSERY answers"
@@ -299,6 +305,7 @@ say ""
 say "The verification playbook then checks what was promised, among the rest:"
 step "Claude Code is installed as $CLAUDE_USER, logged in with claude.ai, and starts in auto mode;"
 step "the $NURSERY runs as $CLAUDE_USER in the folder of the Protos, and starts with the server;"
+step "First Light has its Claude session, and its Preview is served behind Cloudflare Access;"
 step "no Claude runs as root."
 say ""
 if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then

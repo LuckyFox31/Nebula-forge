@@ -1,0 +1,138 @@
+# Its Claude session needs Claude logged in, like the Nursery: until then, First Light waits.
+# In --check mode on a fresh server, neither dev nor Claude exist yet.
+- name: Read whether Claude Code is installed
+  ansible.builtin.stat:
+    path: "{{ claude_binary }}"
+  register: first_light_claude_binary
+
+- name: Read the account Claude is logged in with
+  ansible.builtin.command: "{{ claude_binary }} auth status --json"
+  become: true
+  become_user: "{{ first_light_user }}"
+  register: first_light_claude_auth
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: first_light_claude_binary.stat.exists
+
+- name: Note whether Claude is logged in with claude.ai
+  vars:
+    first_light_auth_status: >-
+      {{ first_light_claude_auth.stdout | from_json
+         if first_light_claude_auth.stdout | default('') is match('\s*\{') else {} }}
+  ansible.builtin.set_fact:
+    first_light_claude_ready: >-
+      {{ first_light_auth_status.loggedIn | default(false) | bool
+         and first_light_auth_status.authMethod | default('') == 'claude.ai' }}
+
+- name: Say that First Light waits for Claude
+  ansible.builtin.debug:
+    msg: >-
+      First Light, the example Proto, is created once Claude is logged in on the server:
+      scripts/wizard-claude.sh walks you through it, then creates it.
+  when: not first_light_claude_ready
+
+# Each step runs a command on the server: --check cannot show more than this.
+- name: Say that First Light would be created
+  ansible.builtin.debug:
+    msg: "First Light would be created in {{ first_light_dir }}, with its Preview and its Claude session."
+  when: first_light_claude_ready and ansible_check_mode
+
+- name: Create First Light with the nebula CLI
+  when: first_light_claude_ready and not ansible_check_mode
+  block:
+    - name: Read the user id of dev
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ first_light_user }}"
+
+    # A local git repository, trusted by Claude, and its Claude session started. Skipped when an
+    # interrupted run created it already: the steps below finish it.
+    - name: As dev, create First Light as a local Proto, with its Claude session
+      ansible.builtin.command:
+        argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ first_light_name }}"]
+        creates: "{{ first_light_dir }}"
+      become: true
+      become_user: "{{ first_light_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[first_light_user][1] }}"
+
+    # Written as root for dev: becoming dev to copy files needs ACLs the server lacks. Never over
+    # a file already there.
+    - name: Write the files of First Light for dev
+      ansible.builtin.copy:
+        src: first-light/
+        dest: "{{ first_light_dir }}/"
+        owner: "{{ first_light_user }}"
+        group: "{{ first_light_user }}"
+        mode: "0644"
+        directory_mode: "0755"
+        force: false
+
+    - name: As dev, read whether First Light has a commit
+      ansible.builtin.command:
+        cmd: git rev-parse --quiet --verify HEAD
+        chdir: "{{ first_light_dir }}"
+      become: true
+      become_user: "{{ first_light_user }}"
+      register: first_light_head
+      changed_when: false
+      failed_when: false
+
+    # Without changing the git identity of dev: the commit is signed by Nebula.
+    - name: As dev, commit the files of First Light
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+        chdir: "{{ first_light_dir }}"
+      loop:
+        - git add --all
+        - git commit --quiet --message "Create First Light, the example Proto of Nebula"
+      become: true
+      become_user: "{{ first_light_user }}"
+      environment:
+        GIT_AUTHOR_NAME: Nebula
+        GIT_AUTHOR_EMAIL: nebula@localhost
+        GIT_COMMITTER_NAME: Nebula
+        GIT_COMMITTER_EMAIL: nebula@localhost
+      when: first_light_head.rc != 0
+      changed_when: true
+
+    - name: As dev, expose First Light as a Preview
+      ansible.builtin.command:
+        argv:
+          - "{{ nebula_cli_binary }}"
+          - proto
+          - expose
+          - "{{ first_light_name }}"
+          - "{{ first_light_service }}"
+          - --port={{ first_light_port }}
+      become: true
+      become_user: "{{ first_light_user }}"
+      changed_when: true
+
+    - name: As dev, start First Light
+      ansible.builtin.command:
+        cmd: docker compose up --detach --wait
+        chdir: "{{ first_light_dir }}"
+      become: true
+      become_user: "{{ first_light_user }}"
+      changed_when: true
+
+    - name: Create the state directory of Nebula
+      ansible.builtin.file:
+        path: "{{ first_light_marker | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Note that First Light was created, never to create it again
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (nebula-forge) — do not edit by hand
+          # First Light was created once: Ansible never creates it again, even after it was removed
+          # (ADR 0001). Remove this file only to have it created again.
+        dest: "{{ first_light_marker }}"
+        owner: root
+        group: root
+        mode: "0644"

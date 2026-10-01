@@ -1,0 +1,14 @@
+# First Light, the example Proto: created once at the installation, never again, even after it was
+# removed (ADR 0001, exception). Created with the nebula CLI, as dev, like any Proto, but local:
+# no repository on GitHub.
+first_light_name: first-light
+first_light_user: "{{ claude_user }}"
+first_light_dir: "{{ nebula_cli_protos_dir }}/{{ first_light_name }}"
+
+# The service of its docker-compose.yml exposed as its Preview, on first-light.<domain>, and the
+# port it listens on inside its container.
+first_light_service: web
+first_light_port: 8000
+
+# Written once First Light is complete: from then on, Ansible never touches First Light again.
+first_light_marker: /var/lib/nebula/first-light-created
