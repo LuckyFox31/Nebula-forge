@@ -1,7 +1,8 @@
 """Tests of the nebula CLI (roles/nebula_cli/files/nebula), called as a command in a temporary folder.
 
-GitHub (gh), systemd (systemctl) and Docker (docker) are replaced by fake executables put first in
-the PATH: they log their arguments and act like the real ones just enough for the CLI.
+GitHub (gh), systemd (systemctl), Docker (docker) and the remotes of git are replaced by fake
+executables put first in the PATH: they log their arguments and act like the real ones just enough
+for the CLI.
 
 Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
@@ -57,15 +58,20 @@ if [ "$2" = "is-active" ]; then
 fi
 """
 
-# docker: "compose config" prints FAKE_COMPOSE_CONFIG, the configuration of the Proto in JSON, or
-# fails without it like in a folder without a compose file; "image inspect" prints FAKE_IMAGE_PORTS,
-# the ports the image declares; "compose ps" prints FAKE_RUNNING, the running services.
-# Each call is logged with the folder it runs in.
+# docker: "compose config" prints the configuration of the Proto in JSON, from its fake-compose.json
+# or from FAKE_COMPOSE_CONFIG, or fails without them like in a folder without a compose file;
+# "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
+# the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
+# running services. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
 case "$1 $2" in
   "compose config")
+    if [ -f fake-compose.json ]; then
+      cat fake-compose.json
+      exit 0
+    fi
     if [ -z "$FAKE_COMPOSE_CONFIG" ]; then
       echo "no configuration file provided: not found" >&2
       exit 1
@@ -78,8 +84,27 @@ case "$1 $2" in
     fi
     printf '%s\\n' "$FAKE_IMAGE_PORTS" ;;
   "compose ps")
+    if [ "$3" = "--all" ]; then
+      [ -f fake-ps.json ] && cat fake-ps.json
+      exit 0
+    fi
     for service in $FAKE_RUNNING; do echo "$service"; done ;;
 esac
+"""
+
+# git: "-C <folder> remote get-url origin" prints the remote FAKE_GIT_REMOTES gives the folder, as
+# "<folder name>=<url>" words, and is logged; anything else runs the real git.
+FAKE_GIT = """\
+#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3 $4 $5" = "remote get-url origin" ]; then
+  echo "git $*" >> "$FAKE_LOG"
+  for entry in $FAKE_GIT_REMOTES; do
+    [ "${entry%%=*}" = "$(basename "$2")" ] && echo "${entry#*=}" && exit 0
+  done
+  echo "error: No such remote 'origin'" >&2
+  exit 2
+fi
+exec REAL_GIT "$@"
 """
 
 
@@ -97,7 +122,9 @@ class NebulaCliTest(unittest.TestCase):
         self.protos.mkdir(parents=True)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for name, script in (("gh", FAKE_GH), ("systemctl", FAKE_SYSTEMCTL), ("docker", FAKE_DOCKER)):
+        fake_git = FAKE_GIT.replace("REAL_GIT", shutil.which("git"))
+        for name, script in (("gh", FAKE_GH), ("systemctl", FAKE_SYSTEMCTL), ("docker", FAKE_DOCKER),
+                             ("git", fake_git)):
             (bin_dir / name).write_text(script)
             (bin_dir / name).chmod(0o755)
         self.log = self.root / "calls.log"
@@ -603,6 +630,140 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("proto", "list")
         self.assertEqual(result.stdout.splitlines()[1].split(),
                          ["shop", "inactive", f"shop.{DOMAIN},", f"shop-api.{DOMAIN}"])
+
+    # --- proto list --json ----------------------------------------------------
+
+    def list_json(self, **env):
+        result = self.nebula("proto", "list", "--json", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["protos"]
+
+    def add_stack(self, name, services, containers=(), as_array=False):
+        """A Proto with a compose file: its services as docker compose config gives them, and its
+        containers as docker compose ps --all --format json gives them, one JSON object per line."""
+        folder = self.add_compose_proto(name)
+        (folder / "fake-compose.json").write_text(compose_config(**services))
+        if as_array:
+            (folder / "fake-ps.json").write_text(json.dumps(list(containers)))
+        else:
+            (folder / "fake-ps.json").write_text("".join(json.dumps(item) + "\n" for item in containers))
+        return folder
+
+    def container(self, service, state, health=""):
+        return {"Name": f"proto-{service}-1", "Service": service, "State": state, "Health": health}
+
+    def test_lists_a_proto_in_json_with_its_services_previews_session_and_repository(self):
+        folder = self.add_stack(
+            "shop",
+            {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
+            [self.container("web", "running", "healthy"), self.container("db", "exited")],
+        )
+        self.assertEqual(self.nebula("proto", "expose", "shop", "web", "--port", "80").returncode, 0)
+
+        protos = self.list_json(FAKE_ACTIVE="shop", FAKE_GIT_REMOTES=f"shop=https://github.com/{ORG}/shop.git")
+        self.assertEqual(protos, [{
+            "name": "shop",
+            "path": str(folder),
+            "status": "partial",
+            "services": [
+                {"name": "db", "state": "exited", "health": None},
+                {"name": "web", "state": "running", "health": "healthy"},
+            ],
+            "error": None,
+            "previews": [{"service": "web", "url": f"https://shop.{DOMAIN}", "port": 80}],
+            "session": "active",
+            "github": f"https://github.com/{ORG}/shop",
+        }])
+
+    def test_lists_the_protos_in_json_in_order_of_their_names(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        (self.protos / "notes.txt").write_text("not a Proto")
+        (self.protos / ".cache").mkdir()
+        self.assertEqual([proto["name"] for proto in self.list_json()], ["blog", "shop"])
+
+    def test_lists_no_proto_in_json_as_an_empty_list(self):
+        result = self.nebula("proto", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"protos": []})
+
+    def test_a_proto_is_running_when_all_its_services_run(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
+                       [self.container("web", "running"), self.container("db", "running")])
+        self.assertEqual(self.list_json()[0]["status"], "running")
+
+    def test_a_proto_is_stopped_when_none_of_its_services_runs(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
+                       [self.container("web", "exited")])
+        proto = self.list_json()[0]
+        self.assertEqual(proto["status"], "stopped")
+        # A service without a container, never started or removed, is absent.
+        self.assertEqual(proto["services"], [
+            {"name": "db", "state": "absent", "health": None},
+            {"name": "web", "state": "exited", "health": None},
+        ])
+
+    def test_reads_the_containers_of_an_older_docker_compose_as_a_json_array(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}}, [self.container("web", "running")], as_array=True)
+        self.assertEqual(self.list_json()[0]["services"], [{"name": "web", "state": "running", "health": None}])
+
+    def test_a_service_runs_when_one_of_its_replicas_runs(self):
+        self.add_stack("shop", {"worker": {"image": "worker"}},
+                       [self.container("worker", "exited"), self.container("worker", "running")])
+        self.assertEqual(self.list_json()[0]["services"][0]["state"], "running")
+
+    def test_a_proto_without_a_compose_file_is_stopped_without_services_nor_docker(self):
+        self.add_proto("blog")
+        proto = self.list_json()[0]
+        self.assertEqual((proto["status"], proto["services"], proto["error"], proto["previews"]),
+                         ("stopped", [], None, []))
+        self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
+
+    def test_says_why_docker_compose_cannot_read_a_proto(self):
+        self.add_compose_proto("shop")
+        proto = self.list_json()[0]
+        self.assertEqual((proto["status"], proto["services"]), ("stopped", []))
+        self.assertIn("no configuration file provided", proto["error"])
+
+    def test_gives_the_state_of_the_claude_session(self):
+        self.add_proto("blog")
+        self.assertEqual(self.list_json()[0]["session"], "inactive")
+        self.assertEqual(self.list_json(FAKE_ACTIVE="blog")[0]["session"], "active")
+
+    def test_gives_the_github_repository_of_a_https_or_ssh_remote(self):
+        for remote in (f"https://github.com/{ORG}/shop.git", f"https://github.com/{ORG}/shop",
+                       f"git@github.com:{ORG}/shop.git", f"ssh://git@github.com/{ORG}/shop.git"):
+            with self.subTest(remote=remote):
+                self.add_proto("shop")
+                proto = self.list_json(FAKE_GIT_REMOTES=f"shop={remote}")[0]
+                self.assertEqual(proto["github"], f"https://github.com/{ORG}/shop")
+                shutil.rmtree(self.protos / "shop")
+
+    def test_gives_no_github_repository_without_a_remote_or_with_another_host(self):
+        self.add_proto("blog")
+        self.add_proto("shop")
+        protos = self.list_json(FAKE_GIT_REMOTES="shop=https://gitlab.com/someone/shop.git")
+        self.assertEqual([proto["github"] for proto in protos], [None, None])
+        self.assertIn(f"git -C {self.protos / 'blog'} remote get-url origin", self.calls())
+
+    def test_lists_every_preview_with_its_service_and_port(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}, "api": {"image": "api"}})
+        self.nebula("proto", "expose", "shop", "web", "--port", "80")
+        self.nebula("proto", "expose", "shop", "api", "--port", "8000")
+        self.assertEqual(self.list_json()[0]["previews"], [
+            {"service": "web", "url": f"https://shop.{DOMAIN}", "port": 80},
+            {"service": "api", "url": f"https://shop-api.{DOMAIN}", "port": 8000},
+        ])
+
+    def test_lists_the_routes_of_an_override_nebula_did_not_generate_without_their_service(self):
+        self.add_proto("shop", override="""\
+            services:
+              web:
+                labels:
+                  - traefik.http.routers.shop.rule=Host(`shop.example.com`)
+            """)
+        self.assertEqual(self.list_json()[0]["previews"],
+                         [{"service": None, "url": "https://shop.example.com", "port": None}])
 
     # --- configuration --------------------------------------------------------
 
