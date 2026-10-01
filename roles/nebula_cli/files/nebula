@@ -129,7 +129,7 @@ def check_label(name, kind="name"):
         raise NebulaError(f"'{name}' is reserved by Nebula: choose another {kind}")
 
 
-def check_available(name, config, local=False):
+def check_available(name, config):
     check_label(name)
     protos_dir = config["protos_dir"]
     if (protos_dir / name).exists():
@@ -138,11 +138,6 @@ def check_available(name, config, local=False):
         for host in read_previews(proto):
             if host.split(".")[0] == name:
                 raise NebulaError(f"'{name}' is the subdomain of a Preview of {proto.name}: {host}")
-    if local:
-        return
-    repository = f"{config['github_org']}/{name}"
-    if run("gh", "repo", "view", repository).returncode == 0:
-        raise NebulaError(f"the repository {repository} already exists on GitHub")
 
 
 def trust_folder(folder):
@@ -163,7 +158,7 @@ def trust_folder(folder):
 
 
 def create_proto(name, config, local=False):
-    check_available(name, config, local)
+    check_available(name, config)
     folder = config["protos_dir"] / name
     if local:
         create_local_repository(folder)
@@ -176,7 +171,7 @@ def create_proto(name, config, local=False):
     if result.returncode != 0:
         raise NebulaError(
             f"could not start the Claude session of {name}: {result.stderr.strip()}\n"
-            f"The repository and {folder} exist: start it with "
+            f"{folder} exists: start it with "
             f"systemctl --user enable --now {session_unit(name)}"
         )
     print(f"Started its Claude session: '{name}' in the Claude app")
@@ -191,6 +186,9 @@ def create_local_repository(folder):
 
 def create_github_repository(name, folder, config):
     repository = f"{config['github_org']}/{name}"
+    if run("gh", "repo", "view", repository).returncode == 0:
+        raise NebulaError(f"the repository {repository} already exists on GitHub")
+
     result = run("gh", "repo", "create", repository, "--private")
     if result.returncode != 0:
         raise NebulaError(f"could not create the repository {repository}: {result.stderr.strip()}")

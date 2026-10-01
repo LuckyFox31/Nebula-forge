@@ -47,7 +47,7 @@
         key: "{{ first_light_user }}"
 
     # A local git repository, trusted by Claude, and its Claude session started. Skipped when an
-    # interrupted run created it already: the steps below finish it.
+    # interrupted run created it already: the steps below finish it, session included.
     - name: As dev, create First Light as a local Proto, with its Claude session
       ansible.builtin.command:
         argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ first_light_name }}"]
@@ -59,6 +59,17 @@
 
     # Written as root for dev: becoming dev to copy files needs ACLs the server lacks. Never over
     # a file already there.
+    - name: As dev, start the Claude session of First Light now and at every boot
+      ansible.builtin.systemd_service:
+        name: "claude-rc@{{ first_light_name }}.service"
+        scope: user
+        enabled: true
+        state: started
+      become: true
+      become_user: "{{ first_light_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[first_light_user][1] }}"
+
     - name: Write the files of First Light for dev
       ansible.builtin.copy:
         src: first-light/
@@ -97,15 +108,10 @@
       when: first_light_head.rc != 0
       changed_when: true
 
+    # The service and the port of its docker-compose.yml.
     - name: As dev, expose First Light as a Preview
       ansible.builtin.command:
-        argv:
-          - "{{ nebula_cli_binary }}"
-          - proto
-          - expose
-          - "{{ first_light_name }}"
-          - "{{ first_light_service }}"
-          - --port={{ first_light_port }}
+        argv: ["{{ nebula_cli_binary }}", proto, expose, "{{ first_light_name }}", web, --port=8000]
       become: true
       become_user: "{{ first_light_user }}"
       changed_when: true

@@ -247,7 +247,7 @@ pause "Press Enter to continue"
 
 # ── Install ──────────────────────────────────────────────────────────────
 stage "Claude Code and its settings on the server (Ansible)"
-say "The main playbook, limited to the claude role, goes through WireGuard:"
+say "The main playbook, limited to Claude, the nebula CLI and First Light, goes through WireGuard:"
 step "Claude Code, by its native installer, in the home of $CLAUDE_USER;"
 step "its settings, and the trust of the folder of the Protos, without any dialog (ADR 0012);"
 step "the service of the $NURSERY, which waits for the login."
