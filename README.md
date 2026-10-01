@@ -122,7 +122,7 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
       | `scripts/wizard-github.sh` | organization of the Protos and its fine-grained token, development tools |
       | `scripts/wizard-claude.sh` | Claude Code on the server, its claude.ai login, the Nursery and First Light |
       | `scripts/wizard-monitoring.sh` | ntfy topic of the alerts, subscription on your phone, test alert |
-      | `scripts/wizard-backup.sh` | bucket and keys of the backups, first backup and a real restoration |
+      | `scripts/wizard-backup.sh` | bucket and keys of the backups, restoration of a previous server, first backup and a real restoration |
 
    7. runs the whole `site.yml`, then `verify.yml`, which checks every promise of Nebula: no TCP port
       on the public IP, SSH through WireGuard only, no container reachable from the Internet, every

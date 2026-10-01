@@ -511,7 +511,7 @@ stage "A fresh Ubuntu 26.04 LTS on the server"
 if ssh "${SSH_OPTIONS[@]}" ops@10.8.0.1 true 2>/dev/null; then
   done_line "Nebula already answers through WireGuard on this server."
   warn "Reinstalling erases everything on it: do it only to rebuild Nebula from zero."
-  note "(restoring the Protos afterwards: docs/backup-and-restore.md)"
+  note "(the Protos come back from the backups at part 8, scripts/wizard-backup.sh)"
   say ""
 fi
 REINSTALLED=false
@@ -646,7 +646,8 @@ run_part wizard-monitoring.sh
 
 stage "Part 8 · Backups"
 say "scripts/wizard-backup.sh walks you through the ${BOLD}bucket${RESET} of the backups and its keys, in the"
-say "Vault, then runs a first backup and a real restoration."
+say "Vault, restores the backups of a previous server if any, then runs a first backup and a"
+say "real restoration."
 note "It walks OVHcloud Object Storage. Any S3-compatible storage works too: create the bucket"
 note "there, set nebula_backup_repository and nebula_backup_region in main.yml by hand (the"
 note "wizard keeps them), then give the keys when it asks."
