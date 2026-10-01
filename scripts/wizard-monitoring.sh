@@ -280,6 +280,8 @@ pause "Press Enter to continue"
 stage "Subscribe to the topic on your phone"
 step "Install the ${BOLD}ntfy${RESET} app (App Store or Google Play), then open it and allow notifications."
 if command -v pbcopy >/dev/null 2>&1 && confirm "Copy the topic to the clipboard (never shown)?"; then
+  # Cleared whatever happens, Ctrl-C included.
+  trap 'printf "" | pbcopy' EXIT
   vault_get vault_ntfy_topic | pbcopy
   printf '  %s✓%s topic copied to the clipboard\n' "$GREEN" "$RESET"
   note "With the same Apple account and Handoff on, the iPhone pastes it too (Universal Clipboard)."
@@ -292,7 +294,7 @@ fi
 step "In the app: ${BOLD}+${RESET} → topic name: paste the topic → server: keep ntfy.sh → Subscribe."
 warn "Anyone who knows the topic reads your alerts: never share it, never write it in a repository."
 pause "Press Enter once subscribed"
-command -v pbcopy >/dev/null 2>&1 && printf '' | pbcopy
+if command -v pbcopy >/dev/null 2>&1; then printf '' | pbcopy; trap - EXIT; fi
 
 # ── Save the configuration ───────────────────────────────────────────────
 stage "Save your configuration repository"

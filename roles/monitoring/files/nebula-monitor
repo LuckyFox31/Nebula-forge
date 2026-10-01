@@ -92,23 +92,24 @@ def write_state(config, state):
 
 def check_disks(config, threshold=None):
     # A threshold given on the command line is a test: always alert, remember nothing.
-    remember = threshold is None
-    threshold = config["disk_threshold"] if threshold is None else threshold
-    state = read_state(config) if remember else {}
+    is_test = threshold is not None
+    threshold = threshold if is_test else config["disk_threshold"]
+    state = {} if is_test else read_state(config)
     now = time.time()
-    for path in config["disk_paths"]:
-        usage = disk_usage(path)
-        if usage <= threshold:
-            state.pop(path, None)
-            continue
-        if path in state and now - state[path] < config["disk_repeat_hours"] * 3600:
-            continue
-        notify(config, f"Disk {path} is {usage} % full (alert above {threshold} %).", "high", "warning")
-        state[path] = now
-        if remember:
+    try:
+        for path in config["disk_paths"]:
+            usage = disk_usage(path)
+            if usage <= threshold:
+                state.pop(path, None)
+                continue
+            if path in state and now - state[path] < config["disk_repeat_hours"] * 3600:
+                continue
+            notify(config, f"Disk {path} is {usage} % full (alert above {threshold} %).", "high", "warning")
+            state[path] = now
+    finally:
+        # Even when a notification fails: the alerts already sent are not sent twice.
+        if not is_test:
             write_state(config, state)
-    if remember:
-        write_state(config, state)
 
 
 def ping(config):
