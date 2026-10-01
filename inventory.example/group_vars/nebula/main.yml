@@ -126,7 +126,8 @@ nebula_ntfy_topic: "{{ vault_ntfy_topic }}"
 # the Vault, and on the server, readable by root only (ADR 0014).
 nebula_backup_password: "{{ vault_backup_password }}"
 
-# Keys of the bucket of the backups, limited to that bucket (read and write). They live on the
-# server, readable by root only (ADR 0014).
+# Keys of the bucket of the backups, limited to that bucket (read and write): the access key ID...
+# They live on the server, readable by root only (ADR 0014).
 nebula_backup_access_key_id: "{{ vault_backup_access_key_id }}"
+# ...and its secret access key.
 nebula_backup_secret_access_key: "{{ vault_backup_secret_access_key }}"

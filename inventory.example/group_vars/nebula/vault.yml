@@ -40,6 +40,7 @@ vault_ntfy_topic: "REPLACE_WITH_THE_NTFY_TOPIC"
 # scripts/wizard-backup.sh can generate it.
 vault_backup_password: "REPLACE_WITH_THE_RESTIC_PASSWORD"
 
-# Keys of the bucket of the backups (S3 access key ID and secret access key), limited to that bucket.
+# Keys of the bucket of the backups, limited to that bucket: the S3 access key ID...
 vault_backup_access_key_id: "REPLACE_WITH_THE_BUCKET_ACCESS_KEY_ID"
+# ...and its secret access key.
 vault_backup_secret_access_key: "REPLACE_WITH_THE_BUCKET_SECRET_ACCESS_KEY"
