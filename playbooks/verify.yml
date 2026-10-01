@@ -1201,6 +1201,19 @@
           {{ verify_nebula_cli.results | map(attribute='stderr') | select | list }}
         quiet: true
 
+    # The check below removes its test Proto whatever happens: never a real Proto of that name.
+    - name: Read whether a Proto has the name of the test Proto
+      ansible.builtin.stat:
+        path: "{{ verify_expose_dir }}"
+      become: true
+      register: verify_expose_existing
+
+    - name: Assert that no Proto has the name of the test Proto
+      ansible.builtin.assert:
+        that: not verify_expose_existing.stat.exists
+        fail_msg: "{{ verify_expose_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
     # A Proto exposed by nebula proto expose (ADR 0005): served behind Access, back after a down and
     # an up from a terminal, gone after unexpose; its compose file untouched. Removed whatever happens.
     - name: Check the Previews of nebula proto expose
@@ -1338,6 +1351,7 @@
             chdir: "{{ verify_expose_dir }}"
             removes: "{{ verify_expose_dir }}/docker-compose.yml"
 
+        # As root: the folder may hold files the containers wrote as another user.
         - name: Remove the test Proto
           ansible.builtin.file:
             path: "{{ verify_expose_dir }}"
