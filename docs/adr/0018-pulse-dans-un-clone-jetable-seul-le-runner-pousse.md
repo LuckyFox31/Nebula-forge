@@ -12,6 +12,7 @@ Un Pulsar tourne sans surveillance, à n'importe quelle heure : un prompt `claud
 
 - La lecture seule d'un Pulsar est garantie par le runner, quoi que fasse le prompt : sans droit de modifier, rien ne quitte le clone.
 - Un Pulse ne voit que l'état poussé de la branche par défaut (ou, pour un Proto `--local`, l'état commité de la branche courante), jamais le travail non commité. Seul le `.env` à la racine du Proto est copié.
+- Le `.env` copié reste hors des commits, et le runner ne pousse rien dont les commits le changent. Le runner commite et pousse avec la configuration git du clone neuf, jamais celle que le Pulse a pu y écrire (filtres, signature, aide d'identification, hooks).
 - Un Proto `--local` n'a pas de PR possible : un Pulsar qui modifie y est refusé.
 - Un Pulse remplace par force-push les commits du précédent sur `pulsar/<nom>` tant que sa PR n'est pas traitée.
 - La stack lancée depuis le clone porte son propre nom de projet compose et n'a aucune route Traefik ; un `ports:` ou un `container_name:` fixe déjà pris par la stack de jour fait échouer le Pulse.

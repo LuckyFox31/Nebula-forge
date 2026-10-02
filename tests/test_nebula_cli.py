@@ -47,7 +47,55 @@ case "$1 $2" in
       exec git clone --quiet "$FAKE_GH_REMOTES/$3" "$4"
     fi
     mkdir -p "$4/.git" ;;
+  "pr "*)
+    exec "$(dirname "$0")/fake-gh-pr" "$@" ;;
 esac
+"""
+
+# gh pr: the pull requests live in the JSON file FAKE_GH_PRS, a list of objects. "pr list --repo R
+# --head H --state open --json ..." prints the open ones of R from H; "pr create --repo R --draft
+# --base B --head H --title T --body-file -" adds one, its body read on its input, and prints its URL,
+# refused like on GitHub when H is not on the bare repository R of FAKE_GH_REMOTES or already has an
+# open pull request; "pr edit N --repo R --body-file -" replaces its body. "pr create" and "pr edit"
+# fail with the message of FAKE_GH_PR_FAILS when it is set.
+FAKE_GH_PR = """\
+#!PYTHON
+import json, os, pathlib, subprocess, sys
+action, args = sys.argv[2], sys.argv[3:]
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+path = pathlib.Path(os.environ["FAKE_GH_PRS"])
+prs = json.loads(path.read_text()) if path.exists() else []
+repo, head = option("--repo"), option("--head")
+if action == "list":
+    print(json.dumps([{"number": pr["number"], "url": pr["url"]} for pr in prs
+                      if pr["repo"] == repo and pr["head"] == head and pr["state"] == "OPEN"]))
+    sys.exit(0)
+if os.environ.get("FAKE_GH_PR_FAILS"):
+    print(os.environ["FAKE_GH_PR_FAILS"], file=sys.stderr)
+    sys.exit(1)
+body = sys.stdin.read() if option("--body-file") == "-" else None
+if action == "create":
+    remote = pathlib.Path(os.environ["FAKE_GH_REMOTES"]) / repo
+    branch = subprocess.run(["git", "-C", str(remote), "rev-parse", "--verify", "--quiet", f"refs/heads/{head}"],
+                            capture_output=True)
+    if branch.returncode != 0:
+        print("pull request create failed: Head sha can't be blank, Head ref must be a branch", file=sys.stderr)
+        sys.exit(1)
+    if any(pr["repo"] == repo and pr["head"] == head and pr["state"] == "OPEN" for pr in prs):
+        print(f"a pull request for branch \\"{head}\\" into branch \\"{option('--base')}\\" already exists", file=sys.stderr)
+        sys.exit(1)
+    number = len(prs) + 1
+    url = f"https://github.com/{repo}/pull/{number}"
+    prs.append({"number": number, "url": url, "repo": repo, "head": head, "base": option("--base"),
+                "draft": "--draft" in args, "title": option("--title"), "body": body, "state": "OPEN"})
+    print(url)
+elif action == "edit":
+    number = int(args[0])
+    for pr in prs:
+        if pr["repo"] == repo and pr["number"] == number:
+            pr["body"] = body
+path.write_text(json.dumps(prs))
 """
 
 # systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop",
@@ -273,6 +321,9 @@ class NebulaCliTest(unittest.TestCase):
                              ("git", fake_git), ("systemd-analyze", FAKE_SYSTEMD_ANALYZE)):
             (bin_dir / name).write_text(script)
             (bin_dir / name).chmod(0o755)
+        (bin_dir / "fake-gh-pr").write_text(FAKE_GH_PR.replace("PYTHON", sys.executable))
+        (bin_dir / "fake-gh-pr").chmod(0o755)
+        self.prs = self.root / "pull-requests.json"
         # Out of the PATH, as on the server: nebula runs the claude its settings name.
         self.claude = self.root / "claude-bin" / "claude"
         self.claude.parent.mkdir()
@@ -296,6 +347,7 @@ class NebulaCliTest(unittest.TestCase):
             "FAKE_LOG": str(self.log),
             "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
+            "FAKE_GH_PRS": str(self.prs),
             **GIT_IDENTITY,
         }
 
@@ -1775,6 +1827,20 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["weekly"])
         self.assertFalse(self.timer_dropin().parent.exists())
 
+    def test_creates_a_pulsar_that_may_modify_a_proto_of_github(self):
+        self.add_github_proto("shop")
+        result = self.create_pulsar("--modify")
+        self.assertTrue(self.saved_pulsars()[0]["modify"])
+        self.assertIn("draft pull request", result.stdout)
+
+    def test_refuses_a_pulsar_that_may_modify_a_proto_without_github(self):
+        self.add_local_proto("shop")
+        result = self.pulsar("create", "shop", "nightly", "--shell", "true", "--schedule", "daily", "--modify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no repository on GitHub", result.stderr)
+        self.assertFalse(self.pulsars.exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("systemctl")])
+
     # --- pulsar create --claude -------------------------------------------------
 
     PROMPT = "Run the tests and tell me what fails."
@@ -2397,6 +2463,281 @@ class NebulaCliTest(unittest.TestCase):
         self.create_claude_pulsar()
         lines = self.pulsar("list", "shop").stdout.splitlines()
         self.assertEqual(lines[1].split()[:3], ["shop", "nightly", "claude"])
+
+    # --- pulse run: draft pull request (ADR 0018) -------------------------------
+
+    def remote(self, name="shop"):
+        return self.root / "remotes" / ORG / name
+
+    def remote_branches(self, name="shop"):
+        return self.git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=self.remote(name)).split()
+
+    def remote_head(self, branch, name="shop"):
+        return self.git("rev-parse", f"refs/heads/{branch}", cwd=self.remote(name)).strip()
+
+    def remote_file(self, branch, path, name="shop"):
+        return self.git("show", f"{branch}:{path}", cwd=self.remote(name))
+
+    def remote_commits(self, branch, name="shop"):
+        """The subjects of the commits of the branch on top of main, newest first."""
+        return self.git("log", "--format=%s", f"main..{branch}", cwd=self.remote(name)).splitlines()
+
+    def pull_requests(self):
+        return json.loads(self.prs.read_text()) if self.prs.exists() else []
+
+    def gh_pr_calls(self):
+        return [call for call in self.calls() if call.startswith("gh pr ")]
+
+    def test_commits_what_a_pulse_left_and_opens_a_draft_pull_request(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        main = self.remote_head("main")
+        self.create_pulsar("--modify", command="echo changed > README; echo new > added.txt; echo Updated README")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        # The fixed branch of the Pulsar, one commit of the runner on top of the default branch.
+        self.assertEqual(self.remote_head("main"), main)
+        self.assertEqual(sorted(self.remote_branches()), ["main", "pulsar/nightly"])
+        report = self.report()
+        self.assertEqual(self.remote_commits("pulsar/nightly"), [f"Pulse {report['id']} of the Pulsar nightly"])
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "changed\n")
+        self.assertEqual(self.remote_file("pulsar/nightly", "added.txt"), "new\n")
+
+        [pr] = self.pull_requests()
+        self.assertEqual((pr["repo"], pr["head"], pr["base"], pr["draft"]), (f"{ORG}/shop", "pulsar/nightly", "main", True))
+        self.assertIn("nightly", pr["title"])
+        # Its body holds the report of the Pulse.
+        self.assertIn(report["id"], pr["body"])
+        self.assertIn("success", pr["body"])
+        self.assertIn("Updated README", pr["body"])
+        self.assertEqual(report["status"], "success")
+        self.assertEqual(report["pull_request"], pr["url"])
+        self.assertIn(pr["url"], result.stdout)
+        self.assertFalse(self.clone().exists())
+
+    def test_pushes_the_commits_of_a_pulse_as_they_are(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command="echo a > a.txt; git add a.txt; git commit --quiet -m 'Add a'; "
+                                               "echo b > b.txt; git add b.txt; git commit --quiet -m 'Add b'")
+        self.pulse("run", "shop", "nightly")
+        # Nothing left to commit: no commit of the runner.
+        self.assertEqual(self.remote_commits("pulsar/nightly"), ["Add b", "Add a"])
+        self.assertEqual(len(self.pull_requests()), 1)
+
+    def test_commits_with_an_identity_of_its_own_when_dev_has_none(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        for variable in GIT_IDENTITY:
+            del self.env[variable]
+        self.create_pulsar("--modify", command="echo changed > README")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, self.report()["output"])
+        author = self.git("log", "-1", "--format=%an <%ae>", "pulsar/nightly", cwd=self.remote())
+        self.assertEqual(author.strip(), "Nebula Pulsar <pulsar@nebula.invalid>")
+
+    def test_updates_the_open_pull_request_at_the_next_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command='echo "$PULSE_TEXT" > README')
+        self.pulse("run", "shop", "nightly", PULSE_TEXT="first")
+        first = self.report()
+        result = self.pulse("run", "shop", "nightly", PULSE_TEXT="second")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        second = self.report()
+
+        # The commits of the last Pulse replace those of the one before.
+        self.assertEqual(self.remote_commits("pulsar/nightly"), [f"Pulse {second['id']} of the Pulsar nightly"])
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "second\n")
+        [pr] = self.pull_requests()
+        self.assertIn(second["id"], pr["body"])
+        self.assertNotIn(first["id"], pr["body"])
+        self.assertEqual(second["pull_request"], pr["url"])
+        self.assertEqual(len([call for call in self.gh_pr_calls() if call.startswith("gh pr create")]), 1)
+        self.assertIn(f"gh pr edit 1 --repo {ORG}/shop --body-file -", self.calls())
+
+    def test_opens_a_new_pull_request_once_the_last_one_is_closed_or_merged(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command='echo "$PULSE_TEXT" > README')
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state):
+                self.pulse("run", "shop", "nightly", PULSE_TEXT=state)
+                prs = self.pull_requests()
+                prs[-1]["state"] = state
+                self.prs.write_text(json.dumps(prs))
+        self.pulse("run", "shop", "nightly", PULSE_TEXT="third")
+        prs = self.pull_requests()
+        self.assertEqual([pr["state"] for pr in prs], ["CLOSED", "MERGED", "OPEN"])
+        self.assertEqual(self.report()["pull_request"], prs[-1]["url"])
+        self.assertIn(self.report()["id"], prs[-1]["body"])
+
+    def test_opens_no_pull_request_when_a_pulse_changes_nothing(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        # What the stack writes and git ignores is no change.
+        self.commit(self.protos / "shop", {".gitignore": "cache/\n"})
+        self.git("push", "--quiet", "origin", "main", cwd=self.protos / "shop")
+        self.create_pulsar("--modify", command="mkdir cache; echo x > cache/data; cat README")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+        report = self.report()
+        self.assertEqual((report["status"], report["pull_request"]), ("success", None))
+
+    def test_opens_no_pull_request_when_the_commits_of_a_pulse_change_nothing(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command=(
+            "echo changed > README; git commit --quiet -am Change; git revert --no-edit --quiet HEAD; "
+            "git commit --quiet --allow-empty -m Empty"
+        ))
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+        self.assertIsNone(self.report()["pull_request"])
+
+    def test_commits_and_pushes_with_the_git_configuration_of_the_fresh_clone(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        marker = self.root / "ran"
+        program = self.root / "program"
+        program.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+        program.chmod(0o755)
+        # What runs git commands of the Pulse with the token of dev: a clean filter, a signing
+        # program, a credential helper; and where it would push.
+        self.create_pulsar("--modify", command=(
+            "echo 'README filter=evil' > .gitattributes; "
+            f"git config filter.evil.clean {program}; git config commit.gpgsign true; "
+            f"git config gpg.program {program}; git config credential.helper '!{program}'; "
+            f"git config url.{self.root}/nowhere.pushInsteadOf {self.remote()}; echo changed > README"
+        ))
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, self.report()["output"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "changed\n")
+
+    def test_pushes_nothing_from_a_pulsar_that_may_not_modify(self):
+        for kind in ("shell", "claude"):
+            with self.subTest(kind=kind):
+                name = f"shop-{kind}"
+                self.add_github_proto(name, {"README": "pushed\n"})
+                change = "echo changed > README; echo new > added.txt; git add added.txt; git commit --quiet -m Add"
+                if kind == "shell":
+                    self.create_pulsar(proto=name, command=change)
+                    self.pulse("run", name, "nightly")
+                else:
+                    self.create_claude_pulsar(proto=name)
+                    self.pulse("run", name, "nightly", FAKE_CLAUDE_RUN=change)
+                report = self.report()
+                self.assertEqual((report["status"], report["pull_request"]), ("success", None))
+                self.assertEqual(self.remote_branches(name), ["main"])
+                self.assertEqual(self.gh_pr_calls(), [])
+
+    def test_never_pushes_to_the_default_branch(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        main = self.remote_head("main")
+        # On the default branch of the clone, its remote told to push HEAD to main.
+        self.create_pulsar("--modify", command=(
+            "echo changed > README; git commit --quiet -am Change; "
+            "git config remote.origin.push HEAD:refs/heads/main; git config push.default current"
+        ))
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_head("main"), main)
+        self.assertEqual(self.remote_commits("pulsar/nightly"), ["Change"])
+        self.assertEqual(self.pull_requests()[0]["base"], "main")
+
+    def test_runs_none_of_the_hooks_of_the_clone(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        marker = self.root / "hooked"
+        hook = f"#!/bin/sh\ntouch {marker}\n"
+        self.create_pulsar("--modify", command=(
+            f"for name in pre-commit post-commit pre-push; do printf '{hook}' > .git/hooks/$name; "
+            "chmod +x .git/hooks/$name; done; echo changed > README"
+        ))
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.report()["status"], "success")
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "changed\n")
+        self.assertFalse(marker.exists())
+
+    def test_publishes_nothing_from_a_pulse_that_did_not_succeed(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command="echo changed > README; git commit --quiet -am Change; exit 2")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+        report = self.report()
+        self.assertEqual((report["status"], report["pull_request"]), ("failure", None))
+        self.assertTrue(self.clone().exists())
+
+    def test_never_commits_the_env_file_of_the_proto(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / ".env").write_text("TOKEN=of-the-day\n")
+        self.create_pulsar("--modify", command="echo changed > README; git add --all; git commit --quiet -m Change")
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.report()["status"], "success")
+        self.assertEqual(self.git("ls-tree", "--name-only", "pulsar/nightly", cwd=self.remote()).split(), ["README"])
+
+    def test_never_commits_the_env_file_of_the_proto_over_a_tracked_one(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n", ".env": "TOKEN=example\n"})
+        (folder / ".env").write_text("TOKEN=of-the-day\n")
+        self.create_pulsar("--modify", command="echo changed > README; git commit --quiet -am Change; echo more >> README")
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.report()["status"], "success")
+        self.assertEqual(self.remote_file("pulsar/nightly", ".env"), "TOKEN=example\n")
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "changed\nmore\n")
+
+    def test_pushes_nothing_whose_commits_hold_the_env_file_of_the_proto(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / ".env").write_text("TOKEN=of-the-day\n")
+        self.create_pulsar("--modify", command="git add --force .env; git commit --quiet -m Leak")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual((report["status"], report["pull_request"]), ("failure", None))
+        self.assertIn(".env", report["output"])
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+
+    def test_fails_a_pulse_whose_pull_request_cannot_be_opened(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command="echo changed > README")
+        failure = "HTTP 403: Resource not accessible by personal access token"
+        result = self.pulse("run", "shop", "nightly", FAKE_GH_PR_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual((report["status"], report["pull_request"]), ("failure", None))
+        self.assertIn(failure, report["output"])
+
+    def test_fails_a_pulse_that_may_modify_a_proto_no_longer_on_github(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command="echo changed > README")
+        # Cut from GitHub after the Pulsar was created: the Pulse clones the folder, and pushes nothing.
+        self.env["FAKE_GIT_REMOTES"] = ""
+        self.git("remote", "remove", "origin", cwd=folder)
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual((report["status"], report["pull_request"]), ("failure", None))
+        self.assertIn("no repository on GitHub", report["output"])
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+
+    def test_opens_a_draft_pull_request_with_the_final_message_of_claude(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar("--modify")
+        result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE_MESSAGE="Fixed the README.",
+                            FAKE_CLAUDE_RUN="echo fixed > README; git commit --quiet -am 'Fix the README'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_commits("pulsar/nightly"), ["Fix the README"])
+        [pr] = self.pull_requests()
+        self.assertIn("Fixed the README.", pr["body"])
+        self.assertEqual(self.report()["pull_request"], pr["url"])
+
+    def test_shows_the_pull_request_of_a_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command="echo changed > README")
+        self.pulse("run", "shop", "nightly")
+        url = self.pull_requests()[0]["url"]
+        self.assertIn(f"Pull request: {url}", self.pulse("show", self.pulse_ids()[0]).stdout)
+        self.assertEqual(json.loads(self.pulse("list", "--json").stdout)["pulses"][0]["pull_request"], url)
 
     # --- pulse list and show ----------------------------------------------------
 

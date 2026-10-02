@@ -37,10 +37,12 @@
     nebula volume prune [<volume>...]
                                  delete the orphan volumes, or those of them given
     nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar> [--timeout M]
+                         [--modify]
                                  create a Pulsar: a command run on a schedule, in a throwaway
-                                 clone of the Proto, its timer included
+                                 clone of the Proto, its timer included; with --modify, its changes
+                                 come as a draft pull request from the branch pulsar/<name>
     nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--timeout M]
-                         [--model M] [--max-turns N]
+                         [--modify] [--model M] [--max-turns N]
                                  the same with a prompt, run by claude -p in the clone
     nebula pulsar list [<proto>] [--json]
                                  list the Pulsars, of every Proto or of one: see nebula pulsar list --help
@@ -154,10 +156,27 @@ QUOTA_MESSAGES = (
     "Your org is out of usage", "Your usage allocation has been disabled", "Your group's usage limit is set to $0",
     "Claude AI usage limit reached",
 )
+# A Pulsar that may modify pushes its commits to this branch alone, and proposes them from it as a
+# single draft pull request (ADR 0018).
+PULSAR_BRANCH = "pulsar/{pulsar}"
+# The author of the commits of a Pulse, when dev has no identity of its own.
+PULSE_IDENTITY = (("user.name", "Nebula Pulsar"), ("user.email", "pulsar@nebula.invalid"))
+# GitHub refuses the body of a pull request beyond 65,536 characters: the report keeps its end.
+PULL_REQUEST_BODY_LIMIT = 60_000
 
 
 class NebulaError(Exception):
     """An error explained to the user, without a traceback."""
+
+
+class CloneBase(typing.NamedTuple):
+    """A fresh clone, as the runner reads it before the Pulse runs in it."""
+
+    commit: str
+    branch: str
+    push_url: str
+    env_copied: bool
+    git_config: bytes
 
 
 class Preview(typing.NamedTuple):
@@ -188,8 +207,8 @@ def load_config():
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
 
 
-def run(*command, cwd=None):
-    return subprocess.run(command, capture_output=True, text=True, cwd=cwd)
+def run(*command, cwd=None, input=None):
+    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input)
 
 
 def write_atomically(path, text, mode):
@@ -1122,7 +1141,9 @@ never renamed nor removed:
      "prompt": "Audit...",             claude only: the prompt, run by claude -p in the clone
      "schedule": "*-*-* 03:00:00",     when it runs, as OnCalendar= of systemd, in the time zone of
                                        the server; a Pulse missed while the server was off runs at boot
-     "modify": false,                  whether its changes may leave the clone: never yet
+     "modify": false,                  whether its changes may leave the clone: the runner then
+                                       commits them, and proposes them as a draft pull request from
+                                       the branch pulsar/<name>; only on a Proto of GitHub
      "timeout": 30,                    the maximum duration of a Pulse, in minutes
      "max_turns": 50,                  claude only: the maximum number of turns of Claude
      "model": "default",               claude only: default (the one of the subscription), opus,
@@ -1249,7 +1270,7 @@ def remove_timer(proto, name):
     systemctl("daemon-reload")
 
 
-def new_pulsar(name, kind, text, schedule, timeout, max_turns, model):
+def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
     """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude."""
     if kind == "shell":
         if max_turns is not None or model is not None:
@@ -1257,21 +1278,26 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model):
         if not text.strip():
             raise NebulaError("empty command: give the command of the Pulsar with --shell")
         return {"name": name, "kind": "shell", "command": text, "schedule": schedule,
-                "modify": False, "timeout": timeout, "enabled": True}
+                "modify": modify, "timeout": timeout, "enabled": True}
     model = DEFAULT_MODEL if model is None else model
     if model not in MODELS:
         raise NebulaError(f"unknown model '{model}': use {', '.join(MODELS)}")
     if not text.strip():
         raise NebulaError("empty prompt: give the prompt of the Pulsar with --claude")
-    return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": False,
+    return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": modify,
             "timeout": timeout, "max_turns": DEFAULT_MAX_TURNS if max_turns is None else max_turns,
             "model": model, "enabled": True}
 
 
-def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, config):
-    existing_proto(proto, config)
+def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+    folder = existing_proto(proto, config)
     check_pulsar_name(name)
-    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model)
+    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify)
+    if modify and not github_name(folder):
+        raise NebulaError(
+            f"{proto} has no repository on GitHub: a Pulsar that may modify proposes its changes there, "
+            "as a draft pull request; create it without --modify"
+        )
     next_elapse = check_schedule(schedule)
     with pulsars_lock(config):
         pulsars = read_pulsars(proto, config)
@@ -1287,6 +1313,8 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
             raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
     what = text if kind == "shell" else f"a prompt for Claude ({pulsar['model']} model)"
     print(f"Created the Pulsar {name} of {proto}: {what}, on {schedule}")
+    if modify:
+        print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
     if next_elapse:
         print(f"Its next Pulse: {next_elapse}")
 
@@ -1362,11 +1390,10 @@ def remove_pulse_leftovers(proto, name, config):
     erase_folder(clone)
 
 
-def clone_proto(folder, clone):
-    """Clones the Proto into the clone: from GitHub, its default branch as pushed; else from its
-    folder, its current branch as committed. Returns why it could not, or None."""
+def clone_proto(folder, clone, repository):
+    """Clones the Proto into the clone: from its repository on GitHub, its default branch as pushed;
+    else from its folder, its current branch as committed. Returns why it could not, or None."""
     clone.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    repository = github_name(folder)
     if repository:
         result = run("gh", "repo", "clone", repository, str(clone))
     else:
@@ -1379,6 +1406,111 @@ def clone_proto(folder, clone):
         if result.returncode != 0:
             return f"nebula: could not cut the clone from {folder}: {result.stderr.strip()}"
     return None
+
+
+def pulsar_branch(name):
+    return PULSAR_BRANCH.format(pulsar=name)
+
+
+def git_in(clone, *arguments):
+    """git in the clone, as the runner: none of the hooks nor the monitor the Pulse may have set in it
+    runs."""
+    return run("git", "-C", str(clone), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *arguments)
+
+
+def prepare_clone(folder, clone):
+    """Readies a fresh clone for its Pulse: an author for its commits, and the .env of the Proto, kept
+    out of them. Returns what it holds before the Pulse."""
+    for key, value in PULSE_IDENTITY:
+        if git_in(clone, "config", key).returncode != 0:
+            git_in(clone, "config", key, value)
+    env_file = folder / ".env"
+    env_copied = env_file.is_file()
+    if env_copied:
+        shutil.copyfile(env_file, clone / ".env")
+        if git_in(clone, "ls-files", "--error-unmatch", "--", ".env").returncode == 0:
+            # Tracked: git add --all and commit -a leave its copy out.
+            git_in(clone, "update-index", "--skip-worktree", "--", ".env")
+        else:
+            (clone / ".git/info").mkdir(exist_ok=True)
+            with open(clone / ".git/info/exclude", "a") as exclude:
+                exclude.write("/.env\n")
+    return CloneBase(
+        commit=git_in(clone, "rev-parse", "HEAD").stdout.strip(),
+        branch=git_in(clone, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip(),
+        # Read now: the Pulse may change the remotes of the clone, never where the runner pushes.
+        push_url=git_in(clone, "config", "--get", "remote.origin.url").stdout.strip(),
+        env_copied=env_copied,
+        # The runner commits and pushes with it, not with what the Pulse made of it: no filter, signing
+        # program nor credential helper of the Pulse runs with the token of dev.
+        git_config=(clone / ".git/config").read_bytes(),
+    )
+
+
+def checked_git(clone, what, *arguments):
+    """git in the clone, as the runner; its output, or an error saying what it could not do."""
+    result = git_in(clone, *arguments)
+    if result.returncode != 0:
+        raise NebulaError(f"could not {what}: {(result.stderr or result.stdout).strip()}")
+    return result.stdout
+
+
+def pull_request_body(pulse_id, proto, pulsar, started, duration, turns, text):
+    """The report of the Pulse, as the body of its pull request: the message of Claude as it wrote
+    it, the output of a command as it printed it."""
+    text = text[-PULL_REQUEST_BODY_LIMIT:]
+    if pulsar["kind"] == "shell":
+        fence = "`" * max(3, max((len(ticks) for ticks in re.findall(r"`+", text)), default=0) + 1)
+        text = f"{fence}\n{joined(text)}{fence}"
+    turns = f", {turns} turns" if turns is not None else ""
+    return (
+        f"Pulse `{pulse_id}` of the Pulsar **{pulsar['name']}** of the Proto **{proto}**: success, "
+        f"started {started.astimezone().isoformat(timespec='seconds')}, for {format_duration(duration)}{turns}.\n\n"
+        f"{text}\n\n"
+        "Proposed by Nebula. Each Pulse of this Pulsar replaces the commits of this branch while this "
+        "pull request is open.\n"
+    )
+
+
+def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body):
+    """Commits what the Pulse left, then, if the clone differs from the base, pushes its commits to
+    the branch of the Pulsar and opens its draft pull request, or updates the open one. Never to the
+    default branch (ADR 0018). Returns the URL of the pull request, or None."""
+    if not repository:
+        raise NebulaError(f"{proto} has no repository on GitHub: nothing was pushed")
+    branch = pulsar_branch(pulsar["name"])
+    if branch == base.branch:
+        raise NebulaError(f"{branch} is the default branch of {repository}: nothing was pushed")
+    write_atomically(clone / ".git/config", base.git_config.decode(), 0o644)
+    if checked_git(clone, "read the changes of the Pulse", "status", "--porcelain", "--untracked-files=all").strip():
+        checked_git(clone, "add the changes of the Pulse", "add", "--all")
+        checked_git(clone, "commit the changes of the Pulse", "commit", "--quiet", "--no-verify",
+                    "--message", f"Pulse {pulse_id} of the Pulsar {pulsar['name']}")
+    # Commits that undo each other, or empty ones, change nothing: no pull request.
+    if git_in(clone, "diff", "--quiet", base.commit, "HEAD").returncode == 0:
+        return None
+    if base.env_copied and git_in(clone, "diff", "--quiet", base.commit, "HEAD", "--", ".env").returncode != 0:
+        raise NebulaError("the commits of the Pulse change .env, copied from the folder of the Proto: nothing was pushed")
+    checked_git(clone, f"push the branch {branch}", "push", "--quiet", "--force", "--no-verify",
+                base.push_url, f"HEAD:refs/heads/{branch}")
+    result = run("gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url")
+    if result.returncode != 0:
+        raise NebulaError(f"could not list the pull requests of {branch}: {result.stderr.strip()}")
+    try:
+        open_pull_requests = json.loads(result.stdout)
+    except ValueError:
+        raise NebulaError(f"could not read the pull requests of {branch}: {result.stdout.strip()}") from None
+    if open_pull_requests:
+        result = run("gh", "pr", "edit", str(open_pull_requests[0]["number"]), "--repo", repository,
+                     "--body-file", "-", input=body)
+        url = open_pull_requests[0]["url"]
+    else:
+        result = run("gh", "pr", "create", "--repo", repository, "--draft", "--base", base.branch, "--head", branch,
+                     "--title", f"Pulsar {pulsar['name']}", "--body-file", "-", input=body)
+        url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else None
+    if result.returncode != 0 or not url:
+        raise NebulaError(f"pushed {branch}, but could not open or update its draft pull request: {result.stderr.strip()}")
+    return url
 
 
 def run_in_clone(command, clone, project, minutes, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
@@ -1411,8 +1543,8 @@ def run_in_clone(command, clone, project, minutes, stdout, stderr=subprocess.STD
 def pulse_instructions(proto, pulsar, clone):
     """What Claude is told of the frame of a Pulse, after its own system prompt."""
     if pulsar["modify"]:
-        changes = ("When you change files, commit your changes in the clone: Nebula proposes your commits "
-                   "as a draft pull request.")
+        changes = ("When you change files, commit your changes in the clone, or leave them: Nebula commits "
+                   "what is left, then proposes the commits as a single draft pull request.")
     else:
         changes = ("This Pulsar is read-only: whatever you change stays in the clone and is thrown away "
                    "with it, so do not commit.")
@@ -1528,21 +1660,20 @@ def run_pulse(proto, name, config):
     pulse_id = new_pulse_id(proto, name, started, config)
     clone = clone_folder(proto, name, config)
     folder = config["protos_dir"] / proto
-    status, reason, code, turns, text, messages = "failure", None, None, None, None, []
+    status, reason, code, turns, text, messages, pull_request = "failure", None, None, None, None, [], None
     output = config["pulses_dir"] / f".{pulse_id}.output"
     try:
         # The clone a failed Pulse kept until this one, and the stack it may still hold.
         remove_pulse_leftovers(proto, name, config)
+        repository = github_name(folder) if folder.is_dir() else None
         error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
-        error = error or clone_proto(folder, clone)
+        error = error or clone_proto(folder, clone, repository)
         if error:
             messages.append(error)
-        elif run("git", "-C", str(clone), "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
             status, reason = "skipped", "empty repository"
         else:
-            env_file = folder / ".env"
-            if env_file.is_file():
-                shutil.copyfile(env_file, clone / ".env")
+            base = prepare_clone(folder, clone)
             if pulsar["kind"] == "claude":
                 status, code, turns, text = run_claude(proto, pulsar, clone, config, output, messages)
             else:
@@ -1555,6 +1686,10 @@ def run_pulse(proto, name, config):
             if result.returncode != 0:
                 status = "failure" if status == "success" else status
                 messages.append(f"nebula: could not remove the stack of the Pulse: {result.stderr.strip()}")
+            if status == "success" and pulsar["modify"]:
+                text = output_tail(output) if text is None else text
+                body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
+                pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
         if status in PASSED_STATUSES and clone.exists():
             erase_folder(clone)
     except NebulaError as error:
@@ -1573,11 +1708,14 @@ def run_pulse(proto, name, config):
         "duration": round(time.monotonic() - clock),
         "exit_code": code,
         "turns": turns,
+        "pull_request": pull_request,
         "clone": str(clone) if clone.exists() else None,
         "output": text.encode()[-OUTPUT_LIMIT:].decode(errors="ignore"),
     }
     write_atomically(reports_folder(config) / f"{pulse_id}.json", json.dumps(report, indent=2) + "\n", 0o600)
     print(f"Pulse {pulse_id}: {status}" + (f" ({reason})" if reason else ""))
+    if pull_request:
+        print(f"Its draft pull request: {pull_request}")
     return status
 
 
@@ -1598,6 +1736,8 @@ never renamed nor removed:
      "duration": 42,                   in seconds
      "exit_code": 1,                   of the command, or of claude; null when it did not end by itself
      "turns": null,                    claude only: the turns Claude took; else null
+     "pull_request": null,             the URL of the draft pull request the Pulse opened or updated;
+                                       else null
      "clone": "/home/dev/...",         the clone a Pulse that did not pass keeps until the next
                                        Pulse of its Pulsar; else null
      "output": "..."}]}                with nebula pulse show only: the end of what the command
@@ -1671,6 +1811,8 @@ def show_pulse(pulse_id, as_json, config):
     print(f"Started: {report.get('started')}, for {format_duration(report.get('duration'))}")
     if report.get("turns") is not None:
         print(f"Turns: {report['turns']}")
+    if report.get("pull_request"):
+        print(f"Pull request: {report['pull_request']}")
     if report.get("clone"):
         print(f"Clone kept until the next Pulse: {report['clone']}")
     if report.get("output"):
@@ -1831,6 +1973,11 @@ def parse_arguments():
         help="when it runs, as OnCalendar= of systemd: '*-*-* 03:00:00', 'Mon *-*-* 09:00:00', 'hourly'",
     )
     pulsar_create_parser.add_argument(
+        "--modify", action="store_true",
+        help="let its changes leave the clone: committed, then proposed as a single draft pull request "
+             "from the branch pulsar/<name>, never pushed to the default branch; only on a Proto of GitHub",
+    )
+    pulsar_create_parser.add_argument(
         "--timeout", type=timeout_minutes, default=DEFAULT_TIMEOUT, metavar="MINUTES",
         help=f"the maximum duration of a Pulse; default: {DEFAULT_TIMEOUT}",
     )
@@ -1893,7 +2040,7 @@ def main():
             kind = "shell" if arguments.shell is not None else "claude"
             create_pulsar(arguments.proto, arguments.name, kind,
                           arguments.shell if kind == "shell" else arguments.claude, arguments.schedule,
-                          arguments.timeout, arguments.max_turns, arguments.model, config)
+                          arguments.timeout, arguments.max_turns, arguments.model, arguments.modify, config)
         elif arguments.command == "pulsar" and arguments.action == "list":
             list_pulsars(arguments.proto, arguments.json, config)
         elif arguments.command == "pulsar":

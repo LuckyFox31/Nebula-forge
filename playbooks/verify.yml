@@ -75,6 +75,13 @@
     verify_pulsar_claude_name: verify-claude
     verify_pulsar_claude_clone: "{{ nebula_cli_pulses_dir }}/clones/{{ verify_pulsar_proto }}.{{ verify_pulsar_claude_name }}"
     verify_pulsar_claude_token: NEBULA-PULSE-OK
+    # A Proto of GitHub made by hand, with a shell Pulsar that may modify, run at once twice: one draft
+    # pull request on pulsar/<name>, then closed, with its branch, its repository and the Proto deleted.
+    verify_pulsar_pr_proto: nebula-verify-pulsar-pr
+    verify_pulsar_pr_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_pr_proto }}"
+    verify_pulsar_pr_repository: "{{ nebula_github_org }}/{{ verify_pulsar_pr_proto }}"
+    verify_pulsar_pr_name: verify-pr
+    verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
@@ -3703,6 +3710,211 @@
               nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}
               {{ verify_pulsar_claude_delete.stderr | default('') }}
             quiet: true
+
+    # A Pulsar that may modify: the runner commits what its Pulse left, force-pushes pulsar/<name> and
+    # opens a single draft pull request, which the next Pulse updates; the default branch never moves.
+    - name: Read whether a Proto has the name of the test Proto of the draft pull requests
+      ansible.builtin.stat:
+        path: "{{ verify_pulsar_pr_dir }}"
+      become: true
+      register: verify_pulsar_pr_existing
+
+    - name: As dev, read whether the repository of the test Proto of the draft pull requests exists
+      ansible.builtin.command: "gh repo view {{ verify_pulsar_pr_repository }} --json name"
+      become: true
+      become_user: "{{ claude_user }}"
+      register: verify_pulsar_pr_repository_existing
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that neither the test Proto of the draft pull requests nor its repository exists
+      ansible.builtin.assert:
+        that:
+          - not verify_pulsar_pr_existing.stat.exists
+          - verify_pulsar_pr_repository_existing.rc != 0
+        fail_msg: >-
+          {{ verify_pulsar_pr_dir }} or the repository {{ verify_pulsar_pr_repository }} exists: remove them
+          before running the verification
+        quiet: true
+
+    - name: Check that a Pulsar that may modify opens one draft pull request, and never pushes to main
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        - name: As dev, create the repository of the test Proto of the draft pull requests
+          ansible.builtin.command: >-
+            gh repo create {{ verify_pulsar_pr_repository }} --private
+            --description 'Created then deleted by the verification of Nebula'
+          register: verify_pulsar_pr_repository_create
+          changed_when: true
+
+        # Its folder, as nebula proto create makes it, without a Claude session; main on GitHub.
+        - name: As dev, clone the test repository into the Protos and push a first commit to main
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            gh repo clone {{ verify_pulsar_pr_repository }} {{ verify_pulsar_pr_dir }} -- --quiet
+            cd {{ verify_pulsar_pr_dir }}
+            git symbolic-ref HEAD refs/heads/main
+            echo 'Test Proto of the verification of Nebula' > README.md
+            git add README.md
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test Proto'
+            git push --quiet origin main
+          args:
+            creates: "{{ verify_pulsar_pr_dir }}"
+            executable: /bin/bash
+
+        - name: As dev, read the commit of main on GitHub, before the Pulses
+          ansible.builtin.command: "gh api repos/{{ verify_pulsar_pr_repository }}/branches/main --jq .commit.sha"
+          register: verify_pulsar_pr_main_before
+          changed_when: false
+
+        - name: Read the time in a year on the server
+          ansible.builtin.command: date --date '+1 year' '+%Y-%m-%d %H:%M:00'
+          register: verify_pulsar_pr_schedule
+          changed_when: false
+
+        # Every Pulse changes the file: each one has something to propose. A year away: its timer never
+        # runs it during the verification.
+        - name: As dev, create a shell Pulsar that may modify on the test Proto
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_pr_proto }}"
+              - "{{ verify_pulsar_pr_name }}"
+              - --shell
+              - date +%s%N > pulse.txt && echo "Wrote pulse.txt"
+              - --schedule
+              - "{{ verify_pulsar_pr_schedule.stdout }}"
+              - --modify
+          register: verify_pulsar_pr_create
+          changed_when: true
+
+        - name: As dev, run two Pulses of the Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_name }}"]
+          loop: [first, second]
+          register: verify_pulsar_pr_runs
+          changed_when: true
+          failed_when: false
+
+        - name: As dev, list the Pulses of the Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_name }}", --json]
+          register: verify_pulsar_pr_pulses
+          changed_when: false
+
+        - name: Note the Pulses of the Pulsar that may modify, newest first
+          ansible.builtin.set_fact:
+            verify_pulsar_pr_reports: "{{ (verify_pulsar_pr_pulses.stdout | from_json).pulses }}"
+
+        - name: Assert that both Pulses succeeded with the same draft pull request
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_pr_runs.results | map(attribute='rc') | unique == [0]
+              - verify_pulsar_pr_reports | length == 2
+              - verify_pulsar_pr_reports | map(attribute='status') | unique == ['success']
+              - verify_pulsar_pr_reports[0].pull_request is match('https://github\.com/' ~ verify_pulsar_pr_repository ~ '/pull/\d+$')
+              - verify_pulsar_pr_reports[1].pull_request == verify_pulsar_pr_reports[0].pull_request
+            fail_msg: >-
+              The Pulses of the Pulsar that may modify should both succeed with one draft pull request:
+              {% for run in verify_pulsar_pr_runs.results %}{{ run.stdout }} {{ run.stderr }};
+              {% endfor %}their reports: {{ verify_pulsar_pr_reports }}
+            quiet: true
+
+        - name: As dev, read the draft pull request on GitHub
+          ansible.builtin.command: >-
+            gh pr view {{ verify_pulsar_pr_reports[0].pull_request }}
+            --json isDraft,state,headRefName,baseRefName,body,commits
+          register: verify_pulsar_pr_view
+          changed_when: false
+
+        - name: As dev, read the commit of main on GitHub, after the Pulses
+          ansible.builtin.command: "gh api repos/{{ verify_pulsar_pr_repository }}/branches/main --jq .commit.sha"
+          register: verify_pulsar_pr_main_after
+          changed_when: false
+
+        - name: Note the draft pull request
+          ansible.builtin.set_fact:
+            verify_pulsar_pr: "{{ verify_pulsar_pr_view.stdout | from_json }}"
+
+        - name: Assert that the draft pull request comes from pulsar/<name>, holds the last report, and main is intact
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_pr.isDraft
+              - verify_pulsar_pr.state == 'OPEN'
+              - verify_pulsar_pr.headRefName == verify_pulsar_pr_branch
+              - verify_pulsar_pr.baseRefName == 'main'
+              - verify_pulsar_pr_reports[0].id in verify_pulsar_pr.body
+              - verify_pulsar_pr_reports[1].id not in verify_pulsar_pr.body
+              # The second Pulse replaced the commit of the first.
+              - verify_pulsar_pr.commits | length == 1
+              - verify_pulsar_pr_main_after.stdout == verify_pulsar_pr_main_before.stdout
+            fail_msg: >-
+              The pull request {{ verify_pulsar_pr_reports[0].pull_request }} is
+              {{ 'a draft' if verify_pulsar_pr.isDraft else 'not a draft' }}, {{ verify_pulsar_pr.state }},
+              from {{ verify_pulsar_pr.headRefName }} to {{ verify_pulsar_pr.baseRefName }}, with
+              {{ verify_pulsar_pr.commits | length }} commits (it should be an open draft from
+              {{ verify_pulsar_pr_branch }} to main, with the one commit and the report of the last Pulse);
+              main went from {{ verify_pulsar_pr_main_before.stdout }} to {{ verify_pulsar_pr_main_after.stdout }}.
+            quiet: true
+
+      always:
+        - name: As dev, delete the Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_name }}"]
+          register: verify_pulsar_pr_delete
+          changed_when: true
+          failed_when: verify_pulsar_pr_delete.rc != 0 and verify_pulsar_pr_create.rc | default(1) == 0
+
+        - name: As dev, list the pull requests of the branch of the Pulsar
+          ansible.builtin.command: >-
+            gh pr list --repo {{ verify_pulsar_pr_repository }} --head {{ verify_pulsar_pr_branch }}
+            --state open --json url --jq '.[].url'
+          register: verify_pulsar_pr_open
+          changed_when: false
+          failed_when: false
+          when: verify_pulsar_pr_repository_create.rc | default(1) == 0
+
+        - name: As dev, close the draft pull request and delete its branch
+          ansible.builtin.command: "gh pr close {{ item }} --delete-branch"
+          loop: "{{ verify_pulsar_pr_open.stdout_lines | default([]) }}"
+          register: verify_pulsar_pr_close
+          changed_when: true
+          # The deletion of the repository below takes the pull request and its branch with it.
+          failed_when: false
+
+        - name: As dev, delete the repository of the test Proto of the draft pull requests
+          ansible.builtin.command: "gh repo delete {{ verify_pulsar_pr_repository }} --yes"
+          register: verify_pulsar_pr_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_pulsar_pr_repository_delete.rc != 0
+            and verify_pulsar_pr_repository_create.rc | default(1) == 0
+
+        - name: Find the reports of the test Proto of the draft pull requests
+          ansible.builtin.find:
+            paths: "{{ nebula_cli_pulses_dir }}/reports"
+            patterns: "{{ verify_pulsar_pr_proto }}.*.json"
+          register: verify_pulsar_pr_report_files
+
+        - name: Remove the reports of the test Proto of the draft pull requests
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ verify_pulsar_pr_report_files.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+
+        - name: Remove the test Proto of the draft pull requests
+          ansible.builtin.file:
+            path: "{{ verify_pulsar_pr_dir }}"
+            state: absent
+          become: true
+          become_user: root
 
     # --- Alerts to the phone (ADR 0013) --------------------------------------
 
