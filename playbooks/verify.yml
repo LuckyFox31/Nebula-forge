@@ -3,8 +3,9 @@
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
 # Playwright it installs in a temporary directory then removes, a session of the Observatory it
-# opens then closes, and a backup it runs (one more snapshot, forgotten by the retention). Each
-# phase adds its own checks.
+# opens then closes, an action of the Observatory on a Proto that does not exist (one more entry in
+# Activity, purged after 90 days), and a backup it runs (one more snapshot, forgotten by the
+# retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -46,6 +47,8 @@
     verify_preview_host: "nebula-verify.{{ nebula_domain }}"
     # A Proto made by hand for the check of nebula proto expose, then removed: no repository, no session.
     verify_expose_proto: nebula-verify-expose
+    # A Proto that never exists: the Observatory acts on it to check the chain of its actions.
+    verify_missing_proto: nebula-verify-missing
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
@@ -1162,6 +1165,44 @@
               the folder of the Protos holds
               {{ verify_observatory_proto_dirs.files | map(attribute='path') | map('basename') | list }}:
               {{ verify_observatory_protos.json.protos | map(attribute='codeServerUrl') | list }}
+            quiet: true
+
+        # Every action goes through the nebula CLI of the server and lands in Activity: one on a Proto
+        # that does not exist changes nothing, and fails with the message of the CLI.
+        - name: From the Mac, restart a Proto that does not exist through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_missing_proto }}/restart"
+            method: POST
+            headers: "{{ verify_observatory_cookie | combine({'X-CSRF-Token': verify_observatory_login.json.csrfToken}) }}"
+            status_code: [502]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_action
+          no_log: true
+
+        - name: From the Mac, read Activity through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_activity
+
+        - name: Assert that the Observatory acts through the nebula CLI and writes the action in Activity
+          vars:
+            verify_activity_entry: "{{ verify_observatory_activity.json.entries | first | default({}) }}"
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_action.json.error is search("no Proto named '" ~ verify_missing_proto ~ "'")
+              - verify_activity_entry.action | default('') == 'restart'
+              - verify_activity_entry.proto | default('') == verify_missing_proto
+              - verify_activity_entry.result | default('') == 'failed'
+              - verify_activity_entry.error | default('') == verify_observatory_action.json.error
+            fail_msg: >-
+              the Observatory answers {{ verify_observatory_action.json | default(verify_observatory_action.status) }}
+              to the restart of {{ verify_missing_proto }}, and Activity begins with {{ verify_activity_entry }}:
+              is the nebula CLI up to date (site.yml --tags nebula_cli)?
             quiet: true
 
         # One sample a minute, the first one a minute after the start: a fresh server may wait for it.
