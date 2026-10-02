@@ -15,6 +15,7 @@ VARIABLE = re.compile(r"\bnebula_[a-z0-9_]+")
 VAULT_VARIABLE = re.compile(r"\bvault_[a-z0-9_]+")
 KEY = re.compile(r"^(?:# )?([a-z0-9_]+):(?:\s|$)", re.MULTILINE)
 SET_KEY = re.compile(r"^([a-z0-9_]+):(?:\s|$)")
+REGISTERED = re.compile(r"^\s*register:\s*([a-z0-9_]+)\s*$", re.MULTILINE)
 # Banners such as "# --- Server ---" head a section: they document no key.
 SECTION_BANNER = "# ---"
 
@@ -28,14 +29,17 @@ def role_defaults():
 
 
 def used_variables():
-    names = set()
+    names, registered = set(), set()
     for source in SOURCES:
         for path in (ROOT / source).rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts:
-                names.update(VARIABLE.findall(path.read_text(errors="ignore")))
-    # Role names, such as nebula_cli, show up in paths: they are no variables.
+                text = path.read_text(errors="ignore")
+                names.update(VARIABLE.findall(text))
+                registered.update(REGISTERED.findall(text))
+    # Role names, such as nebula_cli, show up in paths: they are no variables. The results a task
+    # registers, prefixed with the name of its role, are no settings either.
     roles = {path.name for path in (ROOT / "roles").iterdir()}
-    return names - role_defaults() - roles
+    return names - role_defaults() - roles - registered
 
 
 def keys(path):

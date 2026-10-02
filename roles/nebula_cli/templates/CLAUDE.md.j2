@@ -34,9 +34,9 @@ another override file. Never set `COMPOSE_FILE` nor run `docker compose -f`: Doc
 then skip the override, and the Previews with it.
 
 To delete a Proto, and only when the user asks for it by its name, run `nebula proto delete <proto>`:
-it stops its Claude session and removes its containers, its Previews and its folder; its volumes,
-with the data they hold, stay unless the user asks to erase them too (`--volumes`). Its repository
-stays on GitHub, and the last backup keeps a copy.
+it stops its Claude session and removes its Pulsars, its containers, its Previews and its folder;
+its volumes, with the data they hold, stay unless the user asks to erase them too (`--volumes`).
+Its repository stays on GitHub, and the last backup keeps a copy.
 
 To free the disk, run `nebula docker clean --dry-run` to see what it would free, then
 `nebula docker clean`: it removes the images no container uses, the stopped containers and the build
@@ -44,6 +44,30 @@ cache, never a volume. `nebula volume list` shows the volumes, their Proto, size
 one with `nebula volume delete <volume>`, and the orphan ones with `nebula volume prune`, only when
 the user asks for it: a volume holds data, such as a database. Never run `docker system prune
 --volumes` nor `docker volume prune`.
+
+A Pulsar is a task that runs on a schedule on a Proto, unattended: a shell command, or a prompt for
+Claude (`claude -p`). Each run, a Pulse, works in a throwaway clone of the repository of the Proto,
+never in its folder, and leaves a report. When the user asks for a recurring task, create a Pulsar:
+`nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar>`, or
+`--claude <prompt>` instead of `--shell`. The name is made of lowercase letters, digits and dashes,
+unique in the Proto. The schedule uses the `OnCalendar=` syntax of systemd, in the time zone of the
+server: `'*-*-* 03:00:00'` every night, `'Mon *-*-* 09:00:00'` every Monday, `hourly`; quote it.
+A Pulsar is read-only by default: with `--modify`, its changes are committed and proposed as a single
+draft pull request from the branch `pulsar/<name>`, never pushed to the default branch, and only on
+a Proto with a repository on GitHub; add it only when the user wants the task to change the code.
+`--timeout M` sets the maximum duration of a Pulse in minutes (30 by default); for a prompt,
+`--model` chooses `opus`, `sonnet` or `haiku` (`default` otherwise) and `--max-turns N` the maximum
+number of turns of Claude (50 by default). Write the prompt so that it works alone: nobody answers
+its questions during a Pulse.
+
+`nebula pulsar list [<proto>]` lists the Pulsars; `nebula pulsar edit <proto> <name>` changes any of
+the options above (`--no-modify` makes it read-only again); `nebula pulsar pause <proto> <name>` and
+`nebula pulsar resume <proto> <name>` stop and start it again; `nebula pulsar pause-all` and
+`nebula pulsar resume-all` pause and resume every Pulsar at once; `nebula pulsar run <proto> <name>`
+starts a Pulse now, to try it. `nebula pulse list [<proto> [<name>]]` lists the Pulses, and
+`nebula pulse show <id>` prints the report of one. Delete a Pulsar with
+`nebula pulsar delete <proto> <name>` only when the user asks for it. Never create a timer, a cron job
+or a systemd unit by hand for a recurring task: only `nebula` sets up a Pulsar.
 
 Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
 up its Claude session.

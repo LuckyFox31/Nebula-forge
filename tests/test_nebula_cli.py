@@ -100,6 +100,9 @@ path.write_text(json.dumps(prs))
 
 # systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop",
 # "restart", "enable" and "disable" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
+# The units of the Pulsars (nebula-pulse@) keep their state in the folder FAKE_UNITS, as systemd
+# would: "enable" and "disable" (with --now, "start" and "stop" too) change it, "is-enabled" and
+# "is-active" read it.
 FAKE_SYSTEMCTL = """\
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
@@ -109,6 +112,28 @@ case "$2" in
       echo "$FAKE_SYSTEMCTL_FAILS" >&2
       exit 1
     fi ;;
+esac
+for unit; do :; done
+case "$unit" in
+  nebula-pulse@*)
+    mkdir -p "$FAKE_UNITS/enabled" "$FAKE_UNITS/active"
+    case "$2 $3" in
+      "enable --now") touch "$FAKE_UNITS/enabled/$unit" "$FAKE_UNITS/active/$unit" ;;
+      "enable "*) touch "$FAKE_UNITS/enabled/$unit" ;;
+      "disable --now") rm -f "$FAKE_UNITS/enabled/$unit" "$FAKE_UNITS/active/$unit" ;;
+      "disable "*) rm -f "$FAKE_UNITS/enabled/$unit" ;;
+      "start "*) touch "$FAKE_UNITS/active/$unit" ;;
+      "stop "*) rm -f "$FAKE_UNITS/active/$unit" ;;
+      "is-enabled "*)
+        [ -e "$FAKE_UNITS/enabled/$unit" ] && echo enabled && exit 0
+        echo disabled
+        exit 1 ;;
+      "is-active "*)
+        [ -e "$FAKE_UNITS/active/$unit" ] && echo active && exit 0
+        echo inactive
+        exit 3 ;;
+    esac
+    exit 0 ;;
 esac
 if [ "$2" = "is-active" ]; then
   for session in $FAKE_ACTIVE; do
@@ -345,6 +370,7 @@ class NebulaCliTest(unittest.TestCase):
             "HOME": str(self.home),
             "NEBULA_CONFIG": str(config),
             "FAKE_LOG": str(self.log),
+            "FAKE_UNITS": str(self.root / "units"),
             "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
             "FAKE_GH_PRS": str(self.prs),
@@ -1939,12 +1965,12 @@ class NebulaCliTest(unittest.TestCase):
         result = self.pulsar("list", "shop")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[0].split(), ["PROTO", "PULSAR", "KIND", "SCHEDULE"])
-        self.assertEqual(lines[1].split(), ["shop", "nightly", "shell", "*-*-*", "03:00:00"])
+        self.assertEqual(lines[0].split(), ["PROTO", "PULSAR", "KIND", "STATE", "SCHEDULE"])
+        self.assertEqual(lines[1].split(), ["shop", "nightly", "shell", "enabled", "*-*-*", "03:00:00"])
         self.assertEqual(len(lines), 2)
 
     def test_lists_no_pulsar(self):
-        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": []})
+        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": [], "paused": False})
         result = self.pulsar("list")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No Pulsars", result.stdout)
@@ -1979,7 +2005,7 @@ class NebulaCliTest(unittest.TestCase):
         self.create_pulsar()
         self.assertEqual(self.pulsar("delete", "shop", "nightly").returncode, 0)
         self.assertFalse((self.pulsars / "shop.json").exists())
-        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": []})
+        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": [], "paused": False})
 
     def test_deletes_the_clone_and_the_stack_a_failed_pulse_left(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
@@ -2795,6 +2821,430 @@ class NebulaCliTest(unittest.TestCase):
                 result = self.pulse("show", "--", pulse_id)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"no Pulse '{pulse_id}'", result.stderr)
+
+    # --- pulsar edit --------------------------------------------------------------
+
+    def systemctl_calls(self):
+        return [call for call in self.calls() if call.startswith("systemctl")]
+
+    def assert_edit_refused(self, message, *args, **env):
+        before = self.snapshot(self.home)
+        result = self.pulsar("edit", *args, **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(self.snapshot(self.home), before)
+
+    def test_edits_the_command_of_a_pulsar_and_keeps_the_rest(self):
+        self.add_proto("shop")
+        self.create_pulsar("--timeout", "5", command="npm test")
+        result = self.pulsar("edit", "shop", "nightly", "--shell", "npm run lint")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "shell", "command": "npm run lint", "schedule": self.SCHEDULE,
+            "modify": False, "timeout": 5, "enabled": True,
+        }])
+        self.assertIn("Edited the Pulsar nightly of shop", result.stdout)
+
+    def test_edits_the_schedule_of_a_pulsar_and_updates_its_timer(self):
+        self.add_proto("shop")
+        self.create_pulsar(name="weekly")
+        self.create_pulsar()
+        self.log.write_text("")
+        result = self.pulsar("edit", "shop", "nightly", "--schedule", "Mon *-*-* 09:00:00")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved_pulsars()[1]["schedule"], "Mon *-*-* 09:00:00")
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["weekly", "nightly"])
+        self.assertIn("OnCalendar=Mon *-*-* 09:00:00", self.timer_dropin().read_text().splitlines())
+        self.assertIn("systemd-analyze calendar -- Mon *-*-* 09:00:00", self.calls())
+        self.assertEqual(self.systemctl_calls(), [
+            "systemctl --user daemon-reload",
+            f"systemctl --user enable --now {self.TIMER}",
+        ])
+        self.assertIn("Sat 2026-10-03 03:00:00 CEST", result.stdout)
+
+    def test_edits_the_model_the_limits_and_the_rights_of_a_claude_pulsar(self):
+        self.add_github_proto("shop")
+        self.create_claude_pulsar()
+        result = self.pulsar("edit", "shop", "nightly", "--model", "haiku", "--max-turns", "7", "--timeout", "45",
+                             "--modify", "--claude", "Update the dependencies.")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "claude", "prompt": "Update the dependencies.", "schedule": self.SCHEDULE,
+            "modify": True, "timeout": 45, "max_turns": 7, "model": "haiku", "enabled": True,
+        }])
+        self.assertEqual(self.pulsar("edit", "shop", "nightly", "--no-modify").returncode, 0)
+        self.assertFalse(self.saved_pulsars()[0]["modify"])
+
+    def test_turns_a_shell_pulsar_into_a_claude_pulsar_and_back(self):
+        self.add_proto("shop")
+        self.create_pulsar(command="npm test")
+        result = self.pulsar("edit", "shop", "nightly", "--claude", self.PROMPT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "claude", "prompt": self.PROMPT, "schedule": self.SCHEDULE,
+            "modify": False, "timeout": 30, "max_turns": 50, "model": "default", "enabled": True,
+        }])
+        result = self.pulsar("edit", "shop", "nightly", "--shell", "npm test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "shell", "command": "npm test", "schedule": self.SCHEDULE,
+            "modify": False, "timeout": 30, "enabled": True,
+        }])
+
+    def test_checks_an_edit_like_a_creation(self):
+        self.add_local_proto("shop")
+        self.create_pulsar()
+        self.create_claude_pulsar(name="audit")
+        self.log.write_text("")
+        for message, args, env in (
+            ("Failed to parse calendar specification", ("--schedule", "every night"), {"FAKE_CALENDAR_INVALID": "1"}),
+            ("never", ("--schedule", "2020-01-01 03:00:00"), {"FAKE_CALENDAR_NEVER": "1"}),
+            ("invalid schedule", ("--schedule", "daily\nExecStart=/bin/evil"), {}),
+            ("empty command", ("--shell", " "), {}),
+            ("only for a claude Pulsar", ("--model", "opus"), {}),
+            ("only for a claude Pulsar", ("--max-turns", "10"), {}),
+            ("no repository on GitHub", ("--modify",), {}),
+            ("invalid maximum duration", ("--timeout", "0"), {}),
+        ):
+            with self.subTest(args=args):
+                self.assert_edit_refused(message, "shop", "nightly", *args, **env)
+        for message, args in (
+            ("unknown model", ("--model", "gpt-5")),
+            ("empty prompt", ("--claude", " ")),
+            ("invalid number of turns", ("--max-turns", "0")),
+        ):
+            with self.subTest(args=args):
+                self.assert_edit_refused(message, "shop", "audit", *args)
+
+    def test_refuses_an_edit_that_changes_nothing(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.log.write_text("")
+        self.assert_edit_refused("nothing to change", "shop", "nightly")
+
+    def test_refuses_to_edit_a_pulsar_that_does_not_exist(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.log.write_text("")
+        for proto, name in (("shop", "ghost"), ("ghost", "nightly")):
+            with self.subTest(proto=proto, name=name):
+                self.assert_edit_refused("no Pulsar named", proto, name, "--shell", "true")
+
+    def test_keeps_the_pulsar_as_it_was_when_its_timer_cannot_be_updated(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("edit", "shop", "nightly", "--schedule", "hourly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertEqual(self.saved_pulsars()[0]["schedule"], self.SCHEDULE)
+        self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
+
+    # --- pulsar pause and resume ----------------------------------------------------
+
+    def test_pauses_a_pulsar_and_stops_its_timer(self):
+        self.add_proto("shop")
+        self.create_pulsar(name="weekly")
+        self.create_pulsar()
+        self.log.write_text("")
+        result = self.pulsar("pause", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([pulsar["enabled"] for pulsar in self.saved_pulsars()], [True, False])
+        self.assertEqual(self.systemctl_calls(), [f"systemctl --user disable --now {self.TIMER}"])
+        # Its schedule stays, for the resume.
+        self.assertTrue(self.timer_dropin().exists())
+        self.assertIn("Paused the Pulsar nightly of shop", result.stdout)
+        pulsars = json.loads(self.pulsar("list", "--json").stdout)["pulsars"]
+        self.assertEqual([pulsar["enabled"] for pulsar in pulsars], [False, True])
+        lines = self.pulsar("list").stdout.splitlines()
+        self.assertEqual(lines[0].split(), ["PROTO", "PULSAR", "KIND", "STATE", "SCHEDULE"])
+        self.assertEqual(lines[1].split()[:4], ["shop", "nightly", "shell", "paused"])
+        self.assertEqual(lines[2].split()[:4], ["shop", "weekly", "shell", "enabled"])
+
+    def test_resumes_a_paused_pulsar_and_starts_its_timer(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        self.log.write_text("")
+        result = self.pulsar("resume", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.saved_pulsars()[0]["enabled"])
+        # When it last ran is forgotten first: Persistent=true would run at once the Pulse the pause skipped.
+        self.assertEqual(self.systemctl_calls(), [
+            f"systemctl --user clean --what=state {self.TIMER}",
+            "systemctl --user daemon-reload",
+            f"systemctl --user enable --now {self.TIMER}",
+        ])
+        self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
+        self.assertIn("Resumed the Pulsar nightly of shop", result.stdout)
+
+    def test_keeps_a_pulsar_paused_when_its_timer_cannot_start_again(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("resume", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertFalse(self.saved_pulsars()[0]["enabled"])
+
+    def test_keeps_a_pulsar_enabled_when_its_timer_cannot_stop(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("pause", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertTrue(self.saved_pulsars()[0]["enabled"])
+
+    def test_pauses_and_resumes_a_pulsar_twice_without_error(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        for action, enabled in (("pause", False), ("pause", False), ("resume", True), ("resume", True)):
+            with self.subTest(action=action):
+                result = self.pulsar(action, "shop", "nightly")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.saved_pulsars()[0]["enabled"], enabled)
+
+    def test_edits_a_paused_pulsar_without_starting_its_timer(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        self.log.write_text("")
+        result = self.pulsar("edit", "shop", "nightly", "--schedule", "hourly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.saved_pulsars()[0]["schedule"], self.saved_pulsars()[0]["enabled"]), ("hourly", False))
+        self.assertIn("OnCalendar=hourly", self.timer_dropin().read_text().splitlines())
+        self.assertFalse([call for call in self.systemctl_calls() if " enable " in call or " start " in call])
+        self.assertIn("paused", result.stdout)
+
+    def test_refuses_to_pause_or_resume_a_pulsar_that_does_not_exist(self):
+        self.add_proto("shop")
+        for action in ("pause", "resume"):
+            with self.subTest(action=action):
+                result = self.pulsar(action, "shop", "ghost")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no Pulsar named 'ghost' in shop", result.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_skips_a_pulse_of_a_paused_pulsar_with_its_reason(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        marker = self.root / "ran"
+        self.create_pulsar(command=f"touch {marker}")
+        self.pulsar("pause", "shop", "nightly")
+        self.log.write_text("")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.report()
+        self.assertEqual((report["status"], report["reason"]), ("skipped", "Pulsar paused"))
+        self.assertIn("Pulsar paused", result.stdout)
+        self.assertFalse(marker.exists())
+        self.assertFalse([call for call in self.calls() if call.startswith(("gh ", "docker "))])
+
+    # --- pulsar pause-all and resume-all ----------------------------------------------
+
+    def test_pause_all_skips_every_pulse_with_its_reason_until_resume_all(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.add_github_proto("blog", {"README": "pushed\n"})
+        marker = self.root / "ran"
+        self.create_pulsar(command=f"touch {marker}")
+        self.create_claude_pulsar(proto="blog", name="audit")
+        self.log.write_text("")
+        result = self.pulsar("pause-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Paused all the Pulsars", result.stdout)
+        # The timers keep running: each Pulse they start is skipped, and noted.
+        self.assertEqual(self.systemctl_calls(), [])
+        listed = json.loads(self.pulsar("list", "--json").stdout)
+        self.assertTrue(listed["paused"])
+        self.assertEqual([pulsar["enabled"] for pulsar in listed["pulsars"]], [True, True])
+        self.assertIn("All the Pulsars are paused", self.pulsar("list").stdout)
+
+        for proto, name in (("shop", "nightly"), ("blog", "audit")):
+            with self.subTest(proto=proto):
+                result = self.pulse("run", proto, name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = self.report()
+                self.assertEqual((report["status"], report["reason"]), ("skipped", "all Pulsars paused"))
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.claude_runs(), [])
+
+        result = self.pulsar("resume-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Resumed all the Pulsars", result.stdout)
+        self.assertFalse(json.loads(self.pulsar("list", "--json").stdout)["paused"])
+        self.assertEqual(self.pulse("run", "shop", "nightly").returncode, 0)
+        self.assertEqual(self.report()["status"], "success")
+        self.assertTrue(marker.exists())
+
+    def test_pauses_and_resumes_all_the_pulsars_twice_without_error(self):
+        for action, paused in (("pause-all", True), ("pause-all", True), ("resume-all", False), ("resume-all", False)):
+            with self.subTest(action=action):
+                result = self.pulsar(action)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(self.pulsar("list", "--json").stdout)["paused"], paused)
+
+    def test_keeps_the_clone_of_a_failed_pulse_when_the_next_one_is_skipped(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 1")
+        self.pulse("run", "shop", "nightly")
+        self.pulsar("pause-all")
+        self.pulse("run", "shop", "nightly")
+        self.assertTrue(self.clone().is_dir())
+
+    # --- pulsar run -----------------------------------------------------------------
+
+    def test_runs_a_pulsar_now_by_starting_its_service(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.log.write_text("")
+        result = self.pulsar("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Its service, as its timer starts it: without waiting for the end of the Pulse.
+        self.assertEqual(self.systemctl_calls(), ["systemctl --user start --no-block nebula-pulse@shop.nightly.service"])
+        self.assertIn("nebula pulse list shop nightly", result.stdout)
+
+    def test_says_that_a_paused_pulsar_run_now_is_skipped(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        result = self.pulsar("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped", result.stdout)
+        self.pulsar("resume", "shop", "nightly")
+        self.pulsar("pause-all")
+        self.assertIn("skipped", self.pulsar("run", "shop", "nightly").stdout)
+
+    def test_refuses_to_run_now_a_pulsar_that_does_not_exist(self):
+        self.add_proto("shop")
+        result = self.pulsar("run", "shop", "ghost")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Pulsar named 'ghost' in shop", result.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_gives_the_message_of_systemctl_when_a_pulsar_cannot_run_now(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        failure = "Failed to start nebula-pulse@shop.nightly.service: Unit not found."
+        result = self.pulsar("run", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+
+    # --- pulsar sync ------------------------------------------------------------------
+
+    def restore(self):
+        """A server rebuilt then restored: the files of the Pulsars are back, their timers are not."""
+        shutil.rmtree(self.home / ".config/systemd")
+        shutil.rmtree(self.root / "units")
+        self.log.write_text("")
+
+    def unit_state(self, unit):
+        return tuple((self.root / "units" / state / unit).exists() for state in ("enabled", "active"))
+
+    def test_sync_recreates_the_missing_timers_from_the_files(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.create_pulsar()
+        self.create_pulsar(name="weekly", schedule="Mon *-*-* 09:00:00")
+        self.create_claude_pulsar(proto="blog", name="audit")
+        self.pulsar("pause", "shop", "weekly")
+        files = self.snapshot(self.pulsars)
+        self.restore()
+        result = self.pulsar("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(self.pulsars), files)
+        self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
+        self.assertIn("OnCalendar=Mon *-*-* 09:00:00", self.timer_dropin("shop.weekly").read_text().splitlines())
+        self.assertTrue(self.timer_dropin("blog.audit").exists())
+        self.assertEqual(self.unit_state(self.TIMER), (True, True))
+        self.assertEqual(self.unit_state("nebula-pulse@blog.audit.timer"), (True, True))
+        # A paused Pulsar keeps its schedule, and its timer stays stopped.
+        self.assertEqual(self.unit_state("nebula-pulse@shop.weekly.timer"), (False, False))
+        self.assertIn("systemctl --user daemon-reload", self.calls())
+        self.assertNotIn("nothing changed", result.stdout)
+
+    def test_sync_changes_nothing_when_the_timers_are_in_place(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.create_pulsar(name="weekly")
+        self.pulsar("pause", "shop", "weekly")
+        before = self.snapshot(self.home)
+        units = self.snapshot(self.root / "units")
+        self.log.write_text("")
+        result = self.pulsar("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing changed", result.stdout)
+        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(self.snapshot(self.root / "units"), units)
+        self.assertFalse([call for call in self.systemctl_calls()
+                          if not call.startswith(("systemctl --user is-enabled", "systemctl --user is-active"))])
+
+    def test_sync_restarts_a_stopped_timer_and_rewrites_a_changed_schedule(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        (self.root / "units/active" / self.TIMER).unlink()
+        self.timer_dropin().write_text("[Timer]\nOnCalendar=hourly\n")
+        result = self.pulsar("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.unit_state(self.TIMER), (True, True))
+        self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
+        self.assertNotIn("nothing changed", result.stdout)
+
+    def test_sync_without_any_pulsar_changes_nothing(self):
+        result = self.pulsar("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing changed", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_sync_gives_the_message_of_systemctl_when_it_fails(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.restore()
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("sync", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    # --- proto delete: its Pulsars ---------------------------------------------------
+
+    def test_deletes_the_pulsars_of_a_deleted_proto_their_timers_their_clones_and_reports(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.add_github_proto("blog", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 1")
+        self.create_pulsar(name="weekly")
+        self.create_pulsar(proto="blog", name="audit")
+        self.pulse("run", "shop", "nightly")
+        self.pulse("run", "blog", "audit")
+        self.assertTrue(self.clone().is_dir())
+        self.log.write_text("")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(folder.exists())
+        self.assertFalse((self.pulsars / "shop.json").exists())
+        for instance in ("shop.nightly", "shop.weekly"):
+            self.assertFalse(self.timer_dropin(instance).parent.exists())
+            self.assertIn(f"systemctl --user disable --now nebula-pulse@{instance}.timer", self.calls())
+            self.assertEqual(self.unit_state(f"nebula-pulse@{instance}.timer"), (False, False))
+        self.assertFalse(self.clone().exists())
+        self.assertIn("down --volumes --remove-orphans", "\n".join(self.calls()))
+        self.assertEqual(self.pulse_ids("shop"), [])
+        # The others stay.
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars("blog")], ["audit"])
+        self.assertEqual(len(self.pulse_ids("blog")), 1)
+        self.assertTrue(self.timer_dropin("blog.audit").exists())
+        self.assertIn("Pulsars", result.stdout)
+
+    def test_deletes_a_proto_without_pulsars_without_touching_any(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.create_pulsar(proto="blog", name="audit")
+        self.log.write_text("")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(self.systemctl_calls(), ["systemctl --user disable --now claude-rc@shop.service"])
+        self.assertTrue((self.pulsars / "blog.json").exists())
 
     # --- configuration --------------------------------------------------------
 

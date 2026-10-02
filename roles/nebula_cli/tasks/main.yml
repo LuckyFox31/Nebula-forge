@@ -72,7 +72,7 @@
     tasks_from: dev-services
 
 # Like the Remote Control servers: the templates live in /etc/systemd/user, owned by root. The
-# instances, their schedules and their timers belong to the CLI: Ansible never touches them.
+# instances, their schedules and their timers belong to the CLI: Ansible only asks it to sync them.
 - name: Install the templates of the timer and the service of the Pulsars
   ansible.builtin.template:
     src: "{{ nebula_cli_pulse_unit }}@.{{ item }}.j2"
@@ -84,3 +84,17 @@
     - timer
     - service
   notify: Reload the units of dev
+
+# After a restore, the files of the Pulsars are back (backup role), but not their timers: the CLI
+# creates them again from the files, with the templates above. It never changes a Pulsar (ADR 0001),
+# and changes nothing when all the timers are in place. Not in --check mode: a command.
+- name: Create again the timers of the Pulsars from their files
+  ansible.builtin.command:
+    argv: ["{{ nebula_cli_binary }}", pulsar, sync]
+  become: true
+  become_user: "{{ nebula_cli_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  register: nebula_cli_pulsar_sync
+  changed_when: "'nothing changed' not in nebula_cli_pulsar_sync.stdout"
+  when: claude_uid | default('') | length > 0
