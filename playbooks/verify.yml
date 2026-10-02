@@ -71,6 +71,10 @@
     verify_pulsar_project: "pulse_{{ verify_pulsar_proto }}_{{ verify_pulsar_name }}"
     verify_pulsar_clone: "{{ nebula_cli_pulses_dir }}/clones/{{ verify_pulsar_proto }}.{{ verify_pulsar_name }}"
     verify_pulsar_env: copied-into-the-clone
+    # A claude Pulsar on the same Proto, run at once: a real claude -p, on the smallest model.
+    verify_pulsar_claude_name: verify-claude
+    verify_pulsar_claude_clone: "{{ nebula_cli_pulses_dir }}/clones/{{ verify_pulsar_proto }}.{{ verify_pulsar_claude_name }}"
+    verify_pulsar_claude_token: NEBULA-PULSE-OK
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
@@ -3365,7 +3369,7 @@
         fail_msg: "{{ verify_pulsar_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: Check a shell Pulsar run by its timer
+    - name: Check a shell Pulsar run by its timer, and a claude Pulsar run at once
       become: true
       become_user: "{{ claude_user }}"
       environment:
@@ -3549,6 +3553,78 @@
               the stack of the Pulse must be gone, with its volume, and the one of the day untouched.
             quiet: true
 
+        # A real claude -p in a clone of the same Proto: Claude reads the compose file, and its final
+        # message and turns make the report.
+        - name: As dev, create a claude Pulsar on the test Proto
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_proto }}"
+              - "{{ verify_pulsar_claude_name }}"
+              - --claude
+              - >-
+                Read the file docker-compose.yml of this repository, then reply with a single line:
+                {{ verify_pulsar_claude_token }}, a space, and the name of the only service it declares.
+              # A year after the shell Pulsar: its timer never runs it during the verification.
+              - --schedule
+              - "{{ (verify_pulsar_schedule.stdout[:4] | int + 1) ~ verify_pulsar_schedule.stdout[4:] }}"
+              - --model
+              - haiku
+              - --max-turns
+              - "5"
+              - --timeout
+              - "5"
+          register: verify_pulsar_claude_create
+          changed_when: true
+
+        - name: As dev, run a Pulse of the claude Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_claude_name }}"]
+          register: verify_pulsar_claude_run
+          changed_when: true
+          failed_when: false
+
+        - name: As dev, list the Pulses of the claude Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_claude_name }}", --json]
+          register: verify_pulsar_claude_pulses
+          changed_when: false
+
+        - name: As dev, show the report of the claude Pulse
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, show, "{{ (verify_pulsar_claude_pulses.stdout | from_json).pulses[0].id }}", --json]
+          register: verify_pulsar_claude_show
+          changed_when: false
+
+        - name: Note the report of the claude Pulse
+          ansible.builtin.set_fact:
+            verify_pulsar_claude_report: "{{ verify_pulsar_claude_show.stdout | from_json }}"
+
+        - name: Read the clone of the claude Pulse
+          ansible.builtin.stat:
+            path: "{{ verify_pulsar_claude_clone }}"
+          register: verify_pulsar_claude_clone_stat
+
+        - name: Assert that the claude Pulse succeeded, with the final message of Claude and its turns
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_claude_run.rc == 0
+              - verify_pulsar_claude_report.kind == 'claude'
+              - verify_pulsar_claude_report.status == 'success'
+              - verify_pulsar_claude_report.turns | int >= 1
+              - verify_pulsar_claude_token in verify_pulsar_claude_report.output
+              - "'web' in verify_pulsar_claude_report.output"
+              - verify_pulsar_claude_report.clone is none
+              - not verify_pulsar_claude_clone_stat.stat.exists
+            fail_msg: >-
+              The claude Pulse ended in {{ verify_pulsar_claude_report.status }} after
+              {{ verify_pulsar_claude_report.turns }} turns (nebula pulse run: {{ verify_pulsar_claude_run.stdout }}
+              {{ verify_pulsar_claude_run.stderr }}); it should succeed, its clone removed, with a final message
+              holding {{ verify_pulsar_claude_token }} and web. Its report: {{ verify_pulsar_claude_report.output }}
+            quiet: true
+
         - name: Read the files of the test Proto of the Pulsars, after its Pulse
           ansible.builtin.shell: >-
             set -o pipefail;
@@ -3569,6 +3645,13 @@
             quiet: true
 
       always:
+        - name: As dev, delete the claude Pulsar of the test Proto, and what its Pulse left
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_claude_name }}"]
+          register: verify_pulsar_claude_delete
+          changed_when: true
+          failed_when: verify_pulsar_claude_delete.rc != 0 and verify_pulsar_claude_create.rc | default(1) == 0
+
         - name: As dev, delete the test Pulsar
           ansible.builtin.command:
             argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_name }}"]
@@ -3603,10 +3686,14 @@
           become: true
           become_user: root
 
-        - name: Assert that the test Pulsar is deleted
+        - name: Assert that the test Pulsars are deleted
           ansible.builtin.assert:
-            that: verify_pulsar_delete.rc == 0 or verify_pulsar_create.rc | default(1) != 0
-            fail_msg: "nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}"
+            that:
+              - verify_pulsar_delete.rc == 0 or verify_pulsar_create.rc | default(1) != 0
+              - verify_pulsar_claude_delete.rc == 0 or verify_pulsar_claude_create.rc | default(1) != 0
+            fail_msg: >-
+              nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}
+              {{ verify_pulsar_claude_delete.stderr | default('') }}
             quiet: true
 
     # --- Alerts to the phone (ADR 0013) --------------------------------------

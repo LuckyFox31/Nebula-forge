@@ -207,6 +207,46 @@ else
 fi
 """
 
+# claude: appends to FAKE_CLAUDE_CALLS, one JSON line per call, its arguments, the prompt read on its
+# input, the folder it runs in and its compose project; runs FAKE_CLAUDE_RUN by sh first, if set; then
+# plays the scenario of FAKE_CLAUDE, printing the JSON result of claude -p --output-format json:
+# "success" (FAKE_CLAUDE_MESSAGE in FAKE_CLAUDE_TURNS turns, a warning on its error output), "quota"
+# (the usage limit of the subscription, as Claude Code 2.1.286 prints it), "max-turns", "error" (an
+# error of the API), "crash" (no JSON, an error on its error output) or "hang" (never ends).
+FAKE_CLAUDE = """\
+#!PYTHON
+import json, os, subprocess, sys, time
+call = {"args": sys.argv[1:], "prompt": sys.stdin.read(), "cwd": os.getcwd(),
+        "project": os.environ.get("COMPOSE_PROJECT_NAME")}
+with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as calls:
+    calls.write(json.dumps(call) + "\\n")
+if os.environ.get("FAKE_CLAUDE_RUN"):
+    subprocess.run(["sh", "-c", os.environ["FAKE_CLAUDE_RUN"]])
+scenario = os.environ.get("FAKE_CLAUDE", "success")
+turns = int(os.environ.get("FAKE_CLAUDE_TURNS", "3"))
+result = {"type": "result", "duration_ms": 1200, "num_turns": turns, "session_id": "s1", "total_cost_usd": 0.1}
+if scenario == "success":
+    print("Warning: a newer version of Claude Code is available", file=sys.stderr)
+    print(json.dumps({**result, "subtype": "success", "is_error": False,
+                      "result": os.environ.get("FAKE_CLAUDE_MESSAGE", "All tests pass.")}))
+    sys.exit(0)
+if scenario == "quota":
+    print(json.dumps({**result, "subtype": "success", "is_error": True, "num_turns": 1, "api_error_status": 429,
+                      "result": "You've hit your session limit \\u00b7 resets 5pm (Europe/Paris)"}))
+elif scenario == "max-turns":
+    print(json.dumps({**result, "subtype": "error_max_turns", "is_error": True, "errors": []}))
+elif scenario == "error":
+    print(json.dumps({**result, "subtype": "success", "is_error": True, "api_error_status": 500,
+                      "result": "API Error: 500 Internal server error"}))
+elif scenario == "crash":
+    print("Error: Invalid permission rule", file=sys.stderr)
+elif scenario == "hang":
+    print("thinking", file=sys.stderr, flush=True)
+    time.sleep(30)
+    print("finished", file=sys.stderr)
+sys.exit(1)
+"""
+
 # The identity of the commits of the tests, and of the commands of their Pulses.
 GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -233,6 +273,12 @@ class NebulaCliTest(unittest.TestCase):
                              ("git", fake_git), ("systemd-analyze", FAKE_SYSTEMD_ANALYZE)):
             (bin_dir / name).write_text(script)
             (bin_dir / name).chmod(0o755)
+        # Out of the PATH, as on the server: nebula runs the claude its settings name.
+        self.claude = self.root / "claude-bin" / "claude"
+        self.claude.parent.mkdir()
+        self.claude.write_text(FAKE_CLAUDE.replace("PYTHON", sys.executable))
+        self.claude.chmod(0o755)
+        self.claude_calls = self.root / "claude-calls.jsonl"
         self.log = self.root / "calls.log"
         self.log.touch()
         self.pulsars = self.home / ".config/nebula/pulsars"
@@ -241,13 +287,14 @@ class NebulaCliTest(unittest.TestCase):
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\nproxy_network = proxy\n"
-            f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\n"
+            f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
             "NEBULA_CONFIG": str(config),
             "FAKE_LOG": str(self.log),
+            "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
             **GIT_IDENTITY,
         }
@@ -1728,6 +1775,76 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["weekly"])
         self.assertFalse(self.timer_dropin().parent.exists())
 
+    # --- pulsar create --claude -------------------------------------------------
+
+    PROMPT = "Run the tests and tell me what fails."
+
+    def create_claude_pulsar(self, *options, proto="shop", name="nightly", prompt=PROMPT, **env):
+        result = self.pulsar("create", proto, name, "--claude", prompt, "--schedule", self.SCHEDULE, *options, **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_creates_a_claude_pulsar_with_its_defaults(self):
+        self.add_proto("shop")
+        result = self.create_claude_pulsar()
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "claude", "prompt": self.PROMPT, "schedule": self.SCHEDULE,
+            "modify": False, "timeout": 30, "max_turns": 50, "model": "default", "enabled": True,
+        }])
+        self.assertIn("nightly", result.stdout)
+        self.assertIn(f"systemctl --user enable --now {self.TIMER}", self.calls())
+
+    def test_creates_a_claude_pulsar_with_its_model_and_limits(self):
+        self.add_proto("shop")
+        for model in ("opus", "sonnet", "haiku", "default"):
+            with self.subTest(model=model):
+                self.create_claude_pulsar("--model", model, "--max-turns", "12", "--timeout", "90", name=f"with-{model}")
+                pulsar = self.saved_pulsars()[-1]
+                self.assertEqual((pulsar["model"], pulsar["max_turns"], pulsar["timeout"]), (model, 12, 90))
+
+    def test_refuses_an_unknown_model(self):
+        self.add_proto("shop")
+        for model in ("gpt-5", "Opus", "claude-opus-5-5", ""):
+            with self.subTest(model=model):
+                self.assert_pulsar_refused("unknown model", "shop", "nightly", "--claude", self.PROMPT,
+                                           "--schedule", "daily", "--model", model)
+        result = self.pulsar("create", "shop", "nightly", "--claude", self.PROMPT, "--schedule", "daily",
+                             "--model", "gpt-5")
+        for model in ("default", "opus", "sonnet", "haiku"):
+            self.assertIn(model, result.stderr)
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_an_empty_prompt(self):
+        self.add_proto("shop")
+        for prompt in ("", "  \n "):
+            with self.subTest(prompt=prompt):
+                self.assert_pulsar_refused("empty prompt", "shop", "nightly", "--claude", prompt, "--schedule", "daily")
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_an_invalid_number_of_turns(self):
+        self.add_proto("shop")
+        for turns in ("0", "-3", "2.5", "many", "1001"):
+            with self.subTest(turns=turns):
+                result = self.pulsar("create", "shop", "nightly", "--claude", self.PROMPT, "--schedule", "daily",
+                                     f"--max-turns={turns}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid number of turns", result.stderr)
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_the_options_of_claude_on_a_shell_pulsar(self):
+        self.add_proto("shop")
+        for option in (("--model", "opus"), ("--max-turns", "10")):
+            with self.subTest(option=option):
+                self.assert_pulsar_refused("only for a claude Pulsar", "shop", "nightly", "--shell", "true",
+                                           "--schedule", "daily", *option)
+
+    def test_refuses_a_pulsar_with_both_a_prompt_and_a_command(self):
+        self.add_proto("shop")
+        result = self.pulsar("create", "shop", "nightly", "--claude", self.PROMPT, "--shell", "true",
+                             "--schedule", "daily")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.pulsars.exists())
+
     # --- pulsar list ----------------------------------------------------------
 
     def test_lists_the_pulsars_of_every_proto_in_json(self):
@@ -2111,6 +2228,175 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(len(ids), 2)
         self.assertIn("shop.nightly.20260701T030000Z", ids)
         self.assertNotIn("shop.nightly.20260601T030000Z", ids)
+
+    # --- pulse run: claude ------------------------------------------------------
+
+    def claude_runs(self):
+        """The calls of claude, oldest first."""
+        if not self.claude_calls.exists():
+            return []
+        return [json.loads(line) for line in self.claude_calls.read_text().splitlines()]
+
+    def option(self, args, name):
+        """The value given to an option of claude."""
+        return args[args.index(name) + 1]
+
+    def denied_tools(self, args):
+        """The rules given to --disallowedTools: every argument after it, up to the next option."""
+        rules = []
+        for arg in args[args.index("--disallowedTools") + 1:]:
+            if arg.startswith("-"):
+                break
+            rules.append(arg)
+        return rules
+
+    def test_runs_claude_in_a_fresh_clone_and_reports_its_final_message_and_turns(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / "README").write_text("not committed\n")
+        self.create_claude_pulsar()
+        result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE_MESSAGE="Two tests fail: login and logout.",
+                            FAKE_CLAUDE_TURNS="7", FAKE_CLAUDE_RUN="cat README > seen.txt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.report()
+        self.assertEqual((report["kind"], report["status"], report["reason"]), ("claude", "success", None))
+        self.assertEqual(report["output"], "Two tests fail: login and logout.")
+        self.assertEqual(report["turns"], 7)
+        [run] = self.claude_runs()
+        self.assertEqual(os.path.realpath(run["cwd"]), os.path.realpath(self.clone()))
+        self.assertEqual(run["project"], "pulse_shop_nightly")
+        # The prompt goes on the input of claude: none of it can be read as an option.
+        self.assertEqual(run["prompt"], self.PROMPT)
+        self.assertNotIn(self.PROMPT, run["args"])
+        self.assertIn("-p", run["args"])
+        self.assertEqual(self.option(run["args"], "--output-format"), "json")
+        self.assertEqual(self.option(run["args"], "--max-turns"), "50")
+        # The default model is the one of the subscription: no --model.
+        self.assertNotIn("--model", run["args"])
+        self.assertIn(f"gh repo clone {ORG}/shop", "\n".join(self.calls()))
+        self.assertFalse(self.clone().exists())
+
+    def test_runs_claude_with_the_model_and_the_turns_of_the_pulsar(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar("--model", "haiku", "--max-turns", "12")
+        self.pulse("run", "shop", "nightly")
+        [run] = self.claude_runs()
+        self.assertEqual(self.option(run["args"], "--model"), "haiku")
+        self.assertEqual(self.option(run["args"], "--max-turns"), "12")
+
+    def test_refuses_git_push_and_gh_to_claude(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        self.pulse("run", "shop", "nightly")
+        [run] = self.claude_runs()
+        rules = self.denied_tools(run["args"])
+        for rule in ("Bash(git push)", "Bash(git push *)", "Bash(gh)", "Bash(gh *)"):
+            self.assertIn(rule, rules)
+        # Its system prompt explains the frame, read-only here.
+        instructions = self.option(run["args"], "--append-system-prompt")
+        self.assertIn(str(self.clone()), instructions)
+        self.assertIn("never push", instructions.lower())
+        self.assertIn("read-only", instructions)
+
+    def test_tells_claude_it_may_commit_when_its_pulsar_may_modify(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        path = self.pulsars / "shop.json"
+        saved = json.loads(path.read_text())
+        saved["pulsars"][0]["modify"] = True
+        path.write_text(json.dumps(saved))
+        self.pulse("run", "shop", "nightly")
+        instructions = self.option(self.claude_runs()[0]["args"], "--append-system-prompt")
+        self.assertIn("commit", instructions)
+        self.assertNotIn("read-only", instructions)
+
+    def test_ends_with_quota_when_claude_hits_the_usage_limit(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE="quota")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "quota")
+        self.assertIn("You've hit your session limit", report["output"])
+        self.assertIn("quota", result.stdout)
+        # Not run again: once per call, the timer brings the next one.
+        self.assertEqual(len(self.claude_runs()), 1)
+        self.assertIn("down --volumes", "\n".join(self.calls()))
+
+    def test_fails_a_claude_pulse_stopped_at_its_maximum_of_turns(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar("--max-turns", "12")
+        result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE="max-turns", FAKE_CLAUDE_TURNS="13")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual((report["status"], report["turns"]), ("failure", 13))
+        self.assertIn("maximum of 12 turns", report["output"])
+
+    def test_fails_a_claude_pulse_on_an_error_of_claude(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        for scenario, message in (("error", "API Error: 500"), ("crash", "Invalid permission rule")):
+            with self.subTest(scenario=scenario):
+                result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE=scenario)
+                self.assertEqual(result.returncode, 1)
+                report = self.report()
+                self.assertEqual(report["status"], "failure")
+                self.assertIn(message, report["output"])
+                self.assertTrue(self.clone().exists())
+
+    def test_stops_a_claude_pulse_past_its_maximum_duration(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        self.set_timeout(0.02)
+        result = self.pulse("run", "shop", "nightly", FAKE_CLAUDE="hang")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "timeout")
+        self.assertLess(report["duration"], 20)
+        self.assertIn("thinking", report["output"])
+        self.assertNotIn("finished", report["output"])
+        self.assertIn("maximum duration", report["output"])
+
+    def test_fails_a_claude_pulse_when_claude_cannot_run(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        self.claude.unlink()
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        report = self.report()
+        self.assertEqual(report["status"], "failure")
+        self.assertIn(str(self.claude), report["output"])
+
+    def test_never_lets_a_claude_pulse_touch_the_folder_of_the_proto(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / "draft.txt").write_text("work in progress\n")
+        before = self.snapshot(folder)
+        self.create_claude_pulsar()
+        self.pulse("run", "shop", "nightly", FAKE_CLAUDE_RUN="echo changed > README; git commit --quiet -am Pulse")
+        self.assertEqual(self.snapshot(folder), before)
+
+    def test_reports_no_turns_for_a_shell_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.pulse("run", "shop", "nightly")
+        self.assertIsNone(self.report()["turns"])
+        self.assertEqual(self.claude_runs(), [])
+
+    def test_shows_the_report_of_a_claude_pulse_as_text(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        self.pulse("run", "shop", "nightly", FAKE_CLAUDE_MESSAGE="Nothing to fix.", FAKE_CLAUDE_TURNS="4")
+        result = self.pulse("show", self.pulse_ids()[0])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(claude)", result.stdout)
+        self.assertIn("Turns: 4", result.stdout)
+        self.assertIn("Nothing to fix.", result.stdout)
+
+    def test_lists_a_claude_pulsar_as_a_table(self):
+        self.add_proto("shop")
+        self.create_claude_pulsar()
+        lines = self.pulsar("list", "shop").stdout.splitlines()
+        self.assertEqual(lines[1].split()[:3], ["shop", "nightly", "claude"])
 
     # --- pulse list and show ----------------------------------------------------
 

@@ -183,6 +183,9 @@ becomes your Nebula again.
   nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar> [--timeout M]
                                                   # a Pulsar: the command, on its schedule, in a throwaway
                                                   # clone of the Proto, never in its folder (ADR 0018)
+  nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--model M] [--max-turns N]
+                                                  # the same with a prompt, run by claude -p; model: default,
+                                                  # opus, sonnet or haiku; Claude may neither push nor use gh
   nebula pulsar list [<proto>] [--json]           # the Pulsars, of every Proto or of one
   nebula pulsar delete <proto> <name>             # a Pulsar and its timer; its reports stay 90 days
   nebula pulse run <proto> <pulsar>               # a Pulse now, as its timer runs it
