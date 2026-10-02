@@ -4,7 +4,7 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { type ActionTarget, PROTO_ACTIONS } from "../shared/activity.ts";
+import { type ActionTarget, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
@@ -163,7 +163,7 @@ export function createApp({
     return endSession(c);
   });
 
-  api.get("/protos", async (c) => c.json({ protos: await protos() }));
+  api.get("/protos", async (c) => c.json(await protos()));
 
   // The state of the Protos, live: sent at once, then at each change.
   api.get("/protos/events", (c) =>
@@ -183,6 +183,15 @@ export function createApp({
     const { name: proto, service } = c.req.param();
     return act(c, { action: "restart", proto, service }, ["proto", "restart", "--", proto, service]);
   });
+
+  // The actions on the Claude session of a Proto, or of the Nursery (NURSERY): the CLI never stops
+  // the Nursery, and its refusal is written in Activity like any failure.
+  for (const action of SESSION_ACTIONS) {
+    api.post(`/sessions/:name/${action}`, (c) => {
+      const proto = c.req.param("name");
+      return act(c, { action: `session-${action}`, proto, service: null }, ["session", action, "--", proto]);
+    });
+  }
 
   // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
   // starts from them. It only reads, so it is no action, and Activity does not list it.

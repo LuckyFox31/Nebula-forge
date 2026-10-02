@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { ActionTarget, ActivityAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, sessionAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { actionDone, actionPending } from "@/lib/activity";
 
@@ -21,8 +21,8 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
-   * Runs an action on a Proto, or a single service of it, with the body of its form if any; a second
-   * one waits for the first. Tells whether it succeeded.
+   * Runs an action on a Proto, a single service of it or its Claude session (the Nursery's too), with
+   * the body of its form if any; a second one waits for the first. Tells whether it succeeded.
    */
   async function run(
     proto: string,
@@ -33,10 +33,8 @@ export const useActionsStore = defineStore("actions", () => {
     if (running(proto)) return false;
     const target = { action, proto, service };
     states.value[proto] = { target, status: "running", message: actionPending(target) };
-    const base = `/protos/${encodeURIComponent(proto)}`;
-    const path = service ? `${base}/services/${encodeURIComponent(service)}/${action}` : `${base}/${action}`;
     try {
-      await api(path, { method: "POST", body });
+      await api(actionPath(target), { method: "POST", body });
       states.value[proto] = { target, status: "succeeded", message: actionDone(target) };
       return true;
     } catch (error) {
@@ -47,3 +45,11 @@ export const useActionsStore = defineStore("actions", () => {
 
   return { states, running, run };
 });
+
+/** The route of an action in the API. */
+function actionPath({ action, proto, service }: ActionTarget): string {
+  const name = encodeURIComponent(proto);
+  const verb = sessionAction(action);
+  if (verb) return `/sessions/${name}/${verb}`;
+  return service ? `/protos/${name}/services/${encodeURIComponent(service)}/${action}` : `/protos/${name}/${action}`;
+}

@@ -8,6 +8,7 @@ import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoPreviews from "@/components/ProtoPreviews.vue";
 import ProtoResources from "@/components/ProtoResources.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
+import SessionControl from "@/components/SessionControl.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -111,10 +112,12 @@ onUnmounted(() => {
         <Card class="gap-4">
           <CardHeader>
             <CardTitle>Claude session</CardTitle>
-            <CardDescription>claude-rc@{{ proto.name }}, in the Claude app.</CardDescription>
+            <CardDescription>
+              {{ proto.name }} in the Claude app. Stopped, it starts again with the server.
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <Badge variant="outline">{{ proto.session }}</Badge>
+            <SessionControl :name="proto.name" :session="proto.session" />
           </CardContent>
         </Card>
       </template>

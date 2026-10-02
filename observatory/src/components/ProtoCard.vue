@@ -5,6 +5,7 @@ import type { ProtoMetrics } from "../../shared/metrics";
 import type { Proto } from "../../shared/protos";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
+import SessionControl from "@/components/SessionControl.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatBytes, formatPercent } from "@/lib/format";
 
@@ -33,7 +34,7 @@ function servicesSummary() {
         <ProtoStatus :status="proto.status" />
       </div>
       <CardDescription>
-        {{ servicesSummary() }} · Claude session {{ proto.session }}
+        {{ servicesSummary() }}
       </CardDescription>
     </CardHeader>
     <CardContent class="grid gap-3">
@@ -42,6 +43,7 @@ function servicesSummary() {
         <span class="text-muted-foreground">· Memory</span> {{ formatBytes(metrics.memory) }}
       </p>
       <ProtoLinks :proto="proto" />
+      <SessionControl :name="proto.name" :session="proto.session" />
     </CardContent>
   </Card>
 </template>

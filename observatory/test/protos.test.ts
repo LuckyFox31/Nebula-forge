@@ -108,6 +108,15 @@ describe("list of the Protos", () => {
     }
   });
 
+  it("gives the state of the session of the Nursery", async () => {
+    const { cookie } = await signIn();
+    fake.setNursery("failed");
+    expect(await (await request("/api/protos", { cookie })).json()).toMatchObject({ nursery: { session: "failed" } });
+    // A CLI older than the Nursery in its JSON: its state is unknown.
+    fake.setNursery(undefined);
+    expect(await (await request("/api/protos", { cookie })).json()).toMatchObject({ nursery: { session: "unknown" } });
+  });
+
   it("gives no GitHub link to a Proto without a remote", async () => {
     const { cookie } = await signIn();
     fake.setProtos([proto({ github: null })]);
@@ -149,6 +158,11 @@ describe("live state of the Protos", () => {
     const second = (await stream.next()) as { event: string; data: { protos: CliProto[] } };
     expect(second.event).toBe("protos");
     expect(second.data.protos[0]).toMatchObject({ status: "stopped", services: [{ state: "exited" }] });
+
+    // The state of the Nursery is part of it: a change of it is sent too.
+    fake.setNursery("inactive");
+    const third = (await stream.next()) as { event: string; data: { nursery: { session: string } } };
+    expect(third).toMatchObject({ event: "protos", data: { nursery: { session: "inactive" } } });
     await stream.close();
   });
 
