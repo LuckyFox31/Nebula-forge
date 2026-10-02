@@ -1847,6 +1847,8 @@
               services:
                 web:
                   image: {{ verify_docker_test_image }}
+                worker:
+                  image: {{ verify_docker_test_image }}
             dest: "{{ verify_expose_dir }}/docker-compose.yml"
             owner: "{{ claude_user }}"
             group: "{{ claude_user }}"
@@ -2093,7 +2095,57 @@
               Cookie: "{{ verify_previews_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
               X-CSRF-Token: "{{ verify_previews_login.json.csrfToken }}"
             verify_previews_service: "{{ verify_observatory_url }}/api/protos/{{ verify_expose_proto }}/services/web"
+            # For docker inspect: each service of a Proto, then when its container started.
+            verify_started_format: >-
+              {% raw %}{{ index .Config.Labels "com.docker.compose.service" }} {{ .State.StartedAt }}{% endraw %}
           block:
+            - name: As dev, list the containers of the test Proto
+              ansible.builtin.command:
+                cmd: docker compose ps --quiet
+                chdir: "{{ verify_expose_dir }}"
+              register: verify_restart_containers
+              changed_when: false
+
+            - name: As dev, read when each service of the test Proto started
+              ansible.builtin.command:
+                argv: "{{ ['docker', 'inspect', '--format', verify_started_format] + verify_restart_containers.stdout_lines }}"
+              register: verify_restart_before
+              changed_when: false
+
+            - name: From the Mac, restart the web service of the test Proto alone through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_previews_service }}/restart"
+                method: POST
+                headers: "{{ verify_previews_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+
+            - name: As dev, read again when each service of the test Proto started
+              ansible.builtin.command:
+                argv: "{{ ['docker', 'inspect', '--format', verify_started_format] + verify_restart_containers.stdout_lines }}"
+              register: verify_restart_after
+              changed_when: false
+
+            - name: Assert that the Observatory restarts one service of a Proto, and leaves the others running
+              vars:
+                verify_restart_started_before: "{{ dict(verify_restart_before.stdout_lines | map('split')) }}"
+                verify_restart_started_after: "{{ dict(verify_restart_after.stdout_lines | map('split')) }}"
+              ansible.builtin.assert:
+                that:
+                  - verify_restart_started_before.keys() | sort == ['web', 'worker']
+                  - verify_restart_started_after.web != verify_restart_started_before.web
+                  - verify_restart_started_after.worker == verify_restart_started_before.worker
+                fail_msg: >-
+                  the Observatory does not restart a single service (site.yml --tags nebula_cli,observatory):
+                  the services of the test Proto started at {{ verify_restart_started_before }} before, and at
+                  {{ verify_restart_started_after }} after
+                quiet: true
+
             - name: From the Mac, read what the Observatory proposes for the Preview of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/preview"
@@ -2204,9 +2256,9 @@
               register: verify_previews_activity
               no_log: true
 
-            - name: Assert that the Observatory exposes and removes a Preview like the CLI, and writes it in Activity
+            - name: Assert that the Observatory exposes and removes a Preview like the CLI, and writes it in Activity with the restart
               vars:
-                verify_previews_entries: "{{ verify_previews_activity.json.entries[:3] }}"
+                verify_previews_entries: "{{ verify_previews_activity.json.entries[:4] }}"
               ansible.builtin.assert:
                 that:
                   - verify_previews_proposal.json.proposal.subdomain == verify_expose_proto
@@ -2215,15 +2267,46 @@
                   - verify_previews_refused.json.error is search("'code' is reserved by Nebula")
                   - verify_previews_anonymous.location is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
                   - "'404' in verify_previews_unrouted.stderr"
-                  - verify_previews_entries | map(attribute='action') | list == ['unexpose', 'expose', 'expose']
-                  - verify_previews_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'failed']
+                  - verify_previews_entries | map(attribute='action') | list == ['unexpose', 'expose', 'expose', 'restart']
+                  - verify_previews_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'failed', 'succeeded']
                   - verify_previews_entries | map(attribute='proto') | unique | list == [verify_expose_proto]
+                  - verify_previews_entries | map(attribute='service') | unique | list == ['web']
                 fail_msg: >-
                   the Previews of the Observatory misbehave (site.yml --tags nebula_cli,observatory):
                   it proposes {{ verify_previews_proposal.json.proposal | default('nothing') }}, answers
                   {{ verify_previews_refused.json | default(verify_previews_refused.status) }} to a reserved subdomain,
                   redirects to {{ verify_previews_anonymous.location | default('no Access') }}, and Activity
                   begins with {{ verify_previews_entries }}
+                quiet: true
+
+            # One sample a minute: the test Proto, running since a moment, shows up in the next one.
+            - name: From the Mac, read the metrics of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
+                headers: "{{ verify_previews_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_proto_metrics
+              until: verify_proto_metrics.json.protos[verify_expose_proto] | default([]) | length > 0
+              retries: 15
+              delay: 5
+              no_log: true
+
+            - name: Assert that the Observatory samples the CPU and memory of each running Proto
+              vars:
+                verify_proto_point: "{{ verify_proto_metrics.json.protos[verify_expose_proto] | default([{}]) | last }}"
+              ansible.builtin.assert:
+                that:
+                  - verify_proto_point.cpu | default(-1) >= 0
+                  - verify_proto_point.memory | default(0) > 0
+                fail_msg: >-
+                  the Observatory has no metrics for the running test Proto (site.yml --tags observatory):
+                  its last point is {{ verify_proto_point }}, for the Protos
+                  {{ verify_proto_metrics.json.protos | default({}) | list }}
                 quiet: true
 
           always:
