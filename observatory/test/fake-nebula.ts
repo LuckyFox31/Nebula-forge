@@ -1,11 +1,13 @@
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
 // real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery),
-// that of FAKE_NEBULA_PROPOSAL for proto expose --propose, a line for any other command.
+// that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
+// --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -30,6 +32,10 @@ elif [ "$1 $2" = "proto list" ]; then
   cat "$FAKE_NEBULA_PROTOS"
 elif [ "$1 $2 $3" = "proto expose --propose" ]; then
   cat "$FAKE_NEBULA_PROPOSAL"
+elif [ "$1 $2 $3" = "docker clean --dry-run" ]; then
+  cat "$FAKE_NEBULA_CLEAN"
+elif [ "$1 $2" = "volume list" ]; then
+  cat "$FAKE_NEBULA_VOLUMES"
 else
   echo "Done"
 fi
@@ -64,6 +70,29 @@ export function proposal(fields: Partial<PreviewProposal> = {}): PreviewProposal
   };
 }
 
+/** An estimate as nebula docker clean --dry-run gives it. */
+export function estimate(fields: Partial<CleanEstimate> = {}): CleanEstimate {
+  return {
+    images: { count: 3, bytes: 1_234_000_000 },
+    containers: { count: 2, bytes: 12_500 },
+    build_cache: { count: 30, bytes: 512_000_000 },
+    total: 1_746_012_500,
+    ...fields,
+  };
+}
+
+/** A volume as nebula volume list --json gives it. */
+export function volume(fields: Partial<Volume> = {}): Volume {
+  return {
+    name: "shop_db",
+    proto: "shop",
+    size: 1_500_000_000,
+    status: "used",
+    containers: [{ name: "shop-db-1", state: "running" }],
+    ...fields,
+  };
+}
+
 /**
  * Puts the fake CLI first in the PATH, its files in directory. The caller saves process.env before,
  * and restores it after the test.
@@ -77,6 +106,8 @@ export function installFakeNebula(directory: string) {
     log: join(directory, "nebula.log"),
     protos: join(directory, "protos.json"),
     proposal: join(directory, "proposal.json"),
+    clean: join(directory, "clean.json"),
+    volumes: join(directory, "volumes.json"),
     fails: join(directory, "fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
@@ -88,6 +119,8 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_LOG = files.log;
   process.env.FAKE_NEBULA_PROTOS = files.protos;
   process.env.FAKE_NEBULA_PROPOSAL = files.proposal;
+  process.env.FAKE_NEBULA_CLEAN = files.clean;
+  process.env.FAKE_NEBULA_VOLUMES = files.volumes;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
@@ -110,6 +143,13 @@ export function installFakeNebula(directory: string) {
     },
     setProposal(proposal: PreviewProposal) {
       writeFileSync(files.proposal, JSON.stringify(proposal));
+    },
+    /** What docker clean --dry-run prints: its JSON, or any text. */
+    setEstimate(estimate: CleanEstimate | string) {
+      writeFileSync(files.clean, typeof estimate === "string" ? estimate : JSON.stringify(estimate));
+    },
+    setVolumes(volumes: Volume[]) {
+      writeFileSync(files.volumes, JSON.stringify({ volumes }));
     },
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
@@ -139,5 +179,7 @@ export function installFakeNebula(directory: string) {
   };
   writeProtos();
   fake.setProposal(proposal());
+  fake.setEstimate(estimate());
+  fake.setVolumes([volume()]);
   return fake;
 }

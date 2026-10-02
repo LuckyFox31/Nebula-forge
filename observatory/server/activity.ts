@@ -30,26 +30,31 @@ export function openActivityStore(path: string): ActivityStore {
     );
     CREATE INDEX IF NOT EXISTS activity_by_time ON activity (at);
   `);
+  // The volumes of an action on them, as a JSON array: added after the first journals were written.
+  const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "volumes")) db.exec("ALTER TABLE activity ADD COLUMN volumes TEXT");
 
   const insert = db.prepare(
-    "INSERT INTO activity (at, action, proto, service, result, error) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO activity (at, action, proto, service, volumes, result, error) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
   const purge = db.prepare("DELETE FROM activity WHERE at < ?");
   const select = db.prepare(
-    "SELECT id, at, action, proto, service, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
+    "SELECT id, at, action, proto, service, volumes, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
   );
 
   return {
     record(entry) {
       purge.run(entry.at - ACTIVITY_RETENTION_MS);
-      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, entry.result, entry.error) as {
+      const volumes = entry.volumes ? JSON.stringify(entry.volumes) : null;
+      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, entry.result, entry.error) as {
         id: number;
       };
       return { id, ...entry };
     },
     list(now) {
       purge.run(now - ACTIVITY_RETENTION_MS);
-      return select.all(MAX_ENTRIES) as unknown as ActivityEntry[];
+      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes"> & { volumes: string | null })[];
+      return rows.map(({ volumes, ...entry }) => (volumes === null ? entry : { ...entry, volumes: JSON.parse(volumes) as string[] }));
     },
     close() {
       db.close();
