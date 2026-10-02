@@ -25,6 +25,11 @@ export function sessionAction(action: ActivityAction): SessionAction | null {
 /** The birth and the end of a Proto: delete-with-volumes erases its volumes too, delete keeps them. */
 export const LIFECYCLE_ACTIONS = ["create", "delete", "delete-with-volumes"] as const;
 
+/** Whether the action deletes a Proto, its volumes kept or not. */
+export function isDeletion(action: ActivityAction): boolean {
+  return action === "delete" || action === "delete-with-volumes";
+}
+
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, and the birth and the end of a Proto. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,

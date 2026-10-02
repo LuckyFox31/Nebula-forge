@@ -3,6 +3,7 @@ import { type ActionTarget, type ActivityAction, NURSERY, sessionAction } from "
 const START = { verb: "Start", doing: "Starting", done: "started" };
 const STOP = { verb: "Stop", doing: "Stopping", done: "stopped" };
 const RESTART = { verb: "Restart", doing: "Restarting", done: "restarted" };
+const DELETE = { verb: "Delete", doing: "Deleting", done: "deleted" };
 
 const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string }> = {
   start: START,
@@ -14,8 +15,8 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
   "session-stop": STOP,
   "session-restart": RESTART,
   create: { verb: "Create", doing: "Creating", done: "created" },
-  delete: { verb: "Delete", doing: "Deleting", done: "deleted" },
-  "delete-with-volumes": { verb: "Delete", doing: "Deleting", done: "deleted" },
+  delete: DELETE,
+  "delete-with-volumes": DELETE,
 };
 
 /** What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop", "the Nursery". */

@@ -73,10 +73,18 @@ fi
 # running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
 # "compose stop", "compose down" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
 # it is set; "run" with "--volume <folder>:/proto" empties the folder, as a container running as root
-# would. Each call is logged with the folder it runs in.
+# would; "volume ls" prints FAKE_VOLUMES, the volumes of the project it filters on, and "compose
+# config" prints the name of the project in JSON. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+if [ "$1 $2" = "volume ls" ]; then
+  for volume in $FAKE_VOLUMES; do echo "$volume"; done
+  exit 0
+fi
+if [ "$1 $2" = "volume rm" ]; then
+  exit 0
+fi
 if [ "$1" = "run" ]; then
   for argument in "$@"; do
     case "$argument" in
@@ -1177,10 +1185,34 @@ class NebulaCliTest(unittest.TestCase):
 
     def test_deletes_the_volumes_of_a_proto_only_when_asked(self):
         folder = self.add_compose_proto("shop")
-        result = self.delete("--volumes", "shop")
+        result = self.delete("--volumes", "shop", FAKE_VOLUMES="shop_data shop_old")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.compose_calls(), [f"docker compose down --remove-orphans --volumes @ {folder.resolve()}"])
+        # Every volume of its compose project, even one its compose file no longer declares.
+        volume_calls = [call.split(" @ ")[0] for call in self.calls() if call.startswith("docker volume ")]
+        self.assertEqual(volume_calls, [
+            "docker volume ls --quiet --filter label=com.docker.compose.project=shop",
+            "docker volume rm shop_data shop_old",
+        ])
         self.assertFalse(folder.exists())
+        self.assertIn("and its volumes", result.stdout)
+
+    def test_keeps_the_volumes_without_the_option(self):
+        self.add_compose_proto("shop")
+        self.assertEqual(self.delete("shop", FAKE_VOLUMES="shop_data").returncode, 0)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker volume ")])
+
+    def test_deletes_the_volumes_of_a_proto_that_no_longer_has_a_compose_file(self):
+        folder = self.add_proto("blog")
+        result = self.delete("--volumes", "blog", FAKE_VOLUMES="blog_data")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("docker volume rm blog_data", [call.split(" @ ")[0] for call in self.calls()])
+        self.assertFalse(folder.exists())
+
+    def test_removes_no_volume_when_the_project_has_none(self):
+        self.add_compose_proto("shop")
+        self.assertEqual(self.delete("--volumes", "shop").returncode, 0)
+        self.assertNotIn("docker volume rm", "\n".join(self.calls()))
 
     def test_never_deletes_the_repository_on_github(self):
         self.nebula("proto", "create", "shop")

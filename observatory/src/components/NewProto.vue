@@ -13,13 +13,19 @@ import { useActionsStore } from "@/stores/actions";
 const actions = useActionsStore();
 const open = ref(false);
 const name = ref("");
-const state = computed(() => (actions.lifecycle?.target.action === "create" ? actions.lifecycle : null));
+// The Proto of the last creation asked here: its outcome stays shown, whatever runs elsewhere.
+const created = ref<string | null>(null);
+const state = computed(() => {
+  const last = created.value === null ? undefined : actions.states[created.value];
+  return last?.target.action === "create" ? last : undefined;
+});
 // One creation at a time: it takes a few seconds (GitHub, then the session).
 const busy = computed(() => state.value?.status === "running");
 
 async function create() {
   const proto = name.value.trim();
   if (!proto || busy.value) return;
+  created.value = proto;
   if (await actions.run(proto, "create", null, { name: proto })) {
     name.value = "";
     open.value = false;

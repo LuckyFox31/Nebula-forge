@@ -738,7 +738,7 @@ def session_action(action, name, config):
 def delete(name, volumes, config):
     """Deletes a Proto: its Claude session, then its containers, then its folder, which holds its
     Previews. Each step can be done again: a deletion that failed half way ends when asked again.
-    Its repository on GitHub stays: the token of the server cannot delete it (ADR 0011)."""
+    Its repository on GitHub always stays: nebula never deletes one, whatever the token allows."""
     folder = existing_proto(name, config)
     if folder.is_symlink():
         raise NebulaError(f"{folder} is a symbolic link: nebula deletes only the folders of the Protos")
@@ -760,7 +760,9 @@ def delete(name, volumes, config):
                 f"could not remove the containers of {name}: {result.stderr.strip()}\n"
                 f"{folder} is untouched: fix the cause, then try again"
             )
-        print(f"Removed the containers of {name}" + (" and its volumes" if volumes else ""))
+        print(f"Removed the containers of {name}")
+    if volumes:
+        remove_volumes(name)
 
     # Under the lock of the Previews: an exposure elsewhere reads them while it checks a subdomain.
     with previews_lock(config):
@@ -771,7 +773,22 @@ def delete(name, volumes, config):
     print("The last backup keeps a copy of its folder and its volumes")
 
 
+def remove_volumes(name):
+    """Removes the volumes of the compose project of the Proto, named after its folder: those its compose
+    file declares, and those it no longer declares, or that a Proto without a compose file left."""
+    result = run("docker", "volume", "ls", "--quiet", "--filter", f"label=com.docker.compose.project={name}")
+    if result.returncode != 0:
+        raise NebulaError(f"could not list the volumes of {name}: {result.stderr.strip()}")
+    found = result.stdout.split()
+    if found:
+        result = run("docker", "volume", "rm", *found)
+        if result.returncode != 0:
+            raise NebulaError(f"could not erase the volumes of {name}: {result.stderr.strip()}")
+    print(f"Erased the volumes of {name}: {', '.join(found) or 'it had none'}")
+
+
 def erase_folder(folder):
+    """Erases the folder of a deleted Proto, the files its containers wrote as another user included."""
     try:
         shutil.rmtree(folder)
         return

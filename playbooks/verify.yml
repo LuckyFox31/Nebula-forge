@@ -2643,6 +2643,7 @@
             mode: "0644"
           become: true
 
+        # By hand, not with the CLI: no repository on GitHub nor Claude session to clean up after.
         - name: Create the test Proto of the volumes for dev, by hand
           ansible.builtin.file:
             path: "{{ verify_volumes_dir }}"

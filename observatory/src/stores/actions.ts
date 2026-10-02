@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { type ActionTarget, type ActivityAction, LIFECYCLE_ACTIONS, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isDeletion, LIFECYCLE_ACTIONS, sessionAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { actionDone, actionPending } from "@/lib/activity";
 
@@ -59,6 +59,6 @@ function actionPath({ action, proto, service }: ActionTarget): string {
   const verb = sessionAction(action);
   if (verb) return `/sessions/${name}/${verb}`;
   if (action === "create") return "/protos";
-  if (action === "delete" || action === "delete-with-volumes") return `/protos/${name}/delete`;
+  if (isDeletion(action)) return `/protos/${name}/delete`;
   return service ? `/protos/${name}/services/${encodeURIComponent(service)}/${action}` : `/protos/${name}/${action}`;
 }

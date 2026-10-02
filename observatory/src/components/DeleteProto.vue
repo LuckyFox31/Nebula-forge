@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Trash2 } from "@lucide/vue";
+import { isDeletion } from "../../shared/activity";
 import type { Proto } from "../../shared/protos";
 import ActionStatus from "@/components/ActionStatus.vue";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ const volumes = ref(false);
 const busy = computed(() => actions.running(props.proto.name));
 const state = computed(() => {
   const last = actions.states[props.proto.name];
-  return last && (last.target.action === "delete" || last.target.action === "delete-with-volumes") ? last : undefined;
+  return last && isDeletion(last.target.action) ? last : undefined;
 });
 
 function close() {
@@ -57,6 +58,7 @@ async function remove() {
             Its repository stays on GitHub:
             <a :href="proto.github" target="_blank" rel="noopener noreferrer" class="break-all hover:underline">{{ proto.github }}</a>.
           </li>
+          <li v-else>Its repository on GitHub, if it has one, stays.</li>
           <li>The last backup keeps a copy of its folder and its volumes.</li>
         </ul>
         <label class="flex items-start gap-2 text-sm">
