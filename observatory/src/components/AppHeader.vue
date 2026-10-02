@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { LogOut, Telescope } from "@lucide/vue";
+import { History, LogOut, Telescope } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useSessionStore } from "@/stores/session";
@@ -39,6 +39,12 @@ async function logout(everywhere: boolean) {
         <span>Observatory</span>
       </RouterLink>
       <div class="flex items-center gap-1">
+        <Button as-child variant="ghost" size="sm">
+          <RouterLink :to="{ name: 'activity' }" active-class="bg-accent">
+            <History aria-hidden="true" />
+            <span class="sr-only sm:not-sr-only">Activity</span>
+          </RouterLink>
+        </Button>
         <Button variant="ghost" size="sm" :disabled="pending" @click="logout(true)">Sign out everywhere</Button>
         <Button variant="outline" size="sm" :disabled="pending" @click="logout(false)">
           <LogOut aria-hidden="true" />

@@ -163,6 +163,9 @@ becomes your Nebula again.
   nebula proto list                               # Protos, their Previews and their Claude session
   nebula proto expose <proto> <service> [--subdomain S] [--port P]
   nebula proto unexpose <proto> <service>
+  nebula proto start <proto>                      # its containers, its Previews included
+  nebula proto stop <proto>                       # without removing its containers
+  nebula proto restart <proto> [service]          # the whole Proto, or a single service
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

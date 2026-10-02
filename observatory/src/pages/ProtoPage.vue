@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from "vue";
 import { RouterLink, useRoute } from "vue-router";
-import { ArrowLeft } from "@lucide/vue";
+import { ArrowLeft, RotateCw } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
+import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoResources from "@/components/ProtoResources.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useActionsStore } from "@/stores/actions";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
@@ -18,6 +21,7 @@ const name = computed(() => String(route.params.name));
 const proto = computed(() => protos.protos?.find((candidate) => candidate.name === name.value));
 
 const metrics = useMetricsStore();
+const actions = useActionsStore();
 
 onMounted(() => {
   protos.listen();
@@ -57,6 +61,8 @@ onUnmounted(() => {
           <span v-if="!protos.connected" class="text-sm text-muted-foreground" role="status">Reconnecting…</span>
         </div>
         <ProtoLinks :proto="proto" />
+        <!-- Without a compose file, Docker has nothing to start yet. -->
+        <ProtoActions v-if="proto.services.length > 0" :proto="proto" />
 
         <ProtoResources :name="proto.name" />
 
@@ -76,6 +82,17 @@ onUnmounted(() => {
                 <span class="flex items-center gap-2">
                   <Badge v-if="service.health" variant="secondary">{{ service.health }}</Badge>
                   <StateBadge :state="service.state" />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-8"
+                    :disabled="actions.running(proto.name)"
+                    :title="`Restart ${service.name}`"
+                    @click="actions.run(proto.name, 'restart', service.name)"
+                  >
+                    <RotateCw aria-hidden="true" />
+                    <span class="sr-only">Restart {{ service.name }}</span>
+                  </Button>
                 </span>
               </li>
             </ul>

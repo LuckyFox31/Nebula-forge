@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { openActivityStore } from "./activity.ts";
 import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
@@ -35,10 +36,13 @@ const stateDirectory = required("STATE_DIRECTORY");
 const store = openStore(join(stateDirectory, "observatory.db"));
 // The metrics have a database of their own: purged after 7 days, never backed up.
 const metricsStore = openMetricsStore(join(stateDirectory, "metrics.db"));
+// Activity too: purged after 90 days, never backed up.
+const activity = openActivityStore(join(stateDirectory, "activity.db"));
 const sampler = createSampler({ store: metricsStore, protosDir: config.protosDir });
 sampler.start();
 const app = createApp({
   store,
+  activity,
   passwordDigest: config.passwordDigest,
   cli: config.cli,
   codeServerUrl: config.codeServerUrl,
@@ -56,6 +60,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     server.close(() => {
       store.close();
       metricsStore.close();
+      activity.close();
       process.exit(0);
     });
   });

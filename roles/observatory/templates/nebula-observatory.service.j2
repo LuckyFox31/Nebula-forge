@@ -15,8 +15,9 @@ Environment=NODE_ENV=production
 Environment=NEBULA_OBSERVATORY_CONFIG={{ observatory_config }}
 WorkingDirectory={{ observatory_app_dir }}
 ExecStart={{ observatory_node }} {{ observatory_app_dir }}/server.mjs
-# The databases (sessions, and the metrics of the last 7 days): {{ observatory_state_dir }},
-# readable by {{ observatory_user }} only. Not backed up: nothing there is worth restoring.
+# The databases (sessions, the metrics of the last 7 days, Activity of the last 90 days):
+# {{ observatory_state_dir }}, readable by {{ observatory_user }} only. Not backed up: nothing there is
+# worth restoring.
 StateDirectory={{ observatory_state_dir | basename }}
 StateDirectoryMode=0700
 UMask=0077

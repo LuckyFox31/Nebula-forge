@@ -10,8 +10,12 @@
                                  expose a service of a Proto as a Preview, on a subdomain
     nebula proto unexpose <proto> <service>
                                  stop exposing it
+    nebula proto start <proto>   start the containers of a Proto, its Previews included
+    nebula proto stop <proto>    stop them, without removing them
+    nebula proto restart <proto> [service]
+                                 restart them, or a single service
 
-The Nursery calls it to create a Proto on demand; the Observatory will call it too.
+The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
 Only the Python standard library is used.
 """
@@ -433,6 +437,12 @@ def compose_services(folder):
     return json.loads(result.stdout).get("services", {})
 
 
+def check_service(proto, service, services):
+    if service not in services:
+        known = ", ".join(services) or "none"
+        raise NebulaError(f"{proto} has no service '{service}': its services are {known}")
+
+
 def tcp_port(value):
     """The port of "8000" or "8000/tcp"; None for a range or another protocol."""
     number, _, protocol = str(value).partition("/")
@@ -527,9 +537,7 @@ def expose_locked(folder, service, subdomain, port, config):
     proto = folder.name
     exposures = read_exposures(folder)
     services = compose_services(folder)
-    if service not in services:
-        known = ", ".join(services) or "none"
-        raise NebulaError(f"{proto} has no service '{service}': its services are {known}")
+    check_service(proto, service, services)
     if "network_mode" in services[service]:
         raise NebulaError(
             f"{service} sets network_mode: it cannot join the network of Traefik, so it cannot be a Preview"
@@ -569,6 +577,51 @@ def unexpose(proto, service, config):
         write_exposures(folder, exposures, config)
     print(f"{service} of {proto} is no longer exposed on {preview.subdomain}.{config['domain']}")
     apply_exposures(folder, service)
+
+
+def compose_proto(name, config):
+    """The folder of an existing Proto that has a compose file: Docker Compose can act on it."""
+    folder = existing_proto(name, config)
+    if not any((folder / file).is_file() for file in COMPOSE_FILES):
+        raise NebulaError(f"{name} has no compose file yet: its Claude session sets up the stack")
+    return folder
+
+
+def compose_action(folder, verb, *command):
+    """Runs docker compose in the folder of the Proto, without -f: it merges the override of nebula,
+    and with it the Previews (ADR 0005)."""
+    result = run("docker", "compose", *command, cwd=folder)
+    if result.returncode != 0:
+        raise NebulaError(f"could not {verb} {folder.name}: {result.stderr.strip()}")
+
+
+def start(proto, config):
+    folder = compose_proto(proto, config)
+    compose_action(folder, "start", "up", "--detach")
+    print(f"Started {proto}")
+
+
+def stop(proto, config):
+    # stop, not down: the containers stay, with what they hold, for the next start.
+    folder = compose_proto(proto, config)
+    compose_action(folder, "stop", "stop")
+    print(f"Stopped {proto}")
+
+
+def restart(proto, service, config):
+    """Stops then starts again, rather than docker compose restart: that one skips the containers
+    not created yet, and the changes of the override since the last up."""
+    folder = compose_proto(proto, config)
+    if service is None:
+        compose_action(folder, "restart", "stop")
+        compose_action(folder, "restart", "up", "--detach")
+        print(f"Restarted {proto}")
+        return
+    check_service(proto, service, compose_services(folder))
+    # --no-deps: the services it depends on are left as they are.
+    compose_action(folder, "restart", "stop", service)
+    compose_action(folder, "restart", "up", "--detach", "--no-deps", service)
+    print(f"Restarted {service} of {proto}")
 
 
 def port_number(value):
@@ -613,6 +666,13 @@ def parse_arguments():
     unexpose_parser = actions.add_parser("unexpose", help="stop exposing a service of a Proto")
     unexpose_parser.add_argument("proto")
     unexpose_parser.add_argument("service")
+    start_parser = actions.add_parser("start", help="start the containers of a Proto, its Previews included")
+    start_parser.add_argument("proto")
+    stop_parser = actions.add_parser("stop", help="stop the containers of a Proto, without removing them")
+    stop_parser.add_argument("proto")
+    restart_parser = actions.add_parser("restart", help="restart the containers of a Proto, or a single service")
+    restart_parser.add_argument("proto")
+    restart_parser.add_argument("service", nargs="?", help="a service of the compose file of the Proto; default: all")
     return parser.parse_args()
 
 
@@ -626,6 +686,12 @@ def main():
             expose(arguments.proto, arguments.service, arguments.subdomain, arguments.port, config)
         elif arguments.action == "unexpose":
             unexpose(arguments.proto, arguments.service, config)
+        elif arguments.action == "start":
+            start(arguments.proto, config)
+        elif arguments.action == "stop":
+            stop(arguments.proto, config)
+        elif arguments.action == "restart":
+            restart(arguments.proto, arguments.service, config)
         elif arguments.json:
             list_protos_json(config)
         else:

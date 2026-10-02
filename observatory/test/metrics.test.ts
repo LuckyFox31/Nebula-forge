@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { createSampler, type Sampler } from "../server/metrics.ts";
 import { openMetricsStore, type MetricsStore } from "../server/metrics-store.ts";
@@ -117,6 +118,7 @@ esac
   sampler = newSampler();
   app = createApp({
     store,
+    activity: openActivityStore(":memory:"),
     passwordDigest: vector.digest,
     now: () => clock,
     remoteAddress: () => "172.18.0.2",
@@ -379,6 +381,7 @@ describe("live metrics", () => {
     sampler = newSampler();
     app = createApp({
       store,
+      activity: openActivityStore(":memory:"),
       passwordDigest: vector.digest,
       now: () => clock,
       remoteAddress: () => "172.18.0.2",

@@ -62,11 +62,17 @@ fi
 # or from FAKE_COMPOSE_CONFIG, or fails without them like in a folder without a compose file;
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
-# running services. Each call is logged with the folder it runs in.
+# running services; "compose up" and "compose stop" fail with the message of
+# FAKE_COMPOSE_FAILS when it is set. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
 case "$1 $2" in
+  "compose up"|"compose stop")
+    if [ -n "$FAKE_COMPOSE_FAILS" ]; then
+      echo "$FAKE_COMPOSE_FAILS" >&2
+      exit 1
+    fi ;;
   "compose config")
     if [ -f fake-compose.json ]; then
       cat fake-compose.json
@@ -774,6 +780,89 @@ class NebulaCliTest(unittest.TestCase):
             """)
         self.assertEqual(self.list_json()[0]["previews"],
                          [{"service": None, "url": "https://shop.example.com", "port": None}])
+
+    # --- proto start, stop and restart ----------------------------------------
+
+    def compose_calls(self):
+        """The calls that act on the containers: reading the configuration acts on nothing."""
+        return [call for call in self.calls() if call.startswith("docker compose ") and " config " not in call]
+
+    def test_starts_a_proto_with_the_override_of_nebula(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        result = self.nebula("proto", "start", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # In the folder of the Proto, without -f: Docker Compose merges the override of nebula.
+        self.assertEqual(self.compose_calls(), [f"docker compose up --detach @ {folder.resolve()}"])
+        self.assertTrue((folder / "compose.override.yml").exists())
+        self.assertIn("Started shop", result.stdout)
+
+    def test_stops_a_proto_without_removing_its_containers(self):
+        folder = self.add_compose_proto("shop")
+        result = self.nebula("proto", "stop", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.compose_calls(), [f"docker compose stop @ {folder.resolve()}"])
+        self.assertIn("Stopped shop", result.stdout)
+
+    def test_restarts_a_proto(self):
+        folder = self.add_compose_proto("shop")
+        result = self.nebula("proto", "restart", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Stopped then up again: it creates what is missing, and applies the override of nebula.
+        self.assertEqual(self.compose_calls(), [f"docker compose stop @ {folder.resolve()}",
+                                                f"docker compose up --detach @ {folder.resolve()}"])
+        self.assertIn("Restarted shop", result.stdout)
+
+    def test_restarts_one_service_without_touching_the_others(self):
+        folder = self.add_compose_proto("shop")
+        result = self.nebula("proto", "restart", "shop", "web",
+                             FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}, db={"image": "postgres"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.compose_calls(), [f"docker compose stop web @ {folder.resolve()}",
+                                                f"docker compose up --detach --no-deps web @ {folder.resolve()}"])
+        self.assertIn("Restarted web of shop", result.stdout)
+
+    def test_refuses_to_restart_a_service_that_the_proto_does_not_have(self):
+        self.add_compose_proto("shop")
+        result = self.nebula("proto", "restart", "shop", "api",
+                             FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no service 'api': its services are web", result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+
+    def test_refuses_to_act_on_a_proto_that_does_not_exist(self):
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action):
+                result = self.nebula("proto", action, "ghost")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no Proto named 'ghost'", result.stderr)
+        # After "--", even "-x" is a name, refused like any unknown one.
+        for name in ("..", "-x"):
+            with self.subTest(name=name):
+                result = self.nebula("proto", "start", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no Proto named '{name}'", result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+
+    def test_refuses_to_act_on_a_proto_without_a_compose_file(self):
+        self.add_proto("shop")
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action):
+                result = self.nebula("proto", action, "shop")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("shop has no compose file yet", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_gives_the_message_of_docker_compose_when_it_fails(self):
+        self.add_compose_proto("shop")
+        failure = "Error response from daemon: driver failed programming external connectivity"
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action):
+                result = self.nebula("proto", action, "shop", FAKE_COMPOSE_FAILS=failure)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"nebula: error: could not {action} shop: {failure}", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     # --- configuration --------------------------------------------------------
 
