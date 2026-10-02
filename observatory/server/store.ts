@@ -13,6 +13,8 @@ export interface Store {
   createSession(now: number): { token: string; csrfToken: string };
   /** The session of a token, if still valid. It then lasts SESSION_LIFETIME_MS more (sliding). */
   touchSession(token: string, now: number): Session | null;
+  /** Whether a session is still valid, without making it last longer. */
+  hasSession(id: string, now: number): boolean;
   deleteSession(id: string): void;
   deleteAllSessions(): void;
   /** Counts a login attempt from an address as failed, until clearFailures(): attempts made at the same time count too. */
@@ -76,6 +78,9 @@ export function openStore(path: string): Store {
       if (!row) return null;
       extendSession.run(now + SESSION_LIFETIME_MS, id);
       return { id, csrfToken: row.csrf_token };
+    },
+    hasSession(id, now) {
+      return selectSession.get(id, now) !== undefined;
     },
     deleteSession(id) {
       deleteOne.run(id);

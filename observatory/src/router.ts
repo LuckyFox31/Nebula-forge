@@ -2,11 +2,13 @@ import { createRouter, createWebHistory } from "vue-router";
 import { useSessionStore } from "@/stores/session";
 import LoginPage from "@/pages/LoginPage.vue";
 import OverviewPage from "@/pages/OverviewPage.vue";
+import ProtoPage from "@/pages/ProtoPage.vue";
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", name: "overview", component: OverviewPage },
+    { path: "/protos/:name", name: "proto", component: ProtoPage },
     { path: "/login", name: "login", component: LoginPage, meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],

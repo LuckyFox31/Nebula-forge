@@ -1,0 +1,40 @@
+// Shared by the server and the interface: the state of the Protos, as nebula proto list --json
+// gives it (its format is in nebula proto list --help), and as the API serves it.
+
+export type ProtoStatus = "running" | "stopped" | "partial";
+
+export interface ProtoService {
+  name: string;
+  /** The state of its container (running, exited, created...), or "absent" without one. */
+  state: string;
+  /** healthy, unhealthy or starting with a healthcheck; null without one. */
+  health: string | null;
+}
+
+export interface ProtoPreview {
+  /** null for a route of an override that nebula did not generate. */
+  service: string | null;
+  url: string;
+  port: number | null;
+}
+
+/** A Proto as nebula proto list --json gives it. */
+export interface CliProto {
+  name: string;
+  /** Its folder on the server. */
+  path: string;
+  status: ProtoStatus;
+  services: ProtoService[];
+  /** Why Docker Compose cannot read its compose file; null otherwise. */
+  error: string | null;
+  previews: ProtoPreview[];
+  /** The state of its Claude session (claude-rc@<name>), from systemctl is-active. */
+  session: string;
+  /** Its repository on GitHub; null without a remote there. */
+  github: string | null;
+}
+
+/** A Proto as the API serves it: with its link to code-server, opened on its folder. */
+export interface Proto extends CliProto {
+  codeServerUrl: string;
+}

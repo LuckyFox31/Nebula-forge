@@ -30,6 +30,10 @@ observatory_service: nebula-observatory.service
 observatory_config: "{{ observatory_home }}/.config/nebula-observatory/config.json"
 # The Node LTS of the server (devtools role) runs the server, bundled into one file.
 observatory_node: /usr/bin/node
+# The nebula CLI (nebula_cli role): the Observatory reads the state of the Protos through it.
+observatory_cli: /usr/local/bin/nebula
+# Each Proto links to code-server (code_server role), opened on its folder.
+observatory_code_server_url: "https://code.{{ nebula_domain }}"
 
 # Served by Traefik on nebula.<domain>, on the entry point of the Devices only (WireGuard).
 observatory_host: "nebula.{{ nebula_domain }}"
