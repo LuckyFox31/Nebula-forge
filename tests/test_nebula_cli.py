@@ -45,10 +45,18 @@ case "$1 $2" in
 esac
 """
 
-# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive.
+# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop" and
+# "restart" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
 FAKE_SYSTEMCTL = """\
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
+case "$2" in
+  start|stop|restart)
+    if [ -n "$FAKE_SYSTEMCTL_FAILS" ]; then
+      echo "$FAKE_SYSTEMCTL_FAILS" >&2
+      exit 1
+    fi ;;
+esac
 if [ "$2" = "is-active" ]; then
   for session in $FAKE_ACTIVE; do
     [ "$3" = "claude-rc@$session.service" ] && echo active && exit 0
@@ -835,7 +843,14 @@ class NebulaCliTest(unittest.TestCase):
     def test_lists_no_proto_in_json_as_an_empty_list(self):
         result = self.nebula("proto", "list", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"protos": []})
+        self.assertEqual(json.loads(result.stdout), {"protos": [], "nursery": {"session": "inactive"}})
+
+    def test_gives_the_state_of_the_session_of_the_nursery(self):
+        self.add_proto("blog")
+        result = self.nebula("proto", "list", "--json", FAKE_ACTIVE="nursery")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["nursery"], {"session": "active"})
+        self.assertIn("systemctl --user is-active claude-rc@nursery.service", self.calls())
 
     def test_a_proto_is_running_when_all_its_services_run(self):
         self.add_stack("shop", {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
@@ -1064,6 +1079,66 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Cannot connect to the Docker daemon", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    # --- session ----------------------------------------------------------------
+
+    def session_calls(self):
+        """The calls that act on a Claude session: reading its state acts on nothing."""
+        return [call for call in self.calls() if call.startswith("systemctl ") and " is-active " not in call]
+
+    def test_starts_stops_and_restarts_the_claude_session_of_a_proto(self):
+        self.add_proto("shop")
+        for action, done in (("start", "Started"), ("stop", "Stopped"), ("restart", "Restarted")):
+            with self.subTest(action=action):
+                self.log.write_text("")
+                result = self.nebula("session", action, "shop")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # Only started or stopped: whether it starts at boot stays as it was.
+                self.assertEqual(self.session_calls(), [f"systemctl --user {action} claude-rc@shop.service"])
+                self.assertIn(f"{done} the Claude session of shop", result.stdout)
+
+    def test_starts_and_restarts_the_nursery(self):
+        for action, done in (("start", "Started"), ("restart", "Restarted")):
+            with self.subTest(action=action):
+                self.log.write_text("")
+                result = self.nebula("session", action, "nursery")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.session_calls(), [f"systemctl --user {action} claude-rc@nursery.service"])
+                self.assertIn(f"{done} the Nursery", result.stdout)
+
+    def test_never_stops_the_nursery(self):
+        result = self.nebula("session", "stop", "nursery")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the Nursery cannot be stopped", result.stderr)
+        self.assertEqual(self.session_calls(), [])
+
+    def test_refuses_the_session_of_a_proto_that_does_not_exist(self):
+        self.add_proto("shop")
+        (self.protos / "notes.txt").write_text("not a Proto")
+        for action in ("start", "stop", "restart"):
+            # After "--", even "-x" is a name, refused like any unknown one.
+            for name in ("ghost", "notes.txt", "..", "-x", "Shop"):
+                with self.subTest(action=action, name=name):
+                    result = self.nebula("session", action, "--", name)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"no Proto named '{name}'", result.stderr)
+        self.assertEqual(self.session_calls(), [])
+
+    def test_gives_the_message_of_systemctl_when_it_fails(self):
+        self.add_proto("shop")
+        failure = "Failed to start claude-rc@shop.service: Unit claude-rc@.service not found."
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action):
+                result = self.nebula("session", action, "shop", FAKE_SYSTEMCTL_FAILS=failure)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"nebula: error: could not {action} the Claude session of shop: {failure}",
+                              result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_refuses_an_unknown_session_action(self):
+        result = self.nebula("session", "delete", "shop")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.session_calls(), [])
 
     # --- configuration --------------------------------------------------------
 
