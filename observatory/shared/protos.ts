@@ -38,3 +38,23 @@ export interface CliProto {
 export interface Proto extends CliProto {
   codeServerUrl: string;
 }
+
+/**
+ * What nebula proto expose would propose for a service, as nebula proto expose --propose gives it
+ * (its format is in nebula proto expose --help).
+ */
+export interface PreviewProposal {
+  proto: string;
+  service: string;
+  /** Whether the service is already a Preview: then subdomain and port are its own. */
+  exposed: boolean;
+  subdomain: string;
+  /** Why the CLI would refuse that subdomain (reserved, or taken); null otherwise. */
+  subdomain_error: string | null;
+  /** The Preview is served on https://<subdomain>.<domain>. */
+  domain: string;
+  /** The first port the service declares; null when it declares none. */
+  port: number | null;
+  /** Every TCP port the service declares. */
+  ports: number[];
+}

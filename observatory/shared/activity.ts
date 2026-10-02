@@ -1,7 +1,11 @@
 // Shared by the server and the interface: the journal of the actions of the Observatory, Activity.
 
-/** What the Observatory does, through the nebula CLI: each one has a route on a whole Proto. */
-export const ACTIVITY_ACTIONS = ["start", "stop", "restart"] as const;
+/** The actions on the containers of a Proto: each one has a route on a whole Proto. */
+export const PROTO_ACTIONS = ["start", "stop", "restart"] as const;
+export type ProtoAction = (typeof PROTO_ACTIONS)[number];
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, and the Previews. */
+export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, "expose", "unexpose"] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
 /** An action, on a whole Proto or a single service of it. */
