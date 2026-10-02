@@ -3456,6 +3456,8 @@
               - "{{ verify_pulsar_schedule.stdout }}"
               - --timeout
               - "5"
+            # $PWD and $COMPOSE_PROJECT_NAME belong to the Pulse: Ansible must not expand them here.
+            expand_argument_vars: false
           register: verify_pulsar_create
           changed_when: true
 
