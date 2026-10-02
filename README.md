@@ -186,6 +186,9 @@ becomes your Nebula again.
   nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--model M] [--max-turns N]
                                                   # the same with a prompt, run by claude -p; model: default,
                                                   # opus, sonnet or haiku; Claude may neither push nor use gh
+  nebula pulsar create ... --modify               # either of them, its changes proposed: the runner commits
+                                                  # them, force-pushes pulsar/<name> and opens one draft pull
+                                                  # request, updated by the next Pulses; never main; GitHub only
   nebula pulsar list [<proto>] [--json]           # the Pulsars, of every Proto or of one
   nebula pulsar delete <proto> <name>             # a Pulsar and its timer; its reports stay 90 days
   nebula pulse run <proto> <pulsar>               # a Pulse now, as its timer runs it
