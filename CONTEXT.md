@@ -40,6 +40,14 @@ _À éviter_ : projet en prod, release
 Un conteneur d'un Proto que l'utilisateur a choisi d'exposer sur un sous-domaine du domaine de Nebula, servi en direct (hot reload inclus). Un Proto a zéro, une ou plusieurs Previews.
 _À éviter_ : démo, staging, URL du projet
 
+**Pulsar** :
+Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans surveillance : un prompt Claude ou une commande shell. Elle ne touche jamais le dossier du Proto ; ce qu'elle produit sort au plus sous forme de PR brouillon.
+_À éviter_ : tâche de nuit, cron, job, routine
+
+**Pulse** :
+Une exécution d'un Pulsar, avec son statut et son rapport.
+_À éviter_ : run, exécution, lancement
+
 **First Light** (`first-light`) :
 Le Proto d'exemple créé une seule fois à l'installation de Nebula, pour montrer et vérifier la chaîne complète ; supprimable.
 _À éviter_ : Proto de test, demo, hello-world
