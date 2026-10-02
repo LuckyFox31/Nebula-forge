@@ -17,6 +17,8 @@ interface Config {
   cli: string;
   /** https://code.<domain>: each Proto links to it, opened on its folder. */
   codeServerUrl: string;
+  /** The folder of the Protos: the metrics count the containers of its folders. */
+  protosDir: string;
 }
 
 function required(name: string): string {
@@ -33,7 +35,7 @@ const stateDirectory = required("STATE_DIRECTORY");
 const store = openStore(join(stateDirectory, "observatory.db"));
 // The metrics have a database of their own: purged after 7 days, never backed up.
 const metricsStore = openMetricsStore(join(stateDirectory, "metrics.db"));
-const sampler = createSampler({ store: metricsStore });
+const sampler = createSampler({ store: metricsStore, protosDir: config.protosDir });
 sampler.start();
 const app = createApp({
   store,

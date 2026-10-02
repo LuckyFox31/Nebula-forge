@@ -4,7 +4,7 @@ import MetricChart from "@/components/MetricChart.vue";
 import MetricTile from "@/components/MetricTile.vue";
 import RangePicker from "@/components/RangePicker.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatBytes, formatPercent, formatTick, formatTime } from "@/lib/format";
+import { formatBytes, formatPercent, formatShare, formatTick, formatTime } from "@/lib/format";
 import { useMetricsStore } from "@/stores/metrics";
 
 const metrics = useMetricsStore();
@@ -38,12 +38,12 @@ const sampledAt = computed(() =>
         <MetricTile label="CPU" :value="formatPercent(server.cpu)" detail="of all cores" />
         <MetricTile
           label="Memory"
-          :value="formatPercent(server.memoryUsed / server.memoryTotal)"
+          :value="formatShare(server.memoryUsed, server.memoryTotal)"
           :detail="`${formatBytes(server.memoryUsed)} of ${formatBytes(server.memoryTotal)}`"
         />
         <MetricTile
           label="Disk"
-          :value="formatPercent(server.diskUsed / server.diskTotal)"
+          :value="formatShare(server.diskUsed, server.diskTotal)"
           :detail="`${formatBytes(server.diskUsed)} of ${formatBytes(server.diskTotal)}`"
         />
         <MetricTile

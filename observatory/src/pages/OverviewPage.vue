@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted } from "vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoCard from "@/components/ProtoCard.vue";
-import ServerMetrics from "@/components/ServerMetrics.vue";
+import ServerResources from "@/components/ServerResources.vue";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
@@ -26,7 +26,7 @@ onUnmounted(() => {
 
     <main class="flex flex-1 flex-col gap-4 px-4 py-6">
       <h1 class="sr-only">Overview</h1>
-      <ServerMetrics />
+      <ServerResources />
 
       <div class="mt-4 flex items-baseline justify-between gap-2">
         <h2 class="text-2xl font-semibold tracking-tight">Protos</h2>
@@ -50,7 +50,7 @@ onUnmounted(() => {
           v-for="proto in protos.protos"
           :key="proto.name"
           :proto="proto"
-          :metrics="metrics.latest?.protos.find((candidate) => candidate.name === proto.name)"
+          :metrics="metrics.protoMetrics(proto.name)"
         />
       </div>
     </main>

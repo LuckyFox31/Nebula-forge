@@ -13,6 +13,11 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${BYTE_UNITS[unit]}`;
 }
 
+/** A part of a whole, as a percentage: 0% of nothing. */
+export function formatShare(part: number, whole: number): string {
+  return formatPercent(whole > 0 ? part / whole : 0);
+}
+
 /** A share from 0 to 1, as a percentage. */
 export function formatPercent(share: number): string {
   const percent = share * 100;

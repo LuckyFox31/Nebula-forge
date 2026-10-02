@@ -78,6 +78,7 @@ function newSampler() {
     procDir: proc,
     diskPath: directory,
     docker: join(directory, "bin", "docker"),
+    protosDir: "/home/dev/protos",
     now: () => clock,
     intervalMs: 20,
   });
@@ -235,9 +236,10 @@ describe("sampling of the server", () => {
 });
 
 describe("sampling of the Protos", () => {
-  it("adds up the containers of each Proto, attached by their compose label", async () => {
+  it("adds up the containers of each Proto, attached by the folder of their compose project", async () => {
+    // c4 belongs to a compose project outside the folder of the Protos: not a Proto.
     setContainers(
-      "c1\tshop\nc2\tshop\nc3\tblog\n",
+      "c1\t/home/dev/protos/shop\nc2\t/home/dev/protos/shop\nc3\t/home/dev/protos/blog\nc4\t/opt/tools\n",
       "c1\t50.00%\t100MiB / 7.6GiB\nc2\t10.00%\t512KiB / 7.6GiB\nc3\t--\t1.5GiB / 7.6GiB\n",
     );
     const sample = await sampleTwice();
@@ -250,7 +252,8 @@ describe("sampling of the Protos", () => {
     expect(sample.error).toBeNull();
     const calls = dockerCalls();
     expect(calls).toContain(
-      'ps --no-trunc --filter label=com.docker.compose.project --format {{.ID}}\t{{.Label "com.docker.compose.project"}}',
+      "ps --no-trunc --filter label=com.docker.compose.project.working_dir" +
+        ' --format {{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}',
     );
     expect(calls).toContain("stats --no-stream --no-trunc --format {{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}} c1 c2 c3");
   });
@@ -279,7 +282,7 @@ describe("history of the metrics", () => {
 
   it("gives every sample of the last hour, for the server and each Proto", async () => {
     const { cookie } = await signIn();
-    setContainers("c1\tshop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
+    setContainers("c1\t/home/dev/protos/shop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
     await sampleTwice();
     const first = clock;
     clock += MINUTE;
@@ -317,7 +320,7 @@ describe("history of the metrics", () => {
   });
 
   it("purges the samples older than 7 days", async () => {
-    setContainers("c1\tshop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
+    setContainers("c1\t/home/dev/protos/shop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
     await sampleTwice();
     const old = clock;
     clock += 7 * DAY;
@@ -341,7 +344,7 @@ describe("live metrics", () => {
 
   it("sends the last sample at once, then each new one", async () => {
     const { cookie } = await signIn();
-    setContainers("c1\tshop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
+    setContainers("c1\t/home/dev/protos/shop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
     await sampleTwice();
     const response = await request("/api/metrics/events", { cookie });
     expect(response.status).toBe(200);
@@ -371,7 +374,7 @@ describe("live metrics", () => {
 
   it("sends the last sample of the history after a restart", async () => {
     const { cookie } = await signIn();
-    setContainers("c1\tshop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
+    setContainers("c1\t/home/dev/protos/shop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
     await sampleTwice();
     sampler = newSampler();
     app = createApp({

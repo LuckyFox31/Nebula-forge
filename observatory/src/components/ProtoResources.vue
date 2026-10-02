@@ -11,7 +11,7 @@ const props = defineProps<{ name: string }>();
 
 const metrics = useMetricsStore();
 // Absent from a sample: no container of the Proto was running.
-const current = computed(() => metrics.latest?.protos.find((proto) => proto.name === props.name));
+const current = computed(() => metrics.protoMetrics(props.name));
 const points = computed(() => metrics.history?.protos[props.name] ?? []);
 const tick = (at: number) => formatTick(at, metrics.range);
 const time = (at: number) => formatTime(at, metrics.range);

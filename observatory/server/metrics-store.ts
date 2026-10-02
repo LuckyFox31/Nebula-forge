@@ -97,7 +97,7 @@ export function openMetricsStore(path: string): MetricsStore {
     latest() {
       const row = selectLatest.get() as ServerRow | undefined;
       if (!row) return null;
-      const protos = (selectProtosAt.all(row.at) as { proto: string; cpu: number; memory: number }[]).map((proto) => ({
+      const protos = (selectProtosAt.all(row.at) as unknown as ProtoRow[]).map((proto) => ({
         name: proto.proto,
         cpu: proto.cpu,
         memory: proto.memory,
@@ -110,7 +110,7 @@ export function openMetricsStore(path: string): MetricsStore {
       const params = { bucket: bucketMs, since: now - length };
       const server = (selectServer.all(params) as unknown as ServerRow[]).map((row) => ({ at: row.at, ...serverPoint(row) }));
       const protos: Record<string, ProtoPoint[]> = {};
-      for (const row of selectProtos.all(params) as { at: number; proto: string; cpu: number; memory: number }[]) {
+      for (const row of selectProtos.all(params) as unknown as ProtoRow[]) {
         (protos[row.proto] ??= []).push({ at: row.at, cpu: row.cpu, memory: Math.round(row.memory) });
       }
       return { range, bucketMs, server, protos };
@@ -130,6 +130,13 @@ interface ServerRow {
   disk_total: number;
   network_received: number;
   network_sent: number;
+}
+
+interface ProtoRow {
+  at: number;
+  proto: string;
+  cpu: number;
+  memory: number;
 }
 
 function serverPoint(row: ServerRow): Omit<ServerPoint, "at"> {

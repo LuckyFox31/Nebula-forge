@@ -4,7 +4,7 @@ import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
-import ProtoMetrics from "@/components/ProtoMetrics.vue";
+import ProtoResources from "@/components/ProtoResources.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
@@ -58,7 +58,7 @@ onUnmounted(() => {
         </div>
         <ProtoLinks :proto="proto" />
 
-        <ProtoMetrics :name="proto.name" />
+        <ProtoResources :name="proto.name" />
 
         <Card class="gap-4">
           <CardHeader>

@@ -158,15 +158,13 @@ export function createApp({
 
   // The state of the Protos, live: sent at once, then at each change.
   api.get("/protos/events", (c) =>
-    liveStream(c, (send) =>
-      protoFeed.subscribe((message) => send(message.event, message.data)),
-    ),
+    liveStream(c, (send) => protoFeed.subscribe((message) => send(message.event, message.data))),
   );
 
   api.get("/metrics/history", (c) => {
     const range = c.req.query("range") ?? "24h";
     if (!Object.hasOwn(HISTORY_RANGES, range)) {
-      return c.json({ error: `Unknown range: ${Object.keys(HISTORY_RANGES).join(", ")}.` }, 400);
+      return c.json({ error: `Unknown range ${range}: ask for ${Object.keys(HISTORY_RANGES).join(", ")}.` }, 400);
     }
     return c.json(metrics.history(range as HistoryRange));
   });

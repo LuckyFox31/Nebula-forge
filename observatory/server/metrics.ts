@@ -1,14 +1,17 @@
 import { execFile } from "node:child_process";
 import { readFile, statfs } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { History, HistoryRange, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
 import type { MetricsStore } from "./metrics-store.ts";
 
 // The metrics are read directly, never through the nebula CLI, which only carries the actions
 // (spec #42): the server from /proc, the Protos from docker stats, as dev, in the docker group.
 
-/** The label Docker Compose gives each container: the name of its project, that of its Proto. */
-const PROJECT_LABEL = "com.docker.compose.project";
+/**
+ * The label Docker Compose gives each container: the folder of its project. A Proto is a folder of
+ * the folder of the Protos, whatever the name of its project (name: in its compose file).
+ */
+const FOLDER_LABEL = "com.docker.compose.project.working_dir";
 /** Loopback, and the interfaces of Docker and WireGuard: their traffic also crosses a real interface. */
 const VIRTUAL_INTERFACES = /^(lo|docker\d*|br-|veth|wg)/;
 
@@ -36,6 +39,8 @@ export interface SamplerOptions {
   /** The filesystem whose use is the disk of the server. */
   diskPath?: string;
   docker?: string;
+  /** The folder of the Protos (nebula_cli role): only their containers count. */
+  protosDir?: string;
   now?: () => number;
   intervalMs?: number;
 }
@@ -54,6 +59,7 @@ export function createSampler({
   procDir = "/proc",
   diskPath = "/",
   docker = "docker",
+  protosDir = "/home/dev/protos",
   now = Date.now,
   intervalMs = 60 * 1000,
 }: SamplerOptions): Sampler {
@@ -75,7 +81,7 @@ export function createSampler({
     const before = previous;
     previous = counters;
     if (!before) return null;
-    const protos = await readProtos(docker, cpu.cores);
+    const protos = await readProtos(docker, protosDir, cpu.cores);
 
     const seconds = (at - before.at) / 1000;
     const rate = (current: number, past: number) => (seconds > 0 ? Math.max(current - past, 0) / seconds : 0);
@@ -172,20 +178,20 @@ async function readDisk(path: string) {
 }
 
 /** What each Proto uses: the sum of its running containers. Docker failing leaves the Protos empty. */
-async function readProtos(docker: string, cores: number): Promise<{ protos: ProtoMetrics[]; error: string | null }> {
+async function readProtos(docker: string, protosDir: string, cores: number): Promise<{ protos: ProtoMetrics[]; error: string | null }> {
   try {
     const containers = new Map<string, string>();
     const ps = await run(docker, [
       "ps",
       "--no-trunc",
       "--filter",
-      `label=${PROJECT_LABEL}`,
+      `label=${FOLDER_LABEL}`,
       "--format",
-      `{{.ID}}\t{{.Label "${PROJECT_LABEL}"}}`,
+      `{{.ID}}\t{{.Label "${FOLDER_LABEL}"}}`,
     ]);
     for (const line of ps.split("\n")) {
-      const [id, project] = line.split("\t");
-      if (id && project) containers.set(id, project);
+      const [id, folder] = line.split("\t");
+      if (id && folder && dirname(folder) === protosDir) containers.set(id, basename(folder));
     }
     if (containers.size === 0) return { protos: [], error: null };
 

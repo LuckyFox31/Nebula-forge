@@ -40,6 +40,8 @@ observatory_legacy_config_dir: "{{ observatory_home }}/.config/nebula-observator
 observatory_node: /usr/bin/node
 # The nebula CLI (nebula_cli role): the Observatory reads the state of the Protos through it.
 observatory_cli: /usr/local/bin/nebula
+# The folder of the Protos (nebula_cli role): the metrics count the containers of its folders.
+observatory_protos_dir: "{{ nebula_cli_protos_dir }}"
 # Each Proto links to code-server (code_server role), opened on its folder.
 observatory_code_server_url: "https://code.{{ nebula_domain }}"
 
