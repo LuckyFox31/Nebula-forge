@@ -1912,6 +1912,12 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(report["id"], result.stdout)
         self.assertIn("success", result.stdout)
 
+    def test_gives_the_command_the_clone_as_its_working_directory_whatever_it_inherits(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command='echo "$PWD"')
+        self.pulse("run", "shop", "nightly", PWD=str(self.root))
+        self.assertEqual(self.report()["output"].splitlines(), [str(self.clone())])
+
     def test_gives_the_start_and_the_duration_of_a_pulse(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
         self.create_pulsar(command="sleep 1")

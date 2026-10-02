@@ -1343,7 +1343,8 @@ def run_command(command, clone, project, minutes, output):
     """Runs the command in the clone, by bash, as dev, at most so many minutes. Returns the status
     and the exit code."""
     process = subprocess.Popen(
-        ["bash", "-c", command], cwd=clone, env={**os.environ, "COMPOSE_PROJECT_NAME": project},
+        # PWD too: inherited, it names where the runner was started, and the command would trust it.
+        ["bash", "-c", command], cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
     )
     try:
