@@ -17,6 +17,9 @@ nebula_cli_pulsars_dir: /home/dev/.config/nebula/pulsars
 # Where the Pulses work, in a fresh clone of their Proto, and leave their reports, kept 90 days. Never
 # backed up: a clone is thrown away, and a report only tells what happened.
 nebula_cli_pulses_dir: /home/dev/.local/state/nebula/pulses
+# A claude Pulsar runs this claude -p (claude_binary of the claude role): out of the PATH of the units
+# of dev.
+nebula_cli_claude_binary: "{{ claude_binary }}"
 # Each Pulsar has a timer and a service of dev, instances <proto>.<pulsar> of these templates. The
 # CLI writes the schedule of each timer in a drop-in of its own (ADR 0001: Ansible never declares a
 # Pulsar).

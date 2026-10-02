@@ -39,6 +39,9 @@
     nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar> [--timeout M]
                                  create a Pulsar: a command run on a schedule, in a throwaway
                                  clone of the Proto, its timer included
+    nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--timeout M]
+                         [--model M] [--max-turns N]
+                                 the same with a prompt, run by claude -p in the clone
     nebula pulsar list [<proto>] [--json]
                                  list the Pulsars, of every Proto or of one: see nebula pulsar list --help
     nebula pulsar delete <proto> <name>
@@ -132,6 +135,25 @@ REPORT_DAYS = 90
 PULSE_ID = re.compile(r"([a-z0-9-]+)\.([a-z0-9-]+)\.(\d{8}T\d{6}Z)(?:-(\d+))?")
 # The status of a Pulse that ran to its end, or not at all, and of the others.
 PASSED_STATUSES = ("success", "skipped")
+# The models a claude Pulsar may run on: default is the one of the subscription, without --model.
+DEFAULT_MODEL = "default"
+MODELS = (DEFAULT_MODEL, "opus", "sonnet", "haiku")
+# The turns of Claude in a Pulse: 50 by default.
+DEFAULT_MAX_TURNS = 50
+MAX_TURNS = 1000
+# Claude never pushes nor reaches GitHub during a Pulse: what leaves the clone is up to the runner
+# (ADR 0018). Deny rules, which no setting nor permission mode lifts; git * push catches the options
+# before push (git -C . push, git -c x=y push).
+DENIED_TOOLS = (
+    "Bash(git push)", "Bash(git push *)", "Bash(git * push)", "Bash(git * push *)", "Bash(gh)", "Bash(gh *)",
+)
+# How the result of claude -p begins when the usage limit of the subscription stops it, as Claude
+# Code 2.1.286 words it ("You've hit your session limit · resets 5pm"...), and as older versions did.
+QUOTA_MESSAGES = (
+    "You've hit your", "You've reached your", "You're out of usage credits", "You're out of extra usage",
+    "Your org is out of usage", "Your usage allocation has been disabled", "Your group's usage limit is set to $0",
+    "Claude AI usage limit reached",
+)
 
 
 class NebulaError(Exception):
@@ -160,6 +182,7 @@ def load_config():
             "proxy_network": section["proxy_network"],
             "pulsars_dir": pathlib.Path(section["pulsars_dir"]),
             "pulses_dir": pathlib.Path(section["pulses_dir"]),
+            "claude": section["claude"],
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
@@ -1094,12 +1117,16 @@ never renamed nor removed:
   {"pulsars": [                        in order of their Protos, then of their names
     {"proto": "shop",
      "name": "tests",
-     "kind": "shell",                  shell: a command, run on the server as dev
-     "command": "npm test",            the command, run by bash in the clone of the Proto
+     "kind": "shell",                  shell: a command, run on the server as dev; claude: a prompt
+     "command": "npm test",            shell only: the command, run by bash in the clone of the Proto
+     "prompt": "Audit...",             claude only: the prompt, run by claude -p in the clone
      "schedule": "*-*-* 03:00:00",     when it runs, as OnCalendar= of systemd, in the time zone of
                                        the server; a Pulse missed while the server was off runs at boot
      "modify": false,                  whether its changes may leave the clone: never yet
      "timeout": 30,                    the maximum duration of a Pulse, in minutes
+     "max_turns": 50,                  claude only: the maximum number of turns of Claude
+     "model": "default",               claude only: default (the one of the subscription), opus,
+                                       sonnet or haiku
      "enabled": true}]}
 """
 
@@ -1222,16 +1249,30 @@ def remove_timer(proto, name):
     systemctl("daemon-reload")
 
 
-def create_pulsar(proto, name, command, schedule, timeout, config):
+def new_pulsar(name, kind, text, schedule, timeout, max_turns, model):
+    """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude."""
+    if kind == "shell":
+        if max_turns is not None or model is not None:
+            raise NebulaError("--model and --max-turns are only for a claude Pulsar: see nebula pulsar create --help")
+        if not text.strip():
+            raise NebulaError("empty command: give the command of the Pulsar with --shell")
+        return {"name": name, "kind": "shell", "command": text, "schedule": schedule,
+                "modify": False, "timeout": timeout, "enabled": True}
+    model = DEFAULT_MODEL if model is None else model
+    if model not in MODELS:
+        raise NebulaError(f"unknown model '{model}': use {', '.join(MODELS)}")
+    if not text.strip():
+        raise NebulaError("empty prompt: give the prompt of the Pulsar with --claude")
+    return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": False,
+            "timeout": timeout, "max_turns": DEFAULT_MAX_TURNS if max_turns is None else max_turns,
+            "model": model, "enabled": True}
+
+
+def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, config):
     existing_proto(proto, config)
     check_pulsar_name(name)
-    if not command.strip():
-        raise NebulaError("empty command: give the command of the Pulsar with --shell")
+    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model)
     next_elapse = check_schedule(schedule)
-    pulsar = {
-        "name": name, "kind": "shell", "command": command, "schedule": schedule,
-        "modify": False, "timeout": timeout, "enabled": True,
-    }
     with pulsars_lock(config):
         pulsars = read_pulsars(proto, config)
         if any(other["name"] == name for other in pulsars):
@@ -1244,7 +1285,8 @@ def create_pulsar(proto, name, command, schedule, timeout, config):
             shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
             run("systemctl", "--user", "daemon-reload")
             raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
-    print(f"Created the Pulsar {name} of {proto}: {command}, on {schedule}")
+    what = text if kind == "shell" else f"a prompt for Claude ({pulsar['model']} model)"
+    print(f"Created the Pulsar {name} of {proto}: {what}, on {schedule}")
     if next_elapse:
         print(f"Its next Pulse: {next_elapse}")
 
@@ -1273,7 +1315,7 @@ def list_pulsars(proto, as_json, config):
         return
     if not pulsars:
         print("No Pulsars yet: create one with nebula pulsar create <proto> <name> --shell <command> "
-              "--schedule <OnCalendar>")
+              "(or --claude <prompt>) --schedule <OnCalendar>")
         return
     rows = [("PROTO", "PULSAR", "KIND", "SCHEDULE")]
     rows += [(pulsar["proto"], pulsar["name"], pulsar["kind"], pulsar["schedule"]) for pulsar in pulsars]
@@ -1339,14 +1381,17 @@ def clone_proto(folder, clone):
     return None
 
 
-def run_command(command, clone, project, minutes, output):
-    """Runs the command in the clone, by bash, as dev, at most so many minutes. Returns the status
-    and the exit code."""
-    process = subprocess.Popen(
-        # PWD too: inherited, it names where the runner was started, and the command would trust it.
-        ["bash", "-c", command], cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
-        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-    )
+def run_in_clone(command, clone, project, minutes, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
+    """Runs the command in the clone, as dev, at most so many minutes. Returns the status and the exit
+    code."""
+    try:
+        process = subprocess.Popen(
+            # PWD too: inherited, it names where the runner was started, and the command would trust it.
+            command, cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
+            stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
+        )
+    except OSError as error:
+        raise NebulaError(f"could not run {command[0]}: {error}") from None
     try:
         code = process.wait(timeout=minutes * 60)
         return ("success" if code == 0 else "failure"), code
@@ -1363,16 +1408,93 @@ def run_command(command, clone, project, minutes, output):
         signal_group(process, signal.SIGKILL)
 
 
+def pulse_instructions(proto, pulsar, clone):
+    """What Claude is told of the frame of a Pulse, after its own system prompt."""
+    if pulsar["modify"]:
+        changes = ("When you change files, commit your changes in the clone: Nebula proposes your commits "
+                   "as a draft pull request.")
+    else:
+        changes = ("This Pulsar is read-only: whatever you change stays in the clone and is thrown away "
+                   "with it, so do not commit.")
+    return (
+        f"You are running a Pulse of the Pulsar {pulsar['name']} of the Proto {proto}, on a schedule of "
+        "Nebula, unattended: nobody can answer a question nor grant a permission. You work in a throwaway "
+        f"clone of its repository, {clone}: stay in it, and never touch the folder of the Proto. {changes} "
+        "Never push and never use gh: both are refused, and what leaves the clone is decided by Nebula, "
+        "not by you. End with a short report of what you found and did: it becomes the report of the Pulse."
+    )
+
+
+def claude_command(proto, pulsar, clone, config):
+    """claude -p, its prompt read on its input: no prompt can be read as an option."""
+    command = [config["claude"], "-p", "--output-format", "json", "--max-turns", str(pulsar["max_turns"])]
+    if pulsar["model"] != DEFAULT_MODEL:
+        command += ["--model", pulsar["model"]]
+    command += ["--append-system-prompt", pulse_instructions(proto, pulsar, clone)]
+    # Last: --disallowedTools takes every argument up to the next option.
+    return command + ["--disallowedTools", *DENIED_TOOLS]
+
+
+def claude_result(path):
+    """The result claude -p --output-format json printed, or None."""
+    text = output_tail(path, None)
+    candidates = [text] + text.splitlines()[::-1]
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get("type") == "result":
+            return value
+    return None
+
+
+def joined(*texts):
+    """The texts one after the other, each on its own lines."""
+    return "".join(text if text.endswith("\n") else f"{text}\n" for text in texts if text)
+
+
+def run_claude(proto, pulsar, clone, config, output, messages):
+    """Runs the prompt of the Pulsar with claude -p in the clone. Returns the status, the exit code,
+    the turns of Claude, and the text of the report: its final message, or what it printed."""
+    errors = output.with_suffix(".errors")
+    try:
+        with tempfile.TemporaryFile() as stdin, open(output, "wb") as stdout, open(errors, "wb") as stderr:
+            stdin.write(pulsar["prompt"].encode())
+            stdin.seek(0)
+            status, code = run_in_clone(claude_command(proto, pulsar, clone, config), clone,
+                                        compose_project(proto, pulsar["name"]), pulsar["timeout"],
+                                        stdout, stderr, stdin)
+        result = None if status == "timeout" else claude_result(output)
+        if result is None:
+            return status if status == "timeout" else "failure", code, None, joined(output_tail(output), output_tail(errors))
+        turns, message = result.get("num_turns"), result.get("result")
+        message = message if isinstance(message, str) else ""
+        if result.get("is_error") and message.startswith(QUOTA_MESSAGES):
+            status = "quota"
+        elif result.get("subtype") == "error_max_turns":
+            status = "failure"
+            messages.append(f"nebula: Claude stopped at its maximum of {pulsar['max_turns']} turns")
+        elif result.get("is_error") or code != 0:
+            status = "failure"
+        else:
+            return "success", code, turns, message
+        return status, code, turns, joined(message, output_tail(errors))
+    finally:
+        errors.unlink(missing_ok=True)
+
+
 def signal_group(process, number):
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, number)
 
 
-def output_tail(path):
-    """The last bytes of the output, as text."""
+def output_tail(path, limit=OUTPUT_LIMIT):
+    """The last bytes of the output, as text; all of it without a limit."""
     try:
         with open(path, "rb") as file:
-            file.seek(max(file.seek(0, os.SEEK_END) - OUTPUT_LIMIT, 0))
+            if limit:
+                file.seek(max(file.seek(0, os.SEEK_END) - limit, 0))
             return file.read().decode(errors="replace")
     except FileNotFoundError:
         return ""
@@ -1406,7 +1528,7 @@ def run_pulse(proto, name, config):
     pulse_id = new_pulse_id(proto, name, started, config)
     clone = clone_folder(proto, name, config)
     folder = config["protos_dir"] / proto
-    status, reason, code, messages = "failure", None, None, []
+    status, reason, code, turns, text, messages = "failure", None, None, None, None, []
     output = config["pulses_dir"] / f".{pulse_id}.output"
     try:
         # The clone a failed Pulse kept until this one, and the stack it may still hold.
@@ -1421,9 +1543,12 @@ def run_pulse(proto, name, config):
             env_file = folder / ".env"
             if env_file.is_file():
                 shutil.copyfile(env_file, clone / ".env")
-            with open(output, "wb") as file:
-                status, code = run_command(pulsar["command"], clone, compose_project(proto, name),
-                                           pulsar["timeout"], file)
+            if pulsar["kind"] == "claude":
+                status, code, turns, text = run_claude(proto, pulsar, clone, config, output, messages)
+            else:
+                with open(output, "wb") as file:
+                    status, code = run_in_clone(["bash", "-c", pulsar["command"]], clone,
+                                                compose_project(proto, name), pulsar["timeout"], file)
             if status == "timeout":
                 messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
             result = remove_stack(proto, name, clone)
@@ -1435,7 +1560,7 @@ def run_pulse(proto, name, config):
     except NebulaError as error:
         status = "failure" if status in PASSED_STATUSES else status
         messages.append(f"nebula: {error}")
-    text = output_tail(output) + "".join(f"{message}\n" for message in messages)
+    text = (output_tail(output) if text is None else text) + "".join(f"{message}\n" for message in messages)
     output.unlink(missing_ok=True)
     report = {
         "id": pulse_id,
@@ -1447,6 +1572,7 @@ def run_pulse(proto, name, config):
         "started": started.astimezone().isoformat(timespec="seconds"),
         "duration": round(time.monotonic() - clock),
         "exit_code": code,
+        "turns": turns,
         "clone": str(clone) if clone.exists() else None,
         "output": text.encode()[-OUTPUT_LIMIT:].decode(errors="ignore"),
     }
@@ -1463,17 +1589,20 @@ never renamed nor removed:
     {"id": "shop.tests.20261002T010000Z",
      "proto": "shop",
      "pulsar": "tests",
-     "kind": "shell",
+     "kind": "shell",                  or claude
      "status": "failure",              success; failure; timeout: stopped at its maximum duration;
-                                       skipped: did not run, see reason
+                                       quota: Claude stopped at the usage limit of the subscription,
+                                       the next Pulse comes on schedule; skipped: did not run, see reason
      "reason": null,                   why it was skipped ("empty repository"); else null
      "started": "2026-10-02T03:00:00+02:00",
      "duration": 42,                   in seconds
-     "exit_code": 1,                   of the command; null when it did not end by itself
+     "exit_code": 1,                   of the command, or of claude; null when it did not end by itself
+     "turns": null,                    claude only: the turns Claude took; else null
      "clone": "/home/dev/...",         the clone a Pulse that did not pass keeps until the next
                                        Pulse of its Pulsar; else null
      "output": "..."}]}                with nebula pulse show only: the end of what the command
-                                       printed (64 KiB at most), then what nebula adds
+                                       printed, or the final message of Claude (64 KiB at most), then
+                                       what nebula adds
 """
 
 
@@ -1540,6 +1669,8 @@ def show_pulse(pulse_id, as_json, config):
     print(f"Pulse {report.get('id')}: the Pulsar {report.get('pulsar')} of {report.get('proto')} ({report.get('kind')})")
     print(f"Status: {status}")
     print(f"Started: {report.get('started')}, for {format_duration(report.get('duration'))}")
+    if report.get("turns") is not None:
+        print(f"Turns: {report['turns']}")
     if report.get("clone"):
         print(f"Clone kept until the next Pulse: {report['clone']}")
     if report.get("output"):
@@ -1564,6 +1695,12 @@ def timeout_minutes(value):
         raise argparse.ArgumentTypeError(
             f"invalid maximum duration '{value}': use a number of minutes from 1 to {MAX_TIMEOUT}"
         )
+    return int(value)
+
+
+def turn_count(value):
+    if not value.isdigit() or not 1 <= int(value) <= MAX_TURNS:
+        raise argparse.ArgumentTypeError(f"invalid number of turns '{value}': use a number from 1 to {MAX_TURNS}")
     return int(value)
 
 
@@ -1671,7 +1808,9 @@ def parse_arguments():
         "volumes", nargs="*", metavar="volume",
         help="only these, each refused unless still an orphan; default: every orphan",
     )
-    pulsar = commands.add_parser("pulsar", help="manage the Pulsars: commands run on a schedule in a clone of a Proto")
+    pulsar = commands.add_parser(
+        "pulsar", help="manage the Pulsars: commands or prompts run on a schedule in a clone of a Proto",
+    )
     pulsar_actions = pulsar.add_subparsers(dest="action", required=True)
     pulsar_create_parser = pulsar_actions.add_parser(
         "create", help="create a Pulsar on a Proto, and its timer",
@@ -1683,6 +1822,10 @@ def parse_arguments():
         "--shell", metavar="COMMAND",
         help="a command, run by bash as dev in a fresh clone of the Proto, never in its folder",
     )
+    kind.add_argument(
+        "--claude", metavar="PROMPT",
+        help="a prompt, run by claude -p in a fresh clone of the Proto; Claude may neither push nor use gh",
+    )
     pulsar_create_parser.add_argument(
         "--schedule", required=True, metavar="ONCALENDAR",
         help="when it runs, as OnCalendar= of systemd: '*-*-* 03:00:00', 'Mon *-*-* 09:00:00', 'hourly'",
@@ -1690,6 +1833,14 @@ def parse_arguments():
     pulsar_create_parser.add_argument(
         "--timeout", type=timeout_minutes, default=DEFAULT_TIMEOUT, metavar="MINUTES",
         help=f"the maximum duration of a Pulse; default: {DEFAULT_TIMEOUT}",
+    )
+    pulsar_create_parser.add_argument(
+        "--model", metavar="MODEL",
+        help=f"with --claude: {', '.join(MODELS)}; default: {DEFAULT_MODEL}, the one of the subscription",
+    )
+    pulsar_create_parser.add_argument(
+        "--max-turns", type=turn_count, metavar="N",
+        help=f"with --claude: the maximum number of turns of Claude in a Pulse; default: {DEFAULT_MAX_TURNS}",
     )
     pulsar_list_parser = pulsar_actions.add_parser(
         "list", help="list the Pulsars, of every Proto or of one",
@@ -1739,8 +1890,10 @@ def main():
     try:
         config = load_config()
         if arguments.command == "pulsar" and arguments.action == "create":
-            create_pulsar(arguments.proto, arguments.name, arguments.shell, arguments.schedule,
-                          arguments.timeout, config)
+            kind = "shell" if arguments.shell is not None else "claude"
+            create_pulsar(arguments.proto, arguments.name, kind,
+                          arguments.shell if kind == "shell" else arguments.claude, arguments.schedule,
+                          arguments.timeout, arguments.max_turns, arguments.model, config)
         elif arguments.command == "pulsar" and arguments.action == "list":
             list_pulsars(arguments.proto, arguments.json, config)
         elif arguments.command == "pulsar":
