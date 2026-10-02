@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Context } from "hono";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
+import { noMetrics } from "./no-metrics.ts";
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
   password: string;
@@ -28,7 +29,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "observatory-test-"));
   store = openStore(join(directory, "observatory.db"));
   clock = Date.UTC(2026, 9, 1, 12);
-  app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, codeServerUrl: CODE_SERVER });
+  app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, codeServerUrl: CODE_SERVER, metrics: noMetrics });
 });
 
 // The address of the connection, which app.request() does not have: given by the test.
@@ -254,7 +255,7 @@ describe("interface", () => {
     mkdirSync(join(publicDir, "assets"), { recursive: true });
     writeFileSync(join(publicDir, "index.html"), "<title>Nebula Observatory</title>");
     writeFileSync(join(publicDir, "assets", "index-abc123.js"), "console.log('nebula')");
-    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, publicDir, codeServerUrl: CODE_SERVER });
+    app = createApp({ store, passwordDigest: vector.digest, now: () => clock, remoteAddress, publicDir, codeServerUrl: CODE_SERVER, metrics: noMetrics });
   });
 
   it("serves the page of the interface for every route of the interface, logged in or not", async () => {

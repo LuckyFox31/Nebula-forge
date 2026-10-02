@@ -5,6 +5,8 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
+import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
+import type { Metrics } from "./metrics.ts";
 import { NebulaError } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
@@ -31,6 +33,8 @@ export interface AppOptions {
   cli?: string;
   /** code-server, https://code.<domain>: each Proto links to it, opened on its folder. */
   codeServerUrl: string;
+  /** The metrics of the server and of each Proto, sampled once a minute: live and as history. */
+  metrics: Metrics;
   /** How often the state of the Protos is read while a Device listens to it. */
   protosIntervalMs?: number;
   /** How often a live stream checks that its session is still valid, and keeps the connection alive. */
@@ -47,6 +51,7 @@ export function createApp({
   publicDir,
   cli = "nebula",
   codeServerUrl,
+  metrics,
   protosIntervalMs = 5000,
   heartbeatMs = 25000,
 }: AppOptions) {
@@ -151,15 +156,35 @@ export function createApp({
 
   api.get("/protos", async (c) => c.json({ protos: await protos() }));
 
-  // The state of the Protos, live: sent at once, then at each change. The stream ends with its
-  // session: a Device logged out, or lost and logged out from another one, stops receiving it.
-  api.get("/protos/events", (c) => {
+  // The state of the Protos, live: sent at once, then at each change.
+  api.get("/protos/events", (c) =>
+    liveStream(c, (send) =>
+      protoFeed.subscribe((message) => send(message.event, message.data)),
+    ),
+  );
+
+  api.get("/metrics/history", (c) => {
+    const range = c.req.query("range") ?? "24h";
+    if (!Object.hasOwn(HISTORY_RANGES, range)) {
+      return c.json({ error: `Unknown range: ${Object.keys(HISTORY_RANGES).join(", ")}.` }, 400);
+    }
+    return c.json(metrics.history(range as HistoryRange));
+  });
+
+  // The metrics, live: the last sample at once, then each new one, once a minute.
+  api.get("/metrics/events", (c) => liveStream(c, (send) => metrics.subscribe((sample) => send("sample", sample))));
+
+  /**
+   * A stream of server-sent events, fed by subscribe until the Device leaves. It ends with its
+   * session: a Device logged out, or lost and logged out from another one, stops receiving it.
+   */
+  function liveStream(c: Context<Env>, subscribe: (send: (event: string, data: unknown) => void) => () => void) {
     const session = c.get("session");
     return streamSSE(c, async (stream) => {
       let closed = false;
       let wake = () => {};
-      const unsubscribe = protoFeed.subscribe((message) => {
-        void stream.writeSSE({ event: message.event, data: JSON.stringify(message.data) });
+      const unsubscribe = subscribe((event, data) => {
+        void stream.writeSSE({ event, data: JSON.stringify(data) });
       });
       stream.onAbort(() => {
         closed = true;
@@ -177,7 +202,7 @@ export function createApp({
       }
       unsubscribe();
     });
-  });
+  }
 
   api.all("*", (c) => c.json({ error: "Not found." }, 404));
 

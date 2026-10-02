@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
+import { noMetrics } from "./no-metrics.ts";
 import type { CliProto } from "../shared/protos.ts";
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
@@ -77,6 +78,7 @@ beforeEach(() => {
     // Every Device comes through Traefik; app.request() has no address of its own.
     remoteAddress: () => "172.18.0.2",
     codeServerUrl: CODE_SERVER,
+    metrics: noMetrics,
     protosIntervalMs: 20,
     heartbeatMs: 20,
   });
