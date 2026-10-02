@@ -75,6 +75,9 @@
     verify_pulsar_claude_name: verify-claude
     verify_pulsar_claude_clone: "{{ nebula_cli_pulses_dir }}/clones/{{ verify_pulsar_proto }}.{{ verify_pulsar_claude_name }}"
     verify_pulsar_claude_token: NEBULA-PULSE-OK
+    # Two shell Pulsars on the same Proto, run at once through their services: one Pulse at a time.
+    verify_pulsar_queue_names: [verify-queue-a, verify-queue-b]
+    verify_pulsar_queue_log: "{{ nebula_cli_pulses_dir }}/{{ verify_pulsar_proto }}.queue.log"
     # A Proto of GitHub made by hand, with a shell Pulsar that may modify, run at once twice: one draft
     # pull request on pulsar/<name>, then closed, with its branch, its repository and the Proto deleted.
     verify_pulsar_pr_proto: nebula-verify-pulsar-pr
@@ -3640,6 +3643,86 @@
               holding {{ verify_pulsar_claude_token }} and web. Its report: {{ verify_pulsar_claude_report.output }}
             quiet: true
 
+        # Started together through their services, as their timers start them: the second Pulse waits
+        # for the first, and a start of the first while it runs is skipped, and noted.
+        - name: As dev, create two shell Pulsars on the test Proto, which note when they run
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_proto }}"
+              - "{{ item }}"
+              - --shell
+              - echo "{{ item }} start" >> {{ verify_pulsar_queue_log }}; sleep 5; echo "{{ item }} end" >> {{ verify_pulsar_queue_log }}
+              - --schedule
+              - "{{ (verify_pulsar_schedule.stdout[:4] | int + 1) ~ verify_pulsar_schedule.stdout[4:] }}"
+              - --timeout
+              - "5"
+          loop: "{{ verify_pulsar_queue_names }}"
+          register: verify_pulsar_queue_create
+          changed_when: true
+
+        - name: As dev, start a Pulse of the first queued Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, run, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_queue_names[0] }}"]
+          changed_when: true
+
+        - name: Wait for the Pulse of the first queued Pulsar to run
+          ansible.builtin.wait_for:
+            path: "{{ verify_pulsar_queue_log }}"
+            search_regex: "{{ verify_pulsar_queue_names[0] }} start"
+            timeout: 120
+
+        - name: As dev, start a Pulse of the second queued Pulsar, then the first one again
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, run, "{{ verify_pulsar_proto }}", "{{ item }}"]
+          loop: "{{ verify_pulsar_queue_names[::-1] }}"
+          register: verify_pulsar_queue_runs
+          changed_when: true
+
+        - name: As dev, wait for the reports of the queued Pulsars
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_pulsar_proto }}", --json]
+          register: verify_pulsar_queue_pulses
+          until: >-
+            (verify_pulsar_queue_pulses.stdout | from_json).pulses
+            | selectattr('pulsar', 'in', verify_pulsar_queue_names) | list | length >= 3
+          retries: 30
+          delay: 5
+          changed_when: false
+
+        - name: Read when the queued Pulses ran
+          ansible.builtin.slurp:
+            path: "{{ verify_pulsar_queue_log }}"
+          register: verify_pulsar_queue_timeline
+
+        - name: Note the reports and the timeline of the queued Pulses
+          ansible.builtin.set_fact:
+            # "<pulsar> <status>" for each queued Pulse, in order.
+            verify_pulsar_queue_reports: >-
+              {% set reports = [] %}{% for pulse in (verify_pulsar_queue_pulses.stdout | from_json).pulses
+              if pulse.pulsar in verify_pulsar_queue_names %}{% set _ = reports.append(pulse.pulsar ~ ' '
+              ~ pulse.status) %}{% endfor %}{{ reports | sort }}
+            verify_pulsar_queue_lines: "{{ (verify_pulsar_queue_timeline.content | b64decode).splitlines() }}"
+
+        - name: Assert that one Pulse ran at a time on the test Proto, and the overlapping one was skipped
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_queue_lines == [
+                  verify_pulsar_queue_names[0] ~ ' start', verify_pulsar_queue_names[0] ~ ' end',
+                  verify_pulsar_queue_names[1] ~ ' start', verify_pulsar_queue_names[1] ~ ' end']
+              - verify_pulsar_queue_reports == [
+                  verify_pulsar_queue_names[0] ~ ' skipped', verify_pulsar_queue_names[0] ~ ' success',
+                  verify_pulsar_queue_names[1] ~ ' success']
+              - "'It is skipped, and noted: overlap' in verify_pulsar_queue_runs.results[1].stdout"
+            fail_msg: >-
+              The Pulses of the test Proto ran {{ verify_pulsar_queue_lines }}, with the statuses
+              {{ verify_pulsar_queue_reports }}: the second one should wait for the first, and the first one
+              started again while it ran should be skipped (nebula pulsar run:
+              {{ verify_pulsar_queue_runs.results | map(attribute='stdout') | list }}).
+            quiet: true
+
         - name: Read the files of the test Proto of the Pulsars, after its Pulse
           ansible.builtin.shell: >-
             set -o pipefail;
@@ -3660,6 +3743,21 @@
             quiet: true
 
       always:
+        - name: As dev, delete the queued Pulsars of the test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ item.item }}"]
+          loop: "{{ verify_pulsar_queue_create.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', '==', 0) | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          register: verify_pulsar_queue_delete
+          changed_when: true
+          failed_when: false
+
+        - name: Remove the timeline of the queued Pulses
+          ansible.builtin.file:
+            path: "{{ verify_pulsar_queue_log }}"
+            state: absent
+
         - name: As dev, delete the claude Pulsar of the test Proto, and what its Pulse left
           ansible.builtin.command:
             argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_claude_name }}"]
@@ -3706,9 +3804,11 @@
             that:
               - verify_pulsar_delete.rc == 0 or verify_pulsar_create.rc | default(1) != 0
               - verify_pulsar_claude_delete.rc == 0 or verify_pulsar_claude_create.rc | default(1) != 0
+              - verify_pulsar_queue_delete.results | default([]) | rejectattr('rc', '==', 0) | list | length == 0
             fail_msg: >-
               nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}
               {{ verify_pulsar_claude_delete.stderr | default('') }}
+              {{ verify_pulsar_queue_delete.results | default([]) | map(attribute='stderr') | join(' ') }}
             quiet: true
 
     # A Pulsar that may modify: the runner commits what its Pulse left, force-pushes pulsar/<name> and

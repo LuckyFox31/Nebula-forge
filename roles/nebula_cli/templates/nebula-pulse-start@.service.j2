@@ -1,0 +1,10 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# What the timer of a Pulsar starts ({{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.timer), as a user unit
+# of {{ nebula_cli_user }}: nebula pulsar run starts the Pulse ({{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.service)
+# without waiting for its end, or notes it skipped while the previous Pulse of the Pulsar runs.
+[Unit]
+Description=Nebula: start a Pulse of the Pulsar %i
+
+[Service]
+Type=oneshot
+ExecStart={{ nebula_cli_binary }} pulsar run %i

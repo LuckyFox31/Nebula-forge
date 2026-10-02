@@ -1,7 +1,8 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
-# A Pulse of a Pulsar, started by its timer ({{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.timer), as a
-# user unit of {{ nebula_cli_user }}. The runner clones the Proto, runs the Pulsar in the clone, removes
-# what it started and writes its report: nebula pulse list.
+# A Pulse of a Pulsar, as a user unit of {{ nebula_cli_user }}, started by nebula pulsar run: its timer
+# runs it ({{ nebula_cli_pulse_unit }}-start@<proto>.<pulsar>.service). The runner waits for the other
+# Pulses of the Proto, clones it, runs the Pulsar in the clone, removes what it started and writes its
+# report: nebula pulse list.
 [Unit]
 Description=Nebula: a Pulse of the Pulsar %i
 
