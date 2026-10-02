@@ -151,6 +151,8 @@ OVERLAP = "overlap"
 # What systemctl is-active says of the service of a Pulsar while its Pulse runs: a oneshot service is
 # activating until its end.
 BUSY_STATES = ("activating", "active", "deactivating", "reloading")
+# How long nebula pulsar run waits, at most, for systemd to start the Pulse it asked for, in seconds.
+START_WAIT = 5
 # The maximum duration of a Pulse, in minutes: 30 by default, a day at most.
 DEFAULT_TIMEOUT = 30
 MAX_TIMEOUT = 24 * 60
@@ -1418,6 +1420,7 @@ def delete_pulsar(proto, name, config):
         find_pulsar(proto, name, config)
         remove_timer(proto, name)
         remove_pulse_leftovers(proto, name, config)
+        remove_locks(proto, [name], config)
         write_pulsars(proto, [pulsar for pulsar in read_pulsars(proto, config) if pulsar["name"] != name], config)
     print(f"Deleted the Pulsar {name} of {proto}: no Pulse runs any more; its reports stay {REPORT_DAYS} days")
 
@@ -1529,13 +1532,24 @@ def run_pulsar_now(proto, name, config):
     merge the start into a Pulse of the Pulsar still running, unnoted: that Pulse is skipped here."""
     pulsar = find_pulsar(proto, name, config)
     reason = skip_reason(pulsar, config)
-    if not reason and unit_state("is-active", f"{pulse_unit(proto, name)}.service") in BUSY_STATES:
-        reason = OVERLAP
-        pulse_id = write_skipped_report(proto, pulsar, reason, config)
-        print(f"Did not start a Pulse of the Pulsar {name} of {proto}: see nebula pulse show {pulse_id}")
-    else:
-        systemctl("start", "--no-block", f"{pulse_unit(proto, name)}.service")
-        print(f"Started a Pulse of the Pulsar {name} of {proto}: see nebula pulse list {proto} {name}")
+    service = f"{pulse_unit(proto, name)}.service"
+    folder = locks_folder(config)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # One start at a time, the timer and Run now alike: the next one sees the Pulse this one started.
+    with open(folder / f"{proto}.{name}.start.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Even paused: the start would merge into the Pulse still running, and nothing would note it.
+        if unit_state("is-active", service) in BUSY_STATES:
+            reason = reason or OVERLAP
+            pulse_id = write_skipped_report(proto, pulsar, reason, config)
+            print(f"Did not start a Pulse of the Pulsar {name} of {proto}: see nebula pulse show {pulse_id}")
+        else:
+            systemctl("start", "--no-block", service)
+            # The start is queued: wait a little for systemd to run it.
+            deadline = time.monotonic() + START_WAIT
+            while unit_state("is-active", service) == "inactive" and time.monotonic() < deadline:
+                time.sleep(0.1)
+            print(f"Started a Pulse of the Pulsar {name} of {proto}: see nebula pulse list {proto} {name}")
     if reason:
         print(f"It is skipped, and noted: {reason}")
 
@@ -1591,6 +1605,7 @@ def delete_proto_pulsars(proto, config):
         for pulsar in pulsars:
             remove_timer(proto, pulsar["name"])
             remove_pulse_leftovers(proto, pulsar["name"], config)
+        remove_locks(proto, [pulsar["name"] for pulsar in pulsars], config, whole_proto=True)
         write_pulsars(proto, [], config)
         for path in reports:
             path.unlink(missing_ok=True)
@@ -1886,6 +1901,7 @@ def new_pulse_id(proto, name, started, config):
 
 
 def private_opener(path, flags):
+    """Opens a new file readable by dev alone, as write_atomically writes the reports."""
     return os.open(path, flags, 0o600)
 
 
@@ -1899,6 +1915,16 @@ def purge_reports(config):
 
 def locks_folder(config):
     return config["pulses_dir"] / "locks"
+
+
+def remove_locks(proto, names, config, whole_proto=False):
+    """The lock files of deleted Pulsars, and of their Proto when it goes too: their Pulses are stopped.
+    No Proto nor Pulsar name holds a dot: <proto>.lock, <proto>.<pulsar>.lock and
+    <proto>.<pulsar>.start.lock never meet."""
+    folder = locks_folder(config)
+    paths = [folder / f"{proto}.{name}{suffix}" for name in names for suffix in (".lock", ".start.lock")]
+    for path in paths + ([folder / f"{proto}.lock"] if whole_proto else []):
+        path.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -1919,6 +1945,13 @@ def pulse_locks(proto, name, config):
             yield True
 
 
+def locked_skip_reason(proto, name, config):
+    """Why a Pulse is skipped once its wait is over: its Pulsar paused, or deleted, meanwhile. Returns
+    the Pulsar as it is now, and the reason."""
+    pulsar = find_pulsar(proto, name, config)
+    return pulsar, skip_reason(pulsar, config)
+
+
 def run_pulse(proto, name, config):
     """A Pulse, once no other Pulse of its Proto runs: the wait is not part of it, nor of its maximum
     duration. Skipped while paused, or while a previous Pulse of its Pulsar runs or waits. Returns its
@@ -1933,6 +1966,10 @@ def run_pulse(proto, name, config):
     with pulse_locks(proto, name, config) as free:
         if not free:
             return print_report(write_skipped_report(proto, pulsar, OVERLAP, config), "skipped", OVERLAP, None)
+        # Paused while it waited for the other Pulses of the Proto: skipped all the same.
+        pulsar, reason = locked_skip_reason(proto, name, config)
+        if reason:
+            return print_report(write_skipped_report(proto, pulsar, reason, config), "skipped", reason, None)
         return run_pulse_locked(proto, pulsar, config)
 
 
@@ -1948,12 +1985,12 @@ def write_skipped_report(proto, pulsar, reason, config):
     reports_folder(config).mkdir(mode=0o700, parents=True, exist_ok=True)
     started = datetime.datetime.now(datetime.timezone.utc)
     pulse_id = new_pulse_id(proto, pulsar["name"], started, config)
-    write_report(pulse_id, proto, pulsar, "skipped", reason, started, 0, None, None, None, "", config)
+    write_report(pulse_id, proto, pulsar, started, config, status="skipped", reason=reason)
     return pulse_id
 
 
-def write_report(pulse_id, proto, pulsar, status, reason, started, duration, code, turns, pull_request, text,
-                 config):
+def write_report(pulse_id, proto, pulsar, started, config, status, reason=None, duration=0, code=None, turns=None,
+                 pull_request=None, text=""):
     clone = clone_folder(proto, pulsar["name"], config)
     report = {
         "id": pulse_id,
@@ -2012,15 +2049,15 @@ def run_pulse_locked(proto, pulsar, config):
                 text = output_tail(output) if text is None else text
                 body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
                 pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
-            if status in PASSED_STATUSES and clone.exists():
-                erase_folder(clone)
+        if status in PASSED_STATUSES and clone.exists():
+            erase_folder(clone)
     except NebulaError as error:
         status = "failure" if status in PASSED_STATUSES else status
         messages.append(f"nebula: {error}")
     text = (output_tail(output) if text is None else text) + "".join(f"{message}\n" for message in messages)
     output.unlink(missing_ok=True)
-    write_report(pulse_id, proto, pulsar, status, reason, started, round(time.monotonic() - clock), code, turns,
-                 pull_request, text, config)
+    write_report(pulse_id, proto, pulsar, started, config, status, reason, round(time.monotonic() - clock), code,
+                 turns, pull_request, text)
     return print_report(pulse_id, status, reason, pull_request)
 
 
@@ -2366,14 +2403,13 @@ def parse_arguments():
     pulse_show_parser.add_argument("id", help="as nebula pulse list gives it")
     pulse_show_parser.add_argument("--json", action="store_true", help="print it in JSON: format below")
     arguments = parser.parse_args()
-    if arguments.command == "pulse" and arguments.action == "run" and arguments.pulsar is None:
-        arguments.proto, dot, arguments.pulsar = arguments.proto.partition(".")
-        if not dot:
-            pulse_run_parser.error("give the Proto and the Pulsar: nebula pulse run <proto> <pulsar>")
-    if arguments.command == "pulsar" and arguments.action == "run" and arguments.name is None:
-        arguments.proto, dot, arguments.name = arguments.proto.partition(".")
-        if not dot:
-            pulsar_run_parser.error("give the Proto and the Pulsar: nebula pulsar run <proto> <name>")
+    # <proto>.<pulsar>, as the units of a Pulsar give them.
+    for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
+        if arguments.command == command and arguments.action == "run" and getattr(arguments, field) is None:
+            arguments.proto, dot, pulsar = arguments.proto.partition(".")
+            if not dot:
+                run_parser.error(f"give the Proto and the Pulsar: nebula {command} run <proto> <{field}>")
+            setattr(arguments, field, pulsar)
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
     ):

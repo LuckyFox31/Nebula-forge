@@ -3110,7 +3110,7 @@ class NebulaCliTest(unittest.TestCase):
                 self.fail(f"{path} never appeared")
             time.sleep(0.05)
 
-    def until(self, path, then):
+    def waiting_command(self, path, then):
         """A command that waits for the file, 20 s at most, then runs the other command."""
         return f"for i in $(seq 400); do [ -e {path} ] && break; sleep 0.05; done; {then}"
 
@@ -3135,7 +3135,7 @@ class NebulaCliTest(unittest.TestCase):
     def test_skips_a_pulse_started_while_the_previous_one_of_its_pulsar_runs(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
         started, release, runs = self.root / "started", self.root / "release", self.root / "runs"
-        self.create_pulsar(command=f"touch {started}; " + self.until(release, f"echo ran >> {runs}"))
+        self.create_pulsar(command=f"touch {started}; " + self.waiting_command(release, f"echo ran >> {runs}"))
         running = self.start_pulse()
         self.addCleanup(release.touch)
         self.wait_for(started)
@@ -3156,7 +3156,7 @@ class NebulaCliTest(unittest.TestCase):
             self.add_github_proto(proto, {"README": "pushed\n"})
             # Each one ends only once the other has begun.
             self.create_pulsar(proto=proto, command=f"touch {self.root / proto}; "
-                               + self.until(self.root / other, f"test -e {self.root / other}"))
+                               + self.waiting_command(self.root / other, f"test -e {self.root / other}"))
         self.assert_passed(self.start_pulse(), self.start_pulse(proto="blog"))
         for proto in ("shop", "blog"):
             with self.subTest(proto=proto):
@@ -3175,6 +3175,37 @@ class NebulaCliTest(unittest.TestCase):
         self.assert_passed(first, second)
         self.assertEqual(self.report(self.pulse_ids("shop", "second")[0])["status"], "success")
 
+    def test_skips_a_pulse_whose_pulsar_was_paused_while_it_waited(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        started, release, ran = self.root / "started", self.root / "release", self.root / "ran"
+        self.create_pulsar(name="first", command=f"touch {started}; " + self.waiting_command(release, "true"))
+        self.create_pulsar(name="second", command=f"touch {ran}")
+        self.addCleanup(release.touch)
+        first = self.start_pulse(name="first")
+        self.wait_for(started)
+        second = self.start_pulse(name="second")
+        # Waiting for the Proto: its lock files tell it is there.
+        self.wait_for(self.pulses / "locks/shop.second.lock")
+        self.assertEqual(self.pulsar("pause", "shop", "second").returncode, 0)
+        release.touch()
+        self.assert_passed(first, second)
+        report = self.report(self.pulse_ids("shop", "second")[0])
+        self.assertEqual((report["status"], report["reason"]), ("skipped", "Pulsar paused"))
+        self.assertFalse(ran.exists())
+
+    def test_deletes_the_locks_of_a_deleted_pulsar_and_of_a_deleted_proto(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.create_pulsar(name="weekly")
+        self.pulse("run", "shop", "nightly")
+        self.pulse("run", "shop", "weekly")
+        self.pulsar("run", "shop", "nightly")
+        locks = self.pulses / "locks"
+        self.assertEqual(self.pulsar("delete", "shop", "nightly").returncode, 0)
+        self.assertEqual(sorted(path.name for path in locks.iterdir()), ["shop.lock", "shop.weekly.lock"])
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(list(locks.iterdir()), [])
+
     # --- pulsar run -----------------------------------------------------------------
 
     def test_runs_a_pulsar_now_by_starting_its_service(self):
@@ -3187,6 +3218,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.systemctl_calls(), [
             "systemctl --user is-active nebula-pulse@shop.nightly.service",
             "systemctl --user start --no-block nebula-pulse@shop.nightly.service",
+            # Until systemd runs the start it queued: the next start then sees the Pulse.
+            "systemctl --user is-active nebula-pulse@shop.nightly.service",
         ])
         self.assertIn("nebula pulse list shop nightly", result.stdout)
 
@@ -3222,6 +3255,18 @@ class NebulaCliTest(unittest.TestCase):
         self.pulsar("resume", "shop", "nightly")
         self.pulsar("pause-all")
         self.assertIn("skipped", self.pulsar("run", "shop", "nightly").stdout)
+
+    def test_notes_a_paused_pulsar_run_now_while_its_previous_pulse_runs(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        (self.root / "units/active").mkdir(parents=True, exist_ok=True)
+        (self.root / "units/active/nebula-pulse@shop.nightly.service").touch()
+        self.log.write_text("")
+        result = self.pulsar("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("start", "\n".join(self.systemctl_calls()))
+        self.assertEqual(self.report()["reason"], "Pulsar paused")
 
     def test_refuses_to_run_now_a_pulsar_that_does_not_exist(self):
         self.add_proto("shop")

@@ -3644,7 +3644,8 @@
             quiet: true
 
         # Started together through their services, as their timers start them: the second Pulse waits
-        # for the first, and a start of the first while it runs is skipped, and noted.
+        # for the first, and a start of the first while it runs is skipped, and noted. 20 s each: room
+        # for the starts that follow the first one.
         - name: As dev, create two shell Pulsars on the test Proto, which note when they run
           ansible.builtin.command:
             argv:
@@ -3654,7 +3655,7 @@
               - "{{ verify_pulsar_proto }}"
               - "{{ item }}"
               - --shell
-              - echo "{{ item }} start" >> {{ verify_pulsar_queue_log }}; sleep 5; echo "{{ item }} end" >> {{ verify_pulsar_queue_log }}
+              - echo "{{ item }} start" >> {{ verify_pulsar_queue_log }}; sleep 20; echo "{{ item }} end" >> {{ verify_pulsar_queue_log }}
               - --schedule
               - "{{ (verify_pulsar_schedule.stdout[:4] | int + 1) ~ verify_pulsar_schedule.stdout[4:] }}"
               - --timeout
