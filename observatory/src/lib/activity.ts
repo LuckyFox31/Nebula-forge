@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, NURSERY, SESSION_ACTIVITY_ACTIONS } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, NURSERY, sessionAction } from "../../shared/activity";
 
 const START = { verb: "Start", doing: "Starting", done: "started" };
 const STOP = { verb: "Stop", doing: "Stopping", done: "stopped" };
@@ -17,7 +17,7 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
 
 /** What the action is on: "web of shop", "shop", "the Claude session of shop", "the Nursery". */
 function subject({ action, proto, service }: ActionTarget): string {
-  if ((SESSION_ACTIVITY_ACTIONS as readonly string[]).includes(action)) {
+  if (sessionAction(action)) {
     return proto === NURSERY ? "the Nursery" : `the Claude session of ${proto}`;
   }
   return service ? `${service} of ${proto}` : proto;

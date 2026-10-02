@@ -798,7 +798,9 @@ def parse_arguments():
     logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
-    session = commands.add_parser("session", help="start, stop or restart the Claude session of a Proto")
+    session = commands.add_parser(
+        "session", help="start, stop or restart the Claude session of a Proto, or start the Nursery"
+    )
     session_actions = session.add_subparsers(dest="action", required=True)
     for action, help_text in (
         ("start", "start the Claude session of a Proto, or the Nursery"),

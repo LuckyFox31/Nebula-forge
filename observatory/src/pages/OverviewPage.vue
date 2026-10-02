@@ -5,6 +5,7 @@ import ProtoCard from "@/components/ProtoCard.vue";
 import SessionControl from "@/components/SessionControl.vue";
 import ServerResources from "@/components/ServerResources.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { NURSERY } from "../../shared/activity";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
@@ -37,7 +38,7 @@ onUnmounted(() => {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <SessionControl name="nursery" :session="protos.nursery.session" />
+          <SessionControl :name="NURSERY" :session="protos.nursery.session" />
         </CardContent>
       </Card>
 

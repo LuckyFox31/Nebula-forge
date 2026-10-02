@@ -17,6 +17,11 @@ export const SESSION_ACTIVITY_ACTIONS = ["session-start", "session-stop", "sessi
 /** The name of the Nursery for the actions on its session, as for the CLI: never that of a Proto. */
 export const NURSERY = "nursery";
 
+/** Whether the action is on a Claude session, and with which verb of SESSION_ACTIONS; null otherwise. */
+export function sessionAction(action: ActivityAction): SessionAction | null {
+  return action.startsWith("session-") ? (action.slice("session-".length) as SessionAction) : null;
+}
+
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions. */
 export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS, ...SESSION_ACTIVITY_ACTIONS] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];

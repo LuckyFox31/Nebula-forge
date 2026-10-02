@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { type ActionTarget, type ActivityAction, SESSION_ACTIVITY_ACTIONS } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, sessionAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { actionDone, actionPending } from "@/lib/activity";
 
@@ -49,8 +49,7 @@ export const useActionsStore = defineStore("actions", () => {
 /** The route of an action in the API. */
 function actionPath({ action, proto, service }: ActionTarget): string {
   const name = encodeURIComponent(proto);
-  if ((SESSION_ACTIVITY_ACTIONS as readonly string[]).includes(action)) {
-    return `/sessions/${name}/${action.slice("session-".length)}`;
-  }
+  const verb = sessionAction(action);
+  if (verb) return `/sessions/${name}/${verb}`;
   return service ? `/protos/${name}/services/${encodeURIComponent(service)}/${action}` : `/protos/${name}/${action}`;
 }

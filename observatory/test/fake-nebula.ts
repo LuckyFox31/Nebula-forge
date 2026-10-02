@@ -4,8 +4,8 @@ import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
-// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for
-// proto expose --propose, a line for any other command.
+// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery),
+// that of FAKE_NEBULA_PROPOSAL for proto expose --propose, a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
