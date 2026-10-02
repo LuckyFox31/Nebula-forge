@@ -2,13 +2,22 @@
 import { onMounted, onUnmounted } from "vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoCard from "@/components/ProtoCard.vue";
+import ServerMetrics from "@/components/ServerMetrics.vue";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
 const protos = useProtosStore();
+const metrics = useMetricsStore();
 
-onMounted(protos.listen);
-onUnmounted(protos.stop);
+onMounted(() => {
+  protos.listen();
+  metrics.listen();
+});
+onUnmounted(() => {
+  protos.stop();
+  metrics.stop();
+});
 </script>
 
 <template>
@@ -16,8 +25,11 @@ onUnmounted(protos.stop);
     <AppHeader />
 
     <main class="flex flex-1 flex-col gap-4 px-4 py-6">
-      <div class="flex items-baseline justify-between gap-2">
-        <h1 class="text-2xl font-semibold tracking-tight">Protos</h1>
+      <h1 class="sr-only">Overview</h1>
+      <ServerMetrics />
+
+      <div class="mt-4 flex items-baseline justify-between gap-2">
+        <h2 class="text-2xl font-semibold tracking-tight">Protos</h2>
         <span v-if="protos.protos && !protos.connected" class="text-sm text-muted-foreground" role="status">
           Reconnecting…
         </span>
@@ -34,7 +46,12 @@ onUnmounted(protos.stop);
         </CardHeader>
       </Card>
       <div v-else class="grid gap-4 sm:grid-cols-2">
-        <ProtoCard v-for="proto in protos.protos" :key="proto.name" :proto="proto" />
+        <ProtoCard
+          v-for="proto in protos.protos"
+          :key="proto.name"
+          :proto="proto"
+          :metrics="metrics.latest?.protos.find((candidate) => candidate.name === proto.name)"
+        />
       </div>
     </main>
   </div>

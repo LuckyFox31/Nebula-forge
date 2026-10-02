@@ -4,10 +4,12 @@ import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
+import ProtoMetrics from "@/components/ProtoMetrics.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
 const route = useRoute();
@@ -15,8 +17,16 @@ const protos = useProtosStore();
 const name = computed(() => String(route.params.name));
 const proto = computed(() => protos.protos?.find((candidate) => candidate.name === name.value));
 
-onMounted(protos.listen);
-onUnmounted(protos.stop);
+const metrics = useMetricsStore();
+
+onMounted(() => {
+  protos.listen();
+  metrics.listen();
+});
+onUnmounted(() => {
+  protos.stop();
+  metrics.stop();
+});
 </script>
 
 <template>
@@ -47,6 +57,8 @@ onUnmounted(protos.stop);
           <span v-if="!protos.connected" class="text-sm text-muted-foreground" role="status">Reconnecting…</span>
         </div>
         <ProtoLinks :proto="proto" />
+
+        <ProtoMetrics :name="proto.name" />
 
         <Card class="gap-4">
           <CardHeader>
