@@ -1164,6 +1164,59 @@
               {{ verify_observatory_protos.json.protos | map(attribute='codeServerUrl') | list }}
             quiet: true
 
+        # One sample a minute, the first one a minute after the start: a fresh server may wait for it.
+        - name: From the Mac, read the metrics of the last hour through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_metrics
+          until: verify_observatory_metrics.json.server | default([]) | length > 0
+          retries: 12
+          delay: 10
+
+        - name: Assert that the Observatory samples the CPU, memory, disk and network of the server
+          vars:
+            verify_observatory_sample: "{{ verify_observatory_metrics.json.server | last }}"
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_sample.cpu >= 0
+              - verify_observatory_sample.cpu <= 1
+              - verify_observatory_sample.memoryUsed > 0
+              - verify_observatory_sample.memoryUsed < verify_observatory_sample.memoryTotal
+              - verify_observatory_sample.diskUsed > 0
+              - verify_observatory_sample.diskUsed < verify_observatory_sample.diskTotal
+              - verify_observatory_sample.networkReceived >= 0
+              - verify_observatory_sample.networkSent >= 0
+            fail_msg: "the last sample of the Observatory is not one of this server: {{ verify_observatory_sample }}"
+            quiet: true
+
+        # Measured once it samples, its databases filled: the Observatory must stay light on the server.
+        - name: As dev, read the memory of the Observatory
+          ansible.builtin.systemd_service:
+            name: "{{ observatory_service }}"
+            scope: user
+          become: true
+          become_user: "{{ observatory_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[observatory_user][1] }}"
+          vars:
+            # The block runs on the Mac; this task runs on the server, with its own Python.
+            ansible_python_interpreter: auto_silent
+          register: verify_observatory_memory
+
+        - name: Assert that the Observatory uses less than 100 MB of memory
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_memory.status.MemoryCurrent | default('') is match('^[0-9]+$')
+              - verify_observatory_memory.status.MemoryCurrent | int < 100 * 1000 * 1000
+            fail_msg: >-
+              {{ observatory_service }} uses {{ verify_observatory_memory.status.MemoryCurrent | default('an unknown amount of') }}
+              bytes of memory: more than 100 MB
+            quiet: true
+
         - name: From the Mac, log out of the Observatory without the CSRF token
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router";
 import { ChevronRight } from "@lucide/vue";
+import type { ProtoMetrics } from "../../shared/metrics";
 import type { Proto } from "../../shared/protos";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { formatBytes, formatPercent } from "@/lib/format";
 
-const props = defineProps<{ proto: Proto }>();
+// metrics: what its running containers use, in the last sample; none when nothing runs.
+const props = defineProps<{ proto: Proto; metrics?: ProtoMetrics }>();
 
 function servicesSummary() {
   const { services, error } = props.proto;
@@ -33,7 +36,11 @@ function servicesSummary() {
         {{ servicesSummary() }} · Claude session {{ proto.session }}
       </CardDescription>
     </CardHeader>
-    <CardContent>
+    <CardContent class="grid gap-3">
+      <p v-if="metrics" class="text-sm tabular-nums">
+        <span class="text-muted-foreground">CPU</span> {{ formatPercent(metrics.cpu) }}
+        <span class="text-muted-foreground">· Memory</span> {{ formatBytes(metrics.memory) }}
+      </p>
       <ProtoLinks :proto="proto" />
     </CardContent>
   </Card>

@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
+import { createSampler } from "./metrics.ts";
+import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
 
 // Started by the user unit of dev (observatory role), with:
 //   NEBULA_OBSERVATORY_CONFIG  the configuration written by Ansible, readable by dev only;
-//   STATE_DIRECTORY            set by systemd (StateDirectory=): the database lives there.
+//   STATE_DIRECTORY            set by systemd (StateDirectory=): the databases live there.
 interface Config {
   listen: { host: string; port: number };
   passwordDigest: string;
@@ -15,6 +17,8 @@ interface Config {
   cli: string;
   /** https://code.<domain>: each Proto links to it, opened on its folder. */
   codeServerUrl: string;
+  /** The folder of the Protos: the metrics count the containers of its folders. */
+  protosDir: string;
 }
 
 function required(name: string): string {
@@ -27,12 +31,18 @@ function required(name: string): string {
 }
 
 const config = JSON.parse(readFileSync(required("NEBULA_OBSERVATORY_CONFIG"), "utf8")) as Config;
-const store = openStore(join(required("STATE_DIRECTORY"), "observatory.db"));
+const stateDirectory = required("STATE_DIRECTORY");
+const store = openStore(join(stateDirectory, "observatory.db"));
+// The metrics have a database of their own: purged after 7 days, never backed up.
+const metricsStore = openMetricsStore(join(stateDirectory, "metrics.db"));
+const sampler = createSampler({ store: metricsStore, protosDir: config.protosDir });
+sampler.start();
 const app = createApp({
   store,
   passwordDigest: config.passwordDigest,
   cli: config.cli,
   codeServerUrl: config.codeServerUrl,
+  metrics: sampler,
   publicDir: fileURLToPath(new URL("./public", import.meta.url)),
 });
 
@@ -42,8 +52,10 @@ const server = serve({ fetch: app.fetch, hostname: config.listen.host, port: con
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    sampler.stop();
     server.close(() => {
       store.close();
+      metricsStore.close();
       process.exit(0);
     });
   });
