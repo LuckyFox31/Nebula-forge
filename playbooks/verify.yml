@@ -2826,16 +2826,26 @@
             XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
           failed_when: false
 
-        - name: As dev, remove the containers and the volumes of the test Protos
-          ansible.builtin.command:
-            cmd: docker compose down --volumes
-            chdir: "{{ item }}"
-            removes: "{{ item }}/docker-compose.yml"
+        # Deleted already when the check passed: chdir would fail before removes is even read.
+        - name: Read whether the test Protos still have their compose file
+          ansible.builtin.stat:
+            path: "{{ item }}/docker-compose.yml"
           loop:
             - "{{ verify_lifecycle_dir }}"
             - "{{ verify_volumes_dir }}"
           become: true
+          register: verify_lifecycle_leftovers
+
+        - name: As dev, remove the containers and the volumes of the test Protos
+          ansible.builtin.command:
+            cmd: docker compose down --volumes
+            chdir: "{{ item.item }}"
+          loop: "{{ verify_lifecycle_leftovers.results | selectattr('stat.exists') | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          become: true
           become_user: "{{ claude_user }}"
+          changed_when: true
 
         # Left by the deletion that keeps them.
         - name: As dev, remove the volumes of the test Protos
