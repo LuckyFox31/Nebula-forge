@@ -62,13 +62,13 @@ fi
 # or from FAKE_COMPOSE_CONFIG, or fails without them like in a folder without a compose file;
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
-# running services; "compose up", "compose stop" and "compose restart" fail with the message of
+# running services; "compose up" and "compose stop" fail with the message of
 # FAKE_COMPOSE_FAILS when it is set. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
 case "$1 $2" in
-  "compose up"|"compose stop"|"compose restart")
+  "compose up"|"compose stop")
     if [ -n "$FAKE_COMPOSE_FAILS" ]; then
       echo "$FAKE_COMPOSE_FAILS" >&2
       exit 1
@@ -809,7 +809,9 @@ class NebulaCliTest(unittest.TestCase):
         folder = self.add_compose_proto("shop")
         result = self.nebula("proto", "restart", "shop")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.compose_calls(), [f"docker compose restart @ {folder.resolve()}"])
+        # Stopped then up again: it creates what is missing, and applies the override of nebula.
+        self.assertEqual(self.compose_calls(), [f"docker compose stop @ {folder.resolve()}",
+                                                f"docker compose up --detach @ {folder.resolve()}"])
         self.assertIn("Restarted shop", result.stdout)
 
     def test_restarts_one_service_without_touching_the_others(self):
@@ -817,7 +819,8 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("proto", "restart", "shop", "web",
                              FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}, db={"image": "postgres"}))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.compose_calls(), [f"docker compose restart web @ {folder.resolve()}"])
+        self.assertEqual(self.compose_calls(), [f"docker compose stop web @ {folder.resolve()}",
+                                                f"docker compose up --detach --no-deps web @ {folder.resolve()}"])
         self.assertIn("Restarted web of shop", result.stdout)
 
     def test_refuses_to_restart_a_service_that_the_proto_does_not_have(self):

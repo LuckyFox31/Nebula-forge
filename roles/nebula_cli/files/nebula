@@ -609,13 +609,18 @@ def stop(proto, config):
 
 
 def restart(proto, service, config):
+    """Stops then starts again, rather than docker compose restart: that one skips the containers
+    not created yet, and the changes of the override since the last up."""
     folder = compose_proto(proto, config)
     if service is None:
-        compose_action(folder, "restart", "restart")
+        compose_action(folder, "restart", "stop")
+        compose_action(folder, "restart", "up", "--detach")
         print(f"Restarted {proto}")
         return
     check_service(proto, service, compose_services(folder))
-    compose_action(folder, "restart", "restart", service)
+    # --no-deps: the services it depends on are left as they are.
+    compose_action(folder, "restart", "stop", service)
+    compose_action(folder, "restart", "up", "--detach", "--no-deps", service)
     print(f"Restarted {service} of {proto}")
 
 

@@ -4,7 +4,7 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import type { ActivityAction } from "../shared/activity.ts";
+import { ACTIVITY_ACTIONS, type ActionTarget } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { ActivityStore } from "./activity.ts";
@@ -170,7 +170,7 @@ export function createApp({
 
   // The actions on the containers of a Proto. Like every action, through the nebula CLI only: after
   // "--", a name is never read as an option of the CLI.
-  for (const action of ["start", "stop", "restart"] as const) {
+  for (const action of ACTIVITY_ACTIONS) {
     api.post(`/protos/:name/${action}`, (c) => {
       const proto = c.req.param("name");
       return act(c, { action, proto, service: null }, ["proto", action, "--", proto]);
@@ -188,11 +188,7 @@ export function createApp({
    * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
    * procedure of every action of the Observatory. A failure gives the message of the CLI as is.
    */
-  async function act(
-    c: Context<Env>,
-    what: { action: ActivityAction; proto: string; service: string | null },
-    args: string[],
-  ) {
+  async function act(c: Context<Env>, what: ActionTarget, args: string[]) {
     if (busy.has(what.proto)) {
       return c.json({ error: `An action is already running on ${what.proto}: wait for it to end.` }, 409);
     }

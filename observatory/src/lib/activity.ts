@@ -1,11 +1,4 @@
-import type { ActivityAction } from "../../shared/activity";
-
-/** What an action does, on a whole Proto or a single service of it. */
-export interface ActionTarget {
-  action: ActivityAction;
-  proto: string | null;
-  service: string | null;
-}
+import type { ActionTarget, ActivityAction } from "../../shared/activity";
 
 const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string }> = {
   start: { verb: "Start", doing: "Starting", done: "started" },
@@ -14,7 +7,7 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
 };
 
 function subject({ proto, service }: ActionTarget): string {
-  return service ? `${service} of ${proto}` : (proto ?? "");
+  return service ? `${service} of ${proto}` : proto;
 }
 
 /** The action, as Activity lists it: "Restart web of shop". */

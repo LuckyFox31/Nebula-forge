@@ -1,8 +1,8 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { ActivityAction } from "../../shared/activity";
+import type { ActionTarget, ActivityAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
-import { actionDone, actionPending, type ActionTarget } from "@/lib/activity";
+import { actionDone, actionPending } from "@/lib/activity";
 
 /** Where an action on a Proto stands: running, then succeeded or failed with the message of the CLI. */
 export interface ActionState {
@@ -25,9 +25,8 @@ export const useActionsStore = defineStore("actions", () => {
     if (running(proto)) return;
     const target = { action, proto, service };
     states.value[proto] = { target, status: "running", message: actionPending(target) };
-    const path = service
-      ? `/protos/${encodeURIComponent(proto)}/services/${encodeURIComponent(service)}/${action}`
-      : `/protos/${encodeURIComponent(proto)}/${action}`;
+    const base = `/protos/${encodeURIComponent(proto)}`;
+    const path = service ? `${base}/services/${encodeURIComponent(service)}/${action}` : `${base}/${action}`;
     try {
       await api(path, { method: "POST" });
       states.value[proto] = { target, status: "succeeded", message: actionDone(target) };

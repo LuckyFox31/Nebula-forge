@@ -18,6 +18,10 @@ _À éviter_ : Dashboard, Observatoire, Nebula (pour désigner l'application), p
 La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle on fait naître de nouveaux Protos.
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
+**Activity** :
+Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours.
+_À éviter_ : historique, logs, journal d'audit
+
 **Device** :
 Un appareil personnel autorisé à rejoindre le réseau WireGuard de Nebula (Mac, PC fixe, téléphone), avec sa propre paire de clés.
 _À éviter_ : Appareil, client, machine, poste
