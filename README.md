@@ -180,6 +180,14 @@ becomes your Nebula again.
   nebula volume list [--json]                     # the volumes, their Proto, size and status (used, orphan)
   nebula volume delete <volume>                   # a volume and its data; refused while a container runs it
   nebula volume prune [<volume>...]               # the orphan volumes: no container, no Proto left
+  nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar> [--timeout M]
+                                                  # a Pulsar: the command, on its schedule, in a throwaway
+                                                  # clone of the Proto, never in its folder (ADR 0018)
+  nebula pulsar list [<proto>] [--json]           # the Pulsars, of every Proto or of one
+  nebula pulsar delete <proto> <name>             # a Pulsar and its timer; its reports stay 90 days
+  nebula pulse run <proto> <pulsar>               # a Pulse now, as its timer runs it
+  nebula pulse list [<proto> [<pulsar>]] [--json] # the Pulses, newest first, with their status
+  nebula pulse show <id> [--json]                 # the report of a Pulse, the end of its output included
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

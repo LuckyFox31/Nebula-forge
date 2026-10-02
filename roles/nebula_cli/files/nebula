@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nebula: manages the Protos of a Nebula server, and the disk of its Docker, as dev.
+"""nebula: manages the Protos of a Nebula server, their Pulsars, and the disk of its Docker, as dev.
 
     nebula proto create <name>   create a Proto: its GitHub repository, its folder, its Claude session
     nebula proto create --local <name>
@@ -36,6 +36,20 @@
                                  delete a volume and its data; refused while a running container uses it
     nebula volume prune [<volume>...]
                                  delete the orphan volumes, or those of them given
+    nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar> [--timeout M]
+                                 create a Pulsar: a command run on a schedule, in a throwaway
+                                 clone of the Proto, its timer included
+    nebula pulsar list [<proto>] [--json]
+                                 list the Pulsars, of every Proto or of one: see nebula pulsar list --help
+    nebula pulsar delete <proto> <name>
+                                 delete a Pulsar, its timer, and what its last Pulse left
+    nebula pulse run <proto> <pulsar>
+                                 run a Pulse of a Pulsar now, and write its report; its timer
+                                 names it <proto>.<pulsar>
+    nebula pulse list [<proto> [<pulsar>]] [--json]
+                                 list the Pulses, newest first: see nebula pulse list --help
+    nebula pulse show <id> [--json]
+                                 print the report of a Pulse, the end of its output included
 
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
@@ -45,15 +59,18 @@ Only the Python standard library is used.
 import argparse
 import configparser
 import contextlib
+import datetime
 import fcntl
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import typing
 
 CONFIG_FILE = "/etc/nebula/nebula.conf"
@@ -100,6 +117,22 @@ RUNNING_STATES = ("running", "paused", "restarting")
 ROUTER_RULE = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule=")
 SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)")
 
+# A Pulsar has a timer and a service of dev, instances of templates installed by Ansible: the timer
+# holds Persistent=true, and nebula writes its schedule in a drop-in of the instance.
+PULSE_UNIT = "nebula-pulse@{proto}.{pulsar}"
+SCHEDULE_DROPIN = "schedule.conf"
+# The maximum duration of a Pulse, in minutes: 30 by default, a day at most.
+DEFAULT_TIMEOUT = 30
+MAX_TIMEOUT = 24 * 60
+# What a report keeps of the output of a Pulse: its end.
+OUTPUT_LIMIT = 64 * 1024
+# The reports older than this go, at each Pulse.
+REPORT_DAYS = 90
+# A Pulse is <proto>.<pulsar>.<start in UTC>, -<n> after the first Pulse of the same second.
+PULSE_ID = re.compile(r"([a-z0-9-]+)\.([a-z0-9-]+)\.(\d{8}T\d{6}Z)(?:-(\d+))?")
+# The status of a Pulse that ran to its end, or not at all, and of the others.
+PASSED_STATUSES = ("success", "skipped")
+
 
 class NebulaError(Exception):
     """An error explained to the user, without a traceback."""
@@ -125,6 +158,8 @@ def load_config():
             "github_org": section["github_org"],
             "domain": section["domain"],
             "proxy_network": section["proxy_network"],
+            "pulsars_dir": pathlib.Path(section["pulsars_dir"]),
+            "pulses_dir": pathlib.Path(section["pulses_dir"]),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
@@ -344,10 +379,16 @@ def preview_entries(folder, config):
     ]
 
 
-def github_repository(folder):
+def github_name(folder):
+    """The <owner>/<repository> of the origin of the Proto on GitHub; None without one."""
     result = run("git", "-C", str(folder), "remote", "get-url", "origin")
     match = GITHUB_REMOTE.fullmatch(result.stdout.strip()) if result.returncode == 0 else None
-    return f"https://github.com/{match.group(1)}" if match else None
+    return match.group(1) if match else None
+
+
+def github_repository(folder):
+    name = github_name(folder)
+    return f"https://github.com/{name}" if name else None
 
 
 def describe_proto(folder, config):
@@ -1046,6 +1087,466 @@ def prune_volumes(names, config):
     print(f"Purged the orphan volumes: {', '.join(chosen)}")
 
 
+PULSAR_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed:
+
+  {"pulsars": [                        in order of their Protos, then of their names
+    {"proto": "shop",
+     "name": "tests",
+     "kind": "shell",                  shell: a command, run on the server as dev
+     "command": "npm test",            the command, run by bash in the clone of the Proto
+     "schedule": "*-*-* 03:00:00",     when it runs, as OnCalendar= of systemd, in the time zone of
+                                       the server; a Pulse missed while the server was off runs at boot
+     "modify": false,                  whether its changes may leave the clone: never yet
+     "timeout": 30,                    the maximum duration of a Pulse, in minutes
+     "enabled": true}]}
+"""
+
+
+def pulse_unit(proto, pulsar):
+    return PULSE_UNIT.format(proto=proto, pulsar=pulsar)
+
+
+def compose_project(proto, pulsar):
+    """The compose project of the stack a Pulse starts: never the one of the Proto, named after its
+    folder. No Proto nor Pulsar name holds an underscore: two Pulsars never share it."""
+    return f"pulse_{proto}_{pulsar}"
+
+
+def units_dir():
+    return pathlib.Path.home() / ".config/systemd/user"
+
+
+def schedule_dropin(proto, pulsar):
+    return units_dir() / f"{pulse_unit(proto, pulsar)}.timer.d" / SCHEDULE_DROPIN
+
+
+def pulsars_file(proto, config):
+    return config["pulsars_dir"] / f"{proto}.json"
+
+
+def read_pulsars(proto, config):
+    """The Pulsars of a Proto, from its file: nebula alone writes it."""
+    path = pulsars_file(proto, config)
+    try:
+        return json.loads(path.read_text())["pulsars"]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise NebulaError(f"cannot read the Pulsars of {proto} in {path}: {error}") from None
+
+
+def write_pulsars(proto, pulsars, config):
+    path = pulsars_file(proto, config)
+    if not pulsars:
+        path.unlink(missing_ok=True)
+        return
+    write_atomically(path, json.dumps({"pulsars": pulsars}, indent=2) + "\n", 0o600)
+
+
+@contextlib.contextmanager
+def pulsars_lock(config):
+    """One change of Pulsars at a time: the Nursery, a Proto session and the Observatory may
+    write the file of a Proto at once."""
+    config["pulsars_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(config["pulsars_dir"] / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def find_pulsar(proto, name, config):
+    if NAME_PATTERN.fullmatch(proto) and NAME_PATTERN.fullmatch(name):
+        for pulsar in read_pulsars(proto, config):
+            if pulsar["name"] == name:
+                return pulsar
+    raise NebulaError(f"no Pulsar named '{name}' in {proto}: see nebula pulsar list")
+
+
+def check_pulsar_name(name):
+    if not NAME_PATTERN.fullmatch(name):
+        raise NebulaError(
+            f"invalid Pulsar name '{name}': use 1 to 63 lowercase letters, digits and dashes, "
+            "starting and ending with a letter or a digit"
+        )
+
+
+def check_schedule(schedule):
+    """Checks the schedule with systemd itself, and returns when it next comes."""
+    help_text = (
+        "use the OnCalendar= syntax of systemd: '*-*-* 03:00:00' every night, "
+        "'Mon *-*-* 09:00:00' every Monday, 'hourly'; see man systemd.time"
+    )
+    # A line more would be a setting more in the drop-in of the timer.
+    if not schedule.strip() or not schedule.isprintable():
+        raise NebulaError(f"invalid schedule {schedule!r}: {help_text}")
+    result = run("systemd-analyze", "calendar", "--", schedule)
+    if result.returncode != 0:
+        raise NebulaError(f"invalid schedule '{schedule}': {result.stderr.strip()}\nPlease {help_text}")
+    next_elapse = None
+    for line in result.stdout.splitlines():
+        label, _, value = line.partition(":")
+        if label.strip() == "Next elapse":
+            next_elapse = value.strip()
+    if next_elapse == "never":
+        raise NebulaError(f"the schedule '{schedule}' never comes again: {help_text}")
+    return next_elapse
+
+
+def systemctl(*arguments):
+    result = run("systemctl", "--user", *arguments)
+    if result.returncode != 0:
+        raise NebulaError(f"systemctl --user {' '.join(arguments)} failed: {result.stderr.strip()}")
+
+
+def install_timer(proto, pulsar):
+    """Writes the schedule of the Pulsar in a drop-in of its timer, then starts the timer."""
+    path = schedule_dropin(proto, pulsar["name"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # % starts a specifier of systemd: %% is a %.
+    write_atomically(path, (
+        f"{GENERATED_MARKER}: do not edit by hand, use nebula pulsar.\n"
+        "[Timer]\n"
+        f"OnCalendar={pulsar['schedule'].replace('%', '%%')}\n"
+    ), 0o644)
+    systemctl("daemon-reload")
+    systemctl("enable", "--now", f"{pulse_unit(proto, pulsar['name'])}.timer")
+
+
+def remove_timer(proto, name):
+    """Stops the timer of the Pulsar and its running Pulse, if any, then forgets its schedule."""
+    unit = pulse_unit(proto, name)
+    systemctl("disable", "--now", f"{unit}.timer")
+    systemctl("stop", f"{unit}.service")
+    shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
+    systemctl("daemon-reload")
+
+
+def create_pulsar(proto, name, command, schedule, timeout, config):
+    existing_proto(proto, config)
+    check_pulsar_name(name)
+    if not command.strip():
+        raise NebulaError("empty command: give the command of the Pulsar with --shell")
+    next_elapse = check_schedule(schedule)
+    pulsar = {
+        "name": name, "kind": "shell", "command": command, "schedule": schedule,
+        "modify": False, "timeout": timeout, "enabled": True,
+    }
+    with pulsars_lock(config):
+        pulsars = read_pulsars(proto, config)
+        if any(other["name"] == name for other in pulsars):
+            raise NebulaError(f"{proto} already has a Pulsar named '{name}': see nebula pulsar list {proto}")
+        write_pulsars(proto, pulsars + [pulsar], config)
+        try:
+            install_timer(proto, pulsar)
+        except NebulaError as error:
+            write_pulsars(proto, pulsars, config)
+            shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
+            run("systemctl", "--user", "daemon-reload")
+            raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
+    print(f"Created the Pulsar {name} of {proto}: {command}, on {schedule}")
+    if next_elapse:
+        print(f"Its next Pulse: {next_elapse}")
+
+
+def print_table(rows):
+    """Prints the rows in aligned columns, the last one as it comes."""
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]) - 1)]
+    for row in rows:
+        print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)) + f"  {row[-1]}")
+
+
+def list_pulsars(proto, as_json, config):
+    if proto is None:
+        files = sorted(config["pulsars_dir"].glob("*.json")) if config["pulsars_dir"].is_dir() else []
+        protos = [path.stem for path in files]
+    else:
+        existing_proto(proto, config)
+        protos = [proto]
+    pulsars = [
+        {"proto": name, **pulsar}
+        for name in protos
+        for pulsar in sorted(read_pulsars(name, config), key=lambda pulsar: pulsar["name"])
+    ]
+    if as_json:
+        print(json.dumps({"pulsars": pulsars}, indent=2))
+        return
+    if not pulsars:
+        print("No Pulsars yet: create one with nebula pulsar create <proto> <name> --shell <command> "
+              "--schedule <OnCalendar>")
+        return
+    rows = [("PROTO", "PULSAR", "KIND", "SCHEDULE")]
+    rows += [(pulsar["proto"], pulsar["name"], pulsar["kind"], pulsar["schedule"]) for pulsar in pulsars]
+    print_table(rows)
+
+
+def delete_pulsar(proto, name, config):
+    """Deletes a Pulsar: its timer, its running Pulse and what its last Pulse left. Its reports stay
+    until purged."""
+    with pulsars_lock(config):
+        find_pulsar(proto, name, config)
+        remove_timer(proto, name)
+        remove_pulse_leftovers(proto, name, config)
+        write_pulsars(proto, [pulsar for pulsar in read_pulsars(proto, config) if pulsar["name"] != name], config)
+    print(f"Deleted the Pulsar {name} of {proto}: no Pulse runs any more; its reports stay {REPORT_DAYS} days")
+
+
+def clone_folder(proto, name, config):
+    """Where the Pulses of a Pulsar work: in the state of dev, never in the folder of the Protos."""
+    return config["pulses_dir"] / "clones" / f"{proto}.{name}"
+
+
+def reports_folder(config):
+    return config["pulses_dir"] / "reports"
+
+
+def remove_stack(proto, name, folder):
+    """Removes what the stack of a Pulse left, volumes included, by its own compose project: the
+    one of the Proto is never named."""
+    return run(
+        "docker", "compose", "--project-name", compose_project(proto, name),
+        "down", "--volumes", "--remove-orphans", cwd=folder,
+    )
+
+
+def remove_pulse_leftovers(proto, name, config):
+    """The stack and the clone a stopped or failed Pulse left: without its clone, a Pulse left nothing."""
+    clone = clone_folder(proto, name, config)
+    if not clone.is_dir():
+        return
+    result = remove_stack(proto, name, clone)
+    if result.returncode != 0:
+        raise NebulaError(f"could not remove the stack of the last Pulse of {name}: {result.stderr.strip()}")
+    erase_folder(clone)
+
+
+def clone_proto(folder, clone):
+    """Clones the Proto into the clone: from GitHub, its default branch as pushed; else from its
+    folder, its current branch as committed. Returns why it could not, or None."""
+    clone.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    repository = github_name(folder)
+    if repository:
+        result = run("gh", "repo", "clone", repository, str(clone))
+    else:
+        result = run("git", "clone", "--quiet", "--", str(folder), str(clone))
+    if result.returncode != 0:
+        return f"nebula: could not clone {repository or folder}: {result.stderr.strip()}"
+    if not repository:
+        # What the Pulse pushes never reaches the folder of the Proto.
+        result = run("git", "-C", str(clone), "remote", "remove", "origin")
+        if result.returncode != 0:
+            return f"nebula: could not cut the clone from {folder}: {result.stderr.strip()}"
+    return None
+
+
+def run_command(command, clone, project, minutes, output):
+    """Runs the command in the clone, by bash, as dev, at most so many minutes. Returns the status
+    and the exit code."""
+    process = subprocess.Popen(
+        # PWD too: inherited, it names where the runner was started, and the command would trust it.
+        ["bash", "-c", command], cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
+        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    try:
+        code = process.wait(timeout=minutes * 60)
+        return ("success" if code == 0 else "failure"), code
+    except subprocess.TimeoutExpired:
+        signal_group(process, signal.SIGTERM)
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            signal_group(process, signal.SIGKILL)
+            process.wait()
+        return "timeout", None
+    finally:
+        # What the command left running in the background goes with it.
+        signal_group(process, signal.SIGKILL)
+
+
+def signal_group(process, number):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, number)
+
+
+def output_tail(path):
+    """The last bytes of the output, as text."""
+    try:
+        with open(path, "rb") as file:
+            file.seek(max(file.seek(0, os.SEEK_END) - OUTPUT_LIMIT, 0))
+            return file.read().decode(errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def new_pulse_id(proto, name, started, config):
+    base = f"{proto}.{name}.{started.strftime('%Y%m%dT%H%M%SZ')}"
+    pulse_id, number = base, 1
+    while (reports_folder(config) / f"{pulse_id}.json").exists():
+        number += 1
+        pulse_id = f"{base}-{number}"
+    return pulse_id
+
+
+def purge_reports(config):
+    limit = time.time() - REPORT_DAYS * 24 * 3600
+    for path in reports_folder(config).glob("*.json"):
+        with contextlib.suppress(FileNotFoundError):
+            if path.stat().st_mtime < limit:
+                path.unlink()
+
+
+def run_pulse(proto, name, config):
+    """A Pulse: a fresh clone of the Proto, the command in it, then the stack of the Pulse removed
+    and its report written. The folder of the Proto is only read (ADR 0018). Returns its status."""
+    pulsar = find_pulsar(proto, name, config)
+    reports_folder(config).mkdir(mode=0o700, parents=True, exist_ok=True)
+    purge_reports(config)
+    started = datetime.datetime.now(datetime.timezone.utc)
+    clock = time.monotonic()
+    pulse_id = new_pulse_id(proto, name, started, config)
+    clone = clone_folder(proto, name, config)
+    folder = config["protos_dir"] / proto
+    status, reason, code, messages = "failure", None, None, []
+    output = config["pulses_dir"] / f".{pulse_id}.output"
+    try:
+        # The clone a failed Pulse kept until this one, and the stack it may still hold.
+        remove_pulse_leftovers(proto, name, config)
+        error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
+        error = error or clone_proto(folder, clone)
+        if error:
+            messages.append(error)
+        elif run("git", "-C", str(clone), "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+            status, reason = "skipped", "empty repository"
+        else:
+            env_file = folder / ".env"
+            if env_file.is_file():
+                shutil.copyfile(env_file, clone / ".env")
+            with open(output, "wb") as file:
+                status, code = run_command(pulsar["command"], clone, compose_project(proto, name),
+                                           pulsar["timeout"], file)
+            if status == "timeout":
+                messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
+            result = remove_stack(proto, name, clone)
+            if result.returncode != 0:
+                status = "failure" if status == "success" else status
+                messages.append(f"nebula: could not remove the stack of the Pulse: {result.stderr.strip()}")
+        if status in PASSED_STATUSES and clone.exists():
+            erase_folder(clone)
+    except NebulaError as error:
+        status = "failure" if status in PASSED_STATUSES else status
+        messages.append(f"nebula: {error}")
+    text = output_tail(output) + "".join(f"{message}\n" for message in messages)
+    output.unlink(missing_ok=True)
+    report = {
+        "id": pulse_id,
+        "proto": proto,
+        "pulsar": name,
+        "kind": pulsar["kind"],
+        "status": status,
+        "reason": reason,
+        "started": started.astimezone().isoformat(timespec="seconds"),
+        "duration": round(time.monotonic() - clock),
+        "exit_code": code,
+        "clone": str(clone) if clone.exists() else None,
+        "output": text.encode()[-OUTPUT_LIMIT:].decode(errors="ignore"),
+    }
+    write_atomically(reports_folder(config) / f"{pulse_id}.json", json.dumps(report, indent=2) + "\n", 0o600)
+    print(f"Pulse {pulse_id}: {status}" + (f" ({reason})" if reason else ""))
+    return status
+
+
+PULSE_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed:
+
+  {"pulses": [                         newest first; kept 90 days
+    {"id": "shop.tests.20261002T010000Z",
+     "proto": "shop",
+     "pulsar": "tests",
+     "kind": "shell",
+     "status": "failure",              success; failure; timeout: stopped at its maximum duration;
+                                       skipped: did not run, see reason
+     "reason": null,                   why it was skipped ("empty repository"); else null
+     "started": "2026-10-02T03:00:00+02:00",
+     "duration": 42,                   in seconds
+     "exit_code": 1,                   of the command; null when it did not end by itself
+     "clone": "/home/dev/...",         the clone a Pulse that did not pass keeps until the next
+                                       Pulse of its Pulsar; else null
+     "output": "..."}]}                with nebula pulse show only: the end of what the command
+                                       printed (64 KiB at most), then what nebula adds
+"""
+
+
+def read_reports(config):
+    reports = []
+    folder = reports_folder(config)
+    for path in folder.glob("*.json") if folder.is_dir() else []:
+        match = PULSE_ID.fullmatch(path.stem)
+        try:
+            report = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if match and isinstance(report, dict):
+            # Of the Pulses started in the same second, the last one written comes first.
+            reports.append(((match.group(3), path.stat().st_mtime_ns), report))
+    return [report for _, report in sorted(reports, key=lambda entry: entry[0], reverse=True)]
+
+
+def format_duration(seconds):
+    if seconds is None:
+        return "-"
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
+
+
+def list_pulses(proto, name, as_json, config):
+    for value in (proto, name):
+        if value is not None and not NAME_PATTERN.fullmatch(value):
+            raise NebulaError(f"invalid name '{value}': see nebula pulsar list")
+    pulses = [
+        {key: value for key, value in report.items() if key != "output"}
+        for report in read_reports(config)
+        if proto in (None, report.get("proto")) and name in (None, report.get("pulsar"))
+    ]
+    if as_json:
+        print(json.dumps({"pulses": pulses}, indent=2))
+        return
+    if not pulses:
+        print("No Pulses yet: a Pulsar runs one on its schedule, or with nebula pulse run <proto> <pulsar>")
+        return
+    rows = [("PULSE", "STATUS", "STARTED", "DURATION")]
+    for pulse in pulses:
+        status = pulse.get("status", "?") + (f" ({pulse['reason']})" if pulse.get("reason") else "")
+        rows.append((pulse["id"], status, pulse.get("started", "-"), format_duration(pulse.get("duration"))))
+    print_table(rows)
+
+
+def show_pulse(pulse_id, as_json, config):
+    path = reports_folder(config) / f"{pulse_id}.json"
+    try:
+        if not PULSE_ID.fullmatch(pulse_id):
+            raise FileNotFoundError
+        report = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise NebulaError(f"no Pulse '{pulse_id}': see nebula pulse list") from None
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return
+    status = report.get("status", "?")
+    if report.get("reason"):
+        status += f" ({report['reason']})"
+    elif report.get("exit_code") not in (None, 0):
+        status += f" (exit code {report['exit_code']})"
+    print(f"Pulse {report.get('id')}: the Pulsar {report.get('pulsar')} of {report.get('proto')} ({report.get('kind')})")
+    print(f"Status: {status}")
+    print(f"Started: {report.get('started')}, for {format_duration(report.get('duration'))}")
+    if report.get("clone"):
+        print(f"Clone kept until the next Pulse: {report['clone']}")
+    if report.get("output"):
+        print(f"Output (its last {OUTPUT_LIMIT // 1024} KiB at most):")
+        print(report["output"], end="" if report["output"].endswith("\n") else "\n")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -1058,9 +1559,17 @@ def port_number(value):
     return int(value)
 
 
+def timeout_minutes(value):
+    if not value.isdigit() or not 1 <= int(value) <= MAX_TIMEOUT:
+        raise argparse.ArgumentTypeError(
+            f"invalid maximum duration '{value}': use a number of minutes from 1 to {MAX_TIMEOUT}"
+        )
+    return int(value)
+
+
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -1162,7 +1671,62 @@ def parse_arguments():
         "volumes", nargs="*", metavar="volume",
         help="only these, each refused unless still an orphan; default: every orphan",
     )
+    pulsar = commands.add_parser("pulsar", help="manage the Pulsars: commands run on a schedule in a clone of a Proto")
+    pulsar_actions = pulsar.add_subparsers(dest="action", required=True)
+    pulsar_create_parser = pulsar_actions.add_parser(
+        "create", help="create a Pulsar on a Proto, and its timer",
+    )
+    pulsar_create_parser.add_argument("proto")
+    pulsar_create_parser.add_argument("name", help="lowercase letters, digits and dashes; unique in the Proto")
+    kind = pulsar_create_parser.add_mutually_exclusive_group(required=True)
+    kind.add_argument(
+        "--shell", metavar="COMMAND",
+        help="a command, run by bash as dev in a fresh clone of the Proto, never in its folder",
+    )
+    pulsar_create_parser.add_argument(
+        "--schedule", required=True, metavar="ONCALENDAR",
+        help="when it runs, as OnCalendar= of systemd: '*-*-* 03:00:00', 'Mon *-*-* 09:00:00', 'hourly'",
+    )
+    pulsar_create_parser.add_argument(
+        "--timeout", type=timeout_minutes, default=DEFAULT_TIMEOUT, metavar="MINUTES",
+        help=f"the maximum duration of a Pulse; default: {DEFAULT_TIMEOUT}",
+    )
+    pulsar_list_parser = pulsar_actions.add_parser(
+        "list", help="list the Pulsars, of every Proto or of one",
+        epilog=PULSAR_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    pulsar_list_parser.add_argument("proto", nargs="?")
+    pulsar_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    pulsar_delete_parser = pulsar_actions.add_parser(
+        "delete", help="delete a Pulsar, its timer, and what its last Pulse left; its reports stay",
+    )
+    pulsar_delete_parser.add_argument("proto")
+    pulsar_delete_parser.add_argument("name")
+    pulse = commands.add_parser("pulse", help="run the Pulses of the Pulsars, and read their reports")
+    pulse_actions = pulse.add_subparsers(dest="action", required=True)
+    pulse_run_parser = pulse_actions.add_parser(
+        "run", help="run a Pulse of a Pulsar now, and write its report",
+    )
+    pulse_run_parser.add_argument("proto", help="a Proto, or <proto>.<pulsar> as its timer gives them")
+    pulse_run_parser.add_argument("pulsar", nargs="?")
+    pulse_list_parser = pulse_actions.add_parser(
+        "list", help="list the Pulses, newest first",
+        epilog=PULSE_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    pulse_list_parser.add_argument("proto", nargs="?")
+    pulse_list_parser.add_argument("pulsar", nargs="?")
+    pulse_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    pulse_show_parser = pulse_actions.add_parser(
+        "show", help="print the report of a Pulse, the end of its output included",
+        epilog=PULSE_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    pulse_show_parser.add_argument("id", help="as nebula pulse list gives it")
+    pulse_show_parser.add_argument("--json", action="store_true", help="print it in JSON: format below")
     arguments = parser.parse_args()
+    if arguments.command == "pulse" and arguments.action == "run" and arguments.pulsar is None:
+        arguments.proto, dot, arguments.pulsar = arguments.proto.partition(".")
+        if not dot:
+            pulse_run_parser.error("give the Proto and the Pulsar: nebula pulse run <proto> <pulsar>")
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
     ):
@@ -1174,7 +1738,20 @@ def main():
     arguments = parse_arguments()
     try:
         config = load_config()
-        if arguments.command == "session":
+        if arguments.command == "pulsar" and arguments.action == "create":
+            create_pulsar(arguments.proto, arguments.name, arguments.shell, arguments.schedule,
+                          arguments.timeout, config)
+        elif arguments.command == "pulsar" and arguments.action == "list":
+            list_pulsars(arguments.proto, arguments.json, config)
+        elif arguments.command == "pulsar":
+            delete_pulsar(arguments.proto, arguments.name, config)
+        elif arguments.command == "pulse" and arguments.action == "run":
+            return 0 if run_pulse(arguments.proto, arguments.pulsar, config) in PASSED_STATUSES else 1
+        elif arguments.command == "pulse" and arguments.action == "list":
+            list_pulses(arguments.proto, arguments.pulsar, arguments.json, config)
+        elif arguments.command == "pulse":
+            show_pulse(arguments.id, arguments.json, config)
+        elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":
             docker_clean(arguments.dry_run)

@@ -1,0 +1,12 @@
+---
+# The timers of the Pulsars then read the new templates. In --check mode on a fresh server, dev has
+# no service manager yet.
+- name: Reload the units of dev
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+  become: true
+  become_user: "{{ nebula_cli_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  when: claude_uid | default('') | length > 0
