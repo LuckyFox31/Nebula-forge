@@ -11,7 +11,7 @@ import type { PreviewProposal } from "../shared/protos.ts";
 import type { ActivityStore } from "./activity.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
-import { NebulaError, runNebula } from "./nebula.ts";
+import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
@@ -188,8 +188,13 @@ export function createApp({
   // starts from them. It only reads, so it is no action, and Activity does not list it.
   api.get("/protos/:name/services/:service/preview", async (c) => {
     const { name: proto, service } = c.req.param();
-    const output = await runNebula(cli, ["proto", "expose", "--propose", "--", proto, service]);
-    return c.json({ proposal: JSON.parse(output) as PreviewProposal });
+    const args = ["proto", "expose", "--propose", "--", proto, service];
+    const output = await runNebula(cli, args);
+    try {
+      return c.json({ proposal: JSON.parse(output) as PreviewProposal });
+    } catch {
+      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+    }
   });
 
   // Exposes a service as a Preview, on the subdomain and the port of the form, never asking: the CLI

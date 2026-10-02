@@ -49,7 +49,7 @@ export interface PreviewProposal {
   /** Whether the service is already a Preview: then subdomain and port are its own. */
   exposed: boolean;
   subdomain: string;
-  /** Why the CLI would refuse that subdomain (reserved, or taken); null otherwise. */
+  /** Why the CLI would refuse that subdomain (reserved, or taken); null otherwise. In snake_case, as the CLI writes it. */
   subdomain_error: string | null;
   /** The Preview is served on https://<subdomain>.<domain>. */
   domain: string;

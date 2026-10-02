@@ -4,8 +4,11 @@
 export const PROTO_ACTIONS = ["start", "stop", "restart"] as const;
 export type ProtoAction = (typeof PROTO_ACTIONS)[number];
 
+/** The actions on the Previews: each one has a route on a single service. */
+export const PREVIEW_ACTIONS = ["expose", "unexpose"] as const;
+
 /** What the Observatory does, through the nebula CLI: the actions on the containers, and the Previews. */
-export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, "expose", "unexpose"] as const;
+export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
 /** An action, on a whole Proto or a single service of it. */

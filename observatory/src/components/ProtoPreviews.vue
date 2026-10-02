@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Plus, X } from "@lucide/vue";
+import { PREVIEW_ACTIONS } from "../../shared/activity";
 import type { PreviewProposal, Proto } from "../../shared/protos";
 import ActionStatus from "@/components/ActionStatus.vue";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ const actions = useActionsStore();
 const busy = computed(() => actions.running(props.proto.name));
 const state = computed(() => {
   const last = actions.states[props.proto.name];
-  return last && (last.target.action === "expose" || last.target.action === "unexpose") ? last : undefined;
+  return last && (PREVIEW_ACTIONS as readonly string[]).includes(last.target.action) ? last : undefined;
 });
 
 const open = ref(false);
