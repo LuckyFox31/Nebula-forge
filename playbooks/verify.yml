@@ -3,9 +3,10 @@
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
 # Playwright it installs in a temporary directory then removes, sessions of the Observatory it
-# opens then closes, actions of the Observatory on a Proto that does not exist and on the test Proto
-# of the Previews (four more entries in Activity, purged after 90 days), and a backup it runs (one
-# more snapshot, forgotten by the retention). Each phase adds its own checks.
+# opens then closes, actions of the Observatory on a Proto that does not exist, on the test Proto of
+# the Previews, on the Nursery and on the Claude session of First Light, which it stops then starts
+# again (seven more entries in Activity, purged after 90 days), and a backup it runs (one more
+# snapshot, forgotten by the retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -2277,6 +2278,201 @@
               Start it with docker compose up --detach in {{ first_light_dir }}, and its session with
               systemctl --user enable --now claude-rc@{{ first_light_name }}, as dev.
             quiet: true
+
+    # --- Claude sessions (ADR 0001) ------------------------------------------
+
+    # Neither the CLI nor the Observatory stop the Nursery; the session of First Light, when it
+    # exists, is stopped then started again from the Observatory, and the state it shows follows.
+    - name: As dev, try to stop the Nursery with the nebula CLI
+      ansible.builtin.command:
+        argv: ["{{ nebula_cli_binary }}", session, stop, --, "{{ claude_nursery_instance }}"]
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      register: verify_sessions_cli_nursery
+      changed_when: false
+      failed_when: false
+
+    - name: From the Mac, log in to the Observatory to act on the Claude sessions
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_sessions_login
+      no_log: true
+
+    - name: Act on the Claude sessions through the Observatory
+      vars:
+        verify_sessions_headers:
+          Cookie: "{{ verify_sessions_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_sessions_login.json.csrfToken }}"
+        verify_sessions_api: "{{ verify_observatory_url }}/api/sessions"
+      block:
+        - name: From the Mac, try to stop the Nursery through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_sessions_api }}/{{ claude_nursery_instance }}/stop"
+            method: POST
+            headers: "{{ verify_sessions_headers }}"
+            status_code: [502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_sessions_nursery_refused
+          no_log: true
+
+        - name: As dev, read the state of the Nursery after the refusals
+          ansible.builtin.systemd_service:
+            name: "{{ claude_nursery_service }}"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_sessions_nursery
+
+        - name: Assert that neither the CLI nor the Observatory stop the Nursery
+          ansible.builtin.assert:
+            that:
+              - verify_sessions_cli_nursery.rc == 1
+              - "'the Nursery cannot be stopped' in verify_sessions_cli_nursery.stderr"
+              - verify_sessions_nursery_refused.json.error is search('the Nursery cannot be stopped')
+              - verify_sessions_nursery_refused.json.entry.action == 'session-stop'
+              - verify_sessions_nursery_refused.json.entry.result == 'failed'
+              - verify_sessions_nursery.status.ActiveState | default('') == 'active'
+            fail_msg: >-
+              the Nursery can be stopped, or is not running (site.yml --tags nebula_cli,observatory,claude):
+              the CLI answers rc={{ verify_sessions_cli_nursery.rc }} {{ verify_sessions_cli_nursery.stderr }},
+              the Observatory {{ verify_sessions_nursery_refused.json | default(verify_sessions_nursery_refused.status) }},
+              and the Nursery is {{ verify_sessions_nursery.status.ActiveState | default('missing') }}
+            quiet: true
+
+        - name: Stop then start again the Claude session of First Light through the Observatory
+          when: verify_first_light.stat.exists
+          block:
+            - name: From the Mac, stop the Claude session of First Light through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_sessions_api }}/{{ first_light_name }}/stop"
+                method: POST
+                headers: "{{ verify_sessions_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+
+            - name: From the Mac, read the state of the Protos once the session of First Light is stopped
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos"
+                headers: "{{ verify_sessions_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_sessions_stopped
+              no_log: true
+
+            - name: From the Mac, start the Claude session of First Light again through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_sessions_api }}/{{ first_light_name }}/start"
+                method: POST
+                headers: "{{ verify_sessions_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+
+            - name: From the Mac, read the state of the Protos once the session of First Light is started again
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos"
+                headers: "{{ verify_sessions_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_sessions_started
+              no_log: true
+
+            - name: From the Mac, read Activity after the Claude sessions
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/activity"
+                headers: "{{ verify_sessions_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_sessions_activity
+              no_log: true
+
+            - name: Assert that the Observatory stops and starts the session of First Light, and writes it in Activity
+              vars:
+                verify_sessions_session_of: >-
+                  {{ (verify_sessions_stopped.json.protos | selectattr('name', 'equalto', first_light_name) | first).session }}
+                verify_sessions_session_again: >-
+                  {{ (verify_sessions_started.json.protos | selectattr('name', 'equalto', first_light_name) | first).session }}
+                verify_sessions_entries: "{{ verify_sessions_activity.json.entries[:2] }}"
+              ansible.builtin.assert:
+                that:
+                  - verify_sessions_session_of == 'inactive'
+                  - verify_sessions_session_again == 'active'
+                  - verify_sessions_started.json.nursery.session == 'active'
+                  - verify_sessions_entries | map(attribute='action') | list == ['session-start', 'session-stop']
+                  - verify_sessions_entries | map(attribute='result') | list == ['succeeded', 'succeeded']
+                  - verify_sessions_entries | map(attribute='proto') | unique | list == [first_light_name]
+                fail_msg: >-
+                  the Claude sessions of the Observatory misbehave (site.yml --tags nebula_cli,observatory):
+                  the session of First Light shows {{ verify_sessions_session_of }} once stopped and
+                  {{ verify_sessions_session_again }} once started again, and Activity begins with
+                  {{ verify_sessions_entries }}
+                quiet: true
+
+      always:
+        # Whatever failed above, First Light keeps its Claude session.
+        - name: As dev, make sure the Claude session of First Light runs
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ first_light_name }}.service"
+            scope: user
+            state: started
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          when: verify_first_light.stat.exists
+
+        - name: From the Mac, log out of the Observatory after the Claude sessions
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_sessions_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_sessions_login.json.csrfToken is defined
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
     - name: Find the SSH directories of the users
