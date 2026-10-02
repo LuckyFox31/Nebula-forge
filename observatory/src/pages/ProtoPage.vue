@@ -5,6 +5,7 @@ import { ArrowLeft, RotateCw, ScrollText } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
+import ProtoPreviews from "@/components/ProtoPreviews.vue";
 import ProtoResources from "@/components/ProtoResources.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import StateBadge from "@/components/StateBadge.vue";
@@ -105,25 +106,7 @@ onUnmounted(() => {
           </CardContent>
         </Card>
 
-        <Card class="gap-4">
-          <CardHeader>
-            <CardTitle>Previews</CardTitle>
-            <CardDescription>Served behind Cloudflare Access.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <p v-if="proto.previews.length === 0" class="text-sm text-muted-foreground">None exposed.</p>
-            <ul v-else class="divide-y">
-              <li v-for="preview in proto.previews" :key="preview.url" class="flex flex-wrap items-center justify-between gap-2 py-2">
-                <a :href="preview.url" target="_blank" rel="noopener noreferrer" class="break-all font-medium hover:underline">
-                  {{ preview.url }}
-                </a>
-                <span class="text-sm text-muted-foreground">
-                  {{ preview.service ?? "route not made by nebula" }}<template v-if="preview.port">, port {{ preview.port }}</template>
-                </span>
-              </li>
-            </ul>
-          </CardContent>
-        </Card>
+        <ProtoPreviews :proto="proto" />
 
         <Card class="gap-4">
           <CardHeader>

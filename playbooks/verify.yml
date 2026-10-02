@@ -3,9 +3,9 @@
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
 # Playwright it installs in a temporary directory then removes, sessions of the Observatory it
-# opens then closes, an action of the Observatory on a Proto that does not exist (one more entry in
-# Activity, purged after 90 days), and a backup it runs (one more snapshot, forgotten by the
-# retention). Each phase adds its own checks.
+# opens then closes, actions of the Observatory on a Proto that does not exist and on the test Proto
+# of the Previews (four more entries in Activity, purged after 90 days), and a backup it runs (one
+# more snapshot, forgotten by the retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -2022,6 +2022,179 @@
               {{ verify_expose_restart.results | map(attribute='stdout') | list }}
               {{ verify_expose_unrouted.stdout }} {{ verify_expose_unrouted.stderr }}
             quiet: true
+
+        # The same Preview, exposed then removed from the Observatory, through the same CLI: what it
+        # proposes, a refused subdomain with the message of the CLI, then Access, and Activity. The
+        # session ends whatever happens.
+        - name: From the Mac, log in to the Observatory to expose the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_login
+          no_log: true
+
+        - name: Expose and remove the Preview of the test Proto through the Observatory
+          vars:
+            verify_previews_headers:
+              Cookie: "{{ verify_previews_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_previews_login.json.csrfToken }}"
+            verify_previews_service: "{{ verify_observatory_url }}/api/protos/{{ verify_expose_proto }}/services/web"
+          block:
+            - name: From the Mac, read what the Observatory proposes for the Preview of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_previews_service }}/preview"
+                headers: "{{ verify_previews_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_previews_proposal
+              no_log: true
+
+            - name: From the Mac, expose the test Proto on a reserved subdomain through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_previews_service }}/expose"
+                method: POST
+                headers: "{{ verify_previews_headers }}"
+                body_format: json
+                body:
+                  subdomain: code
+                  port: 80
+                status_code: [502]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_previews_refused
+              no_log: true
+
+            - name: From the Mac, expose the test Proto on the proposed subdomain and port through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_previews_service }}/expose"
+                method: POST
+                headers: "{{ verify_previews_headers }}"
+                body_format: json
+                body:
+                  subdomain: "{{ verify_previews_proposal.json.proposal.subdomain }}"
+                  port: "{{ verify_previews_proposal.json.proposal.port }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+
+            - name: Wait for Traefik to route the test Proto exposed by the Observatory
+              ansible.builtin.command: >-
+                docker exec {{ traefik_container }}
+                wget --quiet --output-document=- --header='Host: {{ verify_expose_host }}' http://127.0.0.1/
+              register: verify_previews_routed
+              until: "'Welcome to nginx' in verify_previews_routed.stdout"
+              retries: 10
+              delay: 1
+              changed_when: false
+
+            - name: From the Mac, open the test Proto exposed by the Observatory without logging in
+              ansible.builtin.uri:
+                url: "https://{{ verify_expose_host }}/"
+                follow_redirects: none
+                status_code: [302]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_previews_anonymous
+              until: verify_previews_anonymous.status == 302
+              retries: 6
+              delay: 5
+
+            - name: From the Mac, remove the Preview of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_previews_service }}/unexpose"
+                method: POST
+                headers: "{{ verify_previews_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+
+            - name: Wait for Traefik to stop routing the test Proto removed by the Observatory
+              ansible.builtin.command: >-
+                docker exec {{ traefik_container }}
+                wget --quiet --output-document=- --header='Host: {{ verify_expose_host }}' http://127.0.0.1/
+              register: verify_previews_unrouted
+              until: "'404' in verify_previews_unrouted.stderr"
+              retries: 10
+              delay: 1
+              changed_when: false
+              failed_when: false
+
+            - name: From the Mac, read Activity after the Previews of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/activity"
+                headers: "{{ verify_previews_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_previews_activity
+              no_log: true
+
+            - name: Assert that the Observatory exposes and removes a Preview like the CLI, and writes it in Activity
+              vars:
+                verify_previews_entries: "{{ verify_previews_activity.json.entries[:3] }}"
+              ansible.builtin.assert:
+                that:
+                  - verify_previews_proposal.json.proposal.subdomain == verify_expose_proto
+                  - verify_previews_proposal.json.proposal.port == 80
+                  - not verify_previews_proposal.json.proposal.exposed
+                  - verify_previews_refused.json.error is search("'code' is reserved by Nebula")
+                  - verify_previews_anonymous.location is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
+                  - "'404' in verify_previews_unrouted.stderr"
+                  - verify_previews_entries | map(attribute='action') | list == ['unexpose', 'expose', 'expose']
+                  - verify_previews_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'failed']
+                  - verify_previews_entries | map(attribute='proto') | unique | list == [verify_expose_proto]
+                fail_msg: >-
+                  the Previews of the Observatory misbehave (site.yml --tags nebula_cli,observatory):
+                  it proposes {{ verify_previews_proposal.json.proposal | default('nothing') }}, answers
+                  {{ verify_previews_refused.json | default(verify_previews_refused.status) }} to a reserved subdomain,
+                  redirects to {{ verify_previews_anonymous.location | default('no Access') }}, and Activity
+                  begins with {{ verify_previews_entries }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after the Previews
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_previews_headers }}"
+                status_code: [204]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+              when: verify_previews_login.json.csrfToken is defined
 
       always:
         - name: As dev, stop the test Proto
