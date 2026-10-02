@@ -64,6 +64,13 @@
     - path: "{{ nebula_cli_pulses_dir }}"
       mode: "0700"
 
+# Lingering, the user id of dev and its service manager: shared with the Nursery (claude role).
+# Sets claude_uid and claude_runtime_dir, for the reload of the units of dev.
+- name: Let the services of dev run, and note where its service manager listens
+  ansible.builtin.import_role:
+    name: claude
+    tasks_from: dev-services
+
 # Like the Remote Control servers: the templates live in /etc/systemd/user, owned by root. The
 # instances, their schedules and their timers belong to the CLI: Ansible never touches them.
 - name: Install the templates of the timer and the service of the Pulsars

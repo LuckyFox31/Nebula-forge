@@ -1,6 +1,6 @@
 ---
-# The timers of the Pulsars then read the new templates. claude_runtime_dir comes from the claude
-# role; in --check mode on a fresh server, dev has no service manager yet.
+# The timers of the Pulsars then read the new templates. In --check mode on a fresh server, dev has
+# no service manager yet.
 - name: Reload the units of dev
   ansible.builtin.systemd_service:
     scope: user
