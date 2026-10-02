@@ -56,6 +56,12 @@
     verify_volumes_proto: nebula-verify-volumes
     verify_volumes_dir: "{{ nebula_cli_protos_dir }}/{{ verify_volumes_proto }}"
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
+    # A Proto made by hand with a volume, and a volume of no Proto, for the clean of Docker and the
+    # volumes through the Observatory: both removed at the end.
+    verify_disk_proto: nebula-verify-disk
+    verify_disk_dir: "{{ nebula_cli_protos_dir }}/{{ verify_disk_proto }}"
+    verify_disk_volume: "{{ verify_disk_proto }}_data"
+    verify_disk_orphan: nebula-verify-orphan
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
@@ -2888,6 +2894,330 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_lifecycle_login.json.csrfToken is defined
+
+    # --- Cleaning Docker and the volumes ----------------------------------------
+
+    # A Proto made by hand runs with a volume, next to a volume of no Proto. The Observatory refuses
+    # to delete the volume while its Proto runs, cleans Docker once the Proto is stopped without
+    # touching a volume, purges only the orphan it is given, then deletes the volume.
+    - name: Read whether a Proto has the name of the test Proto of the disk
+      ansible.builtin.stat:
+        path: "{{ verify_disk_dir }}"
+      become: true
+      register: verify_disk_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the disk
+      ansible.builtin.assert:
+        that: not verify_disk_existing.stat.exists
+        fail_msg: "{{ verify_disk_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to clean Docker and the volumes
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_disk_login
+      no_log: true
+
+    - name: Clean Docker and the volumes through the Observatory
+      vars:
+        verify_disk_headers:
+          Cookie: "{{ verify_disk_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_disk_login.json.csrfToken }}"
+      block:
+        - name: Create the test Proto of the disk for dev, by hand
+          ansible.builtin.file:
+            path: "{{ verify_disk_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+
+        - name: Write the compose file of the test Proto of the disk for dev
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+                  volumes:
+                    - data:/data
+              volumes:
+                data:
+            dest: "{{ verify_disk_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+
+        - name: As dev, start the test Proto of the disk
+          ansible.builtin.command:
+            cmd: docker compose up --detach
+            chdir: "{{ verify_disk_dir }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        - name: As dev, create a volume of no Proto
+          ansible.builtin.command: "docker volume create {{ verify_disk_orphan }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        - name: As dev, read the volumes of Docker before the clean
+          ansible.builtin.command: docker volume ls --format '{{ "{{" }}.Name{{ "}}" }}'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_disk_volumes_before
+          changed_when: false
+
+        - name: From the Mac, read the volumes through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes"
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_listed
+          no_log: true
+        - name: From the Mac, try to delete the volume of the running test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes/{{ verify_disk_volume }}/delete"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_disk_volume }}"
+            status_code: [502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_refused
+          no_log: true
+        - name: From the Mac, read the space a clean of Docker would free through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/docker/clean"
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_estimate
+          no_log: true
+        - name: As dev, stop the test Proto of the disk
+          ansible.builtin.command:
+            cmd: docker compose stop
+            chdir: "{{ verify_disk_dir }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # Its stopped container goes; its volume, and every other one, stays.
+        - name: From the Mac, clean Docker through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/docker/clean"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200, 502]
+            timeout: 600
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_cleaned
+          no_log: true
+        - name: As dev, read the volumes of Docker after the clean
+          ansible.builtin.command: docker volume ls --format '{{ "{{" }}.Name{{ "}}" }}'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_disk_volumes_after
+          changed_when: false
+
+        - name: From the Mac, read the volumes through the Observatory after the clean
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes"
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_listed_after
+          no_log: true
+        - name: From the Mac, try to purge the volume of the test Proto as an orphan through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes/prune"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            body_format: json
+            body:
+              volumes:
+                - "{{ verify_disk_volume }}"
+            status_code: [502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_not_orphan
+          no_log: true
+        - name: From the Mac, purge the volume of no Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes/prune"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            body_format: json
+            body:
+              volumes:
+                - "{{ verify_disk_orphan }}"
+            status_code: [200, 502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_purged
+          no_log: true
+        - name: From the Mac, delete the volume of the stopped test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/volumes/{{ verify_disk_volume }}/delete"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_disk_volume }}"
+            status_code: [200, 502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_deleted
+          no_log: true
+        - name: As dev, read the volumes of Docker after the purge and the deletion
+          ansible.builtin.command: docker volume ls --format '{{ "{{" }}.Name{{ "}}" }}'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_disk_volumes_end
+          changed_when: false
+
+        - name: From the Mac, read Activity after the clean and the volumes
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_activity
+          no_log: true
+        - name: Assert that the Observatory cleans Docker without a volume, and deletes only the volumes it is asked to
+          vars:
+            verify_disk_shown: "{{ verify_disk_listed.json.volumes | default([]) | items2dict(key_name='name', value_name='status') }}"
+            verify_disk_shown_after: >-
+              {{ verify_disk_listed_after.json.volumes | default([]) | items2dict(key_name='name', value_name='status') }}
+            verify_disk_entry: >-
+              {{ verify_disk_listed.json.volumes | default([]) | selectattr('name', 'equalto', verify_disk_volume) | first | default({}) }}
+            verify_disk_entries: "{{ verify_disk_activity.json.entries[:5] }}"
+          ansible.builtin.assert:
+            that:
+              - verify_disk_entry.proto | default('') == verify_disk_proto
+              - verify_disk_entry.size is defined
+              - verify_disk_entry.containers | default([]) | map(attribute='state') | list == ['running']
+              - verify_disk_shown[verify_disk_volume] | default('') == 'used'
+              - verify_disk_shown[verify_disk_orphan] | default('') == 'orphan'
+              - verify_disk_refused.json.error is search('stop ' ~ verify_disk_proto ~ ' first')
+              - verify_disk_estimate.json.estimate.total is number
+              - verify_disk_cleaned.status == 200
+              - verify_disk_volumes_before.stdout_lines | difference(verify_disk_volumes_after.stdout_lines) == []
+              - verify_disk_shown_after[verify_disk_volume] | default('') == 'used'
+              - verify_disk_not_orphan.json.error is search('not an orphan')
+              - verify_disk_purged.status == 200
+              - verify_disk_deleted.status == 200
+              - verify_disk_volume not in verify_disk_volumes_end.stdout_lines
+              - verify_disk_orphan not in verify_disk_volumes_end.stdout_lines
+              - >-
+                verify_disk_volumes_after.stdout_lines | difference([verify_disk_volume, verify_disk_orphan])
+                | difference(verify_disk_volumes_end.stdout_lines) == []
+              - >-
+                verify_disk_entries | map(attribute='action') | list
+                == ['volume-delete', 'volume-prune', 'volume-prune', 'docker-clean', 'volume-delete']
+              - >-
+                verify_disk_entries | map(attribute='result') | list
+                == ['succeeded', 'succeeded', 'failed', 'succeeded', 'failed']
+            fail_msg: >-
+              cleaning Docker or the volumes through the Observatory misbehaves (site.yml --tags nebula_cli,observatory):
+              the volumes show {{ verify_disk_shown }}, then {{ verify_disk_shown_after }}; deleting the volume in use gives
+              {{ verify_disk_refused.json | default(verify_disk_refused.status) }}; the estimate is
+              {{ verify_disk_estimate.json | default(verify_disk_estimate.status) }}; the clean gives
+              {{ verify_disk_cleaned.json | default(verify_disk_cleaned.status) }}; the volumes were
+              {{ verify_disk_volumes_before.stdout_lines }}, then {{ verify_disk_volumes_after.stdout_lines }}, then
+              {{ verify_disk_volumes_end.stdout_lines }}; the purge gives {{ verify_disk_purged.json | default(verify_disk_purged.status) }}
+              and {{ verify_disk_not_orphan.json | default(verify_disk_not_orphan.status) }}; the deletion gives
+              {{ verify_disk_deleted.json | default(verify_disk_deleted.status) }}; Activity begins with {{ verify_disk_entries }}
+            quiet: true
+
+      always:
+        - name: Read whether the test Proto of the disk still has its compose file
+          ansible.builtin.stat:
+            path: "{{ verify_disk_dir }}/docker-compose.yml"
+          become: true
+          register: verify_disk_leftover
+
+        - name: As dev, remove the containers and the volume of the test Proto of the disk
+          ansible.builtin.command:
+            cmd: docker compose down --volumes
+            chdir: "{{ verify_disk_dir }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+          when: verify_disk_leftover.stat.exists
+
+        - name: As dev, remove the test volumes of the disk
+          ansible.builtin.command: "docker volume rm --force {{ verify_disk_volume }} {{ verify_disk_orphan }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        - name: Remove the test Proto of the disk
+          ansible.builtin.file:
+            path: "{{ verify_disk_dir }}"
+            state: absent
+          become: true
+
+        - name: From the Mac, log out of the Observatory after cleaning Docker and the volumes
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_disk_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_disk_login.json.csrfToken is defined
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
     - name: Find the SSH directories of the users

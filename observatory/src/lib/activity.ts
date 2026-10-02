@@ -17,15 +17,24 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
   create: { verb: "Create", doing: "Creating", done: "created" },
   delete: DELETE,
   "delete-with-volumes": DELETE,
+  "docker-clean": { verb: "Clean", doing: "Cleaning", done: "cleaned" },
+  "volume-delete": DELETE,
+  "volume-prune": { verb: "Purge", doing: "Purging", done: "purged" },
 };
 
-/** What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop", "the Nursery". */
-function subject({ action, proto, service }: ActionTarget): string {
+/**
+ * What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop",
+ * "the Nursery", "Docker", "the volume shop_db", "the orphan volumes old_db, scratch".
+ */
+function subject({ action, proto, service, volumes = [] }: ActionTarget): string {
+  if (action === "docker-clean") return "Docker";
+  if (action === "volume-delete") return `the volume ${volumes.join(", ")}`;
+  if (action === "volume-prune") return `the orphan volume${volumes.length === 1 ? "" : "s"} ${volumes.join(", ")}`;
   if (sessionAction(action)) {
     return proto === NURSERY ? "the Nursery" : `the Claude session of ${proto}`;
   }
   if (action === "delete-with-volumes") return `${proto} and its volumes`;
-  return service ? `${service} of ${proto}` : proto;
+  return service ? `${service} of ${proto}` : (proto ?? "");
 }
 
 /** The action, as Activity lists it: "Restart web of shop". */

@@ -4,8 +4,9 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { type ActionTarget, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
+import { type ActionTarget, actionKey, DOCKER_DISK, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
+import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { ActivityStore } from "./activity.ts";
@@ -223,13 +224,8 @@ export function createApp({
   // starts from them. It only reads, so it is no action, and Activity does not list it.
   api.get("/protos/:name/services/:service/preview", async (c) => {
     const { name: proto, service } = c.req.param();
-    const args = ["proto", "expose", "--propose", "--", proto, service];
-    const output = await runNebula(cli, args);
-    try {
-      return c.json({ proposal: JSON.parse(output) as PreviewProposal });
-    } catch {
-      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
-    }
+    const proposal = await readJson<PreviewProposal>(["proto", "expose", "--propose", "--", proto, service]);
+    return c.json({ proposal });
   });
 
   // Exposes a service as a Preview, on the subdomain and the port of the form, never asking: the CLI
@@ -270,17 +266,67 @@ export function createApp({
     );
   });
 
+  // The space a clean of Docker would free: shown before it is confirmed. It only reads.
+  api.get("/docker/clean", async (c) =>
+    c.json({ estimate: await readJson<CleanEstimate>(["docker", "clean", "--dry-run"]) }),
+  );
+
+  // Removes the images no container uses, the stopped containers and the build cache; never a volume.
+  api.post("/docker/clean", (c) =>
+    act(c, { action: "docker-clean", proto: null, service: null }, ["docker", "clean"]),
+  );
+
+  api.get("/volumes", async (c) => {
+    const { volumes } = await readJson<{ volumes: Volume[] }>(["volume", "list", "--json"]);
+    return c.json({ volumes });
+  });
+
+  // Deletes a volume once its name is typed again; the CLI refuses while a running container uses it.
+  api.post("/volumes/:name/delete", async (c) => {
+    const volume = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown } | null;
+    if (body?.confirm !== volume) {
+      return c.json({ error: `Type the name of the volume, ${volume}, to delete it.` }, 400);
+    }
+    return act(c, { action: "volume-delete", proto: null, service: null, volumes: [volume] }, ["volume", "delete", "--", volume]);
+  });
+
+  // Purges the orphan volumes the Device was shown, and only them: the CLI deletes none if one of
+  // them is no longer an orphan.
+  api.post("/volumes/prune", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { volumes?: unknown } | null;
+    const volumes = body?.volumes;
+    if (!Array.isArray(volumes) || volumes.length === 0 || !volumes.every((name) => typeof name === "string" && name !== "")) {
+      return c.json({ error: "Give the orphan volumes to purge." }, 400);
+    }
+    const names = volumes as string[];
+    return act(c, { action: "volume-prune", proto: null, service: null, volumes: names }, ["volume", "prune", "--", ...names]);
+  });
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+
+  /** What a reading command of the CLI prints in JSON. */
+  async function readJson<T>(args: string[]): Promise<T> {
+    const output = await runNebula(cli, args);
+    try {
+      return JSON.parse(output) as T;
+    } catch {
+      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+    }
+  }
 
   /**
    * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
    * procedure of every action of the Observatory. A failure gives the message of the CLI as is.
+   * One action at a time on the same Proto, or on the disk of Docker (DOCKER_DISK).
    */
   async function act(c: Context<Env>, what: ActionTarget, args: string[]) {
-    if (busy.has(what.proto)) {
-      return c.json({ error: `An action is already running on ${what.proto}: wait for it to end.` }, 409);
+    const key = actionKey(what);
+    if (busy.has(key)) {
+      const on = key === DOCKER_DISK ? "the disk of Docker" : key;
+      return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
-    busy.add(what.proto);
+    busy.add(key);
     const at = now();
     try {
       await runNebula(cli, args);
@@ -290,7 +336,7 @@ export function createApp({
       const entry = activity.record({ at, ...what, result: "failed", error: error.message });
       return c.json({ error: error.message, entry }, 502);
     } finally {
-      busy.delete(what.proto);
+      busy.delete(key);
     }
   }
 

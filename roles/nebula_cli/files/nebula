@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nebula: manages the Protos of a Nebula server, as dev.
+"""nebula: manages the Protos of a Nebula server, and the disk of its Docker, as dev.
 
     nebula proto create <name>   create a Proto: its GitHub repository, its folder, its Claude session
     nebula proto create --local <name>
@@ -27,6 +27,15 @@
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
     nebula session restart <proto>
                                  restart it
+    nebula docker clean          remove the images no container uses, the stopped containers and the
+                                 build cache; never a volume
+    nebula docker clean --dry-run
+                                 print in JSON the space it would free: see nebula docker clean --help
+    nebula volume list [--json]  list the volumes, their Proto, size and status: see nebula volume list --help
+    nebula volume delete <volume>
+                                 delete a volume and its data; refused while a running container uses it
+    nebula volume prune [<volume>...]
+                                 delete the orphan volumes, or those of them given
 
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
@@ -78,6 +87,16 @@ CLEANUP_IMAGE = "busybox:1.37"
 SERVICE_LINE = re.compile(r'  ("[^"]*"):')
 LABEL_LINE = re.compile(r'      - ("traefik\..*")')
 NETWORK_LINE = re.compile(r"      - ([^\s\"]+)")
+# The compose project of a volume: the name of the folder of its Proto.
+PROJECT_LABEL = "com.docker.compose.project"
+# A size as Docker prints it: 1.5GB, 12.3kB, 0B; N/A when unknown.
+DOCKER_SIZE = re.compile(r"([0-9.]+)\s*([kKMGTPE]?i?B)")
+SIZE_UNITS = {
+    "B": 1, "kB": 10**3, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "PB": 10**15, "EB": 10**18,
+    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40, "PiB": 2**50, "EiB": 2**60,
+}
+# The states of a container that holds its volumes in use: deleting one would break it.
+RUNNING_STATES = ("running", "paused", "restarting")
 ROUTER_RULE = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule=")
 SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)")
 
@@ -807,6 +826,226 @@ def erase_folder(folder):
     folder.rmdir()
 
 
+CLEAN_JSON_FORMAT = """\
+With --dry-run, nebula removes nothing: it prints one JSON object, for the Observatory and scripts,
+with the space a clean would free, as docker system df counts it. Fields may be added, never renamed
+nor removed:
+
+  {"images": {"count": 3,               the images no container uses, running or stopped
+              "bytes": 1234000000},
+   "containers": {"count": 2,           the stopped containers, and what they wrote
+                  "bytes": 12500},
+   "build_cache": {"count": 30,         the build cache no build uses
+                   "bytes": 512000000},
+   "total": 1746012500}                 the bytes of the three
+
+The volumes are never counted, nor removed: see nebula volume list. A stopped container goes with
+what it wrote outside its volumes: the next start of its Proto creates it again. An image only a
+stopped container uses stays, as docker system df counts it: it goes at the next clean, once its
+container is removed.
+"""
+
+# In this order: the images before the containers, as docker system df counts them, so that a clean
+# frees what --dry-run said. Never docker system prune, nor --volumes.
+CLEAN_STEPS = (
+    ("the images no container uses", ("image", "prune", "--all", "--force")),
+    ("the stopped containers", ("container", "prune", "--force")),
+    ("the build cache", ("builder", "prune", "--all", "--force")),
+)
+CLEANED_KINDS = (("Images", "images"), ("Containers", "containers"), ("Build Cache", "build_cache"))
+
+
+def docker_size(text):
+    """The bytes of a size as Docker prints it; None when Docker does not know it (N/A)."""
+    match = DOCKER_SIZE.match(str(text).strip())
+    if not match or match.group(2) not in SIZE_UNITS:
+        return None
+    return round(float(match.group(1)) * SIZE_UNITS[match.group(2)])
+
+
+def format_size(size):
+    """A size in bytes, in powers of 1000 as Docker prints them: 1.5 GB; - when unknown."""
+    if size is None:
+        return "-"
+    value, unit = float(size), "B"
+    for unit in ("B", "kB", "MB", "GB", "TB"):
+        if value < 1000 or unit == "TB":
+            break
+        value /= 1000
+    return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+
+
+def docker_output(what, *command):
+    """What docker prints for this command, or why it failed."""
+    result = run("docker", *command)
+    if result.returncode != 0:
+        raise NebulaError(f"Docker cannot {what}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def clean_estimate():
+    """The space a clean would free, from the summary of docker system df."""
+    output = docker_output("tell the space it uses", "system", "df", "--format", "{{json .}}")
+    rows = {}
+    for line in output.splitlines():
+        if line.strip():
+            row = json.loads(line)
+            rows[row.get("Type")] = row
+    estimate = {}
+    for kind, key in CLEANED_KINDS:
+        row = rows.get(kind, {})
+        count = int(row.get("TotalCount") or 0) - int(row.get("Active") or 0)
+        estimate[key] = {"count": max(count, 0), "bytes": docker_size(row.get("Reclaimable", "0B")) or 0}
+    estimate["total"] = sum(estimate[key]["bytes"] for _, key in CLEANED_KINDS)
+    return estimate
+
+
+def docker_clean(dry_run):
+    if dry_run:
+        print(json.dumps(clean_estimate(), indent=2))
+        return
+    for what, command in CLEAN_STEPS:
+        result = run("docker", *command)
+        if result.returncode != 0:
+            raise NebulaError(f"could not remove {what}: {result.stderr.strip()}\nNo volume was touched")
+        reclaimed = [line for line in result.stdout.splitlines() if "reclaimed space" in line]
+        print(f"Removed {what}" + (f": {reclaimed[-1].strip()}" if reclaimed else ""))
+    print("No volume was touched: see nebula volume list")
+
+
+VOLUME_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed:
+
+  {"volumes": [                        every volume of Docker, in order of their names
+    {"name": "shop_db",
+     "proto": "shop",                  its compose project, the name of the folder of its Proto,
+                                       which may no longer exist; null without one
+     "size": 1500000000,               in bytes, from docker system df; null when Docker cannot tell
+     "status": "used",                 used: a container has it, running or stopped, or its Proto
+                                       exists (by its folder, or the name its compose file gives);
+                                       orphan: neither, nebula volume prune deletes it
+     "containers": [                   the containers that have it, in order of their names
+       {"name": "shop-db-1",
+        "state": "running"}]}]}        running, paused or restarting: it cannot be deleted
+"""
+
+
+def read_volumes(config):
+    """Every volume of Docker, with its Proto, its size, its status and the containers that have it."""
+    volumes = {}
+    output = docker_output("list its volumes", "volume", "ls", "--format",
+                           f'{{{{.Name}}}}\t{{{{.Label "{PROJECT_LABEL}"}}}}')
+    for line in output.splitlines():
+        if line.strip():
+            name, _, project = line.partition("\t")
+            volumes[name] = {"name": name, "proto": project.strip() or None, "size": None,
+                             "status": "used", "containers": []}
+    if not volumes:
+        return []
+    output = docker_output("list its containers", "container", "ls", "--all", "--no-trunc", "--format",
+                           "{{.Names}}\t{{.State}}\t{{.Mounts}}")
+    for line in output.splitlines():
+        container, state, mounts = (line.split("\t") + ["", ""])[:3]
+        for mount in mounts.split(","):
+            if mount in volumes:
+                volumes[mount]["containers"].append({"name": container.split(",")[0], "state": state})
+    usage = json.loads(docker_output("tell the size of its volumes", "system", "df", "-v", "--format", "{{json .}}"))
+    for entry in usage.get("Volumes") or []:
+        if entry.get("Name") in volumes:
+            volumes[entry["Name"]]["size"] = docker_size(entry.get("Size", ""))
+    projects = None
+    for volume in volumes.values():
+        volume["containers"].sort(key=lambda container: container["name"])
+        if volume["containers"]:
+            continue
+        if projects is None:
+            projects = proto_projects(config)
+        if volume["proto"] not in projects:
+            volume["status"] = "orphan"
+    return [volumes[name] for name in sorted(volumes)]
+
+
+def proto_projects(config):
+    """The compose projects of the existing Protos: the name of their folder, and the name their
+    compose file gives, if another. A Proto that Docker Compose cannot read keeps its folder name."""
+    projects = set()
+    for folder in proto_folders(config["protos_dir"]):
+        projects.add(folder.name)
+        if any((folder / name).is_file() for name in COMPOSE_FILES):
+            result = run("docker", "compose", "config", "--format", "json", cwd=folder)
+            if result.returncode == 0:
+                projects.add(json.loads(result.stdout).get("name"))
+    return projects
+
+
+def list_volumes(config, as_json):
+    volumes = read_volumes(config)
+    if as_json:
+        print(json.dumps({"volumes": volumes}, indent=2))
+        return
+    if not volumes:
+        print("No volumes")
+        return
+    rows = [("VOLUME", "PROTO", "SIZE", "STATUS")]
+    for volume in volumes:
+        status = volume["status"]
+        if any(container["state"] in RUNNING_STATES for container in volume["containers"]):
+            status += " (running)"
+        rows.append((volume["name"], volume["proto"] or "-", format_size(volume["size"]), status))
+    widths = [max(len(row[column]) for row in rows) for column in range(3)]
+    for row in rows:
+        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+
+
+def find_volume(name, volumes):
+    for volume in volumes:
+        if volume["name"] == name:
+            return volume
+    raise NebulaError(f"no volume named '{name}': see nebula volume list")
+
+
+def delete_volume(name, config):
+    """Deletes a volume and its data. A running container that has it would break: refused. The
+    stopped ones are removed first, as Docker requires; the next start of their Proto creates them again."""
+    volume = find_volume(name, read_volumes(config))
+    running = [container["name"] for container in volume["containers"] if container["state"] in RUNNING_STATES]
+    if running:
+        owner = volume["proto"]
+        stop = f"stop {owner} first: nebula proto stop {owner}" if owner else "stop it first"
+        raise NebulaError(f"{name} is used by the running container {', '.join(running)}: {stop}, then delete it")
+    stopped = [container["name"] for container in volume["containers"]]
+    if stopped:
+        result = run("docker", "container", "rm", *stopped)
+        if result.returncode != 0:
+            raise NebulaError(f"could not remove the stopped containers that have {name}: {result.stderr.strip()}")
+        print(f"Removed the stopped containers that had it: {', '.join(stopped)}; the next start creates them again")
+    result = run("docker", "volume", "rm", name)
+    if result.returncode != 0:
+        raise NebulaError(f"could not delete the volume {name}: {result.stderr.strip()}")
+    print(f"Deleted the volume {name} and its data")
+
+
+def prune_volumes(names, config):
+    """Deletes the orphan volumes, or those given, once checked that each is still one: a list read
+    before a Proto took a volume deletes nothing."""
+    volumes = read_volumes(config)
+    if names:
+        chosen = list(dict.fromkeys(names))
+        for name in chosen:
+            if find_volume(name, volumes)["status"] != "orphan":
+                raise NebulaError(f"{name} is not an orphan: nothing was deleted, see nebula volume list")
+    else:
+        chosen = [volume["name"] for volume in volumes if volume["status"] == "orphan"]
+    if not chosen:
+        print("No orphan volumes: nothing to purge")
+        return
+    result = run("docker", "volume", "rm", *chosen)
+    if result.returncode != 0:
+        raise NebulaError(f"could not delete the orphan volumes: {result.stderr.strip()}")
+    print(f"Purged the orphan volumes: {', '.join(chosen)}")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -821,7 +1060,7 @@ def port_number(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -896,6 +1135,33 @@ def parse_arguments():
     ):
         session_parser = session_actions.add_parser(action, help=help_text)
         session_parser.add_argument("proto", help=f"a Proto, or {NURSERY} for the Nursery")
+    docker = commands.add_parser("docker", help="free the disk of Docker, never touching a volume")
+    docker_actions = docker.add_subparsers(dest="action", required=True)
+    clean_parser = docker_actions.add_parser(
+        "clean", help="remove the images no container uses, the stopped containers and the build cache",
+        epilog=CLEAN_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    clean_parser.add_argument(
+        "--dry-run", action="store_true", help="remove nothing: print in JSON the space it would free, format below",
+    )
+    volume = commands.add_parser("volume", help="list and delete the volumes of Docker")
+    volume_actions = volume.add_subparsers(dest="action", required=True)
+    volume_list_parser = volume_actions.add_parser(
+        "list", help="list the volumes, their Proto, size and status",
+        epilog=VOLUME_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    volume_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    volume_delete_parser = volume_actions.add_parser(
+        "delete", help="delete a volume and its data; refused while a running container uses it",
+    )
+    volume_delete_parser.add_argument("volume")
+    volume_prune_parser = volume_actions.add_parser(
+        "prune", help="delete the orphan volumes: no container has them, and their Proto no longer exists",
+    )
+    volume_prune_parser.add_argument(
+        "volumes", nargs="*", metavar="volume",
+        help="only these, each refused unless still an orphan; default: every orphan",
+    )
     arguments = parser.parse_args()
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
@@ -910,6 +1176,14 @@ def main():
         config = load_config()
         if arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
+        elif arguments.command == "docker":
+            docker_clean(arguments.dry_run)
+        elif arguments.command == "volume" and arguments.action == "list":
+            list_volumes(config, arguments.json)
+        elif arguments.command == "volume" and arguments.action == "delete":
+            delete_volume(arguments.volume, config)
+        elif arguments.command == "volume" and arguments.action == "prune":
+            prune_volumes(arguments.volumes, config)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose" and arguments.propose:

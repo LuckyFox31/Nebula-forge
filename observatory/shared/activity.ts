@@ -30,22 +30,36 @@ export function isDeletion(action: ActivityAction): boolean {
   return action === "delete" || action === "delete-with-volumes";
 }
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, and the birth and the end of a Proto. */
+/** The actions on the disk of Docker, on no Proto: a clean, the deletion of a volume, the purge of the orphan ones. */
+export const DISK_ACTIONS = ["docker-clean", "volume-delete", "volume-prune"] as const;
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, and those on the disk of Docker. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
   ...PREVIEW_ACTIONS,
   ...SESSION_ACTIVITY_ACTIONS,
   ...LIFECYCLE_ACTIONS,
+  ...DISK_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
-/** An action, on a whole Proto or a single service of it. */
+/** An action, on a whole Proto or a single service of it, or on the disk of Docker. */
 export interface ActionTarget {
   action: ActivityAction;
-  /** The Proto it acts on; NURSERY for the session of the Nursery. */
-  proto: string;
+  /** The Proto it acts on; NURSERY for the session of the Nursery; null for the disk of Docker. */
+  proto: string | null;
   /** The single service it acts on; null for the whole Proto. */
   service: string | null;
+  /** The volumes it deletes, for volume-delete and volume-prune; absent otherwise. */
+  volumes?: string[];
+}
+
+/** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
+export const DOCKER_DISK = ":docker";
+
+/** What an action runs on, one at a time: its Proto, or the disk of Docker. */
+export function actionKey(target: ActionTarget): string {
+  return target.proto ?? DOCKER_DISK;
 }
 
 export interface ActivityEntry extends ActionTarget {
