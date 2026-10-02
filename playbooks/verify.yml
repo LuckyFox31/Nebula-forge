@@ -1221,7 +1221,7 @@
         - name: Assert that the Observatory follows the logs through the nebula CLI
           ansible.builtin.assert:
             that:
-              - verify_observatory_missing_logs.content is search('event: failure')
+              - "verify_observatory_missing_logs.content is search('event: failure')"
               - verify_observatory_missing_logs.content is search("no Proto named '" ~ verify_missing_proto ~ "'")
             fail_msg: >-
               the Observatory answers {{ verify_observatory_missing_logs.content | default('nothing') }} for the
@@ -1918,7 +1918,7 @@
               ansible.builtin.assert:
                 that:
                   - verify_logs_follow.rc == 28
-                  - verify_logs_follow.stdout is search('event: lines')
+                  - "verify_logs_follow.stdout is search('event: lines')"
                   - verify_logs_follow.stdout is search('GET / HTTP/1[.]1')
                   - verify_logs_process.rc == 1
                 fail_msg: >-
