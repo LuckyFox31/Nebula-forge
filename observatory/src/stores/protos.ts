@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { Proto } from "../../shared/protos";
+import type { Nursery, Proto, ProtosState } from "../../shared/protos";
 import { liveStream } from "@/lib/live";
 
 // The state of the Protos, live: the Observatory sends it at once, then at each change, through
@@ -8,11 +8,12 @@ import { liveStream } from "@/lib/live";
 export const useProtosStore = defineStore("protos", () => {
   // null until the first state arrives.
   const protos = ref<Proto[] | null>(null);
+  const nursery = ref<Nursery | null>(null);
   // Why the state cannot be read: the message of the nebula CLI.
   const error = ref("");
   const { connected, listen, stop } = liveStream("/api/protos/events", {
     protos(data) {
-      protos.value = (data as { protos: Proto[] }).protos;
+      ({ protos: protos.value, nursery: nursery.value } = data as ProtosState);
       error.value = "";
     },
     failure(data) {
@@ -20,5 +21,5 @@ export const useProtosStore = defineStore("protos", () => {
     },
   });
 
-  return { protos, error, connected, listen, stop };
+  return { protos, nursery, error, connected, listen, stop };
 });
