@@ -74,17 +74,49 @@ fi
 # "compose stop", "compose down" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
 # it is set; "run" with "--volume <folder>:/proto" empties the folder, as a container running as root
 # would; "volume ls" prints FAKE_VOLUMES, the volumes of the project it filters on, and "compose
-# config" prints the name of the project in JSON. Each call is logged with the folder it runs in.
+# config" prints the name of the project in JSON. For the disk of Docker: "volume ls --format" prints
+# FAKE_VOLUME_LIST, a volume and its compose project per line; "container ls" prints FAKE_CONTAINERS,
+# a container, its state and its mounts per line; "system df" prints FAKE_DF, and "system df -v"
+# FAKE_DF_VERBOSE, or fail with FAKE_DF_FAILS; "volume rm" and the prunes fail with
+# FAKE_DOCKER_RM_FAILS. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+if [ "$1 $2 $3" = "volume ls --format" ]; then
+  [ -n "$FAKE_VOLUME_LIST" ] && printf '%s\\n' "$FAKE_VOLUME_LIST"
+  exit 0
+fi
 if [ "$1 $2" = "volume ls" ]; then
   for volume in $FAKE_VOLUMES; do echo "$volume"; done
   exit 0
 fi
-if [ "$1 $2" = "volume rm" ]; then
+if [ "$1 $2" = "container ls" ]; then
+  [ -n "$FAKE_CONTAINERS" ] && printf '%s\\n' "$FAKE_CONTAINERS"
   exit 0
 fi
+if [ "$1 $2" = "system df" ]; then
+  if [ -n "$FAKE_DF_FAILS" ]; then
+    echo "$FAKE_DF_FAILS" >&2
+    exit 1
+  fi
+  if [ "$3" = "-v" ]; then
+    printf '%s\\n' "$FAKE_DF_VERBOSE"
+  else
+    printf '%s\\n' "$FAKE_DF"
+  fi
+  exit 0
+fi
+case "$1 $2" in
+  "volume rm"|"image prune"|"container prune"|"builder prune"|"container rm")
+    if [ -n "$FAKE_DOCKER_RM_FAILS" ]; then
+      echo "$FAKE_DOCKER_RM_FAILS" >&2
+      exit 1
+    fi
+    case "$2" in
+      prune) echo "Total reclaimed space: 1.5GB" ;;
+    esac
+    exit 0 ;;
+esac
 if [ "$1" = "run" ]; then
   for argument in "$@"; do
     case "$argument" in
@@ -1305,6 +1337,201 @@ class NebulaCliTest(unittest.TestCase):
         (folder / "left.txt").write_text("left over")
         self.assertEqual(self.delete("shop").returncode, 0)
         self.assertFalse(folder.exists())
+
+    # --- docker clean -----------------------------------------------------------
+
+    def df(self, images=("5", "2", "1.234GB (40%)"), containers=("4", "1", "12.5kB (2%)"),
+           build_cache=("30", "0", "512MB")):
+        """The summary of docker system df in JSON lines: (total count, active, reclaimable) of each kind."""
+        rows = [
+            {"Type": kind, "TotalCount": total, "Active": active, "Size": "9GB", "Reclaimable": reclaimable}
+            for kind, (total, active, reclaimable) in (
+                ("Images", images), ("Containers", containers),
+                ("Local Volumes", ("3", "1", "2GB (66%)")), ("Build Cache", build_cache),
+            )
+        ]
+        return "\n".join(json.dumps(row) for row in rows)
+
+    def docker_calls(self):
+        return [call.split(" @ ")[0] for call in self.calls() if call.startswith("docker ")]
+
+    def test_estimates_in_json_the_space_a_clean_frees(self):
+        result = self.nebula("docker", "clean", "--dry-run", FAKE_DF=self.df())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "images": {"count": 3, "bytes": 1_234_000_000},
+            "containers": {"count": 3, "bytes": 12_500},
+            "build_cache": {"count": 30, "bytes": 512_000_000},
+            "total": 1_746_012_500,
+        })
+        # It only reads: nothing is removed, and the volumes are not even counted.
+        self.assertEqual(self.docker_calls(), ["docker system df --format {{json .}}"])
+
+    def test_estimates_nothing_to_free_on_a_clean_docker(self):
+        df = self.df(images=("2", "2", "0B (0%)"), containers=("1", "1", "0B (0%)"), build_cache=("0", "0", "0B"))
+        result = self.nebula("docker", "clean", "--dry-run", FAKE_DF=df)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["total"], 0)
+
+    def test_cleans_unused_images_stopped_containers_and_the_build_cache_never_volumes(self):
+        result = self.nebula("docker", "clean")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The images first, as docker system df counts them: those of a stopped container stay.
+        self.assertEqual(self.docker_calls(), [
+            "docker image prune --all --force",
+            "docker container prune --force",
+            "docker builder prune --all --force",
+        ])
+        self.assertIn("1.5GB", result.stdout)
+        self.assertIn("No volume was touched", result.stdout)
+
+    def test_gives_the_message_of_docker_when_a_clean_fails(self):
+        failure = "Cannot connect to the Docker daemon"
+        for args, env in ((("docker", "clean"), {"FAKE_DOCKER_RM_FAILS": failure}),
+                          (("docker", "clean", "--dry-run"), {"FAKE_DF_FAILS": failure})):
+            with self.subTest(args=args):
+                result = self.nebula(*args, **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(failure, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("docker volume", "\n".join(self.calls()))
+
+    # --- volumes ----------------------------------------------------------------
+
+    def volume_env(self, volumes, containers=(), sizes=None):
+        """The volumes as (name, compose project), the containers as (name, state, mounts), and the
+        sizes docker system df -v gives them."""
+        sizes = sizes or {}
+        return {
+            "FAKE_VOLUME_LIST": "\n".join(f"{name}\t{project}" for name, project in volumes),
+            "FAKE_CONTAINERS": "\n".join(f"{name}\t{state}\t{','.join(mounts)}" for name, state, mounts in containers),
+            "FAKE_DF_VERBOSE": json.dumps({
+                "Images": [], "Containers": [], "BuildCache": [],
+                "Volumes": [{"Name": name, "Links": "0", "Size": sizes.get(name, "N/A")} for name, _ in volumes],
+            }),
+        }
+
+    def shop_volumes(self):
+        """shop runs with its database; blog is stopped; old was deleted; scratch has no Proto."""
+        for name in ("shop", "blog"):
+            (self.protos / name).mkdir(exist_ok=True)
+        return self.volume_env(
+            [("shop_db", "shop"), ("blog_db", "blog"), ("blog_cache", "blog"), ("old_db", "old"), ("scratch", "")],
+            [("shop-db-1", "running", ["shop_db", "/home/dev/protos/shop/site"]),
+             ("blog-db-1", "exited", ["blog_db"])],
+            {"shop_db": "1.5GB", "blog_db": "12.3kB", "old_db": "250MB", "scratch": "0B"},
+        )
+
+    def volume_list(self, **env):
+        result = self.nebula("volume", "list", "--json", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {volume["name"]: volume for volume in json.loads(result.stdout)["volumes"]}
+
+    def test_lists_the_volumes_in_json_with_their_proto_size_and_status(self):
+        volumes = self.volume_list(**self.shop_volumes())
+        self.assertEqual(list(volumes), ["blog_cache", "blog_db", "old_db", "scratch", "shop_db"])
+        self.assertEqual(volumes["shop_db"], {
+            "name": "shop_db", "proto": "shop", "size": 1_500_000_000, "status": "used",
+            "containers": [{"name": "shop-db-1", "state": "running"}],
+        })
+        # A stopped container still uses its volume.
+        self.assertEqual(volumes["blog_db"]["status"], "used")
+        self.assertEqual(volumes["blog_db"]["size"], 12_300)
+        # A volume of an existing Proto stays used without a container: a clean removed them, and
+        # the next start creates them again.
+        self.assertEqual(volumes["blog_cache"]["status"], "used")
+        self.assertIsNone(volumes["blog_cache"]["size"])
+        # Orphans: no container, and a Proto that no longer exists, or none at all.
+        self.assertEqual((volumes["old_db"]["proto"], volumes["old_db"]["status"]), ("old", "orphan"))
+        self.assertEqual((volumes["scratch"]["proto"], volumes["scratch"]["status"]), (None, "orphan"))
+        self.assertEqual(self.docker_calls(), [
+            'docker volume ls --format {{.Name}}\t{{.Label "com.docker.compose.project"}}',
+            "docker container ls --all --no-trunc --format {{.Names}}\t{{.State}}\t{{.Mounts}}",
+            "docker system df -v --format {{json .}}",
+        ])
+
+    def test_lists_no_volume_as_an_empty_list(self):
+        self.assertEqual(self.volume_list(**self.volume_env([])), {})
+
+    def test_lists_the_volumes_as_a_table(self):
+        result = self.nebula("volume", "list", **self.shop_volumes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0].split(), ["VOLUME", "PROTO", "SIZE", "STATUS"])
+        shop = next(line for line in lines if line.startswith("shop_db"))
+        self.assertEqual(shop.split(), ["shop_db", "shop", "1.5", "GB", "used", "(running)"])
+        self.assertIn("orphan", next(line for line in lines if line.startswith("old_db")))
+
+    def test_says_why_docker_cannot_list_the_volumes(self):
+        result = self.nebula("volume", "list", "--json", FAKE_DF_FAILS="Cannot connect to the Docker daemon",
+                             **self.volume_env([("shop_db", "shop")]))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot connect to the Docker daemon", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_deletes_a_volume_no_container_uses(self):
+        result = self.nebula("volume", "delete", "old_db", **self.shop_volumes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.docker_calls()[-1], "docker volume rm old_db")
+        self.assertIn("Deleted the volume old_db", result.stdout)
+
+    def test_refuses_to_delete_a_volume_a_running_container_uses(self):
+        result = self.nebula("volume", "delete", "shop_db", **self.shop_volumes())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop_db is used by the running container shop-db-1", result.stderr)
+        self.assertIn("stop shop first: nebula proto stop shop", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse([call for call in self.docker_calls() if " rm " in call])
+
+    def test_deletes_a_volume_of_a_stopped_proto_with_its_stopped_containers(self):
+        # Docker refuses to remove a volume a container still has: the stopped ones go first, and
+        # the next start of the Proto creates them again.
+        result = self.nebula("volume", "delete", "blog_db", **self.shop_volumes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.docker_calls()[-2:], ["docker container rm blog-db-1", "docker volume rm blog_db"])
+        self.assertIn("blog-db-1", result.stdout)
+
+    def test_refuses_to_delete_a_volume_that_does_not_exist(self):
+        for name in ("ghost", "-x", "", "shop"):
+            with self.subTest(name=name):
+                result = self.nebula("volume", "delete", "--", name, **self.shop_volumes())
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no volume named '{name}'", result.stderr)
+        self.assertFalse([call for call in self.docker_calls() if " rm " in call])
+
+    def test_gives_the_message_of_docker_when_it_cannot_delete_a_volume(self):
+        failure = "Error response from daemon: remove old_db: volume is in use"
+        result = self.nebula("volume", "delete", "old_db", FAKE_DOCKER_RM_FAILS=failure, **self.shop_volumes())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not delete the volume old_db: {failure}", result.stderr)
+
+    def test_purges_the_orphan_volumes_only(self):
+        result = self.nebula("volume", "prune", **self.shop_volumes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call for call in self.docker_calls() if " rm " in call], ["docker volume rm old_db scratch"])
+        self.assertIn("old_db, scratch", result.stdout)
+
+    def test_purges_the_given_orphan_volumes_only(self):
+        result = self.nebula("volume", "prune", "--", "scratch", **self.shop_volumes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call for call in self.docker_calls() if " rm " in call], ["docker volume rm scratch"])
+
+    def test_purges_nothing_when_a_given_volume_is_no_longer_an_orphan(self):
+        # The list shown is out of date: a Proto took the volume since. Nothing goes.
+        for name, message in (("blog_cache", "blog_cache is not an orphan"), ("ghost", "no volume named 'ghost'")):
+            with self.subTest(name=name):
+                result = self.nebula("volume", "prune", "--", "old_db", name, **self.shop_volumes())
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+        self.assertFalse([call for call in self.docker_calls() if " rm " in call])
+
+    def test_purges_nothing_without_orphans(self):
+        env = self.volume_env([("shop_db", "shop")], [("shop-db-1", "running", ["shop_db"])])
+        self.add_proto("shop")
+        result = self.nebula("volume", "prune", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No orphan volumes", result.stdout)
+        self.assertFalse([call for call in self.docker_calls() if " rm " in call])
 
     # --- configuration --------------------------------------------------------
 

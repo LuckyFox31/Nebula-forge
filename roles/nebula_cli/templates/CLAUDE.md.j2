@@ -38,5 +38,12 @@ it stops its Claude session and removes its containers, its Previews and its fol
 with the data they hold, stay unless the user asks to erase them too (`--volumes`). Its repository
 stays on GitHub, and the last backup keeps a copy.
 
+To free the disk, run `nebula docker clean --dry-run` to see what it would free, then
+`nebula docker clean`: it removes the images no container uses, the stopped containers and the build
+cache, never a volume. `nebula volume list` shows the volumes, their Proto, size and status; delete
+one with `nebula volume delete <volume>`, and the orphan ones with `nebula volume prune`, only when
+the user asks for it: a volume holds data, such as a database. Never run `docker system prune
+--volumes` nor `docker volume prune`.
+
 Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
 up its Claude session.

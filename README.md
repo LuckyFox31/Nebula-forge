@@ -172,6 +172,11 @@ becomes your Nebula again.
   nebula proto delete <proto> [--volumes]         # session, containers, Previews and folder; volumes only
                                                   # with --volumes; its GitHub repository stays
   nebula session start|stop|restart <proto>       # its Claude session; nursery: the Nursery, never stopped
+  nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
+                                                  # volume; --dry-run: the space it would free, in JSON
+  nebula volume list [--json]                     # the volumes, their Proto, size and status (used, orphan)
+  nebula volume delete <volume>                   # a volume and its data; refused while a container runs it
+  nebula volume prune [<volume>...]               # the orphan volumes: no container, no Proto left
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.
