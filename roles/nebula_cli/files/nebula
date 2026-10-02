@@ -1249,6 +1249,13 @@ def create_pulsar(proto, name, command, schedule, timeout, config):
         print(f"Its next Pulse: {next_elapse}")
 
 
+def print_table(rows):
+    """Prints the rows in aligned columns, the last one as it comes."""
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]) - 1)]
+    for row in rows:
+        print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)) + f"  {row[-1]}")
+
+
 def list_pulsars(proto, as_json, config):
     if proto is None:
         files = sorted(config["pulsars_dir"].glob("*.json")) if config["pulsars_dir"].is_dir() else []
@@ -1270,9 +1277,7 @@ def list_pulsars(proto, as_json, config):
         return
     rows = [("PROTO", "PULSAR", "KIND", "SCHEDULE")]
     rows += [(pulsar["proto"], pulsar["name"], pulsar["kind"], pulsar["schedule"]) for pulsar in pulsars]
-    widths = [max(len(row[column]) for row in rows) for column in range(3)]
-    for row in rows:
-        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+    print_table(rows)
 
 
 def delete_pulsar(proto, name, config):
@@ -1403,9 +1408,8 @@ def run_pulse(proto, name, config):
     status, reason, code, messages = "failure", None, None, []
     output = config["pulses_dir"] / f".{pulse_id}.output"
     try:
-        # The clone a failed Pulse kept, until this one.
-        if clone.exists():
-            erase_folder(clone)
+        # The clone a failed Pulse kept until this one, and the stack it may still hold.
+        remove_pulse_leftovers(proto, name, config)
         error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
         error = error or clone_proto(folder, clone)
         if error:
@@ -1513,9 +1517,7 @@ def list_pulses(proto, name, as_json, config):
     for pulse in pulses:
         status = pulse.get("status", "?") + (f" ({pulse['reason']})" if pulse.get("reason") else "")
         rows.append((pulse["id"], status, pulse.get("started", "-"), format_duration(pulse.get("duration"))))
-    widths = [max(len(row[column]) for row in rows) for column in range(3)]
-    for row in rows:
-        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+    print_table(rows)
 
 
 def show_pulse(pulse_id, as_json, config):

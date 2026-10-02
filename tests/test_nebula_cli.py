@@ -2000,11 +2000,15 @@ class NebulaCliTest(unittest.TestCase):
         # The stack goes even after a failure.
         self.assertIn("down --volumes", "\n".join(self.calls()))
 
+        self.log.write_text("")
         result = self.pulse("run", "shop", "nightly", PULSE_EXIT="0")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = self.report()
         self.assertEqual(report["status"], "success")
         self.assertNotIn("stale", report["output"])
+        # What the stack of the failed Pulse may still hold goes before its clone.
+        down = f"docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans @ {os.path.realpath(self.clone())}"
+        self.assertEqual([call for call in self.calls() if call.startswith("docker ")], [down, down])
         self.assertFalse(self.clone().exists())
 
     def test_skips_a_pulse_on_an_empty_repository(self):
