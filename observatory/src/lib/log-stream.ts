@@ -3,6 +3,14 @@ import type { LogMessage } from "../../shared/logs";
 import { appendLines } from "@/lib/logs";
 import { useSessionStore } from "@/stores/session";
 
+// How long a refused stream waits before it opens again.
+const RETRY_MS = 3000;
+
+/** The data of an event of the stream of the logs. */
+function data<E extends LogMessage["event"]>(message: MessageEvent<string>) {
+  return JSON.parse(message.data) as Extract<LogMessage, { event: E }>["data"];
+}
+
 export type LogState = "connecting" | "live" | "reconnecting" | "ended" | "failed";
 
 /**
@@ -22,6 +30,8 @@ export function useLogStream(proto: string, service: string) {
   let retry: ReturnType<typeof setTimeout> | null = null;
   // The page was left: nothing opens again.
   let left = false;
+  // Reconnected while paused: the lines on screen stay until resume, then the new ones replace them.
+  let replaceOnResume = false;
 
   function open() {
     close();
@@ -31,12 +41,13 @@ export function useLogStream(proto: string, service: string) {
     source = events;
     events.onopen = () => {
       // Each connection starts again with the last lines: those shown before would come twice.
-      lines.value = [];
       pending.value = [];
+      if (paused.value) replaceOnResume = true;
+      else lines.value = [];
       state.value = "live";
     };
     events.addEventListener("lines", (message) => {
-      const added = (JSON.parse(message.data) as Extract<LogMessage, { event: "lines" }>["data"]).lines;
+      const added = data<"lines">(message).lines;
       if (paused.value) pending.value = appendLines(pending.value, added);
       else lines.value = appendLines(lines.value, added);
     });
@@ -47,7 +58,7 @@ export function useLogStream(proto: string, service: string) {
     events.addEventListener("failure", (message) => {
       close();
       state.value = "failed";
-      error.value = (JSON.parse(message.data) as Extract<LogMessage, { event: "failure" }>["data"]).error;
+      error.value = data<"failure">(message).error;
     });
     events.onerror = () => {
       if (source !== events) return;
@@ -74,7 +85,7 @@ export function useLogStream(proto: string, service: string) {
       retry = setTimeout(() => {
         retry = null;
         open();
-      }, 3000);
+      }, RETRY_MS);
     }
   }
 
@@ -90,7 +101,8 @@ export function useLogStream(proto: string, service: string) {
   }
 
   function resume() {
-    lines.value = appendLines(lines.value, pending.value);
+    lines.value = replaceOnResume ? pending.value : appendLines(lines.value, pending.value);
+    replaceOnResume = false;
     pending.value = [];
     paused.value = false;
   }

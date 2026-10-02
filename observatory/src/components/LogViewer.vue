@@ -16,10 +16,12 @@ const shown = computed(() => filterLines(logs.lines.value, filter.value));
 const box = ref<HTMLElement | null>(null);
 // Whether the newest line is in view: new lines then keep it so.
 const atEnd = ref(true);
+// How close to the end counts as at the end, in pixels: a finger rarely stops exactly there.
+const END_MARGIN = 32;
 
 function onScroll() {
   const element = box.value!;
-  atEnd.value = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
+  atEnd.value = element.scrollHeight - element.scrollTop - element.clientHeight < END_MARGIN;
 }
 
 watch(shown, async () => {

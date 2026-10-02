@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { LOG_LINES, type LogMessage } from "../shared/logs.ts";
-import { failure } from "./nebula.ts";
+import { cliFailure } from "./nebula.ts";
 
 // A line longer than this is cut in parts: a service that never ends its line fills no memory.
 const MAX_LINE = 64 * 1024;
@@ -44,11 +44,11 @@ export function followLogs(cli: string, proto: string, service: string, listener
     if (partial) listener({ event: "lines", data: { lines: [partial] } });
     listener(message);
   }
-  child.on("error", (error) => finish({ event: "failure", data: { error: failure(cli, args, "", error.message).message } }));
+  child.on("error", (error) => finish({ event: "failure", data: { error: cliFailure(cli, args, "", error.message).message } }));
   child.on("close", (code, signal) => {
     if (code === 0) return finish({ event: "end", data: {} });
     const reason = signal ? `stopped by ${signal}` : `exit code ${code}`;
-    finish({ event: "failure", data: { error: failure(cli, args, stderr, reason).message } });
+    finish({ event: "failure", data: { error: cliFailure(cli, args, stderr, reason).message } });
   });
 
   return function stop() {
