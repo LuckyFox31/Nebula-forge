@@ -281,22 +281,26 @@ proto() {
 # The newest entry of Activity when the wizard starts: only the actions done after it count.
 BASELINE=0
 # activity ACTION [single]: has Activity recorded ACTION, succeeded, on the test Proto (on no Proto
-# for the actions on the disk of Docker) since the wizard started? With "single", on one service.
+# for the actions on the disk of Docker) since the wizard started? With "single", on one service. A
+# deleted volume counts only when it is one of the test Proto (named <Proto>_<volume> by Compose).
 activity() {
   local on="$PROTO"
   [[ "$1" == docker-clean || "$1" == volume-* ]] && on=""
-  obs /activity | BASELINE="$BASELINE" ACTION="$1" ON="$on" SINGLE="${2:-}" json '
+  obs /activity | BASELINE="$BASELINE" ACTION="$1" ON="$on" PROTO="$PROTO" SINGLE="${2:-}" json '
 any(e["at"] > int(os.environ["BASELINE"]) and e["action"] == os.environ["ACTION"]
     and (e["proto"] or "") == os.environ["ON"] and e["result"] == "succeeded"
     and (os.environ["SINGLE"] != "single" or e["service"])
+    and (e["action"] != "volume-delete" or any(v.startswith(os.environ["PROTO"] + "_") for v in e.get("volumes") or []))
     for e in d["entries"])' >/dev/null
 }
 
 # until_activity ACTION [single] "what to do": waits until Activity holds ACTION, or the human gives
 # up; fails then.
 until_activity() {
+  local on="$PROTO"
+  [[ "$1" == docker-clean || "$1" == volume-* ]] && on="the disk of Docker"
   until activity "$1" "${2:-}"; do
-    warn "Activity holds no succeeded ${BOLD}$1${RESET}${YELLOW} on ${PROTO_OR_DISK:-$PROTO} yet."
+    warn "Activity holds no succeeded ${BOLD}$1${RESET}${YELLOW} on $on yet."
     note "If the Observatory showed an error, read it, then $3 again."
     confirm "Check again?" || return 1
   done
@@ -497,14 +501,20 @@ say "In the Observatory, on the page of $PROTO:"
 step "open the ${BOLD}logs${RESET} of the service of the page, then reload the Preview in another tab:"
 say "    its requests show up in the logs, live;"
 step "${BOLD}restart${RESET} that service alone, not the whole Proto;"
-step "open ${BOLD}code-server${RESET} from the page of $PROTO: it opens on the folder $PROTOS_DIR/$PROTO."
+step "open ${BOLD}code-server${RESET} from the page of $PROTO: it opens on the folder $PROTOS_DIR/$PROTO;"
+step "on the overview, $PROTO now has its own metrics."
 note "code-server asks for its own password, the first time on the phone."
 say ""
 pause "Press Enter once done"
 TOOLS=held
 until_activity restart single "restart the service alone" || TOOLS=failed
-confirm "Did the logs show up live, and code-server open on the folder of $PROTO?" || TOOLS=failed
-result "The logs live, the restart of a single service and code-server on the folder of the Proto" "$TOOLS"
+# Running for a while now: the Observatory has sampled it, like each running Proto.
+until obs '/metrics/history?range=1h' | PROTO="$PROTO" json 'd["protos"].get(os.environ["PROTO"])' >/dev/null; do
+  warn "The Observatory has no metrics for $PROTO yet: it samples once a minute."
+  if ! confirm "Check again?"; then TOOLS=failed; break; fi
+done
+confirm "Did the logs show up live, code-server open on the folder of $PROTO, and its metrics show up?" || TOOLS=failed
+result "The logs live, a single service restarted, code-server on the folder, the metrics of the Proto" "$TOOLS"
 pause "Press Enter to continue"
 
 # ── A Preview against the services of the Devices ────────────────────────
@@ -523,12 +533,16 @@ if [[ -n "$PREVIEW_SERVICE" ]] \
       options="--silent --insecure --output /dev/null --max-time 15 --write-out %{http_code}"
       [[ "$way" == traefik ]] && options+=" --header 'X-Forwarded-For: 10.8.0.2' --connect-to $host:443:$TRAEFIK:443"
       # In the network of the container of the Preview: what one of its pages would reach.
+      # curl writes 000 when nothing answers; nothing at all means the test itself did not run.
       code=$(as_dev "docker run --rm --network container:$CONTAINER $TEST_IMAGE curl $options https://$host/" || true)
-      if [[ "$code" =~ ^[23] ]]; then
+      if [[ ! "$code" =~ ^[0-9]{3}$ ]]; then
+        warn "The test from the Preview did not run for $host ($way): read the error above."
+        ISOLATED=failed
+      elif [[ "$code" =~ ^[23] ]]; then
         warn "$host answers $code $way: a Preview reaches it."
         ISOLATED=failed
       else
-        printf '  %s✓%s %s refused %s (%s).\n' "$GREEN" "$RESET" "$host" "$way" "${code:-no answer}"
+        printf '  %s✓%s %s refused %s (%s).\n' "$GREEN" "$RESET" "$host" "$way" "$code"
       fi
     done
   done
@@ -550,13 +564,10 @@ note "A volume in use is refused, with a message that says to stop the Proto fir
 say ""
 pause "Press Enter once done"
 CLEANED=held
-PROTO_OR_DISK="$PROTO"
 until_activity unexpose "" "remove the Preview" || CLEANED=failed
 until_activity stop "" "stop the Proto" || CLEANED=failed
-PROTO_OR_DISK="the disk of Docker"
 until_activity docker-clean "" "clean Docker" || CLEANED=failed
-until_activity volume-delete "" "delete the volume" || CLEANED=failed
-PROTO_OR_DISK="$PROTO"
+until_activity volume-delete "" "delete the volume of $PROTO" || CLEANED=failed
 until activity delete || activity delete-with-volumes; do
   warn "Activity holds no succeeded deletion of $PROTO yet."
   if ! confirm "Check again?"; then CLEANED=failed; break; fi

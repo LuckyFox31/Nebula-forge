@@ -2089,7 +2089,7 @@
           register: verify_previews_login
           no_log: true
 
-        - name: Expose and remove the Preview of the test Proto through the Observatory
+        - name: Restart a service, expose and remove the Preview, and read the metrics of the test Proto through the Observatory
           vars:
             verify_previews_headers:
               Cookie: "{{ verify_previews_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
@@ -2125,9 +2125,17 @@
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               no_log: true
 
+            # Listed again: up may recreate a container, under a new id.
+            - name: As dev, list the containers of the test Proto again
+              ansible.builtin.command:
+                cmd: docker compose ps --quiet
+                chdir: "{{ verify_expose_dir }}"
+              register: verify_restart_containers_after
+              changed_when: false
+
             - name: As dev, read again when each service of the test Proto started
               ansible.builtin.command:
-                argv: "{{ ['docker', 'inspect', '--format', verify_started_format] + verify_restart_containers.stdout_lines }}"
+                argv: "{{ ['docker', 'inspect', '--format', verify_started_format] + verify_restart_containers_after.stdout_lines }}"
               register: verify_restart_after
               changed_when: false
 
@@ -2139,6 +2147,7 @@
                 that:
                   - verify_restart_started_before.keys() | sort == ['web', 'worker']
                   - verify_restart_started_after.web != verify_restart_started_before.web
+                  - verify_restart_started_after.keys() | sort == ['web', 'worker']
                   - verify_restart_started_after.worker == verify_restart_started_before.worker
                 fail_msg: >-
                   the Observatory does not restart a single service (site.yml --tags nebula_cli,observatory):
@@ -2279,7 +2288,7 @@
                   begins with {{ verify_previews_entries }}
                 quiet: true
 
-            # One sample a minute: the test Proto, running since a moment, shows up in the next one.
+            # One sample a minute: the test Proto, started a moment ago, shows up in the next one.
             - name: From the Mac, read the metrics of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
@@ -2291,7 +2300,7 @@
               vars:
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               register: verify_proto_metrics
-              until: verify_proto_metrics.json.protos[verify_expose_proto] | default([]) | length > 0
+              until: (verify_proto_metrics.json.protos | default({}))[verify_expose_proto] | default([]) | length > 0
               retries: 15
               delay: 5
               no_log: true
@@ -2310,7 +2319,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after the Previews
+            - name: From the Mac, log out of the Observatory after acting on the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
