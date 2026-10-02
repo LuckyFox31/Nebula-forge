@@ -2971,12 +2971,33 @@ class NebulaCliTest(unittest.TestCase):
         result = self.pulsar("resume", "shop", "nightly")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.saved_pulsars()[0]["enabled"])
+        # When it last ran is forgotten first: Persistent=true would run at once the Pulse the pause skipped.
         self.assertEqual(self.systemctl_calls(), [
+            f"systemctl --user clean --what=state {self.TIMER}",
             "systemctl --user daemon-reload",
             f"systemctl --user enable --now {self.TIMER}",
         ])
         self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
         self.assertIn("Resumed the Pulsar nightly of shop", result.stdout)
+
+    def test_keeps_a_pulsar_paused_when_its_timer_cannot_start_again(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("resume", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertFalse(self.saved_pulsars()[0]["enabled"])
+
+    def test_keeps_a_pulsar_enabled_when_its_timer_cannot_stop(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("pause", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertTrue(self.saved_pulsars()[0]["enabled"])
 
     def test_pauses_and_resumes_a_pulsar_twice_without_error(self):
         self.add_proto("shop")
