@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from "vue";
+import ActionStatus from "@/components/ActionStatus.vue";
 import AppHeader from "@/components/AppHeader.vue";
+import NewProto from "@/components/NewProto.vue";
 import ProtoCard from "@/components/ProtoCard.vue";
 import SessionControl from "@/components/SessionControl.vue";
 import ServerResources from "@/components/ServerResources.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { NURSERY } from "../../shared/activity";
+import { useActionsStore } from "@/stores/actions";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
 const protos = useProtosStore();
 const metrics = useMetricsStore();
+const actions = useActionsStore();
 
 onMounted(() => {
   protos.listen();
@@ -49,6 +53,10 @@ onUnmounted(() => {
         </span>
       </div>
       <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>
+      <!-- A deleted Proto has no card left: its deletion shows here. -->
+      <ActionStatus v-if="actions.lifecycle && actions.lifecycle.target.action !== 'create'" :state="actions.lifecycle" />
+
+      <NewProto />
 
       <p v-if="protos.protos === null && !protos.error" class="text-sm text-muted-foreground" role="status">
         Reading the state of the Protos…
@@ -56,7 +64,7 @@ onUnmounted(() => {
       <Card v-else-if="protos.protos?.length === 0" class="border-dashed shadow-none">
         <CardHeader>
           <CardTitle>No Protos yet</CardTitle>
-          <CardDescription>Ask the Nursery in the Claude app to create one: it shows here at once.</CardDescription>
+          <CardDescription>Create one above, or ask the Nursery in the Claude app: it shows here at once.</CardDescription>
         </CardHeader>
       </Card>
       <div v-else class="grid gap-4 sm:grid-cols-2">

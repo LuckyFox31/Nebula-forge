@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft, RotateCw, ScrollText } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
+import DeleteProto from "@/components/DeleteProto.vue";
 import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoPreviews from "@/components/ProtoPreviews.vue";
@@ -120,6 +121,8 @@ onUnmounted(() => {
             <SessionControl :name="proto.name" :session="proto.session" />
           </CardContent>
         </Card>
+
+        <DeleteProto :proto="proto" />
       </template>
     </main>
   </div>

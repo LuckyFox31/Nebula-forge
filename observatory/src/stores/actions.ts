@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { type ActionTarget, type ActivityAction, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isDeletion, LIFECYCLE_ACTIONS, sessionAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { actionDone, actionPending } from "@/lib/activity";
 
@@ -15,6 +15,8 @@ export interface ActionState {
 // outcome stays shown when the page is left and opened again.
 export const useActionsStore = defineStore("actions", () => {
   const states = ref<Record<string, ActionState>>({});
+  // The last creation or deletion of a Proto: shown on the overview, where a deleted Proto has no card.
+  const lifecycle = ref<ActionState | null>(null);
 
   function running(proto: string): boolean {
     return states.value[proto]?.status === "running";
@@ -32,18 +34,23 @@ export const useActionsStore = defineStore("actions", () => {
   ): Promise<boolean> {
     if (running(proto)) return false;
     const target = { action, proto, service };
-    states.value[proto] = { target, status: "running", message: actionPending(target) };
+    set(target, "running", actionPending(target));
     try {
       await api(actionPath(target), { method: "POST", body });
-      states.value[proto] = { target, status: "succeeded", message: actionDone(target) };
+      set(target, "succeeded", actionDone(target));
       return true;
     } catch (error) {
-      states.value[proto] = { target, status: "failed", message: errorMessage(error) };
+      set(target, "failed", errorMessage(error));
       return false;
     }
   }
 
-  return { states, running, run };
+  function set(target: ActionTarget, status: ActionState["status"], message: string) {
+    states.value[target.proto] = { target, status, message };
+    if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[target.proto]!;
+  }
+
+  return { states, lifecycle, running, run };
 });
 
 /** The route of an action in the API. */
@@ -51,5 +58,7 @@ function actionPath({ action, proto, service }: ActionTarget): string {
   const name = encodeURIComponent(proto);
   const verb = sessionAction(action);
   if (verb) return `/sessions/${name}/${verb}`;
+  if (action === "create") return "/protos";
+  if (isDeletion(action)) return `/protos/${name}/delete`;
   return service ? `/protos/${name}/services/${encodeURIComponent(service)}/${action}` : `/protos/${name}/${action}`;
 }

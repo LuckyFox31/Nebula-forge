@@ -169,6 +169,8 @@ becomes your Nebula again.
   nebula proto restart <proto> [service]          # the whole Proto, or a single service
   nebula proto logs <proto> <service> [--tail N] [--follow]
                                                   # its last lines (100 by default), then the new ones
+  nebula proto delete <proto> [--volumes]         # session, containers, Previews and folder; volumes only
+                                                  # with --volumes; its GitHub repository stays
   nebula session start|stop|restart <proto>       # its Claude session; nursery: the Nursery, never stopped
   ```
 

@@ -5,8 +5,10 @@
 # Playwright it installs in a temporary directory then removes, sessions of the Observatory it
 # opens then closes, actions of the Observatory on a Proto that does not exist, on the test Proto of
 # the Previews, on the Nursery and on the Claude session of First Light, which it stops then starts
-# again (seven more entries in Activity, purged after 90 days), and a backup it runs (one more
-# snapshot, forgotten by the retention). Each phase adds its own checks.
+# again, a test Proto it creates through the Observatory, with its repository and its Claude session,
+# then deletes with its repository (eleven more entries in Activity, purged after 90 days; the trust
+# of Claude for its folder stays in ~/.claude.json of dev), and a backup it runs (one more snapshot,
+# forgotten by the retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -50,6 +52,9 @@
     verify_expose_proto: nebula-verify-expose
     # A Proto that never exists: the Observatory acts on it to check the chain of its actions.
     verify_missing_proto: nebula-verify-missing
+    # A Proto made by hand, then deleted with its volumes through the Observatory: no repository, no session.
+    verify_volumes_proto: nebula-verify-volumes
+    verify_volumes_dir: "{{ nebula_cli_protos_dir }}/{{ verify_volumes_proto }}"
     verify_expose_dir: "{{ nebula_cli_protos_dir }}/{{ verify_expose_proto }}"
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
@@ -2506,6 +2511,383 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_sessions_login.json.csrfToken is defined
+
+    # --- Creating and deleting Protos ------------------------------------------
+
+    # A Proto created through the Observatory, as from the phone: its repository on GitHub, its folder
+    # and its Claude session, active. Deleted through the Observatory with its volumes kept; another,
+    # made by hand, deleted with its volumes. Everything removed whatever happens, the repository too.
+    - name: Note the name of the test Proto created through the Observatory
+      ansible.builtin.set_fact:
+        verify_lifecycle_proto: "nebula-verify-{{ now(fmt='%Y%m%d%H%M%S') }}"
+
+    - name: Note the folder of the test Proto created through the Observatory
+      ansible.builtin.set_fact:
+        verify_lifecycle_dir: "{{ nebula_cli_protos_dir }}/{{ verify_lifecycle_proto }}"
+
+    - name: Read whether a Proto has the name of the test Proto of the volumes
+      ansible.builtin.stat:
+        path: "{{ verify_volumes_dir }}"
+      become: true
+      register: verify_volumes_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the volumes
+      ansible.builtin.assert:
+        that: not verify_volumes_existing.stat.exists
+        fail_msg: "{{ verify_volumes_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to create and delete Protos
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_lifecycle_login
+      no_log: true
+
+    - name: Create and delete Protos through the Observatory
+      vars:
+        verify_lifecycle_headers:
+          Cookie: "{{ verify_lifecycle_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_lifecycle_login.json.csrfToken }}"
+        verify_lifecycle_api: "{{ verify_observatory_url }}/api/protos"
+        verify_lifecycle_compose: |
+          services:
+            web:
+              image: {{ verify_docker_test_image }}
+              volumes:
+                - data:/data
+          volumes:
+            data:
+      block:
+        - name: From the Mac, try to create a Proto with a reserved name through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            body_format: json
+            body:
+              name: nebula
+            status_code: [502]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_reserved
+          no_log: true
+
+        # The repository on GitHub, the clone and the start of the session take a few seconds.
+        - name: From the Mac, create the test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            body_format: json
+            body:
+              name: "{{ verify_lifecycle_proto }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_created
+          no_log: true
+
+        - name: Assert that the Observatory created the test Proto
+          ansible.builtin.assert:
+            that: verify_lifecycle_created.status == 200
+            fail_msg: >-
+              the Observatory could not create {{ verify_lifecycle_proto }} (site.yml --tags nebula_cli,observatory):
+              {{ verify_lifecycle_created.json.error | default(verify_lifecycle_created.status) }}
+            quiet: true
+
+        - name: From the Mac, read the state of the test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}"
+            headers: "{{ verify_lifecycle_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_protos
+          until: >-
+            (verify_lifecycle_protos.json.protos | default([])
+             | selectattr('name', 'equalto', verify_lifecycle_proto) | map(attribute='session') | first | default(''))
+            == 'active'
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        # Written as root for dev, like the roles do: becoming dev to copy a file needs ACLs that
+        # the server lacks. Its volume is created with its container, never started.
+        - name: Write a compose file with a named volume in the test Proto for dev
+          ansible.builtin.copy:
+            content: "{{ verify_lifecycle_compose }}"
+            dest: "{{ verify_lifecycle_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+
+        # By hand, not with the CLI: no repository on GitHub nor Claude session to clean up after.
+        - name: Create the test Proto of the volumes for dev, by hand
+          ansible.builtin.file:
+            path: "{{ verify_volumes_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+
+        - name: Write the compose file of the test Proto of the volumes for dev
+          ansible.builtin.copy:
+            content: "{{ verify_lifecycle_compose }}"
+            dest: "{{ verify_volumes_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+
+        - name: As dev, create the containers and the volumes of both test Protos
+          ansible.builtin.command:
+            cmd: docker compose create
+            chdir: "{{ item }}"
+          loop:
+            - "{{ verify_lifecycle_dir }}"
+            - "{{ verify_volumes_dir }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        - name: From the Mac, try to delete the test Proto with a name that is not exactly its own
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}/{{ verify_lifecycle_proto }}/delete"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_lifecycle_proto | upper }}"
+              volumes: false
+            status_code: [400]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_unconfirmed
+          no_log: true
+
+        - name: From the Mac, delete the test Proto through the Observatory, its volumes kept
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}/{{ verify_lifecycle_proto }}/delete"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_lifecycle_proto }}"
+              volumes: false
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_deleted
+          no_log: true
+
+        - name: From the Mac, delete the test Proto of the volumes through the Observatory, with its volumes
+          ansible.builtin.uri:
+            url: "{{ verify_lifecycle_api }}/{{ verify_volumes_proto }}/delete"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_volumes_proto }}"
+              volumes: true
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_deleted_volumes
+          no_log: true
+
+        - name: Read whether the folders of the deleted test Protos remain
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ verify_lifecycle_dir }}"
+            - "{{ verify_volumes_dir }}"
+          become: true
+          register: verify_lifecycle_folders
+
+        - name: As dev, read the volumes of Docker
+          ansible.builtin.command: docker volume ls --format '{{ "{{" }}.Name{{ "}}" }}'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_lifecycle_volumes
+          changed_when: false
+
+        - name: As dev, read the Claude session of the deleted test Proto
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_lifecycle_proto }}.service"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_lifecycle_session
+
+        - name: As dev, read whether the repository of the deleted test Proto remains on GitHub
+          ansible.builtin.command: "gh repo view {{ nebula_github_org }}/{{ verify_lifecycle_proto }} --json name"
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_lifecycle_repository
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, read Activity after the creation and the deletions
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_lifecycle_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_lifecycle_activity
+          no_log: true
+
+        - name: Assert that the Observatory creates a Proto with an active session, and deletes it as asked
+          vars:
+            verify_lifecycle_session_shown: >-
+              {{ verify_lifecycle_protos.json.protos | default([])
+                 | selectattr('name', 'equalto', verify_lifecycle_proto) | map(attribute='session') | first | default('missing') }}
+            verify_lifecycle_entries: "{{ verify_lifecycle_activity.json.entries[:4] }}"
+          ansible.builtin.assert:
+            that:
+              - verify_lifecycle_reserved.json.error is search('reserved')
+              - verify_lifecycle_reserved.json.entry.action == 'create'
+              - verify_lifecycle_reserved.json.entry.result == 'failed'
+              - verify_lifecycle_session_shown == 'active'
+              - verify_lifecycle_unconfirmed.json.error is search('Type the name of the Proto')
+              - verify_lifecycle_deleted.status == 200
+              - verify_lifecycle_deleted_volumes.status == 200
+              - verify_lifecycle_folders.results | map(attribute='stat.exists') | list == [false, false]
+              - (verify_lifecycle_proto ~ '_data') in verify_lifecycle_volumes.stdout_lines
+              - (verify_volumes_proto ~ '_data') not in verify_lifecycle_volumes.stdout_lines
+              - verify_lifecycle_session.status.ActiveState | default('') == 'inactive'
+              - verify_lifecycle_session.status.UnitFileState | default('') != 'enabled'
+              - verify_lifecycle_repository.rc == 0
+              - verify_lifecycle_entries | map(attribute='action') | list == ['delete-with-volumes', 'delete', 'create', 'create']
+              - verify_lifecycle_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'succeeded', 'failed']
+            fail_msg: >-
+              creating or deleting a Proto through the Observatory misbehaves (site.yml --tags nebula_cli,observatory):
+              a reserved name gives {{ verify_lifecycle_reserved.json | default(verify_lifecycle_reserved.status) }};
+              the session of the new Proto shows {{ verify_lifecycle_session_shown }};
+              the deletions answer {{ verify_lifecycle_deleted.json | default(verify_lifecycle_deleted.status) }} and
+              {{ verify_lifecycle_deleted_volumes.json | default(verify_lifecycle_deleted_volumes.status) }};
+              the folders remain: {{ verify_lifecycle_folders.results | map(attribute='stat.exists') | list }};
+              the volumes are {{ verify_lifecycle_volumes.stdout_lines }}; its session is
+              {{ verify_lifecycle_session.status.UnitFileState | default('missing') }} and
+              {{ verify_lifecycle_session.status.ActiveState | default('missing') }}; its repository
+              {{ 'remains' if verify_lifecycle_repository.rc == 0 else 'is gone' }}; Activity begins with
+              {{ verify_lifecycle_entries }}
+            quiet: true
+
+      always:
+        - name: As dev, stop the Claude session of the test Proto, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_lifecycle_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # Deleted already when the check passed: chdir would fail before removes is even read.
+        - name: Read whether the test Protos still have their compose file
+          ansible.builtin.stat:
+            path: "{{ item }}/docker-compose.yml"
+          loop:
+            - "{{ verify_lifecycle_dir }}"
+            - "{{ verify_volumes_dir }}"
+          become: true
+          register: verify_lifecycle_leftovers
+
+        - name: As dev, remove the containers and the volumes of the test Protos
+          ansible.builtin.command:
+            cmd: docker compose down --volumes
+            chdir: "{{ item.item }}"
+          loop: "{{ verify_lifecycle_leftovers.results | selectattr('stat.exists') | list }}"
+          loop_control:
+            label: "{{ item.item }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # Left by the deletion that keeps them.
+        - name: As dev, remove the volumes of the test Protos
+          ansible.builtin.command: >-
+            docker volume rm --force {{ verify_lifecycle_proto }}_data {{ verify_volumes_proto }}_data
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # As root: the folders may hold files the containers wrote as another user.
+        - name: Remove the test Protos
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_lifecycle_dir }}"
+            - "{{ verify_volumes_dir }}"
+          become: true
+
+        - name: As dev, delete the repository of the test Proto
+          ansible.builtin.command: "gh repo delete {{ nebula_github_org }}/{{ verify_lifecycle_proto }} --yes"
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_lifecycle_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_lifecycle_repository_delete.rc != 0
+            and verify_lifecycle_created.status | default(0) == 200
+
+        - name: From the Mac, log out of the Observatory after creating and deleting Protos
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_lifecycle_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_lifecycle_login.json.csrfToken is defined
 
     # Only the Devices hold SSH private keys: none on the server, whoever the user.
     - name: Find the SSH directories of the users
