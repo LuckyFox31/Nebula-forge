@@ -142,8 +142,11 @@ MODELS = (DEFAULT_MODEL, "opus", "sonnet", "haiku")
 DEFAULT_MAX_TURNS = 50
 MAX_TURNS = 1000
 # Claude never pushes nor reaches GitHub during a Pulse: what leaves the clone is up to the runner
-# (ADR 0018). Deny rules, which no setting nor permission mode lifts.
-DENIED_TOOLS = ("Bash(git push)", "Bash(git push *)", "Bash(gh)", "Bash(gh *)")
+# (ADR 0018). Deny rules, which no setting nor permission mode lifts; git * push catches the options
+# before push (git -C . push, git -c x=y push).
+DENIED_TOOLS = (
+    "Bash(git push)", "Bash(git push *)", "Bash(git * push)", "Bash(git * push *)", "Bash(gh)", "Bash(gh *)",
+)
 # How the result of claude -p begins when the usage limit of the subscription stops it, as Claude
 # Code 2.1.286 words it ("You've hit your session limit · resets 5pm"...), and as older versions did.
 QUOTA_MESSAGES = (
@@ -1378,14 +1381,14 @@ def clone_proto(folder, clone):
     return None
 
 
-def run_in_clone(command, clone, project, minutes, output, errors=subprocess.STDOUT, given=subprocess.DEVNULL):
-    """Runs the command in the clone, as dev, at most so many minutes, its input read from given.
-    Returns the status and the exit code."""
+def run_in_clone(command, clone, project, minutes, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
+    """Runs the command in the clone, as dev, at most so many minutes. Returns the status and the exit
+    code."""
     try:
         process = subprocess.Popen(
             # PWD too: inherited, it names where the runner was started, and the command would trust it.
             command, cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
-            stdin=given, stdout=output, stderr=errors, start_new_session=True,
+            stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
         )
     except OSError as error:
         raise NebulaError(f"could not run {command[0]}: {error}") from None
@@ -1456,12 +1459,12 @@ def run_claude(proto, pulsar, clone, config, output, messages):
     the turns of Claude, and the text of the report: its final message, or what it printed."""
     errors = output.with_suffix(".errors")
     try:
-        with tempfile.TemporaryFile() as given, open(output, "wb") as printed, open(errors, "wb") as written:
-            given.write(pulsar["prompt"].encode())
-            given.seek(0)
+        with tempfile.TemporaryFile() as stdin, open(output, "wb") as stdout, open(errors, "wb") as stderr:
+            stdin.write(pulsar["prompt"].encode())
+            stdin.seek(0)
             status, code = run_in_clone(claude_command(proto, pulsar, clone, config), clone,
                                         compose_project(proto, pulsar["name"]), pulsar["timeout"],
-                                        printed, written, given)
+                                        stdout, stderr, stdin)
         result = None if status == "timeout" else claude_result(output)
         if result is None:
             return status if status == "timeout" else "failure", code, None, joined(output_tail(output), output_tail(errors))

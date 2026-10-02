@@ -3592,6 +3592,14 @@
           register: verify_pulsar_claude_pulses
           changed_when: false
 
+        - name: Assert that the claude Pulse wrote its report
+          ansible.builtin.assert:
+            that: (verify_pulsar_claude_pulses.stdout | from_json).pulses | length > 0
+            fail_msg: >-
+              The claude Pulse left no report. nebula pulse run: {{ verify_pulsar_claude_run.stdout }}
+              {{ verify_pulsar_claude_run.stderr }}
+            quiet: true
+
         - name: As dev, show the report of the claude Pulse
           ansible.builtin.command:
             argv: ["{{ nebula_cli_binary }}", pulse, show, "{{ (verify_pulsar_claude_pulses.stdout | from_json).pulses[0].id }}", --json]

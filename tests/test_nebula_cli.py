@@ -2289,7 +2289,7 @@ class NebulaCliTest(unittest.TestCase):
         self.pulse("run", "shop", "nightly")
         [run] = self.claude_runs()
         rules = self.denied_tools(run["args"])
-        for rule in ("Bash(git push)", "Bash(git push *)", "Bash(gh)", "Bash(gh *)"):
+        for rule in ("Bash(git push)", "Bash(git push *)", "Bash(git * push *)", "Bash(gh)", "Bash(gh *)"):
             self.assertIn(rule, rules)
         # Its system prompt explains the frame, read-only here.
         instructions = self.option(run["args"], "--append-system-prompt")
