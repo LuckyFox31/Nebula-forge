@@ -4,10 +4,12 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
+import type { ActivityAction } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
+import type { ActivityStore } from "./activity.ts";
 import type { Metrics } from "./metrics.ts";
-import { NebulaError } from "./nebula.ts";
+import { NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
@@ -19,6 +21,8 @@ const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 
 export interface AppOptions {
   store: Store;
+  /** The journal of the actions, Activity: each one, succeeded or failed, kept 90 days. */
+  activity: ActivityStore;
   /** scrypt digest of the password (ADR 0017). */
   passwordDigest: string;
   now?: () => number;
@@ -45,6 +49,7 @@ type Env = { Variables: { session: Session; ended: boolean } };
 
 export function createApp({
   store,
+  activity,
   passwordDigest,
   now = Date.now,
   remoteAddress = connectionAddress,
@@ -58,6 +63,8 @@ export function createApp({
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl);
   const protoFeed = createProtoFeed(protos, protosIntervalMs);
+  // The Protos an action runs on: a second one waits for it to end (spec #42, no double launch).
+  const busy = new Set<string>();
 
   app.use(
     secureHeaders({
@@ -160,6 +167,48 @@ export function createApp({
   api.get("/protos/events", (c) =>
     liveStream(c, (send) => protoFeed.subscribe((message) => send(message.event, message.data))),
   );
+
+  // The actions on the containers of a Proto. Like every action, through the nebula CLI only: after
+  // "--", a name is never read as an option of the CLI.
+  for (const action of ["start", "stop", "restart"] as const) {
+    api.post(`/protos/:name/${action}`, (c) => {
+      const proto = c.req.param("name");
+      return act(c, { action, proto, service: null }, ["proto", action, "--", proto]);
+    });
+  }
+
+  api.post("/protos/:name/services/:service/restart", (c) => {
+    const { name: proto, service } = c.req.param();
+    return act(c, { action: "restart", proto, service }, ["proto", "restart", "--", proto, service]);
+  });
+
+  api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+
+  /**
+   * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
+   * procedure of every action of the Observatory. A failure gives the message of the CLI as is.
+   */
+  async function act(
+    c: Context<Env>,
+    what: { action: ActivityAction; proto: string; service: string | null },
+    args: string[],
+  ) {
+    if (busy.has(what.proto)) {
+      return c.json({ error: `An action is already running on ${what.proto}: wait for it to end.` }, 409);
+    }
+    busy.add(what.proto);
+    const at = now();
+    try {
+      await runNebula(cli, args);
+      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }) });
+    } catch (error) {
+      if (!(error instanceof NebulaError)) throw error;
+      const entry = activity.record({ at, ...what, result: "failed", error: error.message });
+      return c.json({ error: error.message, entry }, 502);
+    } finally {
+      busy.delete(what.proto);
+    }
+  }
 
   api.get("/metrics/history", (c) => {
     const range = c.req.query("range") ?? "24h";

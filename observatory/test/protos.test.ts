@@ -1,9 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../server/app.ts";
+import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
+import { installFakeNebula, proto } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 import type { CliProto } from "../shared/protos.ts";
 
@@ -15,65 +17,22 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
 const HOST = "nebula.example.com";
 const CODE_SERVER = "https://code.example.com";
 
-// The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments and prints the
-// JSON of FAKE_NEBULA_PROTOS, or fails with the message of FAKE_NEBULA_FAILS, like the real one.
-const FAKE_NEBULA = `#!/bin/sh
-echo "$*" >> "$FAKE_NEBULA_LOG"
-if [ -s "$FAKE_NEBULA_FAILS" ]; then
-  echo "nebula: error: $(cat "$FAKE_NEBULA_FAILS")" >&2
-  exit 1
-fi
-cat "$FAKE_NEBULA_PROTOS"
-`;
-
 let directory: string;
 let store: Store;
+let activity: ActivityStore;
 let app: ReturnType<typeof createApp>;
 let savedEnv: NodeJS.ProcessEnv;
-
-function proto(fields: Partial<CliProto> = {}): CliProto {
-  return {
-    name: "shop",
-    path: "/home/dev/protos/shop",
-    status: "running",
-    services: [{ name: "web", state: "running", health: null }],
-    error: null,
-    previews: [{ service: "web", url: "https://shop.example.com", port: 80 }],
-    session: "active",
-    github: "https://github.com/my-protos/shop",
-    ...fields,
-  };
-}
-
-function setProtos(protos: CliProto[]) {
-  writeFileSync(join(directory, "protos.json"), JSON.stringify({ protos }));
-}
-
-function setFailure(message: string) {
-  writeFileSync(join(directory, "fails"), message);
-}
-
-function cliCalls(): string[] {
-  return readFileSync(join(directory, "nebula.log"), "utf8").split("\n").filter(Boolean);
-}
+let fake: ReturnType<typeof installFakeNebula>;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "observatory-protos-"));
-  const bin = join(directory, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "nebula"), FAKE_NEBULA);
-  chmodSync(join(bin, "nebula"), 0o755);
-  writeFileSync(join(directory, "nebula.log"), "");
-  writeFileSync(join(directory, "fails"), "");
-  setProtos([proto()]);
   savedEnv = { ...process.env };
-  process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
-  process.env.FAKE_NEBULA_LOG = join(directory, "nebula.log");
-  process.env.FAKE_NEBULA_PROTOS = join(directory, "protos.json");
-  process.env.FAKE_NEBULA_FAILS = join(directory, "fails");
+  fake = installFakeNebula(directory);
   store = openStore(join(directory, "observatory.db"));
+  activity = openActivityStore(join(directory, "activity.db"));
   app = createApp({
     store,
+    activity,
     passwordDigest: vector.digest,
     // Every Device comes through Traefik; app.request() has no address of its own.
     remoteAddress: () => "172.18.0.2",
@@ -87,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   process.env = savedEnv;
   store.close();
+  activity.close();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -146,7 +106,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 describe("list of the Protos", () => {
   it("needs a session", async () => {
     expect((await request("/api/protos")).status).toBe(401);
-    expect(cliCalls()).toEqual([]);
+    expect(fake.calls()).toEqual([]);
   });
 
   it("reads the state of the Protos from nebula proto list --json", async () => {
@@ -163,12 +123,12 @@ describe("list of the Protos", () => {
       session: "active",
       github: "https://github.com/my-protos/shop",
     });
-    expect(cliCalls()).toEqual(["proto list --json"]);
+    expect(fake.calls()).toEqual(["proto list --json"]);
   });
 
   it("links to code-server opened on the folder of each Proto", async () => {
     const { cookie } = await signIn();
-    setProtos([proto(), proto({ name: "blog", path: "/home/dev/protos/blog" })]);
+    fake.setProtos([proto(), proto({ name: "blog", path: "/home/dev/protos/blog" })]);
     const { protos } = (await (await request("/api/protos", { cookie })).json()) as {
       protos: { name: string; codeServerUrl: string }[];
     };
@@ -181,14 +141,14 @@ describe("list of the Protos", () => {
 
   it("gives no GitHub link to a Proto without a remote", async () => {
     const { cookie } = await signIn();
-    setProtos([proto({ github: null })]);
+    fake.setProtos([proto({ github: null })]);
     const { protos } = (await (await request("/api/protos", { cookie })).json()) as { protos: { github: unknown }[] };
     expect(protos[0]!.github).toBeNull();
   });
 
   it("gives the message of the CLI when it fails", async () => {
     const { cookie } = await signIn();
-    setFailure("cannot read the settings of nebula in /etc/nebula/nebula.conf");
+    fake.setFailure("cannot read the settings of nebula in /etc/nebula/nebula.conf");
     const response = await request("/api/protos", { cookie });
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
@@ -215,8 +175,8 @@ describe("live state of the Protos", () => {
 
     // Several reads without a change send nothing: the next event is the change.
     await sleep(100);
-    expect(cliCalls().length).toBeGreaterThan(2);
-    setProtos([proto({ status: "stopped", services: [{ name: "web", state: "exited", health: null }] })]);
+    expect(fake.calls().length).toBeGreaterThan(2);
+    fake.setProtos([proto({ status: "stopped", services: [{ name: "web", state: "exited", health: null }] })]);
     const second = (await stream.next()) as { event: string; data: { protos: CliProto[] } };
     expect(second.event).toBe("protos");
     expect(second.data.protos[0]).toMatchObject({ status: "stopped", services: [{ state: "exited" }] });
@@ -228,10 +188,10 @@ describe("live state of the Protos", () => {
     const stream = events(await request("/api/protos/events", { cookie }));
     expect((await stream.next())!.event).toBe("protos");
 
-    setFailure("Docker is not running");
+    fake.setFailure("Docker is not running");
     expect(await stream.next()).toEqual({ event: "failure", data: { error: "Docker is not running" } });
 
-    setFailure("");
+    fake.setFailure("");
     expect((await stream.next())!.event).toBe("protos");
     await stream.close();
   });
@@ -252,9 +212,9 @@ describe("live state of the Protos", () => {
     await stream.next();
     await stream.close();
     await sleep(50);
-    const calls = cliCalls().length;
+    const calls = fake.calls().length;
     await sleep(100);
-    expect(cliCalls().length).toBe(calls);
+    expect(fake.calls().length).toBe(calls);
   });
 
   it("closes once its session ends, from any Device", async () => {
