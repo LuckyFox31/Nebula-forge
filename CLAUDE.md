@@ -127,15 +127,15 @@ scripts/observatory-npm.sh run check                                     # types
 
 - [x] Phase 0 — Décisions et comptes
 - [x] Phase 1 — Essai manuel (Remote Control et SSH Desktop validés)
-- [ ] Phase 2 — Socle sécurisé : `nebula-config`, `bootstrap.yml`, `site.yml`, rôles `base`, `users`, `security`, `wireguard`
+- [x] Phase 2 — Socle sécurisé : `nebula-config`, `bootstrap.yml`, `site.yml`, rôles `base`, `users`, `security`, `wireguard`
   - Validé si : aucun port TCP visible sur l'IP publique ; SSH via WireGuard
-- [ ] Phase 3 — Docker et exposition : `docker` (deux verrous), `traefik`, `cloudflared`, tunnel + DNS wildcard + Access
+- [x] Phase 3 — Docker et exposition : `docker` (deux verrous), `traefik`, `cloudflared`, tunnel + DNS wildcard + Access
   - Validé si : un conteneur de test servi derrière Access ; un `0.0.0.0:8080` volontaire reste invisible
-- [ ] Phase 4 — Outils et Claude : `devtools`, `code-server`, `claude`, CLI `nebula`, Nursery, `first-light`
+- [x] Phase 4 — Outils et Claude : `devtools`, `code-server`, `claude`, CLI `nebula`, Nursery, `first-light`
   - Validé si : un Proto créé depuis le téléphone via la Nursery, avec une Preview exposée et le hot reload
-- [ ] Phase 5 — Sauvegardes et alertes : `backup` (restic), `monitoring` (ntfy.sh)
+- [x] Phase 5 — Sauvegardes et alertes : `backup` (restic), `monitoring` (ntfy.sh)
   - Validé si : une restauration réelle réussie
-- [ ] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
+- [x] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
   - Validé si : réinstallation, puis assistant, puis Ansible, puis restauration = environnement complet ; dépôt rendu public
 - [x] Phase 7 — Observatory V1
 - [ ] Phase 8 — Tâches de nuit
