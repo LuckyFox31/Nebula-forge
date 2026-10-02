@@ -13,6 +13,12 @@ Type=simple
 Environment=CLAUDE_RC_NAME=%i
 WorkingDirectory={{ claude_protos_dir }}/%i
 ExecStart={{ claude_binary }} remote-control --name ${CLAUDE_RC_NAME} --spawn same-dir
+# Without a terminal, Remote Control still redraws its screen on its output every second: some
+# 21,600 lines an hour per session in the journal. Its errors go to its error output, kept with the
+# messages of systemd about the unit; LogFilterPatterns= would be finer, but works in system units
+# only.
+StandardOutput=null
+StandardError=journal
 Restart=always
 RestartSec=10
 

@@ -1711,6 +1711,39 @@
           {{ verify_nursery_process.stat.lnk_source | default('?') }}
         quiet: true
 
+    # The screen Remote Control redraws every second stays out of the journal: the process of the
+    # Nursery writes nothing there while it runs well.
+    - name: As dev, count the lines the process of the Nursery wrote in the journal in the last 30 seconds
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --user
+          - --quiet
+          - --no-pager
+          - --since=-30s
+          - "_PID={{ verify_nursery.status.MainPID }}"
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      register: verify_nursery_journal
+      changed_when: false
+
+    - name: Assert that the screen of Remote Control stays out of the journal
+      ansible.builtin.assert:
+        that:
+          - verify_nursery.status.StandardOutput | default('') == 'null'
+          - verify_nursery.status.StandardError | default('') == 'journal'
+          - verify_nursery_journal.stdout_lines | length == 0
+        fail_msg: >-
+          the Nursery writes its output to {{ verify_nursery.status.StandardOutput | default('?') }} and its
+          errors to {{ verify_nursery.status.StandardError | default('?') }}, and wrote
+          {{ verify_nursery_journal.stdout_lines | length }} lines in the journal in the last 30 seconds,
+          beginning with {{ verify_nursery_journal.stdout_lines[:3] }}: apply site.yml --tags claude, which
+          restarts it. The sessions of the Protos take the change at their next restart
+          (systemctl --user restart claude-rc@<proto>, as dev).
+        quiet: true
+
     # Remote Control and Claude refuse root, and Nebula never runs Claude as root.
     - name: Look for Claude running as root
       ansible.builtin.command: pgrep --uid root --exact claude
