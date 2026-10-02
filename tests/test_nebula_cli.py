@@ -62,16 +62,20 @@ fi
 # or from FAKE_COMPOSE_CONFIG, or fails without them like in a folder without a compose file;
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
-# running services; "compose up" and "compose stop" fail with the message of
-# FAKE_COMPOSE_FAILS when it is set. Each call is logged with the folder it runs in.
+# running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
+# "compose stop" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when it is set. Each
+# call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
 case "$1 $2" in
-  "compose up"|"compose stop")
+  "compose up"|"compose stop"|"compose logs")
     if [ -n "$FAKE_COMPOSE_FAILS" ]; then
       echo "$FAKE_COMPOSE_FAILS" >&2
       exit 1
+    fi
+    if [ "$2" = "logs" ]; then
+      printf '%s\\n' "$FAKE_LOGS"
     fi ;;
   "compose config")
     if [ -f fake-compose.json ]; then
@@ -863,6 +867,67 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"nebula: error: could not {action} shop: {failure}", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+
+    # --- proto logs -------------------------------------------------------------
+
+    def logs(self, *args, **env):
+        config = compose_config(web={"image": "nginx"}, db={"image": "postgres"})
+        return self.nebula("proto", "logs", *args, FAKE_COMPOSE_CONFIG=config, **env)
+
+    def test_prints_the_last_lines_of_a_service(self):
+        folder = self.add_compose_proto("shop")
+        result = self.logs("shop", "web", "--tail", "50", FAKE_LOGS="listening on :80\nGET / 200")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "listening on :80\nGET / 200\n")
+        # Without colors nor the name of the container before each line: easier to read on a phone.
+        self.assertEqual(self.compose_calls(),
+                         [f"docker compose logs --no-color --no-log-prefix --tail 50 web @ {folder.resolve()}"])
+
+    def test_prints_the_last_100_lines_by_default(self):
+        folder = self.add_compose_proto("shop")
+        self.assertEqual(self.logs("shop", "web").returncode, 0)
+        self.assertEqual(self.compose_calls(),
+                         [f"docker compose logs --no-color --no-log-prefix --tail 100 web @ {folder.resolve()}"])
+
+    def test_follows_the_new_lines_of_a_service(self):
+        folder = self.add_compose_proto("shop")
+        # After "--", the Observatory passes any name as a name, never as an option.
+        result = self.logs("--tail", "500", "--follow", "--", "shop", "web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.compose_calls(), [
+            f"docker compose logs --no-color --no-log-prefix --tail 500 --follow web @ {folder.resolve()}"])
+
+    def test_refuses_an_invalid_number_of_lines(self):
+        self.add_compose_proto("shop")
+        for tail in ("-1", "ten", "1.5", ""):
+            with self.subTest(tail=tail):
+                result = self.logs("shop", "web", f"--tail={tail}")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"invalid number of lines '{tail}'", result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+
+    def test_refuses_the_logs_of_a_service_that_the_proto_does_not_have(self):
+        self.add_compose_proto("shop")
+        result = self.logs("shop", "api")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no service 'api': its services are web, db", result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+
+    def test_refuses_the_logs_of_a_proto_that_does_not_exist_or_has_no_compose_file(self):
+        self.add_proto("blog")
+        for proto, message in (("ghost", "no Proto named 'ghost'"), ("blog", "blog has no compose file yet")):
+            with self.subTest(proto=proto):
+                result = self.logs(proto, "web")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+
+    def test_gives_the_message_of_docker_compose_when_it_cannot_read_the_logs(self):
+        self.add_compose_proto("shop")
+        result = self.logs("shop", "web", FAKE_COMPOSE_FAILS="Cannot connect to the Docker daemon")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot connect to the Docker daemon", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     # --- configuration --------------------------------------------------------
 

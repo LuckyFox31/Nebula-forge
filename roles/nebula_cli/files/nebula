@@ -14,6 +14,8 @@
     nebula proto stop <proto>    stop them, without removing them
     nebula proto restart <proto> [service]
                                  restart them, or a single service
+    nebula proto logs <proto> <service> [--tail N] [--follow]
+                                 print the last lines of a service, then follow the new ones
 
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
@@ -624,6 +626,25 @@ def restart(proto, service, config):
     print(f"Restarted {service} of {proto}")
 
 
+def logs(proto, service, tail, follow, config):
+    """Becomes docker compose logs, rather than running it: whoever stops nebula stops the logs, so
+    that the Observatory ends the follow of a closed page by ending nebula."""
+    folder = compose_proto(proto, config)
+    check_service(proto, service, compose_services(folder))
+    # Without colors nor the name of the container before each line: easier to read on a phone.
+    command = ["docker", "compose", "logs", "--no-color", "--no-log-prefix", "--tail", str(tail)]
+    if follow:
+        command.append("--follow")
+    os.chdir(folder)
+    os.execvp("docker", [*command, service])
+
+
+def line_count(value):
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
+    return int(value)
+
+
 def port_number(value):
     if not value.isdigit() or not 1 <= int(value) <= 65535:
         raise argparse.ArgumentTypeError(f"invalid port '{value}': use a number from 1 to 65535")
@@ -673,6 +694,12 @@ def parse_arguments():
     restart_parser = actions.add_parser("restart", help="restart the containers of a Proto, or a single service")
     restart_parser.add_argument("proto")
     restart_parser.add_argument("service", nargs="?", help="a service of the compose file of the Proto; default: all")
+    logs_parser = actions.add_parser("logs", help="print the last lines of a service of a Proto, then follow them")
+    logs_parser.add_argument("proto")
+    logs_parser.add_argument("service", help="a service of the compose file of the Proto")
+    logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
+                             help="how many of its last lines to print; default: 100")
+    logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
     return parser.parse_args()
 
 
@@ -692,6 +719,8 @@ def main():
             stop(arguments.proto, config)
         elif arguments.action == "restart":
             restart(arguments.proto, arguments.service, config)
+        elif arguments.action == "logs":
+            logs(arguments.proto, arguments.service, arguments.tail, arguments.follow, config)
         elif arguments.json:
             list_protos_json(config)
         else:

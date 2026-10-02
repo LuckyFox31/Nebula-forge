@@ -15,6 +15,10 @@ To start the containers of a Proto, its Previews included, run `nebula proto sta
 `nebula proto stop <proto>` stops them without removing them, and
 `nebula proto restart <proto> [service]` restarts them, or a single service.
 
+To understand why a service of a Proto does not start, run `nebula proto logs <proto> <service>`: it
+prints its last 100 lines, `--tail N` its last N. `--follow` then prints the new ones until stopped:
+never use it here, the command would never end.
+
 To expose a service of the `docker-compose.yml` of a Proto as a Preview, run
 `nebula proto expose <proto> <service>`: it is served on `https://<proto>.{{ nebula_domain }}` for
 the first Preview, `https://<proto>-<service>.{{ nebula_domain }}` for the next ones, behind
