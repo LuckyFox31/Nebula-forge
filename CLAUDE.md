@@ -102,6 +102,7 @@ scripts/wizard-github.sh                                                 # étap
 scripts/wizard-claude.sh                                                 # étape humaine de Claude (claude auth login sous dev), puis Nursery et vérification
 scripts/wizard-phone.sh                                                  # la promesse depuis le téléphone : Proto par la Nursery, Preview, rechargement à chaud, demande d'autorisation
 scripts/wizard-observatory.sh                                            # étape humaine de l'Observatory (mot de passe), puis build, application et vérification
+scripts/wizard-phone-observatory.sh                                      # validation de la phase 7 depuis le téléphone : métriques, Proto et session Claude, Preview, logs, nettoyage et Activity par l'Observatory, puis second passage d'Ansible et vérification
 scripts/wizard-monitoring.sh                                             # étape humaine des alertes (sujet ntfy.sh, abonnement), puis application, alerte de test et vérification
 scripts/wizard-backup.sh                                                 # étapes humaines des sauvegardes (bucket S3, clés), puis application, première sauvegarde, restauration réelle et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
@@ -136,7 +137,7 @@ scripts/observatory-npm.sh run check                                     # types
   - Validé si : une restauration réelle réussie
 - [ ] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
   - Validé si : réinstallation, puis assistant, puis Ansible, puis restauration = environnement complet ; dépôt rendu public
-- [ ] Phase 7 — Observatory V1
+- [x] Phase 7 — Observatory V1
 - [ ] Phase 8 — Tâches de nuit
 
 ## Compétences des agents

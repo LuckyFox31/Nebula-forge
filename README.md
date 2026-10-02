@@ -141,7 +141,10 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    kept, and a value is never replaced without your confirmation.
 
 3. **Try it from your phone**: `scripts/wizard-phone.sh` walks you through creating a Proto from the
-   Nursery, exposing a Preview, watching the hot reload and answering a permission request.
+   Nursery, exposing a Preview, watching the hot reload and answering a permission request. Then
+   `scripts/wizard-phone-observatory.sh` walks you through driving Nebula from the Observatory: the
+   metrics, a Proto and its Claude session, a Preview, the live logs, code-server, cleaning Docker
+   and the volumes, and Activity.
 
 While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
 (`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets
