@@ -30,7 +30,8 @@ observatory_service: nebula-observatory.service
 # named after the state directory: finding ~/.config/nebula-observatory, systemd would take it for
 # the state directory of a systemd older than 254 and link ~/.local/state/nebula-observatory to it.
 observatory_config: "{{ observatory_home }}/.config/nebula/observatory.json"
-# The database (sessions), created by systemd (StateDirectory=): never backed up.
+# The databases (sessions, metrics of the last 7 days), created by systemd (StateDirectory=):
+# never backed up.
 observatory_state_dir: "{{ observatory_home }}/.local/state/nebula-observatory"
 # Where the configuration was before: removed with its database, and with the link systemd made
 # to it. The Devices then sign in again.

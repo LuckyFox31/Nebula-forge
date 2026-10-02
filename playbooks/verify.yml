@@ -975,6 +975,17 @@
           ({{ verify_observatory_service.status.SubState | default('') }})
         quiet: true
 
+    # Its memory, sampler and databases included: the Observatory must stay light on the server.
+    - name: Assert that the Observatory uses less than 100 MB of memory
+      ansible.builtin.assert:
+        that:
+          - verify_observatory_service.status.MemoryCurrent | default('') is match('^[0-9]+$')
+          - verify_observatory_service.status.MemoryCurrent | int < 100 * 1000 * 1000
+        fail_msg: >-
+          {{ observatory_service }} uses {{ verify_observatory_service.status.MemoryCurrent | default('an unknown amount of') }}
+          bytes of memory: more than 100 MB
+        quiet: true
+
     # As root: ops cannot even list the directory, which belongs to dev alone.
     - name: Read the configuration of the Observatory and its directory
       ansible.builtin.stat:
@@ -1162,6 +1173,35 @@
               the folder of the Protos holds
               {{ verify_observatory_proto_dirs.files | map(attribute='path') | map('basename') | list }}:
               {{ verify_observatory_protos.json.protos | map(attribute='codeServerUrl') | list }}
+            quiet: true
+
+        # One sample a minute, the first one a minute after the start: a fresh server may wait for it.
+        - name: From the Mac, read the metrics of the last hour through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_metrics
+          until: verify_observatory_metrics.json.server | default([]) | length > 0
+          retries: 12
+          delay: 10
+
+        - name: Assert that the Observatory samples the CPU, memory, disk and network of the server
+          vars:
+            verify_observatory_sample: "{{ verify_observatory_metrics.json.server | last }}"
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_sample.cpu >= 0
+              - verify_observatory_sample.cpu <= 1
+              - verify_observatory_sample.memoryUsed > 0
+              - verify_observatory_sample.memoryUsed < verify_observatory_sample.memoryTotal
+              - verify_observatory_sample.diskUsed > 0
+              - verify_observatory_sample.diskUsed < verify_observatory_sample.diskTotal
+              - verify_observatory_sample.networkReceived >= 0
+              - verify_observatory_sample.networkSent >= 0
+            fail_msg: "the last sample of the Observatory is not one of this server: {{ verify_observatory_sample }}"
             quiet: true
 
         - name: From the Mac, log out of the Observatory without the CSRF token
