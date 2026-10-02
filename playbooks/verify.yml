@@ -2,7 +2,7 @@
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
-# Playwright it installs in a temporary directory then removes, a session of the Observatory it
+# Playwright it installs in a temporary directory then removes, sessions of the Observatory it
 # opens then closes, an action of the Observatory on a Proto that does not exist (one more entry in
 # Activity, purged after 90 days), and a backup it runs (one more snapshot, forgotten by the
 # retention). Each phase adds its own checks.
@@ -1205,6 +1205,29 @@
               is the nebula CLI up to date (site.yml --tags nebula_cli)?
             quiet: true
 
+        # The logs of a service come through the nebula CLI too: those of a Proto that does not exist
+        # end the stream at once, with the message of the CLI.
+        - name: From the Mac, follow the logs of a Proto that does not exist through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_missing_proto }}/services/web/logs/events"
+            headers: "{{ verify_observatory_cookie }}"
+            return_content: true
+            timeout: 30
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_missing_logs
+
+        - name: Assert that the Observatory follows the logs through the nebula CLI
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_missing_logs.content is search('event: failure')
+              - verify_observatory_missing_logs.content is search("no Proto named '" ~ verify_missing_proto ~ "'")
+            fail_msg: >-
+              the Observatory answers {{ verify_observatory_missing_logs.content | default('nothing') }} for the
+              logs of {{ verify_missing_proto }}: is the nebula CLI up to date (site.yml --tags nebula_cli)?
+            quiet: true
+
         # One sample a minute, the first one a minute after the start: a fresh server may wait for it.
         - name: From the Mac, read the metrics of the last hour through the Observatory
           ansible.builtin.uri:
@@ -1816,6 +1839,111 @@
           retries: 10
           delay: 1
           changed_when: false
+
+        # nginx logs each request: the ones of the wait above are in the logs of the test Proto.
+        - name: As dev, read the last lines of the test Proto with the nebula CLI
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, logs, "{{ verify_expose_proto }}", web, --tail, "5"]
+          register: verify_expose_logs
+          changed_when: false
+
+        - name: Assert that nebula proto logs prints the last lines of a service
+          ansible.builtin.assert:
+            that:
+              - verify_expose_logs.stdout is search('"GET / HTTP/1[.]1" 200')
+              - verify_expose_logs.stdout_lines | length <= 5
+            fail_msg: >-
+              nebula proto logs misbehaves (site.yml --tags nebula_cli): {{ verify_expose_logs.stdout }}
+              {{ verify_expose_logs.stderr }}
+            quiet: true
+
+        # A page of the Observatory that follows the logs, then closes: its follow on the server ends
+        # with it. The session ends whatever happens.
+        - name: From the Mac, log in to the Observatory to follow the logs of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_logs_login
+          no_log: true
+
+        - name: Follow the logs of the test Proto through the Observatory
+          vars:
+            verify_logs_cookie: "{{ verify_logs_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          block:
+            # curl leaves after 3 seconds, like a page that closes; the cookie goes through its input,
+            # never on its command line.
+            - name: From the Mac, follow the logs of the test Proto through the Observatory for 3 seconds
+              ansible.builtin.command:
+                argv:
+                  - curl
+                  - --silent
+                  - --no-buffer
+                  - --max-time
+                  - "3"
+                  - --header
+                  - "@-"
+                  - "{{ verify_observatory_url }}/api/protos/{{ verify_expose_proto }}/services/web/logs/events"
+                stdin: "Cookie: {{ verify_logs_cookie }}"
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_logs_follow
+              changed_when: false
+              # 28: curl stopped at the end of its 3 seconds, the stream still open.
+              failed_when: verify_logs_follow.rc not in [0, 28]
+              no_log: true
+
+            - name: As dev, wait for the follow of the closed page to end on the server
+              ansible.builtin.command:
+                argv: [pgrep, --uid, "{{ claude_user }}", --full, "compose logs .*--follow web"]
+              register: verify_logs_process
+              until: verify_logs_process.rc == 1
+              retries: 10
+              delay: 1
+              changed_when: false
+              failed_when: false
+
+            - name: Assert that the Observatory sends the logs live and stops following once the page closes
+              ansible.builtin.assert:
+                that:
+                  - verify_logs_follow.rc == 28
+                  - verify_logs_follow.stdout is search('event: lines')
+                  - verify_logs_follow.stdout is search('GET / HTTP/1[.]1')
+                  - verify_logs_process.rc == 1
+                fail_msg: >-
+                  the Observatory answers {{ verify_logs_follow.stdout | default('nothing') | truncate(500) }}
+                  (curl {{ verify_logs_follow.rc | default('failed') }}) for the logs of the test Proto, and
+                  {{ verify_logs_process.stdout_lines | default([]) | length }} follow processes remain after
+                  the page closed: {{ verify_logs_process.stdout_lines | default([]) }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after following the logs
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers:
+                  Cookie: "{{ verify_logs_cookie }}"
+                  X-CSRF-Token: "{{ verify_logs_login.json.csrfToken }}"
+                status_code: [204]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+              when: verify_logs_login.json.csrfToken is defined
 
         - name: From the Mac, open the exposed test Proto without logging in
           ansible.builtin.uri:
