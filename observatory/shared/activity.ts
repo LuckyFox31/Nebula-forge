@@ -54,6 +54,14 @@ export interface ActionTarget {
   volumes?: string[];
 }
 
+/** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
+export const DOCKER_DISK = ":docker";
+
+/** What an action runs on, one at a time: its Proto, or the disk of Docker. */
+export function actionKey(target: ActionTarget): string {
+  return target.proto ?? DOCKER_DISK;
+}
+
 export interface ActivityEntry extends ActionTarget {
   id: number;
   /** When the action was asked, in milliseconds since the epoch. */

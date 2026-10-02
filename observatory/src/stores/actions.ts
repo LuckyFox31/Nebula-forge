@@ -1,14 +1,19 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { type ActionTarget, type ActivityAction, DISK_ACTIONS, isDeletion, LIFECYCLE_ACTIONS, sessionAction } from "../../shared/activity";
+import {
+  type ActionTarget,
+  type ActivityAction,
+  actionKey,
+  DISK_ACTIONS,
+  isDeletion,
+  LIFECYCLE_ACTIONS,
+  sessionAction,
+} from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { actionDone, actionPending } from "@/lib/activity";
 
 /** The actions on the disk of Docker, on no Proto. */
 export type DiskAction = (typeof DISK_ACTIONS)[number];
-
-// The key of the actions on the disk of Docker: never the name of a Proto, which has no colon.
-export const DOCKER_DISK = ":docker";
 
 /** Where an action on a Proto stands: running, then succeeded or failed with the message of the CLI. */
 export interface ActionState {
@@ -25,8 +30,8 @@ export const useActionsStore = defineStore("actions", () => {
   const lifecycle = ref<ActionState | null>(null);
 
   /** Whether an action runs on the Proto, or on the disk of Docker (DOCKER_DISK). */
-  function running(proto: string): boolean {
-    return states.value[proto]?.status === "running";
+  function running(key: string): boolean {
+    return states.value[key]?.status === "running";
   }
 
   /**
@@ -46,7 +51,7 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
-    if (running(key(target))) return false;
+    if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
     try {
       await api(actionPath(target), { method: "POST", body });
@@ -59,16 +64,13 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   function set(target: ActionTarget, status: ActionState["status"], message: string) {
-    states.value[key(target)] = { target, status, message };
-    if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[key(target)]!;
+    states.value[actionKey(target)] = { target, status, message };
+    if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
   return { states, lifecycle, running, run, runOnDisk };
 });
 
-function key(target: ActionTarget): string {
-  return target.proto ?? DOCKER_DISK;
-}
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [] }: ActionTarget): string {

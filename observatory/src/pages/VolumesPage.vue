@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { RefreshCw, Trash2 } from "@lucide/vue";
+import { DOCKER_DISK } from "../../shared/activity";
 import { inUse, type Volume } from "../../shared/docker";
 import ActionStatus from "@/components/ActionStatus.vue";
 import AppHeader from "@/components/AppHeader.vue";
@@ -11,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { DOCKER_DISK, useActionsStore } from "@/stores/actions";
+import { useActionsStore } from "@/stores/actions";
 
 // The volumes of Docker, with their Proto, size and status: delete one by its name, or purge the
 // orphans once their list is shown.

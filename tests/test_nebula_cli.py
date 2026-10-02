@@ -1450,6 +1450,14 @@ class NebulaCliTest(unittest.TestCase):
             "docker system df -v --format {{json .}}",
         ])
 
+    def test_a_volume_of_a_proto_that_names_its_compose_project_is_never_an_orphan(self):
+        # Its compose file sets name: crm, not the name of its folder.
+        folder = self.add_compose_proto("shop")
+        (folder / "fake-compose.json").write_text(json.dumps({"name": "crm", "services": {"web": {}}}))
+        volumes = self.volume_list(**self.volume_env([("crm_db", "crm"), ("gone_db", "gone")]))
+        self.assertEqual(volumes["crm_db"]["status"], "used")
+        self.assertEqual(volumes["gone_db"]["status"], "orphan")
+
     def test_lists_no_volume_as_an_empty_list(self):
         self.assertEqual(self.volume_list(**self.volume_env([])), {})
 
@@ -1490,6 +1498,12 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.docker_calls()[-2:], ["docker container rm blog-db-1", "docker volume rm blog_db"])
         self.assertIn("blog-db-1", result.stdout)
+
+    def test_refuses_to_delete_a_volume_a_running_container_of_no_proto_uses(self):
+        env = self.volume_env([("cache", "")], [("helper", "running", ["cache"])])
+        result = self.nebula("volume", "delete", "cache", **env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cache is used by the running container helper: stop it first", result.stderr)
 
     def test_refuses_to_delete_a_volume_that_does_not_exist(self):
         for name in ("ghost", "-x", "", "shop"):

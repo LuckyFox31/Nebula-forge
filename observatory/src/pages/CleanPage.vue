@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { Eraser, RefreshCw } from "@lucide/vue";
+import { DOCKER_DISK } from "../../shared/activity";
 import type { CleanEstimate } from "../../shared/docker";
 import ActionStatus from "@/components/ActionStatus.vue";
 import AppHeader from "@/components/AppHeader.vue";
@@ -9,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { DOCKER_DISK, useActionsStore } from "@/stores/actions";
+import { useActionsStore } from "@/stores/actions";
 
 // Frees the disk of Docker in full knowledge: the space a clean would free first, then the clean,
 // which never touches a volume.
@@ -61,8 +62,9 @@ onMounted(load);
         </Button>
       </div>
       <p class="text-sm text-muted-foreground">
-        Removes the images no container uses, the stopped containers and the build cache. Volumes, and the
-        databases they hold, are never touched: see Volumes.
+        Removes the images no container uses, the stopped containers and the build cache. A stopped Proto
+        loses what its containers wrote outside its volumes: its next start creates them again. Volumes, and
+        the databases they hold, are never touched: see Volumes.
       </p>
       <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
 

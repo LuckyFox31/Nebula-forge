@@ -4,7 +4,7 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { type ActionTarget, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
+import { type ActionTarget, actionKey, DOCKER_DISK, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
@@ -21,9 +21,6 @@ import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./stor
 const SESSION_COOKIE = "__Host-observatory_session";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
-// The actions on the disk of Docker run one at a time, apart from those on the Protos: never the name
-// of a Proto, which has no colon.
-const DOCKER_DISK = ":docker";
 
 export interface AppOptions {
   store: Store;
@@ -324,7 +321,7 @@ export function createApp({
    * One action at a time on the same Proto, or on the disk of Docker (DOCKER_DISK).
    */
   async function act(c: Context<Env>, what: ActionTarget, args: string[]) {
-    const key = what.proto ?? DOCKER_DISK;
+    const key = actionKey(what);
     if (busy.has(key)) {
       const on = key === DOCKER_DISK ? "the disk of Docker" : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);

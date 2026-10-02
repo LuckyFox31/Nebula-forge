@@ -839,9 +839,10 @@ nor removed:
                    "bytes": 512000000},
    "total": 1746012500}                 the bytes of the three
 
-The volumes are never counted, nor removed: see nebula volume list. An image only a stopped
-container uses stays, as docker system df counts it: it goes at the next clean, once its container
-is removed.
+The volumes are never counted, nor removed: see nebula volume list. A stopped container goes with
+what it wrote outside its volumes: the next start of its Proto creates it again. An image only a
+stopped container uses stays, as docker system df counts it: it goes at the next clean, once its
+container is removed.
 """
 
 # In this order: the images before the containers, as docker system df counts them, so that a clean
@@ -922,7 +923,8 @@ never renamed nor removed:
                                        which may no longer exist; null without one
      "size": 1500000000,               in bytes, from docker system df; null when Docker cannot tell
      "status": "used",                 used: a container has it, running or stopped, or its Proto
-                                       exists; orphan: neither, nebula volume prune deletes it
+                                       exists (by its folder, or the name its compose file gives);
+                                       orphan: neither, nebula volume prune deletes it
      "containers": [                   the containers that have it, in order of their names
        {"name": "shop-db-1",
         "state": "running"}]}]}        running, paused or restarting: it cannot be deleted
@@ -952,13 +954,29 @@ def read_volumes(config):
     for entry in usage.get("Volumes") or []:
         if entry.get("Name") in volumes:
             volumes[entry["Name"]]["size"] = docker_size(entry.get("Size", ""))
+    projects = None
     for volume in volumes.values():
         volume["containers"].sort(key=lambda container: container["name"])
-        proto = volume["proto"]
-        has_proto = proto is not None and NAME_PATTERN.fullmatch(proto) and (config["protos_dir"] / proto).is_dir()
-        if not volume["containers"] and not has_proto:
+        if volume["containers"]:
+            continue
+        if projects is None:
+            projects = proto_projects(config)
+        if volume["proto"] not in projects:
             volume["status"] = "orphan"
     return [volumes[name] for name in sorted(volumes)]
+
+
+def proto_projects(config):
+    """The compose projects of the existing Protos: the name of their folder, and the name their
+    compose file gives, if another. A Proto that Docker Compose cannot read keeps its folder name."""
+    projects = set()
+    for folder in proto_folders(config["protos_dir"]):
+        projects.add(folder.name)
+        if any((folder / name).is_file() for name in COMPOSE_FILES):
+            result = run("docker", "compose", "config", "--format", "json", cwd=folder)
+            if result.returncode == 0:
+                projects.add(json.loads(result.stdout).get("name"))
+    return projects
 
 
 def list_volumes(config, as_json):
@@ -1164,7 +1182,7 @@ def main():
             list_volumes(config, arguments.json)
         elif arguments.command == "volume" and arguments.action == "delete":
             delete_volume(arguments.volume, config)
-        elif arguments.command == "volume":
+        elif arguments.command == "volume" and arguments.action == "prune":
             prune_volumes(arguments.volumes, config)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)

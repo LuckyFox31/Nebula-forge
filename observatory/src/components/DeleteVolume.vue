@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Trash2 } from "@lucide/vue";
+import { DOCKER_DISK } from "../../shared/activity";
 import { inUse, type Volume } from "../../shared/docker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { DOCKER_DISK, useActionsStore } from "@/stores/actions";
+import { useActionsStore } from "@/stores/actions";
 
 // Deletes a volume, and the data it holds, once its name is typed again. While a running container
 // uses it, the CLI refuses: the Proto must be stopped first.

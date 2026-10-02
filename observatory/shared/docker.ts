@@ -39,7 +39,7 @@ export interface Volume {
 }
 
 /** The states of a container that hold its volumes in use, as for the CLI. */
-export const RUNNING_STATES = ["running", "paused", "restarting"];
+export const RUNNING_STATES: readonly string[] = ["running", "paused", "restarting"];
 
 /** Whether a running container has the volume: the CLI refuses to delete it. */
 export function inUse(volume: Volume): boolean {
