@@ -6,8 +6,11 @@
                                  the same with a local git repository, without GitHub
     nebula proto list            list the Protos, their Previews and the state of their Claude session
     nebula proto list --json     the same in JSON, with their services: see nebula proto list --help
-    nebula proto expose <proto> <service> [--subdomain S] [--port P]
+    nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input]
                                  expose a service of a Proto as a Preview, on a subdomain
+    nebula proto expose <proto> <service> --propose
+                                 print in JSON the subdomain and port it would propose: see
+                                 nebula proto expose --help
     nebula proto unexpose <proto> <service>
                                  stop exposing it
     nebula proto start <proto>   start the containers of a Proto, its Previews included
@@ -467,9 +470,9 @@ def declared_ports(settings):
     return [port for port in dict.fromkeys(ports) if port is not None], missing_image
 
 
-def choose_port(service, settings):
+def choose_port(service, settings, ask):
     declared, missing_image = declared_ports(settings)
-    if sys.stdin.isatty():
+    if ask and sys.stdin.isatty():
         proposal = f" [{declared[0]}]" if declared else ""
         answer = input(f"Port {service} listens on inside its container{proposal}: ").strip()
         if not answer and declared:
@@ -528,27 +531,39 @@ def previews_lock(config):
         yield
 
 
-def expose(proto, service, subdomain, port, config):
+def expose(proto, service, subdomain, port, ask, config):
     folder = existing_proto(proto, config)
     with previews_lock(config):
-        expose_locked(folder, service, subdomain, port, config)
+        expose_locked(folder, service, subdomain, port, ask, config)
     apply_exposures(folder, service)
 
 
-def expose_locked(folder, service, subdomain, port, config):
-    proto = folder.name
+def exposable_services(folder, service):
+    """The Previews of the Proto and the services of its compose file, once checked that the
+    service can be one."""
     exposures = read_exposures(folder)
     services = compose_services(folder)
-    check_service(proto, service, services)
+    check_service(folder.name, service, services)
     if "network_mode" in services[service]:
         raise NebulaError(
             f"{service} sets network_mode: it cannot join the network of Traefik, so it cannot be a Preview"
         )
+    return exposures, services
+
+
+def default_subdomain(proto, service, exposures):
+    """Its own for an exposed service; else the name of the Proto for its first Preview,
+    <proto>-<service> after."""
+    if service in exposures:
+        return exposures[service].subdomain
+    return f"{proto}-{service}" if exposures else proto
+
+
+def expose_locked(folder, service, subdomain, port, ask, config):
+    proto = folder.name
+    exposures, services = exposable_services(folder, service)
     if subdomain is None:
-        if service in exposures:
-            subdomain = exposures[service].subdomain
-        else:
-            subdomain = f"{proto}-{service}" if exposures else proto
+        subdomain = default_subdomain(proto, service, exposures)
         try:
             check_subdomain(subdomain, proto, service, exposures, config)
         except NebulaError as error:
@@ -556,7 +571,7 @@ def expose_locked(folder, service, subdomain, port, config):
     else:
         check_subdomain(subdomain, proto, service, exposures, config)
     if port is None:
-        port = choose_port(service, services[service])
+        port = choose_port(service, services[service], ask)
 
     if service in exposures:
         networks = exposures[service].networks
@@ -567,6 +582,50 @@ def expose_locked(folder, service, subdomain, port, config):
     exposures[service] = Preview(subdomain, port, networks)
     write_exposures(folder, exposures, config)
     print(f"Exposed {service} of {proto}, port {port}, on https://{subdomain}.{config['domain']}")
+
+
+PROPOSE_JSON_FORMAT = """\
+With --propose, nebula changes nothing: it prints one JSON object, for the Observatory and scripts,
+with what nebula proto expose would propose. Fields may be added, never renamed nor removed:
+
+  {"proto": "shop",
+   "service": "web",
+   "exposed": false,              whether the service is already a Preview: then subdomain and port
+                                  are its own, and exposing it again changes them
+   "subdomain": "shop",           the name of the Proto for its first Preview, <proto>-<service> after
+   "subdomain_error": null,       why nebula proto expose would refuse that subdomain (reserved, or
+                                  taken by another Preview or Proto); else null
+   "domain": "example.com",       the Preview is served on https://<subdomain>.<domain>
+   "port": 3000,                  the first port the service declares; null when it declares none
+   "ports": [3000, 9229]}         the TCP ports its compose file then its image declare, in this order
+
+It fails, as nebula proto expose would, when the Proto or the service does not exist, when the
+service cannot be a Preview, or when the Proto has an override that nebula did not generate.
+"""
+
+
+def propose(proto, service, config):
+    """What expose would propose, without the lock: it only reads."""
+    folder = existing_proto(proto, config)
+    exposures, services = exposable_services(folder, service)
+    subdomain = default_subdomain(proto, service, exposures)
+    try:
+        check_subdomain(subdomain, proto, service, exposures, config)
+        subdomain_error = None
+    except NebulaError as error:
+        subdomain_error = str(error)
+    ports, _ = declared_ports(services[service])
+    exposed = service in exposures
+    print(json.dumps({
+        "proto": proto,
+        "service": service,
+        "exposed": exposed,
+        "subdomain": subdomain,
+        "subdomain_error": subdomain_error,
+        "domain": config["domain"],
+        "port": exposures[service].port if exposed else (ports[0] if ports else None),
+        "ports": ports,
+    }, indent=2))
 
 
 def unexpose(proto, service, config):
@@ -672,7 +731,8 @@ def parse_arguments():
         "--json", action="store_true", help="print them in JSON, with their services: format below",
     )
     expose_parser = actions.add_parser(
-        "expose", help="expose a service of a Proto as a Preview, behind Cloudflare Access"
+        "expose", help="expose a service of a Proto as a Preview, behind Cloudflare Access",
+        epilog=PROPOSE_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     expose_parser.add_argument("proto")
     expose_parser.add_argument("service", help="a service of the compose file of the Proto")
@@ -683,6 +743,14 @@ def parse_arguments():
     expose_parser.add_argument(
         "--port", type=port_number,
         help="the port the service listens on inside its container; default: the one it declares",
+    )
+    expose_parser.add_argument(
+        "--no-input", action="store_true",
+        help="never ask for the port, even from a terminal: without --port, the service must declare one",
+    )
+    expose_parser.add_argument(
+        "--propose", action="store_true",
+        help="change nothing: print in JSON the subdomain and port it would propose, format below",
     )
     unexpose_parser = actions.add_parser("unexpose", help="stop exposing a service of a Proto")
     unexpose_parser.add_argument("proto")
@@ -700,7 +768,12 @@ def parse_arguments():
     logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
-    return parser.parse_args()
+    arguments = parser.parse_args()
+    if arguments.action == "expose" and arguments.propose and (
+        arguments.subdomain is not None or arguments.port is not None
+    ):
+        expose_parser.error("--propose proposes the subdomain and the port: give neither --subdomain nor --port")
+    return arguments
 
 
 def main():
@@ -709,8 +782,11 @@ def main():
         config = load_config()
         if arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
+        elif arguments.action == "expose" and arguments.propose:
+            propose(arguments.proto, arguments.service, config)
         elif arguments.action == "expose":
-            expose(arguments.proto, arguments.service, arguments.subdomain, arguments.port, config)
+            expose(arguments.proto, arguments.service, arguments.subdomain, arguments.port,
+                   not arguments.no_input, config)
         elif arguments.action == "unexpose":
             unexpose(arguments.proto, arguments.service, config)
         elif arguments.action == "start":

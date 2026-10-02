@@ -161,7 +161,8 @@ becomes your Nebula again.
   ```bash
   nebula proto create <name>                      # GitHub repository, folder and Claude session
   nebula proto list                               # Protos, their Previews and their Claude session
-  nebula proto expose <proto> <service> [--subdomain S] [--port P]
+  nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input]
+  nebula proto expose <proto> <service> --propose # the subdomain and port it would propose, in JSON
   nebula proto unexpose <proto> <service>
   nebula proto start <proto>                      # its containers, its Previews included
   nebula proto stop <proto>                       # without removing its containers
