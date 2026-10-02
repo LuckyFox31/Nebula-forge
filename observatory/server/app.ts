@@ -8,6 +8,7 @@ import { ACTIVITY_ACTIONS, type ActionTarget } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { ActivityStore } from "./activity.ts";
+import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
 import { NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
@@ -182,6 +183,18 @@ export function createApp({
     return act(c, { action: "restart", proto, service }, ["proto", "restart", "--", proto, service]);
   });
 
+  // The logs of a service, live: its last lines, then the new ones, until the page closes. Each page
+  // has its own follow on the server, stopped with it.
+  api.get("/protos/:name/services/:service/logs/events", (c) => {
+    const { name: proto, service } = c.req.param();
+    return liveStream(c, (send, end) =>
+      followLogs(cli, proto, service, (message) => {
+        send(message.event, message.data);
+        if (message.event !== "lines") end();
+      }),
+    );
+  });
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
 
   /**
@@ -218,24 +231,34 @@ export function createApp({
   api.get("/metrics/events", (c) => liveStream(c, (send) => metrics.subscribe((sample) => send("sample", sample))));
 
   /**
-   * A stream of server-sent events, fed by subscribe until the Device leaves. It ends with its
-   * session: a Device logged out, or lost and logged out from another one, stops receiving it.
+   * A stream of server-sent events, fed by subscribe until the Device leaves, or until the feed ends
+   * it. It ends with its session: a Device logged out, or lost and logged out from another one, stops
+   * receiving it.
    */
-  function liveStream(c: Context<Env>, subscribe: (send: (event: string, data: unknown) => void) => () => void) {
+  function liveStream(
+    c: Context<Env>,
+    subscribe: (send: (event: string, data: unknown) => void, end: () => void) => () => void,
+  ) {
     const session = c.get("session");
     return streamSSE(c, async (stream) => {
       let closed = false;
       let wake = () => {};
-      const unsubscribe = subscribe((event, data) => {
-        void stream.writeSSE({ event, data: JSON.stringify(data) });
-      });
-      stream.onAbort(() => {
+      const close = () => {
         closed = true;
         wake();
-      });
+      };
+      stream.onAbort(close);
+      // The events in order, each written before the stream closes: the last one often ends it.
+      let writing = Promise.resolve();
+      const unsubscribe = subscribe((event, data) => {
+        // A write fails once the Device left: onAbort ends the stream.
+        writing = writing.then(() => stream.writeSSE({ event, data: JSON.stringify(data) })).catch(() => {});
+      }, close);
       while (!closed && store.hasSession(session.id, now())) {
         await stream.write(": keep-alive\n\n");
         await new Promise<void>((resolve) => {
+          // Closed during the write above: no wait.
+          if (closed) return resolve();
           const timer = setTimeout(resolve, heartbeatMs);
           wake = () => {
             clearTimeout(timer);
@@ -244,6 +267,7 @@ export function createApp({
         });
       }
       unsubscribe();
+      await writing;
     });
   }
 

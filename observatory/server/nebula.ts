@@ -12,8 +12,12 @@ export function runNebula(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
-      const message = stderr.trim().replace(ERROR_PREFIX, "") || `${command} ${args.join(" ")} failed: ${error.message}`;
-      reject(new NebulaError(message));
+      reject(failure(command, args, stderr, error.message));
     });
   });
+}
+
+/** The failure of a call of the CLI: what it wrote on its error output, else why it failed. */
+export function failure(command: string, args: string[], stderr: string, reason: string): NebulaError {
+  return new NebulaError(stderr.trim().replace(ERROR_PREFIX, "") || `${command} ${args.join(" ")} failed: ${reason}`);
 }
