@@ -22,8 +22,16 @@ export function sessionAction(action: ActivityAction): SessionAction | null {
   return action.startsWith("session-") ? (action.slice("session-".length) as SessionAction) : null;
 }
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions. */
-export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS, ...SESSION_ACTIVITY_ACTIONS] as const;
+/** The birth and the end of a Proto: delete-with-volumes erases its volumes too, delete keeps them. */
+export const LIFECYCLE_ACTIONS = ["create", "delete", "delete-with-volumes"] as const;
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, and the birth and the end of a Proto. */
+export const ACTIVITY_ACTIONS = [
+  ...PROTO_ACTIONS,
+  ...PREVIEW_ACTIONS,
+  ...SESSION_ACTIVITY_ACTIONS,
+  ...LIFECYCLE_ACTIONS,
+] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
 /** An action, on a whole Proto or a single service of it. */

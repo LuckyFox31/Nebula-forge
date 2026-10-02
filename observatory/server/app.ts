@@ -165,6 +165,32 @@ export function createApp({
 
   api.get("/protos", async (c) => c.json(await protos()));
 
+  // Creates a Proto as nebula proto create does: its repository on GitHub, its folder, the trust of
+  // Claude and its session, started. The CLI alone judges the name: its refusal shows as is.
+  api.post("/protos", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown } | null;
+    if (typeof body?.name !== "string" || body.name === "") {
+      return c.json({ error: "Give the name of the Proto." }, 400);
+    }
+    return act(c, { action: "create", proto: body.name, service: null }, ["proto", "create", "--", body.name]);
+  });
+
+  // Deletes a Proto, once its name is typed again: a mistaken tap deletes nothing. Its volumes go
+  // only when ticked; its repository on GitHub always stays.
+  api.post("/protos/:name/delete", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { confirm?: unknown; volumes?: unknown } | null;
+    if (body?.confirm !== proto) {
+      return c.json({ error: `Type the name of the Proto, ${proto}, to delete it.` }, 400);
+    }
+    if (typeof body.volumes !== "boolean") {
+      return c.json({ error: "Say whether to erase the volumes of the Proto." }, 400);
+    }
+    return body.volumes
+      ? act(c, { action: "delete-with-volumes", proto, service: null }, ["proto", "delete", "--volumes", "--", proto])
+      : act(c, { action: "delete", proto, service: null }, ["proto", "delete", "--", proto]);
+  });
+
   // The state of the Protos, live: sent at once, then at each change.
   api.get("/protos/events", (c) =>
     liveStream(c, (send) => protoFeed.subscribe((message) => send(message.event, message.data))),

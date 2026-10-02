@@ -141,7 +141,7 @@ describe("actions on the containers of a Proto", () => {
 
   it("are unknown beyond start, stop and restart", async () => {
     const session = await signIn();
-    expect((await act("shop/delete", session)).status).toBe(404);
+    expect((await act("shop/pause", session)).status).toBe(404);
     expect((await act("shop/services/web/stop", session)).status).toBe(404);
     expect(fake.calls()).toEqual([]);
   });
