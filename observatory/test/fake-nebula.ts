@@ -4,7 +4,7 @@ import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
-// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list, that of FAKE_NEBULA_PROPOSAL for
+// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for
 // proto expose --propose, a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
@@ -94,9 +94,19 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_LOGS_PID = files.logsPid;
   process.env.FAKE_NEBULA_LOGS_END = files.logsEnd;
 
+  let protos = [proto()];
+  let nursery: { session: string } | undefined = { session: "active" };
+  const writeProtos = () => writeFileSync(files.protos, JSON.stringify({ protos, nursery }));
+
   const fake = {
-    setProtos(protos: CliProto[]) {
-      writeFileSync(files.protos, JSON.stringify({ protos }));
+    setProtos(next: CliProto[]) {
+      protos = next;
+      writeProtos();
+    },
+    /** The state of the session of the Nursery; undefined for a CLI older than it, which omits it. */
+    setNursery(session: string | undefined) {
+      nursery = session === undefined ? undefined : { session };
+      writeProtos();
     },
     setProposal(proposal: PreviewProposal) {
       writeFileSync(files.proposal, JSON.stringify(proposal));
@@ -127,7 +137,7 @@ export function installFakeNebula(directory: string) {
       return readFileSync(files.log, "utf8").split("\n").filter(Boolean);
     },
   };
-  fake.setProtos([proto()]);
+  writeProtos();
   fake.setProposal(proposal());
   return fake;
 }

@@ -7,14 +7,24 @@ export type ProtoAction = (typeof PROTO_ACTIONS)[number];
 /** The actions on the Previews: each one has a route on a single service. */
 export const PREVIEW_ACTIONS = ["expose", "unexpose"] as const;
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, and the Previews. */
-export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS] as const;
+/** The actions on a Claude session: each one has a route on the name of a Proto, or NURSERY. */
+export const SESSION_ACTIONS = ["start", "stop", "restart"] as const;
+export type SessionAction = (typeof SESSION_ACTIONS)[number];
+
+/** The actions on a Claude session, as Activity lists them: apart from those on the containers. */
+export const SESSION_ACTIVITY_ACTIONS = ["session-start", "session-stop", "session-restart"] as const satisfies readonly `session-${SessionAction}`[];
+
+/** The name of the Nursery for the actions on its session, as for the CLI: never that of a Proto. */
+export const NURSERY = "nursery";
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions. */
+export const ACTIVITY_ACTIONS = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS, ...SESSION_ACTIVITY_ACTIONS] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
 /** An action, on a whole Proto or a single service of it. */
 export interface ActionTarget {
   action: ActivityAction;
-  /** The Proto it acts on. */
+  /** The Proto it acts on; NURSERY for the session of the Nursery. */
   proto: string;
   /** The single service it acts on; null for the whole Proto. */
   service: string | null;

@@ -39,6 +39,18 @@ export interface Proto extends CliProto {
   codeServerUrl: string;
 }
 
+/** The Nursery, as nebula proto list --json gives it. */
+export interface Nursery {
+  /** The state of its Claude session (claude-rc@nursery), from systemctl is-active; unknown from an older CLI. */
+  session: string;
+}
+
+/** What the API serves of the Protos, and sends live: them, and the Nursery. */
+export interface ProtosState {
+  protos: Proto[];
+  nursery: Nursery;
+}
+
 /**
  * What nebula proto expose would propose for a service, as nebula proto expose --propose gives it
  * (its format is in nebula proto expose --help).
