@@ -2581,6 +2581,37 @@ class NebulaCliTest(unittest.TestCase):
         report = self.report()
         self.assertEqual((report["status"], report["pull_request"]), ("success", None))
 
+    def test_opens_no_pull_request_when_the_commits_of_a_pulse_change_nothing(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command=(
+            "echo changed > README; git commit --quiet -am Change; git revert --no-edit --quiet HEAD; "
+            "git commit --quiet --allow-empty -m Empty"
+        ))
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.gh_pr_calls(), [])
+        self.assertIsNone(self.report()["pull_request"])
+
+    def test_commits_and_pushes_with_the_git_configuration_of_the_fresh_clone(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        marker = self.root / "ran"
+        program = self.root / "program"
+        program.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+        program.chmod(0o755)
+        # What runs git commands of the Pulse with the token of dev: a clean filter, a signing
+        # program, a credential helper; and where it would push.
+        self.create_pulsar("--modify", command=(
+            "echo 'README filter=evil' > .gitattributes; "
+            f"git config filter.evil.clean {program}; git config commit.gpgsign true; "
+            f"git config gpg.program {program}; git config credential.helper '!{program}'; "
+            f"git config url.{self.root}/nowhere.pushInsteadOf {self.remote()}; echo changed > README"
+        ))
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, self.report()["output"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.remote_file("pulsar/nightly", "README"), "changed\n")
+
     def test_pushes_nothing_from_a_pulsar_that_may_not_modify(self):
         for kind in ("shell", "claude"):
             with self.subTest(kind=kind):

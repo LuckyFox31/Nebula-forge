@@ -176,6 +176,7 @@ class CloneBase(typing.NamedTuple):
     branch: str
     push_url: str
     env_copied: bool
+    git_config: bytes
 
 
 class Preview(typing.NamedTuple):
@@ -1313,7 +1314,7 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
     what = text if kind == "shell" else f"a prompt for Claude ({pulsar['model']} model)"
     print(f"Created the Pulsar {name} of {proto}: {what}, on {schedule}")
     if modify:
-        print(f"Its changes come as a draft pull request from the branch {PULSAR_BRANCH.format(pulsar=name)}")
+        print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
     if next_elapse:
         print(f"Its next Pulse: {next_elapse}")
 
@@ -1407,6 +1408,10 @@ def clone_proto(folder, clone, repository):
     return None
 
 
+def pulsar_branch(name):
+    return PULSAR_BRANCH.format(pulsar=name)
+
+
 def git_in(clone, *arguments):
     """git in the clone, as the runner: none of the hooks nor the monitor the Pulse may have set in it
     runs."""
@@ -1436,10 +1441,14 @@ def prepare_clone(folder, clone):
         # Read now: the Pulse may change the remotes of the clone, never where the runner pushes.
         push_url=git_in(clone, "config", "--get", "remote.origin.url").stdout.strip(),
         env_copied=env_copied,
+        # The runner commits and pushes with it, not with what the Pulse made of it: no filter, signing
+        # program nor credential helper of the Pulse runs with the token of dev.
+        git_config=(clone / ".git/config").read_bytes(),
     )
 
 
 def checked_git(clone, what, *arguments):
+    """git in the clone, as the runner; its output, or an error saying what it could not do."""
     result = git_in(clone, *arguments)
     if result.returncode != 0:
         raise NebulaError(f"could not {what}: {(result.stderr or result.stdout).strip()}")
@@ -1463,21 +1472,22 @@ def pull_request_body(pulse_id, proto, pulsar, started, duration, turns, text):
     )
 
 
-def publish(proto, pulsar, pulse_id, clone, repository, base, body):
-    """Commits what the Pulse left, then, if the clone holds commits the base did not, pushes them to
+def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body):
+    """Commits what the Pulse left, then, if the clone differs from the base, pushes its commits to
     the branch of the Pulsar and opens its draft pull request, or updates the open one. Never to the
     default branch (ADR 0018). Returns the URL of the pull request, or None."""
     if not repository:
         raise NebulaError(f"{proto} has no repository on GitHub: nothing was pushed")
-    branch = PULSAR_BRANCH.format(pulsar=pulsar["name"])
+    branch = pulsar_branch(pulsar["name"])
     if branch == base.branch:
         raise NebulaError(f"{branch} is the default branch of {repository}: nothing was pushed")
+    write_atomically(clone / ".git/config", base.git_config.decode(), 0o644)
     if checked_git(clone, "read the changes of the Pulse", "status", "--porcelain", "--untracked-files=all").strip():
         checked_git(clone, "add the changes of the Pulse", "add", "--all")
         checked_git(clone, "commit the changes of the Pulse", "commit", "--quiet", "--no-verify",
                     "--message", f"Pulse {pulse_id} of the Pulsar {pulsar['name']}")
-    commits = checked_git(clone, "count the commits of the Pulse", "rev-list", "--count", f"{base.commit}..HEAD")
-    if int(commits) == 0:
+    # Commits that undo each other, or empty ones, change nothing: no pull request.
+    if git_in(clone, "diff", "--quiet", base.commit, "HEAD").returncode == 0:
         return None
     if base.env_copied and git_in(clone, "diff", "--quiet", base.commit, "HEAD", "--", ".env").returncode != 0:
         raise NebulaError("the commits of the Pulse change .env, copied from the folder of the Proto: nothing was pushed")
@@ -1487,13 +1497,13 @@ def publish(proto, pulsar, pulse_id, clone, repository, base, body):
     if result.returncode != 0:
         raise NebulaError(f"could not list the pull requests of {branch}: {result.stderr.strip()}")
     try:
-        opened = json.loads(result.stdout)
+        open_pull_requests = json.loads(result.stdout)
     except ValueError:
         raise NebulaError(f"could not read the pull requests of {branch}: {result.stdout.strip()}") from None
-    if opened:
-        result = run("gh", "pr", "edit", str(opened[0]["number"]), "--repo", repository, "--body-file", "-",
-                     input=body)
-        url = opened[0]["url"]
+    if open_pull_requests:
+        result = run("gh", "pr", "edit", str(open_pull_requests[0]["number"]), "--repo", repository,
+                     "--body-file", "-", input=body)
+        url = open_pull_requests[0]["url"]
     else:
         result = run("gh", "pr", "create", "--repo", repository, "--draft", "--base", base.branch, "--head", branch,
                      "--title", f"Pulsar {pulsar['name']}", "--body-file", "-", input=body)
@@ -1660,7 +1670,7 @@ def run_pulse(proto, name, config):
         error = error or clone_proto(folder, clone, repository)
         if error:
             messages.append(error)
-        elif run("git", "-C", str(clone), "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
             status, reason = "skipped", "empty repository"
         else:
             base = prepare_clone(folder, clone)
@@ -1679,7 +1689,7 @@ def run_pulse(proto, name, config):
             if status == "success" and pulsar["modify"]:
                 text = output_tail(output) if text is None else text
                 body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
-                pull_request = publish(proto, pulsar, pulse_id, clone, repository, base, body)
+                pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
         if status in PASSED_STATUSES and clone.exists():
             erase_folder(clone)
     except NebulaError as error:

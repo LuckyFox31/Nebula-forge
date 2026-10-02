@@ -3884,6 +3884,8 @@
           loop: "{{ verify_pulsar_pr_open.stdout_lines | default([]) }}"
           register: verify_pulsar_pr_close
           changed_when: true
+          # The deletion of the repository below takes the pull request and its branch with it.
+          failed_when: false
 
         - name: As dev, delete the repository of the test Proto of the draft pull requests
           ansible.builtin.command: "gh repo delete {{ verify_pulsar_pr_repository }} --yes"
