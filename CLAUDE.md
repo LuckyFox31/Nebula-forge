@@ -137,7 +137,7 @@ scripts/observatory-npm.sh run check                                     # types
   - Validé si : une restauration réelle réussie
 - [ ] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
   - Validé si : réinstallation, puis assistant, puis Ansible, puis restauration = environnement complet ; dépôt rendu public
-- [ ] Phase 7 — Observatory V1
+- [x] Phase 7 — Observatory V1
 - [ ] Phase 8 — Tâches de nuit
 
 ## Compétences des agents
