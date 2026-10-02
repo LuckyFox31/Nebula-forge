@@ -20,18 +20,28 @@ export const useActionsStore = defineStore("actions", () => {
     return states.value[proto]?.status === "running";
   }
 
-  /** Runs an action on a Proto, or a single service of it; a second one waits for the first. */
-  async function run(proto: string, action: ActivityAction, service: string | null = null) {
-    if (running(proto)) return;
+  /**
+   * Runs an action on a Proto, or a single service of it, with the body of its form if any; a second
+   * one waits for the first. Tells whether it succeeded.
+   */
+  async function run(
+    proto: string,
+    action: ActivityAction,
+    service: string | null = null,
+    body?: unknown,
+  ): Promise<boolean> {
+    if (running(proto)) return false;
     const target = { action, proto, service };
     states.value[proto] = { target, status: "running", message: actionPending(target) };
     const base = `/protos/${encodeURIComponent(proto)}`;
     const path = service ? `${base}/services/${encodeURIComponent(service)}/${action}` : `${base}/${action}`;
     try {
-      await api(path, { method: "POST" });
+      await api(path, { method: "POST", body });
       states.value[proto] = { target, status: "succeeded", message: actionDone(target) };
+      return true;
     } catch (error) {
       states.value[proto] = { target, status: "failed", message: errorMessage(error) };
+      return false;
     }
   }
 

@@ -4,13 +4,14 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { ACTIVITY_ACTIONS, type ActionTarget } from "../shared/activity.ts";
+import { type ActionTarget, PROTO_ACTIONS } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
+import type { PreviewProposal } from "../shared/protos.ts";
 import type { ActivityStore } from "./activity.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
-import { NebulaError, runNebula } from "./nebula.ts";
+import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
@@ -171,7 +172,7 @@ export function createApp({
 
   // The actions on the containers of a Proto. Like every action, through the nebula CLI only: after
   // "--", a name is never read as an option of the CLI.
-  for (const action of ACTIVITY_ACTIONS) {
+  for (const action of PROTO_ACTIONS) {
     api.post(`/protos/:name/${action}`, (c) => {
       const proto = c.req.param("name");
       return act(c, { action, proto, service: null }, ["proto", action, "--", proto]);
@@ -181,6 +182,45 @@ export function createApp({
   api.post("/protos/:name/services/:service/restart", (c) => {
     const { name: proto, service } = c.req.param();
     return act(c, { action: "restart", proto, service }, ["proto", "restart", "--", proto, service]);
+  });
+
+  // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
+  // starts from them. It only reads, so it is no action, and Activity does not list it.
+  api.get("/protos/:name/services/:service/preview", async (c) => {
+    const { name: proto, service } = c.req.param();
+    const args = ["proto", "expose", "--propose", "--", proto, service];
+    const output = await runNebula(cli, args);
+    try {
+      return c.json({ proposal: JSON.parse(output) as PreviewProposal });
+    } catch {
+      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+    }
+  });
+
+  // Exposes a service as a Preview, on the subdomain and the port of the form, never asking: the CLI
+  // checks both, by its own rules (reserved or taken subdomain, override not made by nebula).
+  api.post("/protos/:name/services/:service/expose", async (c) => {
+    const { name: proto, service } = c.req.param();
+    const body = (await c.req.json().catch(() => null)) as { subdomain?: unknown; port?: unknown } | null;
+    if (typeof body?.subdomain !== "string" || !Number.isInteger(body.port)) {
+      return c.json({ error: "Give the subdomain and the port of the Preview." }, 400);
+    }
+    // With "=": a subdomain that starts with a dash stays a value, which the CLI refuses as a name.
+    return act(c, { action: "expose", proto, service }, [
+      "proto",
+      "expose",
+      "--no-input",
+      `--subdomain=${body.subdomain}`,
+      `--port=${body.port}`,
+      "--",
+      proto,
+      service,
+    ]);
+  });
+
+  api.post("/protos/:name/services/:service/unexpose", (c) => {
+    const { name: proto, service } = c.req.param();
+    return act(c, { action: "unexpose", proto, service }, ["proto", "unexpose", "--", proto, service]);
   });
 
   // The logs of a service, live: its last lines, then the new ones, until the page closes. Each page

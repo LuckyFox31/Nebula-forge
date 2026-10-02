@@ -1,10 +1,11 @@
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import type { CliProto } from "../shared/protos.ts";
+import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
-// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list, a line for any other command.
+// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list, that of FAKE_NEBULA_PROPOSAL for
+// proto expose --propose, a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -27,6 +28,8 @@ if [ "$1 $2" = "proto logs" ]; then
   exec tail -s 0.05 -n +1 -f "$FAKE_NEBULA_LOGS"
 elif [ "$1 $2" = "proto list" ]; then
   cat "$FAKE_NEBULA_PROTOS"
+elif [ "$1 $2 $3" = "proto expose --propose" ]; then
+  cat "$FAKE_NEBULA_PROPOSAL"
 else
   echo "Done"
 fi
@@ -46,6 +49,21 @@ export function proto(fields: Partial<CliProto> = {}): CliProto {
   };
 }
 
+/** A proposal as nebula proto expose --propose gives it. */
+export function proposal(fields: Partial<PreviewProposal> = {}): PreviewProposal {
+  return {
+    proto: "shop",
+    service: "web",
+    exposed: false,
+    subdomain: "shop",
+    subdomain_error: null,
+    domain: "example.com",
+    port: 3000,
+    ports: [3000, 9229],
+    ...fields,
+  };
+}
+
 /**
  * Puts the fake CLI first in the PATH, its files in directory. The caller saves process.env before,
  * and restores it after the test.
@@ -58,6 +76,7 @@ export function installFakeNebula(directory: string) {
   const files = {
     log: join(directory, "nebula.log"),
     protos: join(directory, "protos.json"),
+    proposal: join(directory, "proposal.json"),
     fails: join(directory, "fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
@@ -68,6 +87,7 @@ export function installFakeNebula(directory: string) {
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_NEBULA_LOG = files.log;
   process.env.FAKE_NEBULA_PROTOS = files.protos;
+  process.env.FAKE_NEBULA_PROPOSAL = files.proposal;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
@@ -77,6 +97,9 @@ export function installFakeNebula(directory: string) {
   const fake = {
     setProtos(protos: CliProto[]) {
       writeFileSync(files.protos, JSON.stringify({ protos }));
+    },
+    setProposal(proposal: PreviewProposal) {
+      writeFileSync(files.proposal, JSON.stringify(proposal));
     },
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
@@ -105,5 +128,6 @@ export function installFakeNebula(directory: string) {
     },
   };
   fake.setProtos([proto()]);
+  fake.setProposal(proposal());
   return fake;
 }

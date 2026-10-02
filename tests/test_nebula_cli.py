@@ -594,6 +594,142 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn(" up ", "\n".join(self.calls()))
         self.assertIn("docker compose up", result.stdout)
 
+    # --- proto expose --no-input ---------------------------------------------
+
+    def expose_from_a_terminal(self, *options):
+        """Runs proto expose with a terminal as its input, as a person would, who presses Enter."""
+        primary, secondary = os.openpty()
+        self.addCleanup(os.close, primary)
+        os.write(primary, b"\n")
+        try:
+            config = compose_config(web={"image": "nginx", "expose": ["3000", "9229"]})
+            return subprocess.run(
+                [sys.executable, CLI, "proto", "expose", *options, "shop", "web"],
+                stdin=secondary, capture_output=True, text=True, cwd=self.root, timeout=10,
+                env={**self.env, "FAKE_COMPOSE_CONFIG": config},
+            )
+        finally:
+            os.close(secondary)
+
+    def test_asks_for_the_port_from_a_terminal(self):
+        self.add_compose_proto("shop")
+        result = self.expose_from_a_terminal()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Enter takes the proposed port.
+        self.assertIn("Port web listens on inside its container [3000]", result.stdout)
+        self.assertIn("traefik.http.services.shop.loadbalancer.server.port=3000", self.labels("shop"))
+
+    def test_never_asks_with_no_input_even_from_a_terminal(self):
+        self.add_compose_proto("shop")
+        result = self.expose_from_a_terminal("--no-input")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Port web listens on", result.stdout)
+        self.assertIn("3000, 9229", result.stderr)
+        self.assertIn("--port", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_exposes_with_no_input_like_without_a_terminal(self):
+        self.add_compose_proto("shop")
+        result = self.expose("shop", "web", "--no-input", "--port", "80", "--subdomain", "store")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"traefik.http.routers.store.rule=Host(`store.{DOMAIN}`)", self.labels("shop"))
+
+    # --- proto expose --propose ----------------------------------------------
+
+    def propose(self, proto, service, config=None, **env):
+        result = self.expose(proto, service, "--propose", config=config, **env)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def proposal(self, proto, service, config=None, **env):
+        result = self.propose(proto, service, config=config, **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_proposes_in_json_the_subdomain_and_port_of_a_first_preview(self):
+        self.add_compose_proto("shop")
+        config = compose_config(web={"image": "nginx", "expose": ["3000"]})
+        self.assertEqual(self.proposal("shop", "web", config=config), {
+            "proto": "shop",
+            "service": "web",
+            "exposed": False,
+            "subdomain": "shop",
+            "subdomain_error": None,
+            "domain": DOMAIN,
+            "port": 3000,
+            "ports": [3000],
+        })
+
+    def test_proposes_what_proto_expose_would_choose_and_writes_nothing(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        before = self.override("shop")
+        proposal = self.proposal("shop", "api")
+        self.assertEqual((proposal["subdomain"], proposal["port"], proposal["ports"]), ("shop-api", 8000, [8000]))
+        self.assertEqual(self.override("shop"), before)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         [".git", "compose.override.yml", "docker-compose.yml"])
+        self.assertNotIn(" up ", "\n".join(self.calls()))
+
+    def test_proposes_the_first_of_several_declared_ports_as_the_terminal_does(self):
+        self.add_compose_proto("shop")
+        config = compose_config(web={"image": "nginx", "expose": ["3000", "9229"]})
+        proposal = self.proposal("shop", "web", config=config, FAKE_IMAGE_PORTS='{"80/tcp":{}}')
+        self.assertEqual((proposal["port"], proposal["ports"]), (3000, [3000, 9229, 80]))
+
+    def test_proposes_no_port_when_none_is_declared(self):
+        self.add_compose_proto("shop")
+        proposal = self.proposal("shop", "web")
+        self.assertEqual((proposal["port"], proposal["ports"]), (None, []))
+
+    def test_proposes_the_current_subdomain_and_port_of_an_exposed_service(self):
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "8080", "--subdomain", "store")
+        proposal = self.proposal("shop", "web", FAKE_IMAGE_PORTS='{"80/tcp":{}}')
+        self.assertEqual((proposal["exposed"], proposal["subdomain"], proposal["port"]), (True, "store", 8080))
+        self.assertEqual(proposal["ports"], [80])
+
+    def test_proposes_a_taken_subdomain_with_the_reason_it_is_refused(self):
+        self.add_proto("blog", override="""\
+            # Generated by nebula
+            services:
+              web:
+                labels:
+                  - "traefik.http.routers.shop.rule=Host(`shop.example.com`)"
+            """)
+        self.add_compose_proto("shop")
+        proposal = self.proposal("shop", "web")
+        self.assertEqual(proposal["subdomain"], "shop")
+        self.assertIn("subdomain of a Preview of blog", proposal["subdomain_error"])
+
+    def test_refuses_to_propose_for_an_override_that_nebula_did_not_generate(self):
+        folder = self.add_compose_proto("shop")
+        (folder / "docker-compose.override.yml").write_text("services: {}\n")
+        result = self.propose("shop", "web")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("not generated by nebula", result.stderr)
+
+    def test_refuses_to_propose_for_a_service_that_cannot_be_a_preview(self):
+        self.add_compose_proto("shop")
+        result = self.propose("shop", "db")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no service 'db'", result.stderr)
+        result = self.propose("shop", "web", config=compose_config(web={"image": "nginx", "network_mode": "host"}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("network_mode", result.stderr)
+        result = self.propose("ghost", "web")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'ghost'", result.stderr)
+
+    def test_refuses_to_propose_with_a_chosen_subdomain_or_port(self):
+        self.add_compose_proto("shop")
+        for options in (("--subdomain", "store"), ("--port", "80")):
+            with self.subTest(options=options):
+                result = self.expose("shop", "web", "--propose", *options)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--propose", result.stderr)
+
     # --- proto unexpose -------------------------------------------------------
 
     def test_unexposes_one_preview_and_keeps_the_others(self):

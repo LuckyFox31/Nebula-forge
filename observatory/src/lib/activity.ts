@@ -4,6 +4,8 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
   start: { verb: "Start", doing: "Starting", done: "started" },
   stop: { verb: "Stop", doing: "Stopping", done: "stopped" },
   restart: { verb: "Restart", doing: "Restarting", done: "restarted" },
+  expose: { verb: "Expose", doing: "Exposing", done: "exposed" },
+  unexpose: { verb: "Unexpose", doing: "Unexposing", done: "no longer exposed" },
 };
 
 function subject({ proto, service }: ActionTarget): string {
