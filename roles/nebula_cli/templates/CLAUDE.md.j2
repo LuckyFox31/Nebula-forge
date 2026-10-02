@@ -11,6 +11,10 @@ The name is also the subdomain of its first Preview: lowercase letters, digits a
 
 To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`.
 
+To start the containers of a Proto, its Previews included, run `nebula proto start <proto>`;
+`nebula proto stop <proto>` stops them without removing them, and
+`nebula proto restart <proto> [service]` restarts them, or a single service.
+
 To expose a service of the `docker-compose.yml` of a Proto as a Preview, run
 `nebula proto expose <proto> <service>`: it is served on `https://<proto>.{{ nebula_domain }}` for
 the first Preview, `https://<proto>-<service>.{{ nebula_domain }}` for the next ones, behind
