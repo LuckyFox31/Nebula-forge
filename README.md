@@ -172,8 +172,8 @@ becomes your Nebula again.
   nebula proto restart <proto> [service]          # the whole Proto, or a single service
   nebula proto logs <proto> <service> [--tail N] [--follow]
                                                   # its last lines (100 by default), then the new ones
-  nebula proto delete <proto> [--volumes]         # session, containers, Previews and folder; volumes only
-                                                  # with --volumes; its GitHub repository stays
+  nebula proto delete <proto> [--volumes]         # session, Pulsars, containers, Previews and folder; volumes
+                                                  # only with --volumes; its GitHub repository stays
   nebula session start|stop|restart <proto>       # its Claude session; nursery: the Nursery, never stopped
   nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
                                                   # volume; --dry-run: the space it would free, in JSON
@@ -190,6 +190,11 @@ becomes your Nebula again.
                                                   # them, force-pushes pulsar/<name> and opens one draft pull
                                                   # request, updated by the next Pulses; never main; GitHub only
   nebula pulsar list [<proto>] [--json]           # the Pulsars, of every Proto or of one
+  nebula pulsar edit <proto> <name> [options]     # any option of create, checked again; --no-modify too
+  nebula pulsar pause|resume <proto> <name>       # stop its timer, or start it again
+  nebula pulsar pause-all|resume-all              # the global switch: each Pulse is skipped, and noted
+  nebula pulsar run <proto> <name>                # a Pulse now, by its service, without waiting for it
+  nebula pulsar sync                              # its timers again from the files, after a restore
   nebula pulsar delete <proto> <name>             # a Pulsar and its timer; its reports stay 90 days
   nebula pulse run <proto> <pulsar>               # a Pulse now, as its timer runs it
   nebula pulse list [<proto> [<pulsar>]] [--json] # the Pulses, newest first, with their status

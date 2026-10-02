@@ -20,8 +20,9 @@
     nebula proto logs <proto> <service> [--tail N] [--follow]
                                  print the last lines of a service, then follow the new ones
     nebula proto delete <proto> [--volumes]
-                                 delete a Proto: its Claude session, its containers, its Previews and
-                                 its folder; its volumes only with --volumes; never its repository
+                                 delete a Proto: its Claude session, its Pulsars, its containers, its
+                                 Previews and its folder; its volumes only with --volumes; never its
+                                 repository
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -46,6 +47,19 @@
                                  the same with a prompt, run by claude -p in the clone
     nebula pulsar list [<proto>] [--json]
                                  list the Pulsars, of every Proto or of one: see nebula pulsar list --help
+    nebula pulsar edit <proto> <name> [--shell <command> | --claude <prompt>] [--schedule <OnCalendar>]
+                       [--timeout M] [--modify | --no-modify] [--model M] [--max-turns N]
+                                 change a Pulsar, checked as at its creation, and its timer
+    nebula pulsar pause <proto> <name>
+                                 pause a Pulsar: its timer stops, until resumed
+    nebula pulsar resume <proto> <name>
+                                 resume it: its timer starts again
+    nebula pulsar pause-all      pause every Pulsar: each Pulse their timers start is skipped, and noted
+    nebula pulsar resume-all     resume them
+    nebula pulsar run <proto> <name>
+                                 start a Pulse of a Pulsar now, as its timer would, without waiting for it
+    nebula pulsar sync           create again the timers of the Pulsars from their files, after a restore;
+                                 never changes a Pulsar
     nebula pulsar delete <proto> <name>
                                  delete a Pulsar, its timer, and what its last Pulse left
     nebula pulse run <proto> <pulsar>
@@ -126,6 +140,12 @@ SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\
 # holds Persistent=true, and nebula writes its schedule in a drop-in of the instance.
 PULSE_UNIT = "nebula-pulse@{proto}.{pulsar}"
 SCHEDULE_DROPIN = "schedule.conf"
+# The global switch of the Pulsars: while this file is in the folder of the Pulsars, every Pulse is
+# skipped. Backed up with them: a restored server stays paused.
+PAUSED_FILE = ".paused"
+# Why a Pulse was skipped before it ran.
+ALL_PAUSED = "all Pulsars paused"
+PULSAR_PAUSED = "Pulsar paused"
 # The maximum duration of a Pulse, in minutes: 30 by default, a day at most.
 DEFAULT_TIMEOUT = 30
 MAX_TIMEOUT = 24 * 60
@@ -838,8 +858,8 @@ def session_action(action, name, config):
 
 
 def delete(name, volumes, config):
-    """Deletes a Proto: its Claude session, then its containers, then its folder, which holds its
-    Previews. Each step can be done again: a deletion that failed half way ends when asked again.
+    """Deletes a Proto: its Claude session, its Pulsars, then its containers, then its folder, which
+    holds its Previews. Each step can be done again: a deletion that failed half way ends when asked again.
     Its repository on GitHub always stays: nebula never deletes one, whatever the token allows."""
     folder = existing_proto(name, config)
     if folder.is_symlink():
@@ -851,6 +871,9 @@ def delete(name, volumes, config):
     if result.returncode != 0:
         raise NebulaError(f"could not stop the Claude session of {name}: {result.stderr.strip()}")
     print(f"Stopped the Claude session of {name}")
+
+    # Then its Pulsars: none starts a Pulse on a Proto being deleted.
+    delete_proto_pulsars(name, config)
 
     if any((folder / file).is_file() for file in COMPOSE_FILES):
         command = ["docker", "compose", "down", "--remove-orphans"]
@@ -1148,7 +1171,8 @@ never renamed nor removed:
      "max_turns": 50,                  claude only: the maximum number of turns of Claude
      "model": "default",               claude only: default (the one of the subscription), opus,
                                        sonnet or haiku
-     "enabled": true}]}
+     "enabled": true}],                false while paused: its timer is stopped
+   "paused": false}                    true while all the Pulsars are paused: each Pulse is skipped
 """
 
 
@@ -1247,18 +1271,34 @@ def systemctl(*arguments):
         raise NebulaError(f"systemctl --user {' '.join(arguments)} failed: {result.stderr.strip()}")
 
 
-def install_timer(proto, pulsar):
-    """Writes the schedule of the Pulsar in a drop-in of its timer, then starts the timer."""
-    path = schedule_dropin(proto, pulsar["name"])
-    path.parent.mkdir(parents=True, exist_ok=True)
+def schedule_text(pulsar):
     # % starts a specifier of systemd: %% is a %.
-    write_atomically(path, (
+    return (
         f"{GENERATED_MARKER}: do not edit by hand, use nebula pulsar.\n"
         "[Timer]\n"
         f"OnCalendar={pulsar['schedule'].replace('%', '%%')}\n"
-    ), 0o644)
+    )
+
+
+def write_schedule(proto, pulsar):
+    """Writes the schedule of the Pulsar in a drop-in of its timer. Returns whether it changed."""
+    path = schedule_dropin(proto, pulsar["name"])
+    text = schedule_text(pulsar)
+    with contextlib.suppress(OSError):
+        if path.read_text() == text:
+            return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomically(path, text, 0o644)
+    return True
+
+
+def install_timer(proto, pulsar):
+    """Writes the schedule of the Pulsar, then starts its timer, unless the Pulsar is paused: systemd
+    reads the new schedule at the reload."""
+    write_schedule(proto, pulsar)
     systemctl("daemon-reload")
-    systemctl("enable", "--now", f"{pulse_unit(proto, pulsar['name'])}.timer")
+    if pulsar["enabled"]:
+        systemctl("enable", "--now", f"{pulse_unit(proto, pulsar['name'])}.timer")
 
 
 def remove_timer(proto, name):
@@ -1311,8 +1351,7 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
             shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
             run("systemctl", "--user", "daemon-reload")
             raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
-    what = text if kind == "shell" else f"a prompt for Claude ({pulsar['model']} model)"
-    print(f"Created the Pulsar {name} of {proto}: {what}, on {schedule}")
+    print(f"Created the Pulsar {name} of {proto}: {describe_pulsar(pulsar)}, on {schedule}")
     if modify:
         print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
     if next_elapse:
@@ -1338,15 +1377,19 @@ def list_pulsars(proto, as_json, config):
         for name in protos
         for pulsar in sorted(read_pulsars(name, config), key=lambda pulsar: pulsar["name"])
     ]
+    paused = all_paused(config)
     if as_json:
-        print(json.dumps({"pulsars": pulsars}, indent=2))
+        print(json.dumps({"pulsars": pulsars, "paused": paused}, indent=2))
         return
+    if paused:
+        print("All the Pulsars are paused: each Pulse is skipped until nebula pulsar resume-all")
     if not pulsars:
         print("No Pulsars yet: create one with nebula pulsar create <proto> <name> --shell <command> "
               "(or --claude <prompt>) --schedule <OnCalendar>")
         return
-    rows = [("PROTO", "PULSAR", "KIND", "SCHEDULE")]
-    rows += [(pulsar["proto"], pulsar["name"], pulsar["kind"], pulsar["schedule"]) for pulsar in pulsars]
+    rows = [("PROTO", "PULSAR", "KIND", "STATE", "SCHEDULE")]
+    rows += [(pulsar["proto"], pulsar["name"], pulsar["kind"], "enabled" if pulsar["enabled"] else "paused",
+              pulsar["schedule"]) for pulsar in pulsars]
     print_table(rows)
 
 
@@ -1359,6 +1402,171 @@ def delete_pulsar(proto, name, config):
         remove_pulse_leftovers(proto, name, config)
         write_pulsars(proto, [pulsar for pulsar in read_pulsars(proto, config) if pulsar["name"] != name], config)
     print(f"Deleted the Pulsar {name} of {proto}: no Pulse runs any more; its reports stay {REPORT_DAYS} days")
+
+
+def edit_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+    """Changes the fields given, checked as at the creation of the Pulsar, then its timer. A Pulsar
+    that changes kind takes the defaults of the new one for what is not given."""
+    if all(value is None for value in (kind, schedule, timeout, max_turns, model, modify)):
+        raise NebulaError("nothing to change: give at least one option, see nebula pulsar edit --help")
+    current = find_pulsar(proto, name, config)
+    folder = existing_proto(proto, config)
+    if kind is None:
+        kind = current["kind"]
+        text = current["command"] if kind == "shell" else current["prompt"]
+    if kind == "claude" and current["kind"] == "claude":
+        model = current["model"] if model is None else model
+        max_turns = current["max_turns"] if max_turns is None else max_turns
+    schedule = current["schedule"] if schedule is None else schedule
+    pulsar = new_pulsar(name, kind, text, schedule, current["timeout"] if timeout is None else timeout,
+                        max_turns, model, current["modify"] if modify is None else modify)
+    pulsar["enabled"] = current["enabled"]
+    if pulsar["modify"] and not github_name(folder):
+        raise NebulaError(
+            f"{proto} has no repository on GitHub: a Pulsar that may modify proposes its changes there, "
+            "as a draft pull request; keep it without --modify"
+        )
+    next_elapse = check_schedule(schedule)
+    with pulsars_lock(config):
+        pulsars = read_pulsars(proto, config)
+        index = next((index for index, other in enumerate(pulsars) if other["name"] == name), None)
+        if index is None:
+            raise NebulaError(f"no Pulsar named '{name}' in {proto}: see nebula pulsar list")
+        previous = pulsars[index]
+        write_pulsars(proto, pulsars[:index] + [pulsar] + pulsars[index + 1:], config)
+        try:
+            install_timer(proto, pulsar)
+        except NebulaError as error:
+            write_pulsars(proto, pulsars, config)
+            write_schedule(proto, previous)
+            run("systemctl", "--user", "daemon-reload")
+            raise NebulaError(f"could not update the timer of the Pulsar: {error}\nThe Pulsar was not changed") from None
+    print(f"Edited the Pulsar {name} of {proto}: {describe_pulsar(pulsar)}, on {schedule}")
+    if not pulsar["enabled"]:
+        print(f"It stays paused: nebula pulsar resume {proto} {name} starts its timer again")
+    elif next_elapse:
+        print(f"Its next Pulse: {next_elapse}")
+
+
+def describe_pulsar(pulsar):
+    return pulsar["command"] if pulsar["kind"] == "shell" else f"a prompt for Claude ({pulsar['model']} model)"
+
+
+def set_enabled(proto, name, enabled, config):
+    """Pauses or resumes a Pulsar: its timer stops or starts again, its schedule stays. A running
+    Pulse ends as it would."""
+    with pulsars_lock(config):
+        pulsars = read_pulsars(proto, config)
+        pulsar = find_pulsar(proto, name, config)
+        state = "enabled" if enabled else "paused"
+        if pulsar["enabled"] == enabled:
+            print(f"The Pulsar {name} of {proto} is already {state}")
+            return
+        pulsar["enabled"] = enabled
+        if enabled:
+            install_timer(proto, pulsar)
+        else:
+            systemctl("disable", "--now", f"{pulse_unit(proto, name)}.timer")
+        write_pulsars(proto, [pulsar if other["name"] == name else other for other in pulsars], config)
+    if enabled:
+        print(f"Resumed the Pulsar {name} of {proto}: its timer runs again")
+    else:
+        print(f"Paused the Pulsar {name} of {proto}: its timer is stopped until nebula pulsar resume {proto} {name}")
+
+
+def paused_file(config):
+    return config["pulsars_dir"] / PAUSED_FILE
+
+
+def all_paused(config):
+    return paused_file(config).exists()
+
+
+def set_all_paused(paused, config):
+    """The global switch: the timers keep running, and the runner skips each Pulse they start."""
+    with pulsars_lock(config):
+        if paused:
+            paused_file(config).touch(mode=0o600)
+        else:
+            paused_file(config).unlink(missing_ok=True)
+    if paused:
+        print("Paused all the Pulsars: each Pulse is skipped, and noted, until nebula pulsar resume-all")
+    else:
+        print("Resumed all the Pulsars: each runs again on its schedule")
+
+
+def run_pulsar_now(proto, name, config):
+    """Starts the service of the Pulsar, as its timer would: the Pulse runs as dev, out of the session
+    that asked for it, and this command does not wait for its end."""
+    pulsar = find_pulsar(proto, name, config)
+    systemctl("start", "--no-block", f"{pulse_unit(proto, name)}.service")
+    print(f"Started a Pulse of the Pulsar {name} of {proto}: see nebula pulse list {proto} {name}")
+    if all_paused(config) or not pulsar["enabled"]:
+        reason = "all the Pulsars are paused" if all_paused(config) else "the Pulsar is paused"
+        print(f"It is skipped, and noted: {reason}")
+
+
+def unit_state(query, unit):
+    """What systemctl is-enabled or is-active tells of the unit."""
+    return run("systemctl", "--user", query, unit).stdout.strip()
+
+
+def sync_timers(config):
+    """Writes the schedules and starts the timers the files of the Pulsars call for, and stops those of
+    the paused ones; changes nothing when all are in place. The Pulsars themselves are only read
+    (ADR 0001): Ansible calls it after a restore."""
+    with pulsars_lock(config):
+        schedules, starts, stops = [], [], []
+        for path in sorted(config["pulsars_dir"].glob("*.json")):
+            proto = path.stem
+            for pulsar in read_pulsars(proto, config):
+                timer = f"{pulse_unit(proto, pulsar['name'])}.timer"
+                try:
+                    in_place = schedule_dropin(proto, pulsar["name"]).read_text() == schedule_text(pulsar)
+                except OSError:
+                    in_place = False
+                if not in_place:
+                    schedules.append((proto, pulsar))
+                running = unit_state("is-enabled", timer) == "enabled", unit_state("is-active", timer) == "active"
+                if pulsar["enabled"] and running != (True, True):
+                    starts.append(timer)
+                elif not pulsar["enabled"] and any(running):
+                    stops.append(timer)
+        if not (schedules or starts or stops):
+            print("The timers of the Pulsars are in place: nothing changed")
+            return
+        for proto, pulsar in schedules:
+            write_schedule(proto, pulsar)
+            print(f"Wrote the schedule of the Pulsar {pulsar['name']} of {proto}")
+        # Before any start: the templates of the timers may be new too.
+        systemctl("daemon-reload")
+        for timer in starts:
+            systemctl("enable", "--now", timer)
+            print(f"Started {timer}")
+        for timer in stops:
+            systemctl("disable", "--now", timer)
+            print(f"Stopped {timer}, of a paused Pulsar")
+
+
+def delete_proto_pulsars(proto, config):
+    """Deletes the Pulsars of a deleted Proto: their timers, their running Pulses, what their last
+    Pulses left, and their reports."""
+    pulsars = []
+    if pulsars_file(proto, config).exists():
+        with pulsars_lock(config):
+            pulsars = read_pulsars(proto, config)
+            for pulsar in pulsars:
+                remove_timer(proto, pulsar["name"])
+                remove_pulse_leftovers(proto, pulsar["name"], config)
+            write_pulsars(proto, [], config)
+    folder = reports_folder(config)
+    reports = [path for path in folder.glob("*.json") if (match := PULSE_ID.fullmatch(path.stem))
+               and match.group(1) == proto] if folder.is_dir() else []
+    for path in reports:
+        path.unlink(missing_ok=True)
+    if pulsars or reports:
+        names = ", ".join(pulsar["name"] for pulsar in pulsars) or "none left"
+        print(f"Deleted the Pulsars of {proto} ({names}), their timers and their reports")
 
 
 def clone_folder(proto, name, config):
@@ -1662,36 +1870,41 @@ def run_pulse(proto, name, config):
     folder = config["protos_dir"] / proto
     status, reason, code, turns, text, messages, pull_request = "failure", None, None, None, None, [], None
     output = config["pulses_dir"] / f".{pulse_id}.output"
+    skipped = ALL_PAUSED if all_paused(config) else None if pulsar["enabled"] else PULSAR_PAUSED
     try:
-        # The clone a failed Pulse kept until this one, and the stack it may still hold.
-        remove_pulse_leftovers(proto, name, config)
-        repository = github_name(folder) if folder.is_dir() else None
-        error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
-        error = error or clone_proto(folder, clone, repository)
-        if error:
-            messages.append(error)
-        elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
-            status, reason = "skipped", "empty repository"
+        if skipped:
+            # Paused: nothing is touched, not even the clone a failed Pulse kept.
+            status, reason = "skipped", skipped
         else:
-            base = prepare_clone(folder, clone)
-            if pulsar["kind"] == "claude":
-                status, code, turns, text = run_claude(proto, pulsar, clone, config, output, messages)
+            # The clone a failed Pulse kept until this one, and the stack it may still hold.
+            remove_pulse_leftovers(proto, name, config)
+            repository = github_name(folder) if folder.is_dir() else None
+            error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
+            error = error or clone_proto(folder, clone, repository)
+            if error:
+                messages.append(error)
+            elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+                status, reason = "skipped", "empty repository"
             else:
-                with open(output, "wb") as file:
-                    status, code = run_in_clone(["bash", "-c", pulsar["command"]], clone,
-                                                compose_project(proto, name), pulsar["timeout"], file)
-            if status == "timeout":
-                messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
-            result = remove_stack(proto, name, clone)
-            if result.returncode != 0:
-                status = "failure" if status == "success" else status
-                messages.append(f"nebula: could not remove the stack of the Pulse: {result.stderr.strip()}")
-            if status == "success" and pulsar["modify"]:
-                text = output_tail(output) if text is None else text
-                body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
-                pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
-        if status in PASSED_STATUSES and clone.exists():
-            erase_folder(clone)
+                base = prepare_clone(folder, clone)
+                if pulsar["kind"] == "claude":
+                    status, code, turns, text = run_claude(proto, pulsar, clone, config, output, messages)
+                else:
+                    with open(output, "wb") as file:
+                        status, code = run_in_clone(["bash", "-c", pulsar["command"]], clone,
+                                                    compose_project(proto, name), pulsar["timeout"], file)
+                if status == "timeout":
+                    messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
+                result = remove_stack(proto, name, clone)
+                if result.returncode != 0:
+                    status = "failure" if status == "success" else status
+                    messages.append(f"nebula: could not remove the stack of the Pulse: {result.stderr.strip()}")
+                if status == "success" and pulsar["modify"]:
+                    text = output_tail(output) if text is None else text
+                    body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
+                    pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
+            if status in PASSED_STATUSES and clone.exists():
+                erase_folder(clone)
     except NebulaError as error:
         status = "failure" if status in PASSED_STATUSES else status
         messages.append(f"nebula: {error}")
@@ -1995,6 +2208,40 @@ def parse_arguments():
     )
     pulsar_list_parser.add_argument("proto", nargs="?")
     pulsar_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    pulsar_edit_parser = pulsar_actions.add_parser(
+        "edit", help="change a Pulsar, checked as at its creation, and its timer; what is not given stays",
+    )
+    pulsar_edit_parser.add_argument("proto")
+    pulsar_edit_parser.add_argument("name")
+    kind = pulsar_edit_parser.add_mutually_exclusive_group()
+    kind.add_argument("--shell", metavar="COMMAND", help="its command; a claude Pulsar becomes a shell one")
+    kind.add_argument("--claude", metavar="PROMPT", help="its prompt; a shell Pulsar becomes a claude one")
+    pulsar_edit_parser.add_argument("--schedule", metavar="ONCALENDAR", help="when it runs, as OnCalendar= of systemd")
+    pulsar_edit_parser.add_argument(
+        "--modify", action=argparse.BooleanOptionalAction,
+        help="whether its changes may leave the clone, as a draft pull request; only on a Proto of GitHub",
+    )
+    pulsar_edit_parser.add_argument("--timeout", type=timeout_minutes, metavar="MINUTES",
+                                    help="the maximum duration of a Pulse")
+    pulsar_edit_parser.add_argument("--model", metavar="MODEL", help=f"claude only: {', '.join(MODELS)}")
+    pulsar_edit_parser.add_argument("--max-turns", type=turn_count, metavar="N",
+                                    help="claude only: the maximum number of turns of Claude in a Pulse")
+    for action, help_text in (
+        ("pause", "pause a Pulsar: its timer stops until resumed; its schedule stays"),
+        ("resume", "resume a paused Pulsar: its timer starts again"),
+        ("run", "start a Pulse of a Pulsar now, as its timer would, without waiting for its end"),
+    ):
+        action_parser = pulsar_actions.add_parser(action, help=help_text)
+        action_parser.add_argument("proto")
+        action_parser.add_argument("name")
+    pulsar_actions.add_parser(
+        "pause-all", help="pause every Pulsar: each Pulse their timers start is skipped, and noted",
+    )
+    pulsar_actions.add_parser("resume-all", help="resume every Pulsar")
+    pulsar_actions.add_parser(
+        "sync", help="create again the timers of the Pulsars from their files, after a restore; never "
+                     "changes a Pulsar, and nothing when all are in place",
+    )
     pulsar_delete_parser = pulsar_actions.add_parser(
         "delete", help="delete a Pulsar, its timer, and what its last Pulse left; its reports stay",
     )
@@ -2043,6 +2290,19 @@ def main():
                           arguments.timeout, arguments.max_turns, arguments.model, arguments.modify, config)
         elif arguments.command == "pulsar" and arguments.action == "list":
             list_pulsars(arguments.proto, arguments.json, config)
+        elif arguments.command == "pulsar" and arguments.action == "edit":
+            kind = "shell" if arguments.shell is not None else "claude" if arguments.claude is not None else None
+            edit_pulsar(arguments.proto, arguments.name, kind,
+                        arguments.shell if kind == "shell" else arguments.claude, arguments.schedule,
+                        arguments.timeout, arguments.max_turns, arguments.model, arguments.modify, config)
+        elif arguments.command == "pulsar" and arguments.action in ("pause", "resume"):
+            set_enabled(arguments.proto, arguments.name, arguments.action == "resume", config)
+        elif arguments.command == "pulsar" and arguments.action in ("pause-all", "resume-all"):
+            set_all_paused(arguments.action == "pause-all", config)
+        elif arguments.command == "pulsar" and arguments.action == "run":
+            run_pulsar_now(arguments.proto, arguments.name, config)
+        elif arguments.command == "pulsar" and arguments.action == "sync":
+            sync_timers(config)
         elif arguments.command == "pulsar":
             delete_pulsar(arguments.proto, arguments.name, config)
         elif arguments.command == "pulse" and arguments.action == "run":
