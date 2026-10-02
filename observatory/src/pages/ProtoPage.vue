@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from "vue";
 import { RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, RotateCw } from "@lucide/vue";
+import { ArrowLeft, RotateCw, ScrollText } from "@lucide/vue";
 import AppHeader from "@/components/AppHeader.vue";
 import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
@@ -82,6 +82,12 @@ onUnmounted(() => {
                 <span class="flex items-center gap-2">
                   <Badge v-if="service.health" variant="secondary">{{ service.health }}</Badge>
                   <StateBadge :state="service.state" />
+                  <Button as-child variant="ghost" size="icon" class="size-8" :title="`Logs of ${service.name}`">
+                    <RouterLink :to="{ name: 'logs', params: { name: proto.name, service: service.name } }">
+                      <ScrollText aria-hidden="true" />
+                      <span class="sr-only">Logs of {{ service.name }}</span>
+                    </RouterLink>
+                  </Button>
                   <Button
                     variant="ghost"
                     size="icon"

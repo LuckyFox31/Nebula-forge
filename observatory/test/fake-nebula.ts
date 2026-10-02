@@ -1,10 +1,14 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { CliProto } from "../shared/protos.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
 // real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list, a line for any other command.
+// For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
+// lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
+// second), like the real one becomes docker compose logs; or only prints them when
+// FAKE_NEBULA_LOGS_END is set, like logs that end.
 const FAKE_NEBULA = `#!/bin/sh
 echo "$*" >> "$FAKE_NEBULA_LOG"
 if [ -s "$FAKE_NEBULA_DELAY" ]; then
@@ -14,7 +18,14 @@ if [ -s "$FAKE_NEBULA_FAILS" ]; then
   echo "nebula: error: $(cat "$FAKE_NEBULA_FAILS")" >&2
   exit 1
 fi
-if [ "$1 $2" = "proto list" ]; then
+if [ "$1 $2" = "proto logs" ]; then
+  echo $$ > "$FAKE_NEBULA_LOGS_PID"
+  if [ -s "$FAKE_NEBULA_LOGS_END" ]; then
+    cat "$FAKE_NEBULA_LOGS"
+    exit 0
+  fi
+  exec tail -s 0.05 -n +1 -f "$FAKE_NEBULA_LOGS"
+elif [ "$1 $2" = "proto list" ]; then
   cat "$FAKE_NEBULA_PROTOS"
 else
   echo "Done"
@@ -49,15 +60,19 @@ export function installFakeNebula(directory: string) {
     protos: join(directory, "protos.json"),
     fails: join(directory, "fails"),
     delay: join(directory, "delay"),
+    logs: join(directory, "logs"),
+    logsPid: join(directory, "logs.pid"),
+    logsEnd: join(directory, "logs-end"),
   };
-  writeFileSync(files.log, "");
-  writeFileSync(files.fails, "");
-  writeFileSync(files.delay, "");
+  for (const file of [files.log, files.fails, files.delay, files.logs, files.logsPid, files.logsEnd]) writeFileSync(file, "");
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_NEBULA_LOG = files.log;
   process.env.FAKE_NEBULA_PROTOS = files.protos;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
+  process.env.FAKE_NEBULA_LOGS = files.logs;
+  process.env.FAKE_NEBULA_LOGS_PID = files.logsPid;
+  process.env.FAKE_NEBULA_LOGS_END = files.logsEnd;
 
   const fake = {
     setProtos(protos: CliProto[]) {
@@ -70,6 +85,19 @@ export function installFakeNebula(directory: string) {
     /** How long each call of the CLI takes from now on. */
     setDelay(seconds: number) {
       writeFileSync(files.delay, seconds ? String(seconds) : "");
+    },
+    /** Adds lines to the logs of the service: a follow prints them as they come. */
+    addLogs(...lines: string[]) {
+      appendFileSync(files.logs, lines.map((line) => `${line}\n`).join(""));
+    },
+    /** Makes the logs end after their lines from now on, rather than follow them. */
+    endLogs() {
+      writeFileSync(files.logsEnd, "1");
+    },
+    /** The process ID of the last proto logs, once it started. */
+    logsPid(): number | null {
+      const text = readFileSync(files.logsPid, "utf8").trim();
+      return text ? Number(text) : null;
     },
     /** The arguments of each call, in order. */
     calls(): string[] {

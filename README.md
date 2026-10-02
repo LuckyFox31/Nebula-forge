@@ -166,6 +166,8 @@ becomes your Nebula again.
   nebula proto start <proto>                      # its containers, its Previews included
   nebula proto stop <proto>                       # without removing its containers
   nebula proto restart <proto> [service]          # the whole Proto, or a single service
+  nebula proto logs <proto> <service> [--tail N] [--follow]
+                                                  # its last lines (100 by default), then the new ones
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.
