@@ -1,0 +1,12 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# A Pulse of a Pulsar, started by its timer ({{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.timer), as a
+# user unit of {{ nebula_cli_user }}. The runner clones the Proto, runs the Pulsar in the clone, removes
+# what it started and writes its report: nebula pulse list.
+[Unit]
+Description=Nebula: a Pulse of the Pulsar %i
+
+[Service]
+Type=oneshot
+ExecStart={{ nebula_cli_binary }} pulse run %i
+# The runner stops the Pulse at the maximum duration of its Pulsar.
+TimeoutStartSec=infinity

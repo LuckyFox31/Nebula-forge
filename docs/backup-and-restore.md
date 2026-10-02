@@ -9,6 +9,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | Backed up | Path on the server |
 |---|---|
 | The Protos | `/home/dev/protos` |
+| The Pulsars of the Protos (their reports are not backed up) | `/home/dev/.config/nebula/pulsars` |
 | The configuration of Claude (settings, memory, sessions) | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
 | The mark that First Light was created once | `/var/lib/nebula/first-light-created` |

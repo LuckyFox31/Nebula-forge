@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The schedule of a Pulsar, as a user unit of {{ nebula_cli_user }}: one instance <proto>.<pulsar> per
+# Pulsar, enabled by nebula pulsar create. Its OnCalendar= is in the drop-in nebula writes for the
+# instance, in ~/.config/systemd/user/{{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.timer.d/.
+[Unit]
+Description=Nebula: the schedule of the Pulsar %i
+
+[Timer]
+# A Pulse missed while the server was off runs once at boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

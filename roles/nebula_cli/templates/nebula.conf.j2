@@ -9,3 +9,7 @@ github_org = {{ nebula_github_org }}
 domain = {{ nebula_domain }}
 # The network of Traefik, that an exposed service joins (ADR 0005).
 proxy_network = {{ nebula_cli_proxy_network }}
+# The Pulsars, one JSON file per Proto: nebula alone writes them.
+pulsars_dir = {{ nebula_cli_pulsars_dir }}
+# The clones the Pulses work in, and their reports.
+pulses_dir = {{ nebula_cli_pulses_dir }}

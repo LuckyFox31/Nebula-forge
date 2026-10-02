@@ -63,6 +63,14 @@
     verify_disk_volume: "{{ verify_disk_proto }}_data"
     verify_disk_orphan: nebula-verify-orphan
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
+    # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
+    verify_pulsar_proto: nebula-verify-pulsar
+    verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
+    verify_pulsar_name: verify
+    verify_pulsar_unit: "{{ nebula_cli_pulse_unit }}@{{ verify_pulsar_proto }}.{{ verify_pulsar_name }}"
+    verify_pulsar_project: "pulse_{{ verify_pulsar_proto }}_{{ verify_pulsar_name }}"
+    verify_pulsar_clone: "{{ nebula_cli_pulses_dir }}/clones/{{ verify_pulsar_proto }}.{{ verify_pulsar_name }}"
+    verify_pulsar_env: copied-into-the-clone
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
@@ -3339,6 +3347,266 @@
         fail_msg: "SSH private keys are on the server: {{ verify_ssh_private_keys.files | map(attribute='path') | list }}"
         quiet: true
 
+    # --- Pulsars (ADR 0018) ----------------------------------------------------
+
+    # A Proto made by hand, with its stack of the day running, and a shell Pulsar scheduled in the
+    # next minutes: its timer alone starts the Pulse. The Pulse works in a clone outside the folder
+    # of the Protos, with the .env of the Proto and a compose project of its own, then removes its
+    # stack and its clone, never the stack of the day nor the folder of the Proto.
+    - name: Read whether a Proto has the name of the test Proto of the Pulsars
+      ansible.builtin.stat:
+        path: "{{ verify_pulsar_dir }}"
+      become: true
+      register: verify_pulsar_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the Pulsars
+      ansible.builtin.assert:
+        that: not verify_pulsar_existing.stat.exists
+        fail_msg: "{{ verify_pulsar_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check a shell Pulsar run by its timer
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        # Written as root for dev, like the test Proto of nebula proto expose.
+        - name: Create the test Proto of the Pulsars for dev
+          ansible.builtin.file:
+            path: "{{ verify_pulsar_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file and the .env of the test Proto of the Pulsars
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ verify_pulsar_dir }}/{{ item.name }}"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          loop:
+            - name: docker-compose.yml
+              content: |
+                services:
+                  web:
+                    image: {{ verify_docker_test_image }}
+                    volumes:
+                      - data:/data
+                volumes:
+                  data:
+            - name: .env
+              content: "NEBULA_VERIFY={{ verify_pulsar_env }}\n"
+          loop_control:
+            label: "{{ item.name }}"
+          become: true
+          become_user: root
+
+        # A local Proto: the Pulse clones its committed state. The .env stays out of git, as it should.
+        - name: As dev, commit the compose file of the test Proto of the Pulsars
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot init nor commit)
+            set -e
+            git init --quiet
+            git add docker-compose.yml
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test Proto'
+          args:
+            chdir: "{{ verify_pulsar_dir }}"
+            creates: "{{ verify_pulsar_dir }}/.git"
+
+        - name: As dev, start the stack of the day of the test Proto of the Pulsars
+          ansible.builtin.command:
+            cmd: docker compose up --detach --wait
+            chdir: "{{ verify_pulsar_dir }}"
+          changed_when: true
+
+        - name: Read the files of the test Proto of the Pulsars, before its Pulse
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            find . -path ./.git -prune -o -type f -exec sha256sum {} + | sort;
+            git --no-optional-locks status --porcelain --ignored; git rev-parse HEAD; git branch --all
+          args:
+            chdir: "{{ verify_pulsar_dir }}"
+            executable: /bin/bash
+          register: verify_pulsar_before
+          changed_when: false
+
+        # In the time zone of the server, at the start of a minute one to two minutes from now.
+        - name: Read the next minutes on the server
+          ansible.builtin.command: date --date '+2 min' '+%Y-%m-%d %H:%M:00'
+          register: verify_pulsar_schedule
+          changed_when: false
+
+        - name: As dev, create a shell Pulsar on the test Proto, due in the next minutes
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_proto }}"
+              - "{{ verify_pulsar_name }}"
+              - --shell
+              - >-
+                docker compose up --detach --wait && docker compose ps --services --status running &&
+                echo "project=$COMPOSE_PROJECT_NAME" && echo "workdir=$PWD" && cat .env
+              - --schedule
+              - "{{ verify_pulsar_schedule.stdout }}"
+              - --timeout
+              - "5"
+          register: verify_pulsar_create
+          changed_when: true
+
+        - name: As dev, read the timer of the test Pulsar
+          ansible.builtin.systemd_service:
+            name: "{{ verify_pulsar_unit }}.timer"
+            scope: user
+          register: verify_pulsar_timer
+
+        - name: Assert that the test Pulsar has a timer of dev, enabled and due
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_timer.status.ActiveState | default('') == 'active'
+              - verify_pulsar_timer.status.UnitFileState | default('') == 'enabled'
+              - verify_pulsar_timer.status.Persistent | default('') == 'yes'
+              - verify_pulsar_timer.status.NextElapseUSecRealtime | default('') not in ['', 'n/a', '0']
+            fail_msg: >-
+              {{ verify_pulsar_unit }}.timer is {{ verify_pulsar_timer.status.UnitFileState | default('missing') }}
+              and {{ verify_pulsar_timer.status.ActiveState | default('missing') }}, persistent:
+              {{ verify_pulsar_timer.status.Persistent | default('no') }}, next run
+              {{ verify_pulsar_timer.status.NextElapseUSecRealtime | default('never') }}.
+            quiet: true
+
+        # Nobody starts it: the timer does, within two minutes, then the Pulse writes its report at its end.
+        - name: As dev, wait for the timer to run a Pulse of the test Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_name }}", --json]
+          register: verify_pulsar_pulses
+          until: (verify_pulsar_pulses.stdout | from_json).pulses | length > 0
+          retries: 36
+          delay: 10
+          changed_when: false
+
+        - name: As dev, show the report of the Pulse
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, show, "{{ (verify_pulsar_pulses.stdout | from_json).pulses[0].id }}", --json]
+          register: verify_pulsar_show
+          changed_when: false
+
+        - name: Note the report of the Pulse
+          ansible.builtin.set_fact:
+            verify_pulsar_report: "{{ verify_pulsar_show.stdout | from_json }}"
+
+        - name: Assert that the Pulse succeeded in a clone outside the Protos, with the .env and a compose project of its own
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_report.status == 'success'
+              - verify_pulsar_report.clone is none
+              - "'web' in verify_pulsar_report.output.splitlines()"
+              - ('project=' ~ verify_pulsar_project) in verify_pulsar_report.output.splitlines()
+              - ('workdir=' ~ verify_pulsar_clone) in verify_pulsar_report.output.splitlines()
+              - ('NEBULA_VERIFY=' ~ verify_pulsar_env) in verify_pulsar_report.output.splitlines()
+            fail_msg: >-
+              The Pulse of the test Pulsar ended in {{ verify_pulsar_report.status }}
+              ({{ verify_pulsar_report.reason or verify_pulsar_report.exit_code }}); it should succeed in
+              {{ verify_pulsar_clone }}, with the compose project {{ verify_pulsar_project }} and the .env of
+              the Proto. Its output: {{ verify_pulsar_report.output }}
+            quiet: true
+
+        - name: Read the clone of the Pulse
+          ansible.builtin.stat:
+            path: "{{ verify_pulsar_clone }}"
+          register: verify_pulsar_clone_stat
+
+        # Their containers, then their volumes: the Pulse first, then the day.
+        - name: As dev, read what the stack of the Pulse and the one of the day left
+          ansible.builtin.command:
+            argv: "{{ item.0 + ['--quiet', '--filter', 'label=com.docker.compose.project=' ~ item.1] }}"
+          loop: "{{ [['docker', 'container', 'ls', '--all'], ['docker', 'volume', 'ls']] | product([verify_pulsar_project, verify_pulsar_proto]) | list }}"
+          loop_control:
+            label: "{{ item.0[1] }}s of {{ item.1 }}"
+          register: verify_pulsar_stacks
+          changed_when: false
+
+        - name: Assert that the Pulse removed its clone and its stack, and kept the stack of the day
+          ansible.builtin.assert:
+            that:
+              - not verify_pulsar_clone_stat.stat.exists
+              - verify_pulsar_stacks.results[0].stdout == ''
+              - verify_pulsar_stacks.results[1].stdout != ''
+              - verify_pulsar_stacks.results[2].stdout == ''
+              - verify_pulsar_stacks.results[3].stdout != ''
+            fail_msg: >-
+              After the Pulse: the clone {{ verify_pulsar_clone }}
+              {{ 'is still there' if verify_pulsar_clone_stat.stat.exists else 'is gone' }};
+              {% for found in verify_pulsar_stacks.results %}{{ found.item.0[1] }}s of {{ found.item.1 }}:
+              {{ found.stdout_lines | join(', ') or 'none' }};
+              {% endfor %}
+              the stack of the Pulse must be gone, with its volume, and the one of the day untouched.
+            quiet: true
+
+        - name: Read the files of the test Proto of the Pulsars, after its Pulse
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            find . -path ./.git -prune -o -type f -exec sha256sum {} + | sort;
+            git --no-optional-locks status --porcelain --ignored; git rev-parse HEAD; git branch --all
+          args:
+            chdir: "{{ verify_pulsar_dir }}"
+            executable: /bin/bash
+          register: verify_pulsar_after
+          changed_when: false
+
+        - name: Assert that the Pulse never touched the folder of the Proto
+          ansible.builtin.assert:
+            that: verify_pulsar_after.stdout == verify_pulsar_before.stdout
+            fail_msg: >-
+              The folder of the test Proto changed during its Pulse. Before:
+              {{ verify_pulsar_before.stdout_lines }} After: {{ verify_pulsar_after.stdout_lines }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_name }}"]
+          register: verify_pulsar_delete
+          changed_when: true
+          failed_when: verify_pulsar_delete.rc != 0 and verify_pulsar_create.rc | default(1) == 0
+
+        - name: As dev, remove the stack of the day of the test Proto of the Pulsars, with its volume
+          ansible.builtin.command:
+            cmd: docker compose down --volumes --remove-orphans
+            chdir: "{{ verify_pulsar_dir }}"
+            removes: "{{ verify_pulsar_dir }}/docker-compose.yml"
+
+        - name: Find the reports of the test Proto of the Pulsars
+          ansible.builtin.find:
+            paths: "{{ nebula_cli_pulses_dir }}/reports"
+            patterns: "{{ verify_pulsar_proto }}.*.json"
+          register: verify_pulsar_reports
+
+        - name: Remove the reports of the test Proto of the Pulsars
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ verify_pulsar_reports.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+
+        - name: Remove the test Proto of the Pulsars
+          ansible.builtin.file:
+            path: "{{ verify_pulsar_dir }}"
+            state: absent
+          become: true
+          become_user: root
+
+        - name: Assert that the test Pulsar is deleted
+          ansible.builtin.assert:
+            that: verify_pulsar_delete.rc == 0 or verify_pulsar_create.rc | default(1) != 0
+            fail_msg: "nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}"
+            quiet: true
+
     # --- Alerts to the phone (ADR 0013) --------------------------------------
 
     - name: Read the state of the alert timers
@@ -3509,6 +3777,18 @@
               The latest snapshot should hold {{ verify_backup_dir }}/kept.txt, and nothing of
               {{ verify_backup_left_out | map('dirname') | map('dirname') | list }}:
               {{ verify_backup_listing.stdout_lines }}
+            quiet: true
+
+        - name: List the folder of the Pulsars in the latest snapshot
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest, "{{ nebula_cli_pulsars_dir }}"]
+          register: verify_backup_pulsars
+          changed_when: false
+
+        - name: Assert that the snapshot holds the Pulsars
+          ansible.builtin.assert:
+            that: nebula_cli_pulsars_dir in verify_backup_pulsars.stdout_lines
+            fail_msg: "The latest snapshot should hold {{ nebula_cli_pulsars_dir }}: {{ verify_backup_pulsars.stdout_lines }}"
             quiet: true
 
         # A real restoration: from the bucket, into a temporary directory, then compared.

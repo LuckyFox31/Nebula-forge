@@ -1,7 +1,7 @@
 """Tests of the nebula CLI (roles/nebula_cli/files/nebula), called as a command in a temporary folder.
 
-GitHub (gh), systemd (systemctl), Docker (docker) and the remotes of git are replaced by fake
-executables put first in the PATH: they log their arguments and act like the real ones just enough
+GitHub (gh), systemd (systemctl, systemd-analyze), Docker (docker) and the remotes of git are
+replaced by fake executables put first in the PATH: they log their arguments and act like the real ones just enough
 for the CLI.
 
 Run from the root of nebula-forge (standard library only; pytest runs them too):
@@ -16,14 +16,16 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 CLI = pathlib.Path(__file__).parent.parent / "roles/nebula_cli/files/nebula"
 ORG = "my-protos"
 DOMAIN = "example.com"
 
-# gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" creates the folder,
-# like a clone of an empty repository; "repo create" fails when FAKE_GH_CREATE_FAILS is set.
+# gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" clones the bare
+# repository <owner>/<name> of FAKE_GH_REMOTES, or else creates the folder, like a clone of an empty
+# repository; "repo create" fails when FAKE_GH_CREATE_FAILS is set.
 FAKE_GH = """\
 #!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
@@ -41,17 +43,20 @@ case "$1 $2" in
     fi
     echo "https://github.com/$3" ;;
   "repo clone")
+    if [ -d "$FAKE_GH_REMOTES/$3" ]; then
+      exec git clone --quiet "$FAKE_GH_REMOTES/$3" "$4"
+    fi
     mkdir -p "$4/.git" ;;
 esac
 """
 
 # systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop",
-# "restart" and "disable" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
+# "restart", "enable" and "disable" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
 FAKE_SYSTEMCTL = """\
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
 case "$2" in
-  start|stop|restart|disable)
+  start|stop|restart|enable|disable)
     if [ -n "$FAKE_SYSTEMCTL_FAILS" ]; then
       echo "$FAKE_SYSTEMCTL_FAILS" >&2
       exit 1
@@ -71,7 +76,7 @@ fi
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
 # running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
-# "compose stop", "compose down" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
+# "compose stop", "compose down" (with --project-name too) and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
 # it is set; "run" with "--volume <folder>:/proto" empties the folder, as a container running as root
 # would; "volume ls" prints FAKE_VOLUMES, the volumes of the project it filters on, and "compose
 # config" prints the name of the project in JSON. For the disk of Docker: "volume ls --format" prints
@@ -82,6 +87,10 @@ fi
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+if [ "$1 $2 $4" = "compose --project-name down" ] && [ -n "$FAKE_COMPOSE_FAILS" ]; then
+  echo "$FAKE_COMPOSE_FAILS" >&2
+  exit 1
+fi
 if [ "$1 $2 $3" = "volume ls --format" ]; then
   [ -n "$FAKE_VOLUME_LIST" ] && printf '%s\\n' "$FAKE_VOLUME_LIST"
   exit 0
@@ -180,6 +189,31 @@ exec REAL_GIT "$@"
 """
 
 
+# systemd-analyze: "calendar -- <expression>" accepts any expression, and prints when it next comes,
+# unless FAKE_CALENDAR_INVALID is set (it fails as for a typo) or FAKE_CALENDAR_NEVER (it never comes).
+FAKE_SYSTEMD_ANALYZE = """\
+#!/bin/sh
+echo "systemd-analyze $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_CALENDAR_INVALID" ]; then
+  echo "Failed to parse calendar specification '$3': Invalid argument" >&2
+  exit 1
+fi
+echo "  Original form: $3"
+echo "Normalized form: $3"
+if [ -n "$FAKE_CALENDAR_NEVER" ]; then
+  echo "    Next elapse: never"
+else
+  echo "    Next elapse: Sat 2026-10-03 03:00:00 CEST"
+fi
+"""
+
+# The identity of the commits of the tests, and of the commands of their Pulses.
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
 def compose_config(**services):
     """The JSON of docker compose config for these services, each given as its own settings."""
     return json.dumps({"name": "proto", "services": services})
@@ -196,21 +230,26 @@ class NebulaCliTest(unittest.TestCase):
         bin_dir.mkdir()
         fake_git = FAKE_GIT.replace("REAL_GIT", shutil.which("git"))
         for name, script in (("gh", FAKE_GH), ("systemctl", FAKE_SYSTEMCTL), ("docker", FAKE_DOCKER),
-                             ("git", fake_git)):
+                             ("git", fake_git), ("systemd-analyze", FAKE_SYSTEMD_ANALYZE)):
             (bin_dir / name).write_text(script)
             (bin_dir / name).chmod(0o755)
         self.log = self.root / "calls.log"
         self.log.touch()
+        self.pulsars = self.home / ".config/nebula/pulsars"
+        self.pulses = self.home / ".local/state/nebula/pulses"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\nproxy_network = proxy\n"
+            f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
             "NEBULA_CONFIG": str(config),
             "FAKE_LOG": str(self.log),
+            "FAKE_GH_REMOTES": str(self.root / "remotes"),
+            **GIT_IDENTITY,
         }
 
     def nebula(self, *args, **env):
@@ -1546,6 +1585,579 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No orphan volumes", result.stdout)
         self.assertFalse([call for call in self.docker_calls() if " rm " in call])
+
+    # --- pulsar create --------------------------------------------------------
+
+    SCHEDULE = "*-*-* 03:00:00"
+    TIMER = "nebula-pulse@shop.nightly.timer"
+
+    def pulsar(self, *args, **env):
+        return self.nebula("pulsar", *args, **env)
+
+    def create_pulsar(self, *options, proto="shop", name="nightly", command="echo hello", schedule=SCHEDULE, **env):
+        result = self.pulsar("create", proto, name, "--shell", command, "--schedule", schedule, *options, **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def saved_pulsars(self, proto="shop"):
+        return json.loads((self.pulsars / f"{proto}.json").read_text())["pulsars"]
+
+    def timer_dropin(self, instance="shop.nightly"):
+        return self.home / ".config/systemd/user" / f"nebula-pulse@{instance}.timer.d" / "schedule.conf"
+
+    def test_creates_a_shell_pulsar_with_its_defaults(self):
+        self.add_proto("shop")
+        result = self.create_pulsar(command="npm test")
+        self.assertEqual(self.saved_pulsars(), [{
+            "name": "nightly", "kind": "shell", "command": "npm test", "schedule": self.SCHEDULE,
+            "modify": False, "timeout": 30, "enabled": True,
+        }])
+        self.assertIn("nightly", result.stdout)
+        self.assertIn("Sat 2026-10-03 03:00:00 CEST", result.stdout)
+
+    def test_keeps_the_pulsars_readable_by_dev_alone(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.assertEqual((self.pulsars / "shop.json").stat().st_mode & 0o777, 0o600)
+
+    def test_schedules_a_pulsar_with_a_persistent_timer_of_dev(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        # A drop-in of the timer template, which holds Persistent=true: its schedule only.
+        self.assertIn(f"OnCalendar={self.SCHEDULE}", self.timer_dropin().read_text().splitlines())
+        calls = self.calls()
+        self.assertIn(f"systemd-analyze calendar -- {self.SCHEDULE}", calls)
+        self.assertEqual([call for call in calls if call.startswith("systemctl")], [
+            "systemctl --user daemon-reload",
+            f"systemctl --user enable --now {self.TIMER}",
+        ])
+
+    def test_creates_a_pulsar_with_its_maximum_duration(self):
+        self.add_proto("shop")
+        self.create_pulsar("--timeout", "5")
+        self.assertEqual(self.saved_pulsars()[0]["timeout"], 5)
+
+    def test_keeps_the_pulsars_of_a_proto_together(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.create_pulsar(name="nightly")
+        self.create_pulsar(name="weekly")
+        self.create_pulsar(proto="blog", name="nightly")
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["nightly", "weekly"])
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars("blog")], ["nightly"])
+
+    def assert_pulsar_refused(self, message, *args, **env):
+        before = sorted(self.home.rglob("*"))
+        result = self.pulsar("create", *args, **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("systemctl")])
+        self.assertEqual(sorted(self.home.rglob("*")), before)
+
+    def test_refuses_an_invalid_pulsar_name(self):
+        self.add_proto("shop")
+        for name in ("Nightly", "my_task", "-x", "x-", "", "x" * 64, "a.b", "../evil"):
+            with self.subTest(name=name):
+                # After "--", even "-x" reaches the validation of names rather than the options.
+                self.assert_pulsar_refused("lowercase letters, digits and dashes",
+                                           "--shell", "true", "--schedule", "daily", "shop", "--", name)
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_a_name_already_taken_in_the_proto(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.log.write_text("")
+        self.assert_pulsar_refused("shop already has a Pulsar named 'nightly'",
+                                   "shop", "nightly", "--shell", "other", "--schedule", "daily")
+        self.assertEqual(self.saved_pulsars()[0]["command"], "echo hello")
+
+    def test_refuses_a_pulsar_on_a_proto_that_does_not_exist(self):
+        self.assert_pulsar_refused("no Proto named 'ghost'", "ghost", "nightly", "--shell", "true", "--schedule", "daily")
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_a_schedule_that_systemd_cannot_read(self):
+        self.add_proto("shop")
+        self.assert_pulsar_refused("Failed to parse calendar specification 'every night'",
+                                   "shop", "nightly", "--shell", "true", "--schedule", "every night",
+                                   FAKE_CALENDAR_INVALID="1")
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_a_schedule_that_never_comes(self):
+        self.add_proto("shop")
+        self.assert_pulsar_refused("never", "shop", "nightly", "--shell", "true", "--schedule", "2020-01-01 03:00:00",
+                                   FAKE_CALENDAR_NEVER="1")
+
+    def test_refuses_a_schedule_on_several_lines(self):
+        # A line more would be a setting more in the drop-in of the timer.
+        self.add_proto("shop")
+        self.assert_pulsar_refused("invalid schedule", "shop", "nightly", "--shell", "true",
+                                   "--schedule", "daily\nExecStart=/bin/evil")
+        self.assertNotIn("systemd-analyze", "\n".join(self.calls()))
+
+    def test_refuses_an_invalid_maximum_duration(self):
+        self.add_proto("shop")
+        for timeout in ("0", "-5", "1.5", "abc", "1441"):
+            with self.subTest(timeout=timeout):
+                result = self.pulsar("create", "shop", "nightly", "--shell", "true", "--schedule", "daily",
+                                     f"--timeout={timeout}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid maximum duration", result.stderr)
+        self.assertFalse(self.pulsars.exists())
+
+    def test_refuses_an_empty_command(self):
+        self.add_proto("shop")
+        self.assert_pulsar_refused("empty command", "shop", "nightly", "--shell", " ", "--schedule", "daily")
+
+    def test_refuses_a_pulsar_without_a_command_or_a_schedule(self):
+        self.add_proto("shop")
+        for args in (("--schedule", "daily"), ("--shell", "true")):
+            with self.subTest(args=args):
+                result = self.pulsar("create", "shop", "nightly", *args)
+                self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.pulsars.exists())
+
+    def test_keeps_no_pulsar_whose_timer_cannot_start(self):
+        self.add_proto("shop")
+        self.create_pulsar(name="weekly")
+        failure = "Failed to connect to bus: No medium found"
+        result = self.pulsar("create", "shop", "nightly", "--shell", "true", "--schedule", "daily",
+                             FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(failure, result.stderr)
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["weekly"])
+        self.assertFalse(self.timer_dropin().parent.exists())
+
+    # --- pulsar list ----------------------------------------------------------
+
+    def test_lists_the_pulsars_of_every_proto_in_json(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.create_pulsar(name="weekly", schedule="Mon *-*-* 09:00:00")
+        self.create_pulsar(name="nightly")
+        self.create_pulsar(proto="blog", name="audit")
+        result = self.pulsar("list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pulsars = json.loads(result.stdout)["pulsars"]
+        self.assertEqual([(pulsar["proto"], pulsar["name"]) for pulsar in pulsars],
+                         [("blog", "audit"), ("shop", "nightly"), ("shop", "weekly")])
+        self.assertEqual(pulsars[2], {
+            "proto": "shop", "name": "weekly", "kind": "shell", "command": "echo hello",
+            "schedule": "Mon *-*-* 09:00:00", "modify": False, "timeout": 30, "enabled": True,
+        })
+
+    def test_lists_the_pulsars_of_one_proto(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.create_pulsar()
+        self.create_pulsar(proto="blog", name="audit")
+        result = self.pulsar("list", "shop", "--json")
+        self.assertEqual([pulsar["name"] for pulsar in json.loads(result.stdout)["pulsars"]], ["nightly"])
+        result = self.pulsar("list", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0].split(), ["PROTO", "PULSAR", "KIND", "SCHEDULE"])
+        self.assertEqual(lines[1].split(), ["shop", "nightly", "shell", "*-*-*", "03:00:00"])
+        self.assertEqual(len(lines), 2)
+
+    def test_lists_no_pulsar(self):
+        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": []})
+        result = self.pulsar("list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No Pulsars", result.stdout)
+
+    def test_refuses_to_list_the_pulsars_of_a_proto_that_does_not_exist(self):
+        result = self.pulsar("list", "ghost")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'ghost'", result.stderr)
+
+    # --- pulsar delete --------------------------------------------------------
+
+    def test_deletes_a_pulsar_and_its_timer_and_keeps_the_others(self):
+        self.add_proto("shop")
+        self.create_pulsar(name="nightly")
+        self.create_pulsar(name="weekly")
+        self.log.write_text("")
+        result = self.pulsar("delete", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([pulsar["name"] for pulsar in self.saved_pulsars()], ["weekly"])
+        self.assertFalse(self.timer_dropin().parent.exists())
+        self.assertTrue(self.timer_dropin("shop.weekly").exists())
+        systemctl = [call for call in self.calls() if call.startswith("systemctl")]
+        self.assertEqual(systemctl[:2], [
+            f"systemctl --user disable --now {self.TIMER}",
+            "systemctl --user stop nebula-pulse@shop.nightly.service",
+        ])
+        self.assertEqual(systemctl[-1], "systemctl --user daemon-reload")
+        self.assertIn("Deleted the Pulsar nightly of shop", result.stdout)
+
+    def test_deletes_the_last_pulsar_of_a_proto_and_its_file(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.assertEqual(self.pulsar("delete", "shop", "nightly").returncode, 0)
+        self.assertFalse((self.pulsars / "shop.json").exists())
+        self.assertEqual(json.loads(self.pulsar("list", "--json").stdout), {"pulsars": []})
+
+    def test_deletes_the_clone_and_the_stack_a_failed_pulse_left(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 1")
+        self.pulse("run", "shop", "nightly")
+        clone = self.pulses / "clones/shop.nightly"
+        self.assertTrue(clone.is_dir())
+        self.log.write_text("")
+        result = self.pulsar("delete", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(clone.exists())
+        self.assertIn("docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans",
+                      "\n".join(self.calls()))
+
+    def test_refuses_to_delete_a_pulsar_that_does_not_exist(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.log.write_text("")
+        for proto, name in (("shop", "ghost"), ("ghost", "nightly"), ("shop", "../shop")):
+            with self.subTest(proto=proto, name=name):
+                result = self.pulsar("delete", proto, name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no Pulsar named", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.saved_pulsars()), 1)
+
+    # --- pulse run --------------------------------------------------------------
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, check=True, capture_output=True, text=True,
+                              env={**os.environ, **GIT_IDENTITY}).stdout
+
+    def commit(self, folder, files, message="Change"):
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text)
+        self.git("add", "--all", cwd=folder)
+        self.git("commit", "--quiet", "--message", message, cwd=folder)
+
+    def add_github_proto(self, name, files=None):
+        """A Proto cloned from its repository on GitHub: a bare repository of FAKE_GH_REMOTES, empty
+        without files, else holding them on its default branch."""
+        remote = self.root / "remotes" / ORG / name
+        self.git("init", "--quiet", "--bare", "--initial-branch=main", str(remote))
+        folder = self.protos / name
+        self.git("clone", "--quiet", str(remote), str(folder))
+        if files:
+            self.commit(folder, files, "First")
+            self.git("push", "--quiet", "origin", "main", cwd=folder)
+        remotes = self.env.get("FAKE_GIT_REMOTES", "")
+        self.env["FAKE_GIT_REMOTES"] = f"{remotes} {name}=https://github.com/{ORG}/{name}.git".strip()
+        return folder
+
+    def add_local_proto(self, name, files=None):
+        """A Proto created with --local, its commits on main, if files are given."""
+        folder = self.protos / name
+        self.git("init", "--quiet", "--initial-branch=main", str(folder))
+        if files:
+            self.commit(folder, files, "First")
+        return folder
+
+    def snapshot(self, folder):
+        """Every file of a folder, its git repository included, with its content and permissions."""
+        return {
+            str(path.relative_to(folder)): (path.read_bytes() if path.is_file() else None, path.stat().st_mode)
+            for path in sorted(folder.rglob("*"))
+        }
+
+    def pulse(self, *args, **env):
+        return self.nebula("pulse", *args, **env)
+
+    def pulse_ids(self, *args):
+        result = self.pulse("list", *args, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [pulse["id"] for pulse in json.loads(result.stdout)["pulses"]]
+
+    def report(self, pulse_id=None):
+        """The report of a Pulse, by default the latest one."""
+        result = self.pulse("show", pulse_id or self.pulse_ids()[0], "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def set_timeout(self, minutes, proto="shop"):
+        """Below a minute, which the CLI refuses: the runner reads what the file says."""
+        path = self.pulsars / f"{proto}.json"
+        saved = json.loads(path.read_text())
+        for pulsar in saved["pulsars"]:
+            pulsar["timeout"] = minutes
+        path.write_text(json.dumps(saved))
+
+    def clone(self, instance="shop.nightly"):
+        return self.pulses / "clones" / instance
+
+    def test_runs_a_shell_pulse_in_a_fresh_clone_of_the_default_branch(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / "README").write_text("not committed\n")
+        self.create_pulsar(command='echo "pwd=$(pwd)"; echo "project=$COMPOSE_PROJECT_NAME"; cat README')
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        report = self.report()
+        self.assertEqual((report["proto"], report["pulsar"], report["kind"]), ("shop", "nightly", "shell"))
+        self.assertEqual((report["status"], report["reason"], report["exit_code"]), ("success", None, 0))
+        self.assertIn(f"gh repo clone {ORG}/shop", "\n".join(self.calls()))
+        lines = report["output"].splitlines()
+        self.assertIn("pushed", lines)
+        self.assertNotIn("not committed", lines)
+        self.assertIn("project=pulse_shop_nightly", lines)
+        # Outside the folder of the Protos, in the state of dev.
+        workdir = next(line for line in lines if line.startswith("pwd=")).removeprefix("pwd=")
+        self.assertEqual(os.path.realpath(workdir), os.path.realpath(self.clone()))
+        self.assertFalse(os.path.realpath(workdir).startswith(os.path.realpath(self.protos)))
+        self.assertIn(report["id"], result.stdout)
+        self.assertIn("success", result.stdout)
+
+    def test_gives_the_start_and_the_duration_of_a_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="sleep 1")
+        self.pulse("run", "shop", "nightly")
+        report = self.report()
+        self.assertGreaterEqual(report["duration"], 1)
+        self.assertRegex(report["started"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertRegex(report["id"], r"^shop\.nightly\.\d{8}T\d{6}Z$")
+
+    def test_copies_the_env_file_of_the_proto_into_the_clone(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        (folder / ".env").write_text("TOKEN=of-the-day\n")
+        self.create_pulsar(command="cat .env")
+        self.pulse("run", "shop", "nightly")
+        self.assertIn("TOKEN=of-the-day", self.report()["output"])
+
+    def test_runs_without_an_env_file(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="test ! -e .env")
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.report()["status"], "success")
+
+    def test_clones_the_committed_state_of_the_current_branch_of_a_local_proto(self):
+        folder = self.add_local_proto("shop", {"README": "main\n"})
+        self.git("checkout", "--quiet", "-b", "work", cwd=folder)
+        self.commit(folder, {"README": "work\n"})
+        (folder / "README").write_text("not committed\n")
+        self.create_pulsar(command="cat README; git branch --show-current")
+        self.pulse("run", "shop", "nightly")
+        report = self.report()
+        self.assertEqual(report["status"], "success")
+        self.assertEqual(report["output"].splitlines(), ["work", "work"])
+        self.assertFalse([call for call in self.calls() if call.startswith("gh ")])
+
+    def test_never_touches_the_folder_of_the_proto(self):
+        for kind in ("github", "local"):
+            with self.subTest(kind=kind):
+                name = f"shop-{kind}"
+                if kind == "github":
+                    folder = self.add_github_proto(name, {"README": "pushed\n"})
+                else:
+                    folder = self.add_local_proto(name, {"README": "main\n"})
+                (folder / "draft.txt").write_text("work in progress\n")
+                (folder / ".env").write_text("A=1\n")
+                before = self.snapshot(folder)
+                branches = self.git("branch", "--all", cwd=folder)
+                self.create_pulsar(proto=name, command=(
+                    "echo changed > README; rm -f .env; git add --all; git commit --quiet -m Pulse; "
+                    "git push --quiet origin HEAD:main; git push --quiet origin HEAD:pulse; exit 0"
+                ))
+                self.pulse("run", name, "nightly")
+                self.assertEqual(self.snapshot(folder), before)
+                self.assertEqual(self.git("branch", "--all", cwd=folder), branches)
+                self.assertFalse([call for call in self.calls()
+                                  if call.startswith("docker ") and call.endswith(f"@ {folder.resolve()}")])
+
+    def test_removes_the_stack_of_the_pulse_and_never_the_one_of_the_day(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.log.write_text("")
+        self.pulse("run", "shop", "nightly")
+        docker = [call for call in self.calls() if call.startswith("docker ")]
+        self.assertEqual(docker, [
+            "docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans"
+            f" @ {os.path.realpath(self.clone())}",
+        ])
+        self.assertNotIn(str(folder.resolve()), "\n".join(docker))
+
+    def test_removes_the_clone_of_a_successful_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.pulse("run", "shop", "nightly")
+        self.assertFalse(self.clone().exists())
+        self.assertIsNone(self.report()["clone"])
+
+    def test_keeps_the_clone_of_a_failed_pulse_until_the_next_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command='test -e leftover && echo stale; touch leftover; echo "exit $PULSE_EXIT"; exit "$PULSE_EXIT"')
+        result = self.pulse("run", "shop", "nightly", PULSE_EXIT="3")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual((report["status"], report["exit_code"]), ("failure", 3))
+        self.assertIn("exit 3", report["output"])
+        self.assertEqual(os.path.realpath(report["clone"]), os.path.realpath(self.clone()))
+        self.assertTrue((self.clone() / "leftover").exists())
+        # The stack goes even after a failure.
+        self.assertIn("down --volumes", "\n".join(self.calls()))
+
+        result = self.pulse("run", "shop", "nightly", PULSE_EXIT="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.report()
+        self.assertEqual(report["status"], "success")
+        self.assertNotIn("stale", report["output"])
+        self.assertFalse(self.clone().exists())
+
+    def test_skips_a_pulse_on_an_empty_repository(self):
+        marker = self.root / "ran"
+        for kind in ("github", "local"):
+            with self.subTest(kind=kind):
+                name = f"shop-{kind}"
+                if kind == "github":
+                    self.add_github_proto(name)
+                else:
+                    self.add_local_proto(name)
+                self.create_pulsar(proto=name, command=f"touch {marker}")
+                self.log.write_text("")
+                result = self.pulse("run", name, "nightly")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = self.report()
+                self.assertEqual((report["status"], report["reason"]), ("skipped", "empty repository"))
+                self.assertIn("empty repository", result.stdout)
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.clone(f"{name}.nightly").exists())
+                self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
+
+    def test_stops_a_pulse_past_its_maximum_duration(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo started; sleep 30; echo finished")
+        self.set_timeout(0.02)
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "timeout")
+        self.assertLess(report["duration"], 20)
+        self.assertIn("started", report["output"])
+        self.assertNotIn("finished", report["output"])
+        self.assertTrue(self.clone().exists())
+        self.assertIn("down --volumes", "\n".join(self.calls()))
+
+    def test_keeps_the_last_64_kib_of_the_output(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="head -c 100000 /dev/zero | tr '\\0' a; echo; echo END")
+        self.pulse("run", "shop", "nightly")
+        output = self.report()["output"]
+        self.assertLessEqual(len(output.encode()), 64 * 1024)
+        self.assertGreater(len(output), 60 * 1024)
+        self.assertTrue(output.endswith("END\n"))
+
+    def test_fails_a_pulse_whose_stack_cannot_be_removed(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        failure = "Cannot connect to the Docker daemon"
+        result = self.pulse("run", "shop", "nightly", FAKE_COMPOSE_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "failure")
+        self.assertIn(failure, report["output"])
+        self.assertTrue(self.clone().exists())
+
+    def test_fails_a_pulse_of_a_proto_that_no_longer_exists(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        shutil.rmtree(folder)
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "failure")
+        self.assertIn("no Proto named 'shop'", report["output"])
+
+    def test_refuses_to_run_a_pulsar_that_does_not_exist(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        result = self.pulse("run", "shop", "ghost")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Pulsar named 'ghost' in shop", result.stderr)
+        self.assertEqual(self.pulse_ids(), [])
+
+    def test_runs_a_pulsar_named_as_its_timer_names_it(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        result = self.pulse("run", "shop.nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.report()["status"], "success")
+
+    def test_purges_the_reports_older_than_90_days(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        reports = self.pulses / "reports"
+        reports.mkdir(parents=True)
+        now = time.time()
+        for pulse_id, days in (("shop.nightly.20260601T030000Z", 91), ("shop.nightly.20260701T030000Z", 89)):
+            path = reports / f"{pulse_id}.json"
+            path.write_text(json.dumps({"id": pulse_id, "proto": "shop", "pulsar": "nightly", "status": "success",
+                                        "started": "2026-06-01T05:00:00+02:00"}))
+            os.utime(path, (now - days * 86400, now - days * 86400))
+        self.pulse("run", "shop", "nightly")
+        ids = self.pulse_ids()
+        self.assertEqual(len(ids), 2)
+        self.assertIn("shop.nightly.20260701T030000Z", ids)
+        self.assertNotIn("shop.nightly.20260601T030000Z", ids)
+
+    # --- pulse list and show ----------------------------------------------------
+
+    def test_lists_the_pulses_newest_first(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.add_github_proto("blog", {"README": "pushed\n"})
+        self.create_pulsar(command='exit "$PULSE_EXIT"')
+        self.create_pulsar(proto="blog", name="audit")
+        self.pulse("run", "shop", "nightly", PULSE_EXIT="1")
+        self.pulse("run", "shop", "nightly", PULSE_EXIT="0")
+        self.pulse("run", "blog", "audit")
+        result = self.pulse("list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pulses = json.loads(result.stdout)["pulses"]
+        self.assertEqual([(pulse["proto"], pulse["pulsar"], pulse["status"]) for pulse in pulses],
+                         [("blog", "audit", "success"), ("shop", "nightly", "success"), ("shop", "nightly", "failure")])
+        # The output is read with show: a list stays small.
+        self.assertNotIn("output", pulses[0])
+        self.assertEqual(len(self.pulse_ids("shop")), 2)
+        self.assertEqual(len(self.pulse_ids("shop", "nightly")), 2)
+        self.assertEqual(self.pulse_ids("shop", "weekly"), [])
+
+    def test_lists_the_pulses_as_a_table(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.pulse("run", "shop", "nightly")
+        result = self.pulse("list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0].split(), ["PULSE", "STATUS", "STARTED", "DURATION"])
+        self.assertTrue(lines[1].startswith("shop.nightly."))
+        self.assertIn("success", lines[1])
+
+    def test_lists_no_pulse(self):
+        self.assertEqual(self.pulse_ids(), [])
+        result = self.pulse("list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No Pulses", result.stdout)
+
+    def test_shows_a_report_as_text(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo the-output; exit 2")
+        self.pulse("run", "shop", "nightly")
+        pulse_id = self.pulse_ids()[0]
+        result = self.pulse("show", pulse_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(pulse_id, result.stdout)
+        self.assertIn("failure", result.stdout)
+        self.assertIn("the-output", result.stdout)
+        self.assertIn(str(self.clone()), result.stdout)
+
+    def test_refuses_to_show_a_pulse_that_does_not_exist(self):
+        for pulse_id in ("shop.nightly.20260101T000000Z", "../../.config/nebula/pulsars/shop", "x"):
+            with self.subTest(pulse_id=pulse_id):
+                result = self.pulse("show", "--", pulse_id)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no Pulse '{pulse_id}'", result.stderr)
 
     # --- configuration --------------------------------------------------------
 
