@@ -23,6 +23,28 @@
     - "{{ observatory_config | dirname | dirname }}"
     - "{{ observatory_config | dirname }}"
 
+# Servers installed before the configuration moved: systemd had linked the state directory to
+# the old configuration directory, so the database lived there. Both go; at its restart, the
+# Observatory gets a state directory of its own.
+- name: Read the state directory of the Observatory
+  ansible.builtin.stat:
+    path: "{{ observatory_state_dir }}"
+    follow: false
+  register: observatory_state
+
+- name: Remove the link systemd made from the state directory to the old configuration
+  ansible.builtin.file:
+    path: "{{ observatory_state_dir }}"
+    state: absent
+  when: observatory_state.stat.islnk | default(false)
+  notify: Restart the Observatory
+
+- name: Remove the old configuration directory of the Observatory, and its database
+  ansible.builtin.file:
+    path: "{{ observatory_legacy_config_dir }}"
+    state: absent
+  notify: Restart the Observatory
+
 # Its salt is kept when the password did not change: a second run changes nothing.
 - name: Read the digest of the password on the server
   ansible.builtin.slurp:

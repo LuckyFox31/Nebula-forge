@@ -1009,6 +1009,34 @@
         quiet: true
       no_log: true
 
+    - name: Read the state directory of the Observatory and the old configuration directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      become: true
+      loop:
+        - "{{ observatory_state_dir }}"
+        - "{{ observatory_legacy_config_dir }}"
+      register: verify_observatory_dirs
+
+    # A directory of its own, never a link to the configuration (systemd before 254 kept the state
+    # there): the database of the sessions holds nothing to back up.
+    - name: Assert that the database of the Observatory lives in its own state directory, dev's alone
+      vars:
+        verify_observatory_state: "{{ verify_observatory_dirs.results[0].stat }}"
+      ansible.builtin.assert:
+        that:
+          - verify_observatory_state.isdir | default(false)
+          - not verify_observatory_state.islnk | default(true)
+          - verify_observatory_state.pw_name | default('') == observatory_user
+          - verify_observatory_state.mode | default('') == '0700'
+          - not verify_observatory_dirs.results[1].stat.exists
+        fail_msg: >-
+          {{ observatory_state_dir }} must be a directory of {{ observatory_user }}, mode 0700, not a link
+          ({{ verify_observatory_state }}), and {{ observatory_legacy_config_dir }} must be gone
+          (exists: {{ verify_observatory_dirs.results[1].stat.exists }})
+        quiet: true
+
     # Only a password made of token characters can be looked for (scripts/find-secret-files.py):
     # the one the wizard generates is.
     - name: Look for the password of the Observatory on the server
