@@ -45,13 +45,13 @@ case "$1 $2" in
 esac
 """
 
-# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop" and
-# "restart" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
+# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop",
+# "restart" and "disable" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
 FAKE_SYSTEMCTL = """\
 #!/bin/sh
 echo "systemctl $*" >> "$FAKE_LOG"
 case "$2" in
-  start|stop|restart)
+  start|stop|restart|disable)
     if [ -n "$FAKE_SYSTEMCTL_FAILS" ]; then
       echo "$FAKE_SYSTEMCTL_FAILS" >&2
       exit 1
@@ -71,13 +71,23 @@ fi
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
 # running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
-# "compose stop" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when it is set. Each
-# call is logged with the folder it runs in.
+# "compose stop", "compose down" and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
+# it is set; "run" with "--volume <folder>:/proto" empties the folder, as a container running as root
+# would. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+if [ "$1" = "run" ]; then
+  for argument in "$@"; do
+    case "$argument" in
+      *:/proto) folder="${argument%:/proto}" ;;
+    esac
+  done
+  chmod -R u+w "$folder" && find "$folder" -mindepth 1 -delete
+  exit $?
+fi
 case "$1 $2" in
-  "compose up"|"compose stop"|"compose logs")
+  "compose up"|"compose stop"|"compose down"|"compose logs")
     if [ -n "$FAKE_COMPOSE_FAILS" ]; then
       echo "$FAKE_COMPOSE_FAILS" >&2
       exit 1
@@ -1139,6 +1149,130 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("session", "delete", "shop")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.session_calls(), [])
+
+    # --- proto delete -----------------------------------------------------------
+
+    def delete(self, *args, **env):
+        return self.nebula("proto", "delete", *args, **env)
+
+    def acting_calls(self):
+        """The calls that act: reading the remote of git, to name the repository that stays, acts on nothing."""
+        return [call for call in self.calls() if not call.startswith("git ")]
+
+    def test_deletes_a_proto_its_session_its_containers_and_its_folder(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The session first, which may write in the folder; then the containers, Previews included;
+        # the volumes stay.
+        self.assertEqual(self.acting_calls(), [
+            "systemctl --user disable --now claude-rc@shop.service",
+            f"docker compose down --remove-orphans @ {folder.resolve()}",
+        ])
+        self.assertFalse(folder.exists())
+        self.assertIn("Deleted shop", result.stdout)
+        self.assertIn("volumes", result.stdout)
+
+    def test_deletes_the_volumes_of_a_proto_only_when_asked(self):
+        folder = self.add_compose_proto("shop")
+        result = self.delete("--volumes", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.compose_calls(), [f"docker compose down --remove-orphans --volumes @ {folder.resolve()}"])
+        self.assertFalse(folder.exists())
+
+    def test_never_deletes_the_repository_on_github(self):
+        self.nebula("proto", "create", "shop")
+        self.log.write_text("")
+        result = self.delete("shop", FAKE_GIT_REMOTES=f"shop=https://github.com/{ORG}/shop.git")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("gh ")])
+        self.assertIn(f"https://github.com/{ORG}/shop stays on GitHub", result.stdout)
+        self.assertIn("backup", result.stdout)
+
+    def test_deletes_a_proto_without_a_compose_file_without_docker(self):
+        folder = self.add_proto("blog")
+        result = self.delete("blog")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.acting_calls(), ["systemctl --user disable --now claude-rc@blog.service"])
+        self.assertFalse(folder.exists())
+
+    def test_the_name_and_the_subdomains_of_a_deleted_proto_are_free_again(self):
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80", "--subdomain", "store")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(self.nebula("proto", "list", "--json").stdout.count('"name"'), 0)
+        self.assertEqual(self.nebula("proto", "create", "--local", "shop").returncode, 0)
+        self.assertEqual(self.nebula("proto", "create", "--local", "store").returncode, 0)
+
+    def test_erases_the_files_a_container_left_that_dev_cannot_remove(self):
+        folder = self.add_compose_proto("shop")
+        locked = folder / "node_modules"
+        (locked / "left-pad").mkdir(parents=True)
+        (locked / "left-pad" / "index.js").write_text("module.exports = 1\n")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(folder.exists())
+        # A throwaway container, without network, empties the folder; dev then removes it.
+        runs = [call for call in self.calls() if call.startswith("docker run ")]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--rm --network none", runs[0])
+        self.assertIn(f"--volume {folder}:/proto", runs[0])
+
+    def test_refuses_to_delete_a_proto_that_does_not_exist(self):
+        self.add_proto("shop")
+        (self.protos / "notes.txt").write_text("not a Proto")
+        # After "--", even "-x" is a name, refused like any unknown one.
+        for name in ("ghost", "notes.txt", "..", ".", "-x", "Shop", "nursery", ""):
+            with self.subTest(name=name):
+                result = self.delete("--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no Proto named '{name}'", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue((self.protos / "shop").is_dir())
+        self.assertTrue((self.protos / "notes.txt").is_file())
+
+    def test_refuses_to_delete_a_proto_that_is_a_symbolic_link(self):
+        elsewhere = self.root / "elsewhere"
+        (elsewhere / "keep").mkdir(parents=True)
+        (self.protos / "shop").symlink_to(elsewhere)
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue((elsewhere / "keep").is_dir())
+
+    def test_keeps_the_folder_when_the_session_cannot_be_stopped(self):
+        folder = self.add_compose_proto("shop")
+        failure = "Failed to disable unit: Access denied"
+        result = self.delete("shop", FAKE_SYSTEMCTL_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not stop the Claude session of shop: {failure}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.compose_calls(), [])
+        self.assertTrue(folder.is_dir())
+
+    def test_keeps_the_folder_when_docker_compose_cannot_remove_the_containers(self):
+        folder = self.add_compose_proto("shop")
+        failure = "Cannot connect to the Docker daemon"
+        result = self.delete("shop", FAKE_COMPOSE_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not remove the containers of shop: {failure}", result.stderr)
+        self.assertIn("try again", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertTrue(folder.is_dir())
+
+    def test_deletes_a_half_deleted_proto_again(self):
+        # Its session already disabled, its containers already removed: deleting it again ends the job.
+        folder = self.add_compose_proto("shop")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        folder.mkdir()
+        (folder / "left.txt").write_text("left over")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertFalse(folder.exists())
 
     # --- configuration --------------------------------------------------------
 

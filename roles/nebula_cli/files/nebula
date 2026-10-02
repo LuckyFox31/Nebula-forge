@@ -19,6 +19,9 @@
                                  restart them, or a single service
     nebula proto logs <proto> <service> [--tail N] [--follow]
                                  print the last lines of a service, then follow the new ones
+    nebula proto delete <proto> [--volumes]
+                                 delete a Proto: its Claude session, its containers, its Previews and
+                                 its folder; its volumes only with --volumes; never its repository
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -38,6 +41,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,6 +71,9 @@ HOST_RULE = re.compile(r"Host\(`([^`]+)`\)")
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 # A remote of git on GitHub, over HTTPS or SSH: its owner and repository.
 GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?")
+# A throwaway container empties the folder of a deleted Proto of what dev cannot remove: the files
+# its containers wrote as root (node_modules, caches...). It only needs rm and find.
+CLEANUP_IMAGE = "busybox:1.37"
 # The lines of the override written by render_override: a service, one of its labels or networks.
 SERVICE_LINE = re.compile(r'  ("[^"]*"):')
 LABEL_LINE = re.compile(r'      - ("traefik\..*")')
@@ -728,6 +735,61 @@ def session_action(action, name, config):
     print(f"{SESSION_DONE[action]} {subject}")
 
 
+def delete(name, volumes, config):
+    """Deletes a Proto: its Claude session, then its containers, then its folder, which holds its
+    Previews. Each step can be done again: a deletion that failed half way ends when asked again.
+    Its repository on GitHub stays: the token of the server cannot delete it (ADR 0011)."""
+    folder = existing_proto(name, config)
+    if folder.is_symlink():
+        raise NebulaError(f"{folder} is a symbolic link: nebula deletes only the folders of the Protos")
+    repository = github_repository(folder)
+
+    # The session first: Claude may be writing in the folder. Disabled, it no longer starts with the server.
+    result = run("systemctl", "--user", "disable", "--now", session_unit(name))
+    if result.returncode != 0:
+        raise NebulaError(f"could not stop the Claude session of {name}: {result.stderr.strip()}")
+    print(f"Stopped the Claude session of {name}")
+
+    if any((folder / file).is_file() for file in COMPOSE_FILES):
+        command = ["docker", "compose", "down", "--remove-orphans"]
+        if volumes:
+            command.append("--volumes")
+        result = run(*command, cwd=folder)
+        if result.returncode != 0:
+            raise NebulaError(
+                f"could not remove the containers of {name}: {result.stderr.strip()}\n"
+                f"{folder} is untouched: fix the cause, then try again"
+            )
+        print(f"Removed the containers of {name}" + (" and its volumes" if volumes else ""))
+
+    # Under the lock of the Previews: an exposure elsewhere reads them while it checks a subdomain.
+    with previews_lock(config):
+        erase_folder(folder)
+    print(f"Deleted {name}: {folder} is erased" + ("" if volumes else ", its volumes are kept"))
+    if repository:
+        print(f"Its repository {repository} stays on GitHub")
+    print("The last backup keeps a copy of its folder and its volumes")
+
+
+def erase_folder(folder):
+    try:
+        shutil.rmtree(folder)
+        return
+    except PermissionError:
+        pass
+    # Files its containers wrote as root: a container, root too, empties the folder.
+    result = run(
+        "docker", "run", "--rm", "--network", "none", "--volume", f"{folder}:/proto",
+        CLEANUP_IMAGE, "find", "/proto", "-mindepth", "1", "-delete",
+    )
+    if result.returncode != 0:
+        raise NebulaError(
+            f"could not erase {folder}: some of its files belong to another user, and a container "
+            f"could not remove them: {result.stderr.strip()}"
+        )
+    folder.rmdir()
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -798,6 +860,14 @@ def parse_arguments():
     logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
+    delete_parser = actions.add_parser(
+        "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
+    )
+    delete_parser.add_argument("proto")
+    delete_parser.add_argument(
+        "--volumes", action="store_true",
+        help="delete its volumes too, and the data they hold; default: they stay",
+    )
     session = commands.add_parser(
         "session", help="start, stop or restart the Claude session of a Proto, or start the Nursery"
     )
@@ -840,6 +910,8 @@ def main():
             restart(arguments.proto, arguments.service, config)
         elif arguments.action == "logs":
             logs(arguments.proto, arguments.service, arguments.tail, arguments.follow, config)
+        elif arguments.action == "delete":
+            delete(arguments.proto, arguments.volumes, config)
         elif arguments.json:
             list_protos_json(config)
         else:
