@@ -101,7 +101,7 @@ onMounted(load);
           <option value="succeeded">{{ t("activity.succeeded") }}</option>
           <option value="failed">{{ t("activity.failed") }}</option>
         </select>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load">
+        <Button variant="outline" :disabled="loading" @click="load">
           <RefreshCw :class="{ 'animate-spin': loading }" />
           {{ t("common.refresh") }}
         </Button>

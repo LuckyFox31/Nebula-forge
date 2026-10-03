@@ -73,7 +73,7 @@ onMounted(load);
           <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input v-model="filter" type="search" :aria-label="t('volumes.filter')" :placeholder="t('volumes.filter')" class="w-56 pl-8" />
         </div>
-        <Button variant="outline" size="sm" :disabled="loading" @click="load">
+        <Button variant="outline" :disabled="loading" @click="load">
           <RefreshCw :class="{ 'animate-spin': loading }" />
           {{ t("common.refresh") }}
         </Button>

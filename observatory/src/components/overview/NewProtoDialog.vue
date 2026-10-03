@@ -19,7 +19,7 @@ import { useActionsStore } from "@/stores/actions";
 
 // Creates a Proto as nebula proto create does: its repository, its folder and its Claude session. The
 // CLI alone judges the name: its refusal (invalid, reserved or taken) shows as is, in the dialog.
-withDefaults(defineProps<{ variant?: "default" | "outline" }>(), { variant: "default" });
+withDefaults(defineProps<{ variant?: "default" | "outline"; size?: "default" | "sm" }>(), { variant: "default", size: "sm" });
 const { t } = useI18n();
 const actions = useActionsStore();
 const open = ref(false);
@@ -46,7 +46,7 @@ async function create() {
 <template>
   <Dialog v-model:open="open">
     <DialogTrigger as-child>
-      <Button :variant="variant" size="sm">
+      <Button :variant="variant" :size="size">
         <Plus />
         {{ t("newProto.open") }}
       </Button>

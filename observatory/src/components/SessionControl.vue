@@ -23,7 +23,14 @@ const label = computed(() => `${t("session.label")} · ${t(`session.${props.sess
   <div class="flex flex-wrap items-center gap-2">
     <StateBadge :state="session" :label="label" />
     <LoaderCircle v-if="busy" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
-    <Button variant="outline" size="sm" :disabled="busy || session === 'active'" @click="actions.run(name, 'session-start')">
+    <!-- The Nursery always runs: its Start shows only should it not. -->
+    <Button
+      v-if="!nursery || session !== 'active'"
+      variant="outline"
+      size="sm"
+      :disabled="busy || session === 'active'"
+      @click="actions.run(name, 'session-start')"
+    >
       <Play />
       {{ t("session.start") }}
     </Button>
