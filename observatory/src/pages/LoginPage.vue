@@ -48,7 +48,7 @@ async function submit() {
 
     <div class="relative grid w-full max-w-sm gap-6">
       <div class="grid justify-items-center gap-3 text-center">
-        <NebulaLogo animated class="size-24 drop-shadow-[0_0_24px_var(--glow)]" />
+        <NebulaLogo full animated class="size-40 drop-shadow-[0_0_28px_var(--glow)]" />
         <div class="grid gap-1">
           <h1 class="text-3xl font-semibold tracking-tight text-white">{{ t("login.title") }}</h1>
           <p class="text-sm text-white/70">{{ t("login.description") }}</p>
@@ -85,6 +85,7 @@ async function submit() {
 .login {
   background: oklch(0.13 0.04 282);
   --stars: oklch(1 0 0 / 0.75);
+  --logo: oklch(0.74 0.17 292);
 }
 .login-nebula {
   background:
