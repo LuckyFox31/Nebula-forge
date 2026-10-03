@@ -1,6 +1,6 @@
 // The texts of the interface, in English: the source of the three other languages (ADR 0019), which
 // have exactly the same keys. The names of the platform (Proto, Preview, Pulsar, Pulse, Nursery,
-// Activity, First Light) are proper nouns: never translated. What comes from the server or the CLI
+// First Light) are proper nouns: never translated. Activity, a common word, is. What comes from the server or the CLI
 // (error messages, logs, reports) stays as it is.
 
 const en = {

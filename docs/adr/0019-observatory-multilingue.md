@@ -8,4 +8,5 @@ La règle du dépôt veut que tout ce qui est livré aux utilisateurs soit en an
 - La langue suit celle du navigateur au premier chargement, puis le choix fait dans l'Observatory, gardé sur le Device ; aucun réglage côté serveur.
 - Les dates, les nombres et les durées sont formatés selon la langue choisie (`Intl`).
 - Les quatre fichiers de langue ont exactement les mêmes clés, ce qu'un test vérifie : ajouter un texte à l'interface, c'est l'écrire dans les quatre langues.
-- Les termes de `CONTEXT.md` sont des noms propres de la plateforme (Proto, Preview, Pulsar, Pulse, Nursery, Activity, First Light) : ils ne se traduisent dans aucune langue.
+- Les termes de `CONTEXT.md` sont des noms propres de la plateforme (Proto, Preview, Pulsar, Pulse, Nursery, First Light) : ils ne se traduisent dans aucune langue.
+- Activity fait exception : c'est un mot courant, pas un nom propre de la plateforme. L'interface le traduit (Activité, Actividad, Aktivität) ; il reste `activity` dans le code, l'API et la CLI.

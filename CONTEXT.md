@@ -19,7 +19,7 @@ La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle 
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
-Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours.
+Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
 **Device** :

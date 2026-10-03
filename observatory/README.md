@@ -39,6 +39,6 @@ The interface is written in English, then translated into French, Spanish and Ge
 English otherwise; the language chosen in the top bar is kept on the Device. Dates, numbers, sizes
 and durations follow it.
 
-The names of the platform (Proto, Preview, Pulsar, Pulse, Nursery, Activity, First Light) stay the
-same in every language, and what comes from the server or the CLI (error messages, logs, reports of
-the Pulses) stays as it was written.
+The names of the platform (Proto, Preview, Pulsar, Pulse, Nursery, First Light) stay the
+same in every language; Activity, a common word, is translated. What comes from the server or the
+CLI (error messages, logs, reports of the Pulses) stays as it was written.
