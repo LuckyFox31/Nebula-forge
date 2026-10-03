@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft, ChevronDown, GitPullRequest, Pause, Pencil, Play, RefreshCw, Rocket, Trash2 } from "@lucide/vue";
-import { actionKey } from "../../shared/activity";
+import { type PulsarAction, pulsarKey } from "../../shared/activity";
 import type { Pulsar, PulsarsState, PulseList, PulseReport, PulseSummary } from "../../shared/pulsars";
 import ActionStatus from "@/components/ActionStatus.vue";
 import AppHeader from "@/components/AppHeader.vue";
@@ -14,7 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { api, errorMessage } from "@/lib/api";
 import { formatDuration, formatMoment } from "@/lib/format";
 import { pulseStatusLabel } from "@/lib/pulses";
-import { type PulsarAction, useActionsStore } from "@/stores/actions";
+import { useActionsStore } from "@/stores/actions";
 
 // A Pulsar and its Pulses of the last 90 days, newest first: each opens on its report. It is run now,
 // paused, resumed, edited or deleted from here, through the CLI.
@@ -32,12 +32,12 @@ const error = ref("");
 
 const editing = ref(false);
 const confirmingDelete = ref(false);
-const key = computed(() => actionKey({ action: "pulsar-run", proto: proto.value, service: null, pulsar: name.value }));
+const key = computed(() => pulsarKey(proto.value, name.value));
 const busy = computed(() => actions.running(key.value));
-// How the last action on the Pulsar went, but its edit, which its form shows.
+// How the last action on the Pulsar went, but its edit and a creation of the same name, which their form shows.
 const actionState = computed(() => {
   const last = actions.states[key.value];
-  return last && last.target.action !== "pulsar-edit" ? last : undefined;
+  return last && last.target.action !== "pulsar-edit" && last.target.action !== "pulsar-create" ? last : undefined;
 });
 
 async function act(action: PulsarAction) {
@@ -174,10 +174,10 @@ watch([proto, name], () => {
           <p v-if="allPaused" class="text-muted-foreground">All the Pulsars are paused: a Pulse run now is skipped, and noted.</p>
         </CardContent>
       </Card>
-      <ActionStatus v-if="actionState" :state="actionState" />
       <p v-else-if="pulsar === undefined" class="text-sm text-muted-foreground">
         No Pulsar {{ name }} on {{ proto }} any more: its reports stay 90 days.
       </p>
+      <ActionStatus v-if="actionState" :state="actionState" />
 
       <h2 class="text-lg font-semibold">Pulses</h2>
       <p v-if="pulses === null && !error" class="text-sm text-muted-foreground" role="status">Reading the Pulses…</p>

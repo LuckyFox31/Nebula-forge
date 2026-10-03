@@ -8,7 +8,8 @@ import {
   isDeletion,
   isPulsarsSwitch,
   LIFECYCLE_ACTIONS,
-  PULSAR_ACTIVITY_ACTIONS,
+  type PulsarAction,
+  type PulsarsSwitchAction,
   sessionAction,
 } from "../../shared/activity";
 import { ApiError, api, errorMessage } from "@/lib/api";
@@ -16,11 +17,6 @@ import { actionDone, actionPending } from "@/lib/activity";
 
 /** The actions on the disk of Docker, on no Proto. */
 export type DiskAction = (typeof DISK_ACTIONS)[number];
-
-/** The actions on the Pulsars: on a single one of a Proto, or on all of them. */
-type PulsarActivityAction = (typeof PULSAR_ACTIVITY_ACTIONS)[number];
-export type PulsarAction = Exclude<PulsarActivityAction, "pulsars-pause-all" | "pulsars-resume-all">;
-export type PulsarsSwitch = Extract<PulsarActivityAction, "pulsars-pause-all" | "pulsars-resume-all">;
 
 /** Where an action on a Proto stands: running, then succeeded or failed with the message of the CLI. */
 export interface ActionState {
@@ -65,7 +61,7 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /** Pauses or resumes all the Pulsars. */
-  function runOnAllPulsars(action: PulsarsSwitch): Promise<boolean> {
+  function runOnAllPulsars(action: PulsarsSwitchAction): Promise<boolean> {
     return start({ action, proto: null, service: null });
   }
 

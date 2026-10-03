@@ -210,6 +210,11 @@ describe("creating a Pulsar", () => {
       "the schedule '2020-01-01' never comes again: use the OnCalendar= syntax of systemd",
     ],
     ["nebula: error: unknown model 'gpt': use default, opus, sonnet, haiku", "model", "unknown model 'gpt': use default, opus, sonnet, haiku"],
+    [
+      "nebula: error: --model and --max-turns are only for a claude Pulsar, given --claude <prompt>",
+      "model",
+      "--model and --max-turns are only for a claude Pulsar, given --claude <prompt>",
+    ],
     ["nebula: error: empty command: give the command of the Pulsar with --shell", "text", "empty command: give the command of the Pulsar with --shell"],
     ["nebula: error: empty prompt: give the prompt of the Pulsar with --claude", "text", "empty prompt: give the prompt of the Pulsar with --claude"],
     [

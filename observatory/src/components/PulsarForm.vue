@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
-import { DEFAULT_MAX_TURNS, DEFAULT_TIMEOUT, PULSAR_MODELS, type Pulsar, type PulsarForm, type PulsarKind } from "../../shared/pulsars";
-import { actionKey } from "../../shared/activity";
+import {
+  DEFAULT_MAX_TURNS,
+  DEFAULT_TIMEOUT,
+  PULSAR_FIELDS,
+  PULSAR_MODELS,
+  type Pulsar,
+  type PulsarForm,
+  type PulsarKind,
+} from "../../shared/pulsars";
+import { pulsarKey } from "../../shared/activity";
 import ActionStatus from "@/components/ActionStatus.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,7 +42,7 @@ const form = reactive({
 const submitted = ref<string | null>(null);
 const state = computed(() => {
   if (submitted.value === null) return undefined;
-  const last = actions.states[actionKey({ action: "pulsar-create", proto: props.proto, service: null, pulsar: submitted.value })];
+  const last = actions.states[pulsarKey(props.proto, submitted.value)];
   return last?.target.action === (editing.value ? "pulsar-edit" : "pulsar-create") ? last : undefined;
 });
 const busy = computed(() => state.value?.status === "running");
@@ -43,13 +51,13 @@ const busy = computed(() => state.value?.status === "running");
 function fieldError(field: string): string | null {
   return state.value?.status === "failed" && state.value.field === field ? state.value.message : null;
 }
-// A refusal about no field, or a field the form does not show, shows under the form.
+// A refusal about no field of the form shows under it, as does how the submit goes.
 const formError = computed(() => {
-  const shown = ["name", "kind", "text", "schedule", "modify", "timeout", "max_turns", "model"];
-  return state.value && !(state.value.status === "failed" && shown.includes(state.value.field ?? "")) ? state.value : undefined;
+  const onField = state.value?.status === "failed" && (PULSAR_FIELDS as readonly string[]).includes(state.value.field ?? "");
+  return onField ? undefined : state.value;
 });
 
-/** A number field as typed: a whole number is sent as such, anything else as typed, for the CLI to refuse on its field. */
+/** A number field as typed: a whole number is sent as such, anything else as typed, for the API to refuse on its field. */
 function whole(value: string): number | string {
   return /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
 }

@@ -11,6 +11,7 @@ import {
   DOCKER_DISK,
   PROTO_ACTIONS,
   PULSAR_ACTIONS,
+  PULSARS_SWITCH,
   SESSION_ACTIONS,
 } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
@@ -367,7 +368,7 @@ export function createApp({
   }
 
   // The global switch: while all the Pulsars are paused, each Pulse their timers start is skipped.
-  for (const action of ["pause-all", "resume-all"] as const) {
+  for (const action of PULSARS_SWITCH) {
     api.post(`/pulsars/${action}`, (c) =>
       act(c, { action: `pulsars-${action}`, proto: null, service: null }, ["pulsar", action]),
     );

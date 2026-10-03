@@ -92,8 +92,9 @@ export const PULSAR_MODELS = ["default", "opus", "sonnet", "haiku"] as const;
 export const DEFAULT_TIMEOUT = 30;
 export const DEFAULT_MAX_TURNS = 50;
 
-/** A field of the form of a Pulsar: text is its command (shell) or its prompt (claude). */
-export type PulsarField = "name" | "kind" | "text" | "schedule" | "modify" | "timeout" | "max_turns" | "model";
+/** The fields of the form of a Pulsar: text is its command (shell) or its prompt (claude). */
+export const PULSAR_FIELDS = ["name", "kind", "text", "schedule", "modify", "timeout", "max_turns", "model"] as const;
+export type PulsarField = (typeof PULSAR_FIELDS)[number];
 
 /**
  * The form of a Pulsar, as the API takes it: all of it to create one (only the name, the kind, the
@@ -112,10 +113,4 @@ export interface PulsarForm {
   /** claude only, like model: never given to a shell Pulsar. */
   max_turns?: number;
   model?: string;
-}
-
-/** What the API answers to a form it or the CLI refused: the message, and the field it is about, if any. */
-export interface PulsarRefusal {
-  error: string;
-  field: PulsarField | null;
 }

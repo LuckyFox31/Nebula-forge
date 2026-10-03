@@ -36,18 +36,22 @@ export const DISK_ACTIONS = ["docker-clean", "volume-delete", "volume-prune"] as
 /** The actions on a single Pulsar of a Proto, besides its creation and its edit: each one has a route on it. */
 export const PULSAR_ACTIONS = ["pause", "resume", "delete", "run"] as const;
 
-/** The actions on the Pulsars, as Activity lists them: on one Pulsar, or on all of them (the global switch). */
-export const PULSAR_ACTIVITY_ACTIONS = [
+/** The global switch of the Pulsars: each verb has a route, on no Proto. */
+export const PULSARS_SWITCH = ["pause-all", "resume-all"] as const;
+export type PulsarsSwitchAction = `pulsars-${(typeof PULSARS_SWITCH)[number]}`;
+const PULSARS_SWITCH_ACTIONS = PULSARS_SWITCH.map((verb) => `pulsars-${verb}` as const);
+
+/** The actions on a single Pulsar, as Activity lists them. */
+export const SINGLE_PULSAR_ACTIONS = [
   "pulsar-create",
   "pulsar-edit",
   ...PULSAR_ACTIONS.map((action) => `pulsar-${action}` as const),
-  "pulsars-pause-all",
-  "pulsars-resume-all",
 ] as const;
+export type PulsarAction = (typeof SINGLE_PULSAR_ACTIONS)[number];
 
 /** Whether the action pauses or resumes all the Pulsars, on no Proto. */
-export function isPulsarsSwitch(action: ActivityAction): boolean {
-  return action === "pulsars-pause-all" || action === "pulsars-resume-all";
+export function isPulsarsSwitch(action: ActivityAction): action is PulsarsSwitchAction {
+  return (PULSARS_SWITCH_ACTIONS as readonly string[]).includes(action);
 }
 
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker and those on the Pulsars. */
@@ -57,7 +61,8 @@ export const ACTIVITY_ACTIONS = [
   ...SESSION_ACTIVITY_ACTIONS,
   ...LIFECYCLE_ACTIONS,
   ...DISK_ACTIONS,
-  ...PULSAR_ACTIVITY_ACTIONS,
+  ...SINGLE_PULSAR_ACTIONS,
+  ...PULSARS_SWITCH_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -80,12 +85,17 @@ export const DOCKER_DISK = ":docker";
 /** The key of the global switch of the Pulsars, apart from the disk of Docker. */
 export const ALL_PULSARS = ":pulsars";
 
+/** The key of the actions on a Pulsar: <proto>.<pulsar> as the CLI names it, never that of a Proto, which has no dot. */
+export function pulsarKey(proto: string, pulsar: string): string {
+  return `${proto}.${pulsar}`;
+}
+
 /**
- * What an action runs on, one at a time: its Proto; a Pulsar, as <proto>.<pulsar> like the CLI names
- * it (a Proto has no dot), apart from the containers of its Proto; the disk of Docker; or all the Pulsars.
+ * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
+ * of its Proto; the disk of Docker; or all the Pulsars.
  */
 export function actionKey(target: ActionTarget): string {
-  if (target.pulsar !== undefined) return `${target.proto}.${target.pulsar}`;
+  if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);
   if (target.proto !== null) return target.proto;
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;
 }
