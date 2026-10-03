@@ -144,7 +144,9 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    Nursery, exposing a Preview, watching the hot reload and answering a permission request. Then
    `scripts/wizard-phone-observatory.sh` walks you through driving Nebula from the Observatory: the
    metrics, a Proto and its Claude session, a Preview, the live logs, code-server, cleaning Docker
-   and the volumes, and Activity.
+   and the volumes, and Activity. Last, `scripts/wizard-phone-pulsars.sh` walks you through the
+   Pulsars of First Light: a claude Pulsar run now that opens a draft pull request and notifies your
+   phone, a shell Pulsar that runs on its schedule, and the switch that pauses them all.
 
 While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
 (`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets
@@ -185,7 +187,8 @@ becomes your Nebula again.
                                                   # clone of the Proto, never in its folder (ADR 0018)
   nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--model M] [--max-turns N]
                                                   # the same with a prompt, run by claude -p; model: default,
-                                                  # opus, sonnet or haiku; Claude may neither push nor use gh
+                                                  # opus, sonnet or haiku (which only reads); Claude may
+                                                  # neither push nor use gh
   nebula pulsar create ... --modify               # either of them, its changes proposed: the runner commits
                                                   # them, force-pushes pulsar/<name> and opens one draft pull
                                                   # request, updated by the next Pulses; never main; GitHub only

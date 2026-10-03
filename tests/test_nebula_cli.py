@@ -1917,6 +1917,15 @@ class NebulaCliTest(unittest.TestCase):
             self.assertIn(model, result.stderr)
         self.assertFalse(self.pulsars.exists())
 
+    def test_refuses_a_claude_pulsar_on_haiku_that_may_modify(self):
+        # The auto mode of Claude Code, which lets a Pulse write unattended, does not run haiku.
+        self.add_github_proto("shop")
+        self.assert_pulsar_refused("haiku cannot modify", "shop", "nightly", "--claude", self.PROMPT,
+                                   "--schedule", "daily", "--model", "haiku", "--modify")
+        self.assertFalse(self.pulsars.exists())
+        self.create_claude_pulsar("--model", "haiku", name="read-only")
+        self.create_claude_pulsar("--model", "sonnet", "--modify", name="may-modify")
+
     def test_refuses_an_empty_prompt(self):
         self.add_proto("shop")
         for prompt in ("", "  \n "):
@@ -2979,12 +2988,12 @@ class NebulaCliTest(unittest.TestCase):
     def test_edits_the_model_the_limits_and_the_rights_of_a_claude_pulsar(self):
         self.add_github_proto("shop")
         self.create_claude_pulsar()
-        result = self.pulsar("edit", "shop", "nightly", "--model", "haiku", "--max-turns", "7", "--timeout", "45",
+        result = self.pulsar("edit", "shop", "nightly", "--model", "sonnet", "--max-turns", "7", "--timeout", "45",
                              "--modify", "--claude", "Update the dependencies.")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.saved_pulsars(), [{
             "name": "nightly", "kind": "claude", "prompt": "Update the dependencies.", "schedule": self.SCHEDULE,
-            "modify": True, "timeout": 45, "max_turns": 7, "model": "haiku", "enabled": True,
+            "modify": True, "timeout": 45, "max_turns": 7, "model": "sonnet", "enabled": True,
         }])
         self.assertEqual(self.pulsar("edit", "shop", "nightly", "--no-modify").returncode, 0)
         self.assertFalse(self.saved_pulsars()[0]["modify"])
@@ -3029,6 +3038,14 @@ class NebulaCliTest(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assert_edit_refused(message, "shop", "audit", *args)
+
+    def test_refuses_an_edit_that_lets_a_claude_pulsar_on_haiku_modify(self):
+        self.add_github_proto("shop")
+        self.create_claude_pulsar("--model", "haiku", name="on-haiku")
+        self.create_claude_pulsar("--model", "sonnet", "--modify", name="may-modify")
+        self.log.write_text("")
+        self.assert_edit_refused("haiku cannot modify", "shop", "on-haiku", "--modify")
+        self.assert_edit_refused("haiku cannot modify", "shop", "may-modify", "--model", "haiku")
 
     def test_refuses_an_edit_that_changes_nothing(self):
         self.add_proto("shop")

@@ -71,6 +71,7 @@ const FIELD_MESSAGES: [RegExp, PulsarField][] = [
   [/^invalid schedule /, "schedule"],
   [/^the schedule .* never comes again/, "schedule"],
   [/^unknown model /, "model"],
+  [/^a claude Pulsar on \S+ cannot modify:/, "model"],
   [/^--model and --max-turns are only for a claude Pulsar/, "model"],
   [/^empty (command|prompt):/, "text"],
   [/^\S+ has no repository on GitHub: a Pulsar that may modify /, "modify"],
