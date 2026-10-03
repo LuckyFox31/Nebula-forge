@@ -8,6 +8,7 @@
 #   scripts/observatory-npm.sh run check          # types, tests (Vitest) and build
 #   scripts/observatory-npm.sh test               # tests only
 #   scripts/observatory-npm.sh install <package>  # adds a dependency and updates the lockfile
+#   scripts/observatory-npm.sh run demo           # demo mode, sample data: http://localhost:5173
 #
 # Install scripts of the dependencies never run (--ignore-scripts).
 
@@ -17,7 +18,7 @@ FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=$(sed -n 's/^observatory_build_image: *//p' "$FORGE/roles/observatory/defaults/main.yml")
 
 if [[ $# -eq 0 ]]; then
-  sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -30,8 +31,14 @@ esac
 # leaves their empty mount points there: removed at the end. The npm cache is kept in a named
 # volume, to download each package once.
 tty=(); [[ -t 1 ]] && tty=(--tty)
+# The demo mode serves the Observatory on this Mac only: published on its loopback, never further.
+demo=()
+if [[ "$1 ${2:-}" == "run demo" ]]; then
+  demo=(--publish 127.0.0.1:5173:5173 --env NEBULA_DEMO_HOST=0.0.0.0)
+  [[ -t 0 ]] && demo+=(--interactive)
+fi
 status=0
-docker run --rm ${tty[@]+"${tty[@]}"} \
+docker run --rm ${tty[@]+"${tty[@]}"} ${demo[@]+"${demo[@]}"} \
   --volume "$FORGE/observatory:/app" \
   --volume /app/node_modules \
   --volume /app/dist \

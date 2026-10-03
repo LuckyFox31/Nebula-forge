@@ -57,6 +57,11 @@ export interface AppOptions {
   protosIntervalMs?: number;
   /** How often a live stream checks that its session is still valid, and keeps the connection alive. */
   heartbeatMs?: number;
+  /**
+   * The time zone of Nebula, an IANA name such as Europe/Paris, in which the Pulsars run: that of the
+   * server by default (base role, nebula_timezone).
+   */
+  timezone?: string;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
@@ -73,6 +78,7 @@ export function createApp({
   metrics,
   protosIntervalMs = 5000,
   heartbeatMs = 25000,
+  timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl);
@@ -162,7 +168,7 @@ export function createApp({
     if (!c.get("ended")) setSessionCookie(c, token!);
   });
 
-  api.get("/session", (c) => c.json({ csrfToken: c.get("session").csrfToken }));
+  api.get("/session", (c) => c.json({ csrfToken: c.get("session").csrfToken, timezone }));
 
   api.post("/logout", (c) => {
     store.deleteSession(c.get("session").id);

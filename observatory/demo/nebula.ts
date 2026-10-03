@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// The demo nebula CLI: the Observatory of the demo mode calls it in place of the real one
+// (createApp's cli), once per command, with the state of the demo in NEBULA_DEMO_STATE. It answers
+// with the same JSON and refusals as the real CLI (demo/cli.ts), and its actions take a moment
+// (NEBULA_DEMO_DELAY_MS, 800 ms by default), to show them running.
+import { setTimeout as sleep } from "node:timers/promises";
+import { DemoError, readsOnly, runDemoCommand } from "./cli.ts";
+import { readDemoState, updateDemoState } from "./state.ts";
+
+const args = process.argv.slice(2);
+const statePath = process.env.NEBULA_DEMO_STATE;
+if (!statePath) {
+  console.error("nebula: error: NEBULA_DEMO_STATE is not set: the demo CLI runs in the demo mode only");
+  process.exit(1);
+}
+
+try {
+  if (args[0] === "proto" && args[1] === "logs") await followLogs(args.slice(args.indexOf("--") + 1));
+  else {
+    if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
+    const output = readsOnly(args)
+      ? runDemoCommand(readDemoState(statePath), args, Date.now())
+      : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now()));
+    process.stdout.write(output);
+  }
+} catch (error) {
+  if (!(error instanceof DemoError)) throw error;
+  console.error(`nebula: error: ${error.message}`);
+  process.exit(1);
+}
+
+/** The last lines of a service, made up, then a new one every two seconds while it runs, as docker compose logs --follow. */
+async function followLogs([protoName, serviceName]: string[]) {
+  const proto = readDemoState(statePath!).protos.find((candidate) => candidate.name === protoName);
+  if (!proto) throw new DemoError(`no Proto named '${protoName}' in /home/dev/protos: see nebula proto list`);
+  const service = proto.services.find((candidate) => candidate.name === serviceName);
+  if (!service) throw new DemoError(`${protoName} has no service '${serviceName}'`);
+  let at = Date.now() - 120 * 1500;
+  let count = 0;
+  const line = () => {
+    count++;
+    at += 1500;
+    const time = new Date(at).toISOString();
+    if (count % 17 === 0) return `${time} WARN  slow query on orders (412 ms)`;
+    if (count % 41 === 0) return `${time} ERROR upstream timed out: connect ECONNREFUSED 172.18.0.7:5432`;
+    const paths = ["/", "/cart", "/api/products?page=2", "/health", "/assets/app.js", "/api/orders"];
+    return `${time} INFO  GET ${paths[count % paths.length]} 200 ${3 + ((count * 7) % 40)} ms`;
+  };
+  process.stdout.write(Array.from({ length: 120 }, line).join("\n") + "\n");
+  if (service.state !== "running") return;
+  for (;;) {
+    await sleep(2000);
+    at = Date.now() - 1500;
+    process.stdout.write(`${line()}\n`);
+  }
+}

@@ -1,0 +1,118 @@
+import { randomBytes, scryptSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getRequestListener } from "@hono/node-server";
+import { createServer as createVite } from "vite";
+import { openActivityStore } from "../server/activity.ts";
+import { createApp } from "../server/app.ts";
+import { openStore } from "../server/store.ts";
+import { seed } from "./data.ts";
+import { createDemoMetrics } from "./metrics.ts";
+import { readDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
+
+// The demo mode of the Observatory (scripts/observatory-npm.sh run demo): the real server, createApp,
+// on the demo nebula CLI and demo metrics, and the interface served by the development server of
+// Vite, which reloads it at each change of its sources. Everything lives in this process and a
+// temporary folder, gone when it stops. Never part of a build: nothing of the server or of the
+// interface imports it.
+
+const PASSWORD = "nebula-demo";
+const HOST = process.env.NEBULA_DEMO_HOST ?? "127.0.0.1";
+const PORT = 5173;
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+const directory = mkdtempSync(join(tmpdir(), "nebula-demo-"));
+const statePath = join(directory, "state.json");
+process.env.NEBULA_DEMO_STATE = statePath;
+writeDemoState(statePath, seed(Date.now()));
+
+/** The digest of the password, in the format of the role (ADR 0017), with a lighter scrypt. */
+function digest(password: string): string {
+  const salt = randomBytes(16);
+  const key = scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 });
+  return `scrypt$16384$8$1$${salt.toString("base64url")}$${key.toString("base64url")}`;
+}
+
+const store = openStore(join(directory, "observatory.db"));
+const activity = openActivityStore(join(directory, "activity.db"));
+// Some past actions, a failed one among them, so that Activity is not empty.
+const now = Date.now();
+const past = [
+  { at: now - 26 * HOUR, action: "create", proto: "notes", service: null, result: "succeeded", error: null },
+  { at: now - 20 * HOUR, action: "expose", proto: "shop", service: "api", result: "succeeded", error: null },
+  { at: now - 7 * HOUR, action: "pulsar-create", proto: "shop", service: null, pulsar: "deps-update", result: "succeeded", error: null },
+  { at: now - 5 * HOUR, action: "volume-delete", proto: null, service: null, volumes: ["atlas_pgdata"], result: "failed", error: "atlas_pgdata is used by the running container atlas-db-1: stop its Proto, then delete it" },
+  { at: now - 3 * HOUR, action: "stop", proto: "blog", service: null, result: "succeeded", error: null },
+  { at: now - 2 * HOUR, action: "restart", proto: "atlas", service: "tiles", result: "failed", error: "could not restart atlas: service \"tiles\" exited with code 137" },
+  { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
+  { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
+] as const;
+for (const entry of past) activity.record({ ...entry, volumes: "volumes" in entry ? [...entry.volumes] : undefined });
+
+const metrics = createDemoMetrics(() =>
+  readDemoState(statePath).protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name),
+);
+const app = createApp({
+  store,
+  activity,
+  passwordDigest: digest(PASSWORD),
+  remoteAddress: () => "127.0.0.1",
+  cli: fileURLToPath(new URL("./nebula.ts", import.meta.url)),
+  codeServerUrl: "https://code.example.com",
+  metrics,
+  protosIntervalMs: 2000,
+  timezone: DEMO_TIMEZONE,
+});
+
+// The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:
+// renamed on its way, in the demo only.
+const REAL_COOKIE = "__Host-observatory_session=";
+const DEMO_COOKIE = "observatory_demo_session=";
+const api = getRequestListener(async (request) => {
+  const headers = new Headers(request.headers);
+  const cookie = headers.get("Cookie");
+  if (cookie) headers.set("Cookie", cookie.replaceAll(DEMO_COOKIE, REAL_COOKIE));
+  const response = await app.fetch(new Request(request, { headers }));
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length === 0) return response;
+  const rewritten = new Headers(response.headers);
+  rewritten.delete("Set-Cookie");
+  for (const value of cookies) rewritten.append("Set-Cookie", value.replace(REAL_COOKIE, DEMO_COOKIE).replace(/; Secure/i, ""));
+  return new Response(response.body, { status: response.status, headers: rewritten });
+});
+
+const server = createServer((request, response) => {
+  if (request.url?.startsWith("/api/")) return void api(request, response);
+  vite.middlewares(request, response);
+});
+const vite = await createVite({
+  root: fileURLToPath(new URL("..", import.meta.url)),
+  appType: "spa",
+  server: { middlewareMode: true, hmr: { server } },
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`
+  Observatory demo: http://localhost:${PORT}
+  Password:         ${PASSWORD}
+
+  Sample data, changed by the actions; metrics every 5 s. Ctrl-C stops it, and forgets everything.
+`);
+});
+
+function stop() {
+  metrics.stop();
+  void vite.close();
+  server.close();
+  store.close();
+  activity.close();
+  rmSync(directory, { recursive: true, force: true });
+  process.exit(0);
+}
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);

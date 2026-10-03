@@ -153,11 +153,18 @@ describe("session", () => {
     expect((await request("/api/session", { cookie: "__Host-observatory_session=unknown" })).status).toBe(401);
   });
 
-  it("gives the CSRF token of the session back", async () => {
+  it("gives the CSRF token of the session back, and the time zone of Nebula", async () => {
+    app = createApp({ store, activity: openActivityStore(":memory:"), passwordDigest: vector.digest, now: () => clock, remoteAddress, codeServerUrl: CODE_SERVER, metrics: noMetrics, timezone: "Europe/Paris" });
     const { cookie, csrf } = await signIn();
     const response = await request("/api/session", { cookie });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ csrfToken: csrf });
+    expect(await response.json()).toEqual({ csrfToken: csrf, timezone: "Europe/Paris" });
+  });
+
+  it("reads the time zone of Nebula from its environment by default", async () => {
+    const { cookie } = await signIn();
+    const { timezone } = (await (await request("/api/session", { cookie })).json()) as { timezone: string };
+    expect(timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
   });
 
   it("lasts 7 days after the last request, not after the login", async () => {

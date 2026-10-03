@@ -6,11 +6,13 @@
 # runs the tests in the same image.
 observatory_build_image: node:24.21.0-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
 observatory_source: "{{ playbook_dir }}/../observatory"
-# Only what the build needs goes to the server: never the dependencies, the build or the tests.
+# Only what the build needs goes to the server: never the dependencies, the build, the tests or the
+# demo mode (scripts/observatory-npm.sh run demo), which runs on the Mac only.
 observatory_source_excludes:
   - node_modules
   - dist
   - test
+  - demo
 
 # Sources and build belong to root: dev runs the Observatory, but does not rewrite it.
 observatory_dir: /opt/nebula-observatory

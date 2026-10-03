@@ -1,0 +1,70 @@
+import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { CliProto } from "../shared/protos.ts";
+import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
+
+// The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
+// (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
+
+/** A Proto of the demo: as nebula proto list --json gives it, with the ports of its services. */
+export interface DemoProto extends CliProto {
+  /** The TCP ports each service declares, by service: what nebula proto expose --propose reads. */
+  ports: Record<string, number[]>;
+}
+
+/** A Pulsar of the demo: next is computed when it is listed. */
+export type DemoPulsar = Omit<CliPulsar, "next">;
+
+export interface DemoState {
+  protos: DemoProto[];
+  nursery: { session: string };
+  volumes: Volume[];
+  clean: CleanEstimate;
+  pulsars: DemoPulsar[];
+  /** Whether all the Pulsars are paused. */
+  paused: boolean;
+  /** Every Pulse, with its output, in any order. */
+  pulses: PulseReport[];
+}
+
+/** The time zone of the Nebula of the demo: that of its Pulsars. */
+export const DEMO_TIMEZONE = "Europe/Paris";
+
+/** The domain the Previews of the demo are served on. */
+export const DEMO_DOMAIN = "example.com";
+
+export function readDemoState(path: string): DemoState {
+  return JSON.parse(readFileSync(path, "utf8")) as DemoState;
+}
+
+/** Writes the whole state at once: a reader never sees half of it. */
+export function writeDemoState(path: string, state: DemoState) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(state));
+  renameSync(`${path}.tmp`, path);
+}
+
+/**
+ * Changes the state under a lock: two actions of the Observatory may run at once, on two Protos, each
+ * in its own process of the CLI, and neither may lose what the other wrote.
+ */
+export function updateDemoState<T>(path: string, change: (state: DemoState) => T): T {
+  const lock = `${path}.lock`;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      closeSync(openSync(lock, "wx"));
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() > deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    const state = readDemoState(path);
+    const result = change(state);
+    writeDemoState(path, state);
+    return result;
+  } finally {
+    unlinkSync(lock);
+  }
+}
