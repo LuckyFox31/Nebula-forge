@@ -3904,6 +3904,23 @@
               delay: 5
               no_log: true
 
+            # The runner writes its report before its service ends: Run now meanwhile would be skipped
+            # as an overlap.
+            - name: As dev, wait for the service of the skipped Pulse to end
+              ansible.builtin.systemd_service:
+                name: "{{ verify_pulsar_unit }}.service"
+                scope: user
+              become: true
+              become_user: "{{ claude_user }}"
+              delegate_to: "{{ inventory_hostname }}"
+              connection: ssh
+              vars:
+                ansible_python_interpreter: auto_silent
+              register: verify_pulsars_skipped_service
+              until: verify_pulsars_skipped_service.status.ActiveState | default('inactive') in ['inactive', 'failed']
+              retries: 30
+              delay: 1
+
             - name: From the Mac, resume all the Pulsars through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/pulsars/resume-all"
@@ -3958,6 +3975,7 @@
                   - verify_pulsars_paused.json.paused
                   - verify_pulsars_paused.json.pulsars | map(attribute='next') | select | list == []
                   - verify_pulsars_skipped_pulse.status == 'skipped'
+                  # ALL_PAUSED of roles/nebula_cli/files/nebula.
                   - verify_pulsars_skipped_pulse.reason == 'all Pulsars paused'
                   - verify_pulsars_run_pulse.status == 'success'
                   - verify_pulsars_run_pulse.clone is none
