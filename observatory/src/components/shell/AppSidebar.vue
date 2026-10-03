@@ -57,7 +57,7 @@ watch(
                 <NebulaLogo class="size-8" />
               </span>
               <span class="grid leading-tight">
-                <span class="nebula-text text-base font-semibold tracking-tight">{{ t("app.nebula") }}</span>
+                <span class="text-base font-semibold tracking-tight text-sidebar-foreground">{{ t("app.nebula") }}</span>
                 <span class="text-xs text-sidebar-muted">{{ t("app.name") }}</span>
               </span>
             </RouterLink>
@@ -93,12 +93,13 @@ watch(
                 </SidebarMenuAction>
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <SidebarMenuSub>
+                <!-- Over the whole width on the right: each dot under the chevron that folds the list. -->
+                <SidebarMenuSub class="mr-0 pr-0">
                   <SidebarMenuSubItem v-if="protos.protos?.length === 0">
                     <span class="px-2 py-1 text-xs text-sidebar-muted">{{ t("nav.noProtos") }}</span>
                   </SidebarMenuSubItem>
                   <SidebarMenuSubItem v-for="proto in protos.protos ?? []" :key="proto.name">
-                    <SidebarMenuSubButton as-child :is-active="currentProto === proto.name">
+                    <SidebarMenuSubButton as-child :is-active="currentProto === proto.name" class="pr-2.5">
                       <RouterLink :to="{ name: 'proto', params: { name: proto.name } }">
                         <span>{{ proto.name }}</span>
                         <LiveDot :state="proto.error ? 'unreadable' : proto.status" class="ml-auto" />
