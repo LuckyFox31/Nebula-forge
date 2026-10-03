@@ -11,6 +11,7 @@ Le serveur prévient le téléphone du mainteneur (disque plein au-delà de 80 %
 ## Consequences
 
 - Root seul lit le sujet, mais `dev` peut devenir root (ADR 0003) : un Proto compromis pourrait lire les alertes ou en envoyer de fausses. Le pire est un faux message sur le téléphone, ou des alertes vues par un tiers.
+- Un Pulse qui échoue, ou qui ouvre ou met à jour sa PR brouillon, prévient le téléphone (phase 8) : `dev` démarre l'unité système root `nebula-pulse-notify@<proto>.<pulsar>.<statut>.service`, et une règle polkit ne lui permet de démarrer qu'elle. `dev` ne lit toujours pas le sujet ; `nebula-monitor` refuse toute instance qui n'est pas un Proto, un Pulsar et un statut connu, si bien que le message ne dit que cela. `dev` peut ainsi envoyer de fausses notifications de Pulse, ce qu'il pouvait déjà faire en devenant root.
 - Le sujet ne doit apparaître en clair dans aucun dépôt : le playbook de vérification le cherche dans `nebula-forge` et dans le dépôt de configuration, historique compris.
 - Changer de sujet se fait dans le Vault (`scripts/wizard-monitoring.sh`), puis `site.yml --tags monitoring`, puis un nouvel abonnement dans l'app ntfy.
 - ntfy.sh compte le quota des envois anonymes (250 messages par 12 h) par adresse IPv4, mais par bloc `/64` en IPv6. Certains hébergeurs (OVH, par exemple) placent plusieurs clients dans le même `/64` : leur trafic épuise ce quota, et ntfy.sh répond `HTTP 429`. `nebula-monitor` envoie donc par IPv4 dès que le serveur en a une.

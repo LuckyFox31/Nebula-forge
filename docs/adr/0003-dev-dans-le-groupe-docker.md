@@ -6,3 +6,4 @@
 
 - Tout secret déposé sur le serveur doit être considéré comme lisible par Claude (voir ADR 0004).
 - Le risque d'injection de prompt est assumé et borné par l'isolation du serveur et l'absence de secrets.
+- Seule exception à « pas de sudo » : une règle polkit permet à `dev` de démarrer l'unité root qui notifie la fin d'un Pulse, et rien d'autre (ADR 0013).

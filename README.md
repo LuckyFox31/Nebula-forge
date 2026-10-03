@@ -197,6 +197,8 @@ becomes your Nebula again.
   nebula pulsar sync                              # its timers again from the files, after a restore
   nebula pulsar delete <proto> <name>             # a Pulsar and its timer; its reports stay 90 days
   nebula pulse run <proto> <pulsar>               # a Pulse now, as its timer runs it
+                                                  # your phone hears of it when it fails, or opens
+                                                  # or updates its draft pull request
   nebula pulse list [<proto> [<pulsar>]] [--json] # the Pulses, newest first, with their status
   nebula pulse show <id> [--json]                 # the report of a Pulse, the end of its output included
   ```

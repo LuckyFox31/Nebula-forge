@@ -66,6 +66,8 @@
     nebula pulse run <proto> <pulsar>
                                  run a Pulse of a Pulsar now, and write its report: one Pulse at
                                  a time per Proto, skipped while the previous one of its Pulsar runs
+                                 tells the phone when it fails, or opens or updates its draft pull
+                                 request
     nebula pulse list [<proto> [<pulsar>]] [--json]
                                  list the Pulses, newest first: see nebula pulse list --help
     nebula pulse show <id> [--json]
@@ -164,6 +166,12 @@ REPORT_DAYS = 90
 PULSE_ID = re.compile(r"([a-z0-9-]+)\.([a-z0-9-]+)\.(\d{8}T\d{6}Z)(?:-(\d+))?")
 # The status of a Pulse that ran to its end, or not at all, and of the others.
 PASSED_STATUSES = ("success", "skipped")
+# A Pulse that ends so, or opens or updates its draft pull request, tells the phone through
+# nebula-pulse-notify@<proto>.<pulsar>.<notice>.service: a system unit of root, that dev may start
+# without reading the ntfy topic (monitoring role, ADR 0013).
+NOTIFIED_STATUSES = ("failure", "timeout", "quota")
+PULL_REQUEST_NOTICE = "pull-request"
+PULSE_NOTIFY_UNIT = "nebula-pulse-notify@{proto}.{pulsar}.{notice}.service"
 # The models a claude Pulsar may run on: default is the one of the subscription, without --model.
 DEFAULT_MODEL = "default"
 MODELS = (DEFAULT_MODEL, "opus", "sonnet", "haiku")
@@ -2058,7 +2066,24 @@ def run_pulse_locked(proto, pulsar, config):
     output.unlink(missing_ok=True)
     write_report(pulse_id, proto, pulsar, started, config, status, reason, round(time.monotonic() - clock), code,
                  turns, pull_request, text)
+    notify_pulse(proto, name, status, pull_request)
     return print_report(pulse_id, status, reason, pull_request)
+
+
+def notify_pulse(proto, name, status, pull_request):
+    """Tells the phone of a Pulse that did not pass, or that opened or updated its draft pull request;
+    never of the others. Only the Proto, the Pulsar and the status go: never the report. Without waiting
+    for ntfy: a notification that cannot start changes nothing of the Pulse, already reported."""
+    if status in NOTIFIED_STATUSES:
+        notice = status
+    elif pull_request:
+        notice = PULL_REQUEST_NOTICE
+    else:
+        return
+    unit = PULSE_NOTIFY_UNIT.format(proto=proto, pulsar=name, notice=notice)
+    result = run("systemctl", "--no-ask-password", "start", "--no-block", unit)
+    if result.returncode != 0:
+        print(f"nebula: could not notify the phone: {result.stderr.strip()}", file=sys.stderr)
 
 
 PULSE_JSON_FORMAT = """\

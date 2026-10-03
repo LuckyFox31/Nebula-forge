@@ -70,6 +70,34 @@
     group: root
     mode: "0644"
 
+# Read by systemd at the next daemon reload, done below when the timers start.
+- name: Write the service that tells the phone of the end of a Pulse
+  ansible.builtin.template:
+    src: nebula-pulse-notify@.service.j2
+    dest: "/etc/systemd/system/{{ monitoring_pulse_notify_unit }}@.service"
+    owner: root
+    group: root
+    mode: "0644"
+
+# polkit decides whether dev may start a system unit: without it, systemctl refuses dev.
+- name: Install polkit
+  ansible.builtin.apt:
+    name: polkitd
+    state: present
+  register: monitoring_polkit
+
+# On a fresh server in --check mode, polkit is not installed: its folder of rules is missing.
+
+# polkitd reads its rules again as soon as they change.
+- name: Let dev start the service that tells the phone of the end of a Pulse, and nothing else
+  ansible.builtin.template:
+    src: nebula-pulse-notify.rules.j2
+    dest: "{{ monitoring_polkit_rule }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode or monitoring_polkit is not changed
+
 # On a fresh server in --check mode, the units were not written: skip what needs them.
 - name: Check whether the timers are installed
   ansible.builtin.stat:
