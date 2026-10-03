@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { useI18n } from "vue-i18n";
+import { RouterLink, type RouteLocationRaw, useRoute } from "vue-router";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+
+// Where the page is, from its route: Protos › shop › Pulsars › nightly. Each level but the last
+// leads back to it.
+const { t } = useI18n();
+const route = useRoute();
+
+interface Crumb {
+  label: string;
+  to?: RouteLocationRaw;
+}
+
+const crumbs = computed<Crumb[]>(() => {
+  const { name, service, pulsar } = route.params as Record<string, string | undefined>;
+  const proto = name ? { label: name, to: { name: "proto", params: { name } } } : null;
+  switch (route.name) {
+    case "proto":
+      return [{ label: t("nav.protos") }, { label: name! }];
+    case "logs":
+      return [{ label: t("nav.protos") }, proto!, { label: t("nav.logs", { service }) }];
+    case "pulsar":
+      return [{ label: t("nav.protos") }, proto!, { label: t("nav.pulsars") }, { label: pulsar! }];
+    case "volumes":
+    case "clean":
+    case "activity":
+      return [{ label: t(`nav.${String(route.name)}`) }];
+    default:
+      return [{ label: t("nav.overview") }];
+  }
+});
+</script>
+
+<template>
+  <Breadcrumb :aria-label="t('nav.breadcrumb')" class="min-w-0">
+    <BreadcrumbList class="flex-nowrap">
+      <template v-for="(crumb, index) in crumbs" :key="index">
+        <BreadcrumbSeparator v-if="index > 0" />
+        <BreadcrumbItem class="min-w-0" :class="{ 'hidden sm:inline-flex': index < crumbs.length - 1 }">
+          <BreadcrumbPage v-if="index === crumbs.length - 1" class="truncate font-medium">{{ crumb.label }}</BreadcrumbPage>
+          <BreadcrumbLink v-else-if="crumb.to" as-child>
+            <RouterLink :to="crumb.to" class="truncate">{{ crumb.label }}</RouterLink>
+          </BreadcrumbLink>
+          <span v-else class="truncate">{{ crumb.label }}</span>
+        </BreadcrumbItem>
+      </template>
+    </BreadcrumbList>
+  </Breadcrumb>
+</template>

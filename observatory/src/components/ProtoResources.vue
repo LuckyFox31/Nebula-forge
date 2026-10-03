@@ -25,7 +25,7 @@ const time = (at: number) => formatTime(at, metrics.range);
           <CardTitle>Resources</CardTitle>
           <CardDescription>Its running containers, sampled once a minute.</CardDescription>
         </div>
-        <RangePicker v-model="metrics.range" />
+        <RangePicker v-model="metrics.range" label="History range" />
       </div>
     </CardHeader>
     <CardContent class="grid gap-4">

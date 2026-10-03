@@ -1,25 +1,18 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { useSessionStore } from "@/stores/session";
-import ActivityPage from "@/pages/ActivityPage.vue";
-import CleanPage from "@/pages/CleanPage.vue";
-import LoginPage from "@/pages/LoginPage.vue";
-import LogsPage from "@/pages/LogsPage.vue";
-import OverviewPage from "@/pages/OverviewPage.vue";
-import ProtoPage from "@/pages/ProtoPage.vue";
-import PulsarPage from "@/pages/PulsarPage.vue";
-import VolumesPage from "@/pages/VolumesPage.vue";
 
+// Each page is loaded when first opened: the first screen does not wait for the others.
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", name: "overview", component: OverviewPage },
-    { path: "/protos/:name", name: "proto", component: ProtoPage },
-    { path: "/protos/:name/services/:service/logs", name: "logs", component: LogsPage },
-    { path: "/protos/:name/pulsars/:pulsar", name: "pulsar", component: PulsarPage },
-    { path: "/volumes", name: "volumes", component: VolumesPage },
-    { path: "/clean", name: "clean", component: CleanPage },
-    { path: "/activity", name: "activity", component: ActivityPage },
-    { path: "/login", name: "login", component: LoginPage, meta: { public: true } },
+    { path: "/", name: "overview", component: () => import("@/pages/OverviewPage.vue") },
+    { path: "/protos/:name", name: "proto", component: () => import("@/pages/ProtoPage.vue") },
+    { path: "/protos/:name/services/:service/logs", name: "logs", component: () => import("@/pages/LogsPage.vue") },
+    { path: "/protos/:name/pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/PulsarPage.vue") },
+    { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
+    { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
+    { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
+    { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],
 });

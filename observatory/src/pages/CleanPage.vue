@@ -4,7 +4,6 @@ import { Eraser, RefreshCw } from "@lucide/vue";
 import { DOCKER_DISK } from "../../shared/activity";
 import type { CleanEstimate } from "../../shared/docker";
 import ActionStatus from "@/components/ActionStatus.vue";
-import AppHeader from "@/components/AppHeader.vue";
 import MetricTile from "@/components/MetricTile.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,10 +49,9 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
-    <AppHeader />
+  <div class="mx-auto flex w-full max-w-5xl flex-col">
 
-    <main class="flex flex-1 flex-col gap-4 px-4 py-6">
+    <div class="flex flex-1 flex-col gap-4">
       <div class="flex items-center justify-between gap-2">
         <h1 class="text-2xl font-semibold tracking-tight">Clean up Docker</h1>
         <Button variant="outline" size="sm" :disabled="loading" @click="load">
@@ -103,6 +101,6 @@ onMounted(load);
           <ActionStatus v-if="state" :state="state" />
         </CardContent>
       </Card>
-    </main>
+    </div>
   </div>
 </template>

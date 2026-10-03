@@ -2,7 +2,6 @@
 import { computed, onMounted, onUnmounted } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft, RotateCw, ScrollText } from "@lucide/vue";
-import AppHeader from "@/components/AppHeader.vue";
 import DeleteProto from "@/components/DeleteProto.vue";
 import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
@@ -38,10 +37,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
-    <AppHeader />
+  <div class="mx-auto flex w-full max-w-5xl flex-col">
 
-    <main class="flex flex-1 flex-col gap-4 px-4 py-6">
+    <div class="flex flex-1 flex-col gap-4">
       <RouterLink :to="{ name: 'overview' }" class="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:underline">
         <ArrowLeft class="size-4" aria-hidden="true" />
         Protos
@@ -127,6 +125,6 @@ onUnmounted(() => {
 
         <DeleteProto :proto="proto" />
       </template>
-    </main>
+    </div>
   </div>
 </template>

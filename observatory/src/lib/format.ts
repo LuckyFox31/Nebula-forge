@@ -1,16 +1,23 @@
 import type { HistoryRange } from "../../shared/metrics";
+import { currentLocale } from "@/i18n";
 
-const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+// Dates, numbers, sizes and durations, formatted with Intl in the language of the interface.
 
-/** A size in bytes, in powers of 1000 like the disk tools: 1.5 GB. */
+const BYTE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
+
+function unit(value: number, name: string, digits = 0): string {
+  return new Intl.NumberFormat(currentLocale(), { style: "unit", unit: name, unitDisplay: "short", maximumFractionDigits: digits }).format(value);
+}
+
+/** A size in bytes, in powers of 1000 like the disk tools: 1.5 GB, 1,5 Go. */
 export function formatBytes(bytes: number): string {
   let value = bytes;
-  let unit = 0;
-  while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
+  let index = 0;
+  while (value >= 1000 && index < BYTE_UNITS.length - 1) {
     value /= 1000;
-    unit++;
+    index++;
   }
-  return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${BYTE_UNITS[unit]}`;
+  return unit(value, BYTE_UNITS[index]!, value < 10 && index > 0 ? 1 : 0);
 }
 
 /** A part of a whole, as a percentage: 0% of nothing. */
@@ -20,33 +27,63 @@ export function formatShare(part: number, whole: number): string {
 
 /** A share from 0 to 1, as a percentage. */
 export function formatPercent(share: number): string {
-  const percent = share * 100;
-  return `${percent.toFixed(percent < 10 ? 1 : 0)}%`;
+  return new Intl.NumberFormat(currentLocale(), { style: "percent", maximumFractionDigits: share < 0.1 ? 1 : 0 }).format(share);
+}
+
+/** A whole number: 1,234 or 1 234. */
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat(currentLocale()).format(value);
 }
 
 /** A moment, from the CLI in ISO 8601 or in milliseconds, in the time of the Device: "3 Oct 2026, 03:00". */
-export function formatMoment(moment: string | number): string {
+export function formatMoment(moment: string | number, timeZone?: string): string {
   const date = new Date(moment);
-  return Number.isNaN(date.getTime()) ? String(moment) : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(date.getTime())
+    ? String(moment)
+    : date.toLocaleString(currentLocale(), { dateStyle: "medium", timeStyle: "short", timeZone });
+}
+
+/** A time of the day: "15:28", "3:28 PM". */
+export function formatClock(at: number): string {
+  return new Date(at).toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" });
+}
+
+/** How long ago, or in how long: "5 minutes ago", "il y a 5 minutes", "in 2 hours". */
+export function formatRelative(at: number, now = Date.now()): string {
+  const seconds = Math.round((at - now) / 1000);
+  const format = new Intl.RelativeTimeFormat(currentLocale(), { numeric: "auto" });
+  const steps: [Intl.RelativeTimeFormatUnit, number][] = [
+    ["second", 60],
+    ["minute", 60],
+    ["hour", 24],
+    ["day", 30],
+    ["month", 12],
+  ];
+  let value = seconds;
+  for (const [name, size] of steps) {
+    if (Math.abs(value) < size) return format.format(name === "second" && Math.abs(value) < 10 ? 0 : value, name);
+    value = Math.round(value / size);
+  }
+  return format.format(value, "year");
 }
 
 /** A duration in seconds: "42 s", "3 min 12 s". */
 export function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const rest = Math.floor(seconds % 60);
-  return minutes ? `${minutes} min ${rest} s` : `${rest} s`;
+  return minutes ? `${unit(minutes, "minute")} ${unit(rest, "second")}` : unit(rest, "second");
 }
 
 /** A time on the axis of a chart: the hour for a day or less, the day for a week. */
 export function formatTick(at: number, range: HistoryRange): string {
   const date = new Date(at);
-  if (range === "7d") return date.toLocaleDateString(undefined, { weekday: "short" });
-  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (range === "7d") return date.toLocaleDateString(currentLocale(), { weekday: "short" });
+  return date.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
 /** A time in a tooltip: the day too for a week. */
 export function formatTime(at: number, range: HistoryRange): string {
   const date = new Date(at);
-  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return range === "7d" ? `${date.toLocaleDateString(undefined, { weekday: "short", day: "numeric" })} ${time}` : time;
+  const time = date.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" });
+  return range === "7d" ? `${date.toLocaleDateString(currentLocale(), { weekday: "short", day: "numeric" })} ${time}` : time;
 }

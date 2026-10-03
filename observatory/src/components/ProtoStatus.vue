@@ -1,12 +1,12 @@
 <script setup lang="ts">
+import { useI18n } from "vue-i18n";
 import type { ProtoStatus } from "../../shared/protos";
 import StateBadge from "@/components/StateBadge.vue";
 
 defineProps<{ status: ProtoStatus }>();
-
-const labels: Record<ProtoStatus, string> = { running: "Running", partial: "Partial", stopped: "Stopped" };
+const { t } = useI18n();
 </script>
 
 <template>
-  <StateBadge :state="status" :label="labels[status] ?? status" />
+  <StateBadge :state="status" :label="t(`status.${status}`)" />
 </template>

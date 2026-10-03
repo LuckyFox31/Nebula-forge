@@ -5,7 +5,6 @@ import { ArrowLeft, ChevronDown, GitPullRequest, Pause, Pencil, Play, RefreshCw,
 import { type PulsarAction, pulsarKey } from "../../shared/activity";
 import type { Pulsar, PulsarsState, PulseList, PulseReport, PulseSummary } from "../../shared/pulsars";
 import ActionStatus from "@/components/ActionStatus.vue";
-import AppHeader from "@/components/AppHeader.vue";
 import PulsarForm from "@/components/PulsarForm.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
@@ -99,10 +98,9 @@ watch([proto, name], () => {
 </script>
 
 <template>
-  <div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
-    <AppHeader />
+  <div class="mx-auto flex w-full max-w-5xl flex-col">
 
-    <main class="flex flex-1 flex-col gap-4 px-4 py-6">
+    <div class="flex flex-1 flex-col gap-4">
       <RouterLink :to="{ name: 'proto', params: { name: proto } }" class="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:underline">
         <ArrowLeft class="size-4" aria-hidden="true" />
         {{ proto }}
@@ -251,6 +249,6 @@ watch([proto, name], () => {
           </ul>
         </CardContent>
       </Card>
-    </main>
+    </div>
   </div>
 </template>
