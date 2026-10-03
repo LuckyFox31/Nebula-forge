@@ -189,9 +189,9 @@ async function submit() {
           </div>
 
           <div class="grid gap-4 sm:grid-cols-2">
-            <div class="grid min-w-0 content-start gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5" :class="{ 'sm:col-span-2': form.kind === 'shell' }">
               <Label :for="`${id}-timeout`">{{ t("pulsarForm.timeout") }}</Label>
-              <Input :id="`${id}-timeout`" v-model="form.timeout" inputmode="numeric" required class="w-28" :aria-invalid="fieldError('timeout') !== null" />
+              <Input :id="`${id}-timeout`" v-model="form.timeout" inputmode="numeric" required :aria-invalid="fieldError('timeout') !== null" />
               <p v-if="fieldError('timeout')" class="text-sm whitespace-pre-line text-destructive" role="alert">{{ fieldError("timeout") }}</p>
             </div>
             <template v-if="form.kind === 'claude'">
@@ -211,7 +211,7 @@ async function submit() {
               </div>
               <div class="grid min-w-0 content-start gap-1.5">
                 <Label :for="`${id}-turns`">{{ t("pulsarForm.maxTurns") }}</Label>
-                <Input :id="`${id}-turns`" v-model="form.maxTurns" inputmode="numeric" required class="w-28" :aria-invalid="fieldError('max_turns') !== null" />
+                <Input :id="`${id}-turns`" v-model="form.maxTurns" inputmode="numeric" required :aria-invalid="fieldError('max_turns') !== null" />
                 <p v-if="fieldError('max_turns')" class="text-sm whitespace-pre-line text-destructive" role="alert">{{ fieldError("max_turns") }}</p>
               </div>
             </template>
