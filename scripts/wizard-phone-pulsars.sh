@@ -234,6 +234,9 @@ ALL_PAUSED="all Pulsars paused"
 # The repository the wizard gives First Light, only when it has none on GitHub: deleted at the end.
 REPOSITORY="$ORG/$PROTO"
 OWN_REPOSITORY=0
+# Its description tells it from a repository of your own: one left by a run stopped halfway is
+# deleted at the end of this one.
+OWN_DESCRIPTION="Created then deleted by the wizard of the Pulsars of Nebula"
 
 RESULTS=()   # one line per promise checked, shown at the end
 
@@ -386,6 +389,8 @@ on_exit() {
 }
 STARTED=0
 trap on_exit EXIT
+# Ctrl-C, or the end of the terminal: the cleanup runs all the same.
+trap 'exit 130' INT TERM HUP
 
 FAILED=0
 # result PROMISE held|failed: records whether PROMISE held, for the summary.
@@ -460,6 +465,9 @@ if [[ -n "$ORIGIN" ]]; then
     exit 1
   fi
   REPOSITORY=${BASH_REMATCH[1]}
+  if [[ "$(as_dev "gh repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
+    OWN_REPOSITORY=1
+  fi
 elif as_dev "gh repo view $REPOSITORY --json name" >/dev/null 2>&1; then
   warn "$REPOSITORY exists already: the wizard would delete it at the end. Rename or delete it first."
   exit 1
@@ -471,7 +479,10 @@ STARTED=1
 
 # ── Repository ───────────────────────────────────────────────────────────
 stage "Give First Light a repository on GitHub, for this run"
-if [[ -n "$ORIGIN" ]]; then
+if (( OWN_REPOSITORY )); then
+  say "$PROTO still has ${BOLD}$REPOSITORY${RESET}, left by a run of this wizard stopped halfway: the wizard"
+  say "uses it, then deletes it at the end, with the remote origin of $PROTO."
+elif [[ -n "$ORIGIN" ]]; then
   say "$PROTO already has its repository on GitHub, ${BOLD}$REPOSITORY${RESET}: the wizard uses it, and keeps it."
   note "The draft pull request of the claude Pulsar goes there; the wizard leaves it for you to close."
 else
@@ -487,7 +498,7 @@ else
   fi
   OWN_REPOSITORY=1
   if ! as_dev "gh repo create $REPOSITORY --private --source $PROTO_DIR --remote origin --push \
-      --description 'Created then deleted by the wizard of the Pulsars of Nebula'"; then
+      --description '$OWN_DESCRIPTION'"; then
     warn "Could not create $REPOSITORY, or push $PROTO to it: read the error above."
     exit 1
   fi
@@ -507,7 +518,9 @@ step "then, on it, ${BOLD}Run now${RESET}."
 note "The Pulse takes a minute or two: Claude works in a clone, then the runner pushes"
 note "pulsar/$CLAUDE_PULSAR and opens the draft pull request. Your phone is notified."
 say ""
-# Its notification starts after this.
+# Its notification starts after this, and its Pulse is newer than the last report of a Pulsar of
+# the same name: the reports of a deleted Pulsar stay.
+LAST=$(last_pulse "$CLAUDE_PULSAR" 2>/dev/null || true)
 SINCE=$("${SSH[@]}" "$SERVER" date +%s)
 pause "Press Enter once you pressed Run now"
 CLAUDE=held
@@ -515,7 +528,7 @@ until_activity pulsar-create "$CLAUDE_PULSAR" "create it" || CLAUDE=failed
 until_activity pulsar-run "$CLAUDE_PULSAR" "press Run now" || CLAUDE=failed
 say "Waiting for the Pulse of $CLAUDE_PULSAR..."
 PULL_REQUEST=""
-if [[ "$CLAUDE" == held ]] && PULSE=$(wait_pulse "$CLAUDE_PULSAR" ""); then
+if [[ "$CLAUDE" == held ]] && PULSE=$(wait_pulse "$CLAUDE_PULSAR" "$LAST"); then
   STATUS=$(report "$PULSE" 'p["status"]' || echo unknown)
   PULL_REQUEST=$(report "$PULSE" 'p["pull_request"]' || true)
   if [[ "$STATUS" != success || -z "$PULL_REQUEST" ]]; then
@@ -563,13 +576,14 @@ step "schedule: ${BOLD}$DUE${RESET}, the time of the server in four minutes; rea
 note "Do not press Run now: its timer starts it, by itself. If the Observatory says the schedule"
 note "never comes again, it passed: run the wizard again."
 say ""
+LAST=$(last_pulse "$SHELL_PULSAR" 2>/dev/null || true)
 pause "Press Enter once it is created"
 SHELL=held
 until_activity pulsar-create "$SHELL_PULSAR" "create it" || SHELL=failed
 if [[ "$SHELL" == held ]]; then
   NEXT=$(pulsar "$SHELL_PULSAR" next || echo none)
   say "Its next Pulse, as the Observatory shows it: $NEXT. Waiting for it..."
-  if PULSE=$(wait_pulse "$SHELL_PULSAR" ""); then
+  if PULSE=$(wait_pulse "$SHELL_PULSAR" "$LAST"); then
     STATUS=$(report "$PULSE" 'p["status"]' || echo unknown)
     if [[ "$STATUS" != success ]]; then
       warn "The Pulse $PULSE ended in $STATUS: open its report in the Observatory."
@@ -654,26 +668,29 @@ pause "Press Enter to continue"
 # ── Ansible ──────────────────────────────────────────────────────────────
 stage "Verification, then a second run of Ansible"
 say "From the Mac, through WireGuard:"
-step "the main playbook, run again on an installed server, must change nothing: ${BOLD}changed=0${RESET};"
+step "the main playbook applies this version of nebula-forge, then, run a second time, must change"
+say "    nothing: ${BOLD}changed=0${RESET};"
 step "the verification playbook checks every promise of Nebula, the Pulsars among them."
 note "It takes a few minutes."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml, then verify.yml, now?"; then
+if confirm "Run site.yml twice, then verify.yml, now?"; then
   LOG=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
+  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml; then
     warn "site.yml failed: read the message above."
+  elif ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
+    warn "The second run of site.yml failed: read the message above."
   elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$LOG"; then
-    warn "site.yml changed something on an installed server: read the changed tasks above."
+    warn "The second run of site.yml changed something: read the changed tasks above."
   elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
   rm -f "$LOG"
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml twice, the second with changed=0, then playbooks/verify.yml")
 fi
 result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to see the results"
