@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { LoaderCircle } from "@lucide/vue";
 import NebulaLogo from "@/components/NebulaLogo.vue";
+import StarField from "@/components/StarField.vue";
 import LanguageMenu from "@/components/shell/LanguageMenu.vue";
 import ThemeMenu from "@/components/shell/ThemeMenu.vue";
 import { Button } from "@/components/ui/button";
@@ -39,7 +40,7 @@ async function submit() {
 
 <template>
   <main class="login relative flex min-h-dvh items-center justify-center overflow-hidden px-4 py-10">
-    <div class="login-stars starfield animate-twinkle pointer-events-none absolute inset-0" aria-hidden="true" />
+    <StarField />
     <div class="login-nebula pointer-events-none absolute inset-0" aria-hidden="true" />
     <div class="login-text absolute top-4 right-4 flex items-center gap-1">
       <LanguageMenu />
@@ -93,14 +94,14 @@ async function submit() {
   --login-cloud-1: oklch(0.82 0.12 300 / 0.55);
   --login-cloud-2: oklch(0.85 0.1 340 / 0.45);
   --login-cloud-3: oklch(0.88 0.06 280 / 0.5);
-  --login-halo: oklch(1 0 0 / 0.95);
+  --login-halo: oklch(1 0 0 / 0.7);
   --login-text: oklch(0.24 0.08 295);
   --login-muted: oklch(0.45 0.06 295);
   --login-card: oklch(1 0 0 / 0.7);
   --login-border: oklch(0.55 0.15 295 / 0.18);
   --login-input: oklch(1 0 0 / 0.85);
   --login-error: oklch(0.52 0.2 25);
-  --stars: oklch(0.5 0.18 295 / 0.35);
+  --stars: oklch(0.5 0.2 295 / 0.55);
   background: var(--login-bg);
   color: var(--login-text);
 }
@@ -109,14 +110,14 @@ async function submit() {
   --login-cloud-1: oklch(0.45 0.22 295 / 0.45);
   --login-cloud-2: oklch(0.5 0.22 330 / 0.28);
   --login-cloud-3: oklch(0.4 0.16 275 / 0.35);
-  --login-halo: oklch(0.78 0.14 300 / 0.42);
+  --login-halo: oklch(0.72 0.16 300 / 0.45);
   --login-text: oklch(0.97 0.01 300);
   --login-muted: oklch(0.8 0.04 300);
   --login-card: oklch(0.22 0.05 295 / 0.6);
   --login-border: oklch(1 0 0 / 0.1);
   --login-input: oklch(1 0 0 / 0.07);
   --login-error: oklch(0.8 0.12 25);
-  --stars: oklch(1 0 0 / 0.7);
+  --stars: oklch(0.98 0.02 300);
 }
 .login-nebula {
   background:
@@ -124,13 +125,18 @@ async function submit() {
     radial-gradient(34% 30% at 78% 74%, var(--login-cloud-2), transparent 70%),
     radial-gradient(45% 38% at 70% 18%, var(--login-cloud-3), transparent 70%);
 }
-/* A soft disc of light behind the logo: its violet stands out in both themes. */
+/*
+ * A soft light behind the logo, so that its violet stands out: an ellipse along the tilt of the
+ * galaxy, blurred until it melts into the sky.
+ */
 .login-halo::before {
   content: "";
   position: absolute;
-  inset: -32%;
+  inset: 8% -22%;
   border-radius: 9999px;
   background: radial-gradient(closest-side, var(--login-halo), transparent);
+  filter: blur(28px);
+  transform: rotate(-32deg);
 }
 .login-text {
   color: var(--login-text);
