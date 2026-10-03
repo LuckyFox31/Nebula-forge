@@ -160,6 +160,8 @@ const de: Messages = {
   },
   activity: {
     title: "Activity",
+    sortNewest: "Nach Zeit sortieren, neueste zuerst",
+    sortOldest: "Nach Zeit sortieren, älteste zuerst",
     description: "Jede Aktion des Observatory, 90 Tage lang aufbewahrt.",
     label: "{subject}: {verb}",
     done: "{action}: erledigt",
@@ -400,6 +402,7 @@ const de: Messages = {
   },
   volumes: {
     title: "Volumes",
+    filter: "Volumes filtern",
     description: "Die Daten der Protos, etwa ihre Datenbanken. Ein verwaistes Volume hat weder Container noch Proto.",
     name: "Name",
     proto: "Proto",

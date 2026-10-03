@@ -19,7 +19,8 @@ export type Planning =
 export type PlanningMode = Planning["mode"];
 export const PLANNING_MODES: readonly PlanningMode[] = ["hourly", "daily", "weekly", "monthly"];
 
-const pad = (value: number) => String(value).padStart(2, "0");
+/** Two digits: 03, 30. */
+export const pad = (value: number) => String(value).padStart(2, "0");
 
 /** The days in the order of the week, each once. */
 export function sortDays(days: readonly Weekday[]): Weekday[] {

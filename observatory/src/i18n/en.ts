@@ -162,6 +162,8 @@ const en = {
   },
   activity: {
     title: "Activity",
+    sortNewest: "Sort by time, newest first",
+    sortOldest: "Sort by time, oldest first",
     description: "Every action of the Observatory, kept 90 days.",
     label: "{verb} {subject}",
     done: "{action}: done",
@@ -402,6 +404,7 @@ const en = {
   },
   volumes: {
     title: "Volumes",
+    filter: "Filter the volumes",
     description: "The data of the Protos, such as their databases. An orphan has no container and no Proto left.",
     name: "Name",
     proto: "Proto",

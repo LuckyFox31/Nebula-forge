@@ -160,6 +160,8 @@ const es: Messages = {
   },
   activity: {
     title: "Activity",
+    sortNewest: "Ordenar por fecha, el más reciente primero",
+    sortOldest: "Ordenar por fecha, el más antiguo primero",
     description: "Cada acción del Observatory, guardada 90 días.",
     label: "{verb} {subject}",
     done: "{action}: hecho",
@@ -400,6 +402,7 @@ const es: Messages = {
   },
   volumes: {
     title: "Volúmenes",
+    filter: "Filtrar los volúmenes",
     description: "Los datos de los Protos, como sus bases de datos. Un huérfano ya no tiene contenedor ni Proto.",
     name: "Nombre",
     proto: "Proto",

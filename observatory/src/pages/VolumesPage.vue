@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { RefreshCw, Trash2 } from "@lucide/vue";
+import { RefreshCw, Search, Trash2 } from "@lucide/vue";
 import { DOCKER_DISK } from "../../shared/activity";
 import type { Volume } from "../../shared/docker";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import VolumesTable from "@/components/volumes/VolumesTable.vue";
 import { api, errorMessage } from "@/lib/api";
@@ -22,6 +23,12 @@ const volumes = ref<Volume[] | null>(null);
 const loading = ref(false);
 const error = ref("");
 const purging = ref(false);
+const filter = ref("");
+// The volumes whose name or Proto holds the filter.
+const shownVolumes = computed(() => {
+  const needle = filter.value.trim().toLowerCase();
+  return (volumes.value ?? []).filter((volume) => !needle || `${volume.name} ${volume.proto ?? ""}`.toLowerCase().includes(needle));
+});
 const busy = computed(() => actions.running(DOCKER_DISK));
 const orphans = computed(() => volumes.value?.filter((volume) => volume.status === "orphan") ?? []);
 // The orphans shown when the purge was asked: only they go, whatever changed since.
@@ -60,10 +67,16 @@ onMounted(load);
         <h1 class="text-2xl font-semibold tracking-tight">{{ t("volumes.title") }}</h1>
         <p class="text-sm text-muted-foreground">{{ t("volumes.description") }}</p>
       </div>
-      <Button variant="outline" size="sm" :disabled="loading" @click="load">
-        <RefreshCw :class="{ 'animate-spin': loading }" />
-        {{ t("common.refresh") }}
-      </Button>
+      <div class="flex items-center gap-2">
+        <div class="relative">
+          <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <Input v-model="filter" type="search" :aria-label="t('volumes.filter')" :placeholder="t('volumes.filter')" class="w-56 pl-8" />
+        </div>
+        <Button variant="outline" size="sm" :disabled="loading" @click="load">
+          <RefreshCw :class="{ 'animate-spin': loading }" />
+          {{ t("common.refresh") }}
+        </Button>
+      </div>
     </div>
     <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
 
@@ -87,7 +100,7 @@ onMounted(load);
       </Card>
       <Card class="py-2 card-elevated">
         <CardContent class="px-2">
-          <VolumesTable :volumes="volumes" @changed="load" />
+          <VolumesTable :volumes="shownVolumes" @changed="load" />
         </CardContent>
       </Card>
       <p class="text-right text-xs text-muted-foreground tabular-nums">{{ t("volumes.total", { n: volumes.length, size: total(volumes) }) }}</p>

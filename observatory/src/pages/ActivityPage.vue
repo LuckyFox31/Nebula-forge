@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, RefreshCw } from "@lucide/vue";
+import { motion } from "motion-v";
+import { ArrowDown, ArrowUp, ChevronDown, RefreshCw } from "@lucide/vue";
 import { ACTIVITY_ACTIONS, type ActivityAction, type ActivityEntry, NURSERY } from "../../shared/activity";
 import StateBadge from "@/components/StateBadge.vue";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,8 @@ const action = ref("");
 const result = ref("");
 const opened = ref(new Set<number>());
 const NONE = ":none";
+// Newest first, as the server gives them, or oldest first.
+const oldestFirst = ref(false);
 
 const protoOptions = computed(() => [...new Set((entries.value ?? []).map((entry) => entry.proto ?? NONE))].sort());
 const actionOptions = computed(() => {
@@ -36,7 +39,7 @@ const shown = computed(() =>
       (!proto.value || (entry.proto ?? NONE) === proto.value) &&
       (!action.value || entry.action === action.value) &&
       (!result.value || entry.result === result.value),
-  ),
+  ).sort((a, b) => (oldestFirst.value ? a.at - b.at : b.at - a.at)),
 );
 const now = ref(Date.now());
 
@@ -118,7 +121,18 @@ onMounted(load);
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead class="w-56">{{ t("activity.when") }}</TableHead>
+              <TableHead class="w-56" :aria-sort="oldestFirst ? 'ascending' : 'descending'">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-sm hover:text-foreground"
+                  :aria-label="oldestFirst ? t('activity.sortNewest') : t('activity.sortOldest')"
+                  @click="oldestFirst = !oldestFirst"
+                >
+                  {{ t("activity.when") }}
+                  <ArrowUp v-if="oldestFirst" class="size-3.5" aria-hidden="true" />
+                  <ArrowDown v-else class="size-3.5" aria-hidden="true" />
+                </button>
+              </TableHead>
               <TableHead>{{ t("activity.action") }}</TableHead>
               <TableHead class="w-40">{{ t("activity.result") }}</TableHead>
             </TableRow>
@@ -127,8 +141,13 @@ onMounted(load);
             <TableRow v-if="shown.length === 0">
               <TableCell colspan="3" class="py-8 text-center text-muted-foreground">{{ t("activity.noMatch") }}</TableCell>
             </TableRow>
-            <template v-for="entry in shown" :key="entry.id">
-              <TableRow>
+            <template v-for="(entry, index) in shown" :key="entry.id">
+              <motion.tr
+                class="border-b transition-colors hover:bg-muted/50"
+                :initial="{ opacity: 0, y: 4 }"
+                :animate="{ opacity: 1, y: 0 }"
+                :transition="{ delay: Math.min(index, 20) * 0.02, duration: 0.2 }"
+              >
                 <TableCell class="align-top tabular-nums">
                   <time :datetime="new Date(entry.at).toISOString()" :title="formatMoment(entry.at)">{{ formatMoment(entry.at) }}</time>
                   <span class="block text-xs text-muted-foreground">{{ formatRelative(entry.at, now) }}</span>
@@ -149,7 +168,7 @@ onMounted(load);
                     </Button>
                   </div>
                 </TableCell>
-              </TableRow>
+              </motion.tr>
               <TableRow v-if="entry.error && opened.has(entry.id)" class="hover:bg-transparent">
                 <TableCell colspan="3" class="pt-0">
                   <pre class="rounded-md border border-destructive/30 bg-destructive/5 p-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{{ entry.error }}</pre>

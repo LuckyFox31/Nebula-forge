@@ -160,6 +160,8 @@ const fr: Messages = {
   },
   activity: {
     title: "Activity",
+    sortNewest: "Trier par date, le plus récent en premier",
+    sortOldest: "Trier par date, le plus ancien en premier",
     description: "Chaque action de l'Observatory, gardée 90 jours.",
     label: "{verb} {subject}",
     done: "{action} : fait",
@@ -400,6 +402,7 @@ const fr: Messages = {
   },
   volumes: {
     title: "Volumes",
+    filter: "Filtrer les volumes",
     description: "Les données des Protos, comme leurs bases de données. Un orphelin n'a plus ni conteneur ni Proto.",
     name: "Nom",
     proto: "Proto",

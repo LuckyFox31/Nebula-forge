@@ -16,7 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, errorMessage } from "@/lib/api";
 import { formatDuration, formatMoment } from "@/lib/format";
 import { ICONS } from "@/lib/icons";
-import { planningPhrase } from "@/lib/planning-label";
+import { scheduleInWords } from "@/lib/schedule-words";
 import { pulseStatusLabel } from "@/lib/pulses";
 import { useActionsStore } from "@/stores/actions";
 
@@ -32,7 +32,7 @@ const pulses = ref<PulseSummary[] | null>(null);
 const error = ref("");
 const opened = ref<PulseSummary | null>(null);
 const deleting = ref(false);
-const phrase = computed(() => planningPhrase(props.pulsar.schedule));
+const phrase = computed(() => scheduleInWords(props.pulsar.schedule));
 
 async function load() {
   try {

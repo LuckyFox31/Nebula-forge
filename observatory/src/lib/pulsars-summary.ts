@@ -28,6 +28,7 @@ export function usePulsarsSummary() {
     if (current !== request) return;
     const read = states.flatMap((state) => (state.status === "fulfilled" ? [state.value] : []));
     total.value = read.reduce((sum, state) => sum + state.pulsars.length, 0);
+    // The switch is global: every Proto tells the same.
     paused.value = read[0]?.paused ?? null;
   }
 

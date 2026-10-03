@@ -31,7 +31,9 @@ export const useSessionStore = defineStore("session", () => {
 
   async function login(password: string) {
     opened((await api<{ csrfToken: string }>("/login", { method: "POST", body: { password } })).csrfToken);
-    await check();
+    // The time zone of Nebula comes with the session: read once signed in. Should it not answer, the
+    // session is open all the same, and the Planning shows no next runs until it is read again.
+    await check().catch(() => {});
   }
 
   async function logout(everywhere = false) {

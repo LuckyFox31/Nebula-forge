@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, errorMessage } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import { ICONS } from "@/lib/icons";
-import { planningPhrase } from "@/lib/planning-label";
+import { scheduleInWords } from "@/lib/schedule-words";
 import { useActionsStore } from "@/stores/actions";
 
 // The Pulsars of a Proto beside the one of the address (/protos/:name/pulsars/:pulsar), else the
@@ -127,7 +127,7 @@ watch(() => props.proto.name, load);
                   <span v-if="!pulsar.enabled" class="text-xs text-warning">{{ t("pulsars.paused") }}</span>
                   <span class="text-xs text-muted-foreground">{{ t(`pulsars.kinds.${pulsar.kind}`) }}</span>
                 </span>
-                <span class="truncate pl-4 text-xs text-muted-foreground">{{ planningPhrase(pulsar.schedule) ?? pulsar.schedule }}</span>
+                <span class="truncate pl-4 text-xs text-muted-foreground">{{ scheduleInWords(pulsar.schedule) ?? pulsar.schedule }}</span>
                 <span v-if="pulsar.next" class="pl-4 text-xs text-muted-foreground">{{ t("pulsars.next", { time: formatRelative(Date.parse(pulsar.next)) }) }}</span>
               </RouterLink>
             </li>

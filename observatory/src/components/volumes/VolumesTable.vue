@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
+import { motion } from "motion-v";
 import { ArrowDown, ArrowUp, ArrowUpDown, Trash2 } from "@lucide/vue";
 import { DOCKER_DISK } from "../../../shared/activity";
 import { inUse, type Volume } from "../../../shared/docker";
@@ -86,7 +87,14 @@ const columns = computed(() =>
       </TableRow>
     </TableHeader>
     <TableBody>
-      <TableRow v-for="volume in sorted" :key="volume.name">
+      <motion.tr
+        v-for="(volume, index) in sorted"
+        :key="volume.name"
+        class="border-b transition-colors hover:bg-muted/50"
+        :initial="{ opacity: 0, y: 4 }"
+        :animate="{ opacity: 1, y: 0 }"
+        :transition="{ delay: Math.min(index, 20) * 0.025, duration: 0.2 }"
+      >
         <TableCell class="max-w-72 truncate font-medium" :title="volume.name">{{ volume.name }}</TableCell>
         <TableCell v-if="!hideProto">
           <RouterLink
@@ -122,7 +130,7 @@ const columns = computed(() =>
             <Trash2 />
           </Button>
         </TableCell>
-      </TableRow>
+      </motion.tr>
     </TableBody>
   </Table>
   <ConfirmDialog

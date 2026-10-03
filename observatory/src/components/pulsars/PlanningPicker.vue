@@ -2,12 +2,12 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { CalendarClock } from "@lucide/vue";
-import { fromOnCalendar, nextRuns, type Planning, type PlanningMode, toOnCalendar, valid, WEEKDAYS, type Weekday } from "../../../shared/planning";
+import { fromOnCalendar, nextRuns, pad, type Planning, type PlanningMode, toOnCalendar, valid, WEEKDAYS, type Weekday } from "../../../shared/planning";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Locale } from "@/i18n";
-import { describePlanning } from "@/lib/planning-phrase";
+import { dayName, describePlanning } from "@/lib/planning-phrase";
 import { useSessionStore } from "@/stores/session";
 
 // The Planning of a Pulsar without the syntax of systemd: a simple mode, its readable phrase and its
@@ -17,20 +17,17 @@ const schedule = defineModel<string>({ required: true });
 defineProps<{ id: string; error?: string | null }>();
 const { t, locale } = useI18n();
 const session = useSessionStore();
-const timezone = computed(() => session.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+// The time zone of Nebula, given by the session: the next runs show only once it is known.
+const timezone = computed(() => session.timezone);
 
 type Mode = PlanningMode | "advanced";
 const initial = fromOnCalendar(schedule.value);
 const mode = ref<Mode>(initial ? initial.mode : schedule.value ? "advanced" : "daily");
-const minute = ref(initial && initial.mode !== "hourly" ? initial.minute : initial?.minute ?? 0);
+const minute = ref(initial?.minute ?? 0);
 const time = ref(initial && initial.mode !== "hourly" ? `${pad(initial.hour)}:${pad(initial.minute)}` : "03:00");
 const days = ref<Weekday[]>(initial?.mode === "weekly" ? initial.days : ["Mon"]);
 const day = ref(initial?.mode === "monthly" ? initial.day : 1);
 const advanced = ref(initial ? "" : schedule.value);
-
-function pad(value: number) {
-  return String(value).padStart(2, "0");
-}
 
 const planning = computed<Planning | null>(() => {
   const [hour, minuteOfTime] = time.value.split(":").map(Number) as [number, number];
@@ -66,11 +63,10 @@ watch(mode, (next, previous) => {
 });
 
 const phrase = computed(() => (usable.value ? describePlanning(planning.value!, locale.value as Locale) : ""));
-const runs = computed(() => (usable.value ? nextRuns(planning.value!, Date.now(), timezone.value, 3) : []));
+const runs = computed(() => (usable.value && timezone.value ? nextRuns(planning.value!, Date.now(), timezone.value, 3) : []));
 const formatRun = (at: number) =>
-  new Date(at).toLocaleString(locale.value, { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: timezone.value });
-const dayLabel = (weekday: Weekday) =>
-  new Intl.DateTimeFormat(locale.value, { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 1 + WEEKDAYS.indexOf(weekday))));
+  new Date(at).toLocaleString(locale.value, { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: timezone.value ?? undefined });
+const dayLabel = (weekday: Weekday) => dayName(weekday, locale.value, "short");
 const MODES: Mode[] = ["hourly", "daily", "weekly", "monthly", "advanced"];
 </script>
 
@@ -131,8 +127,8 @@ const MODES: Mode[] = ["hourly", "daily", "weekly", "monthly", "advanced"];
         {{ phrase }}
       </p>
       <p v-if="mode === 'monthly' && day > 28" class="text-xs text-muted-foreground">{{ t("planning.skipsMonths", { day }) }}</p>
-      <p class="text-xs text-muted-foreground">{{ t("planning.nextRuns", { zone: timezone }) }}</p>
-      <ul class="grid gap-0.5 text-xs tabular-nums">
+      <p v-if="timezone" class="text-xs text-muted-foreground">{{ t("planning.nextRuns", { zone: timezone }) }}</p>
+      <ul v-if="timezone" class="grid gap-0.5 text-xs tabular-nums">
         <li v-for="run in runs" :key="run" class="first-letter:uppercase">{{ formatRun(run) }}</li>
       </ul>
       <code class="text-xs text-muted-foreground">{{ schedule }}</code>

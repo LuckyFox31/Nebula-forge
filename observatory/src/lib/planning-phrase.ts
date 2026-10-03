@@ -1,19 +1,17 @@
-import { type Planning, sortDays, WEEKDAYS } from "../../shared/planning.ts";
+import { pad, type Planning, sortDays, WEEKDAYS, type Weekday } from "../../shared/planning.ts";
 import { type Locale, MESSAGES } from "../i18n/locales.ts";
 
 // The readable phrase of a Planning, in a language: "Every Monday and Thursday at 03:00". No Vue here,
 // the tests read it as is: the texts come from the locale files, the names of the days from Intl.
 
-const pad = (value: number) => String(value).padStart(2, "0");
-
 function fill(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 }
 
-/** The name of a day of the week in a language: 1 January 2024 was a Monday. */
-function dayName(day: (typeof WEEKDAYS)[number], locale: Locale): string {
+/** The name of a day of the week in a language, long or short: 1 January 2024 was a Monday. */
+export function dayName(day: Weekday, locale: string, style: "long" | "short" = "long"): string {
   const date = new Date(Date.UTC(2024, 0, 1 + WEEKDAYS.indexOf(day)));
-  return new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" }).format(date);
+  return new Intl.DateTimeFormat(locale, { weekday: style, timeZone: "UTC" }).format(date);
 }
 
 export function describePlanning(planning: Planning, locale: Locale): string {
