@@ -44,6 +44,10 @@ _À éviter_ : démo, staging, URL du projet
 Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans surveillance : un prompt Claude ou une commande shell. Elle ne touche jamais le dossier du Proto ; ce qu'elle produit sort au plus sous forme de PR brouillon.
 _À éviter_ : tâche de nuit, cron, job, routine
 
+**Planning** :
+Les moments où un Pulsar se répète (toutes les heures, chaque jour, certains jours de la semaine, chaque mois), dans le fuseau horaire de Nebula.
+_À éviter_ : cron, schedule, horaire, récurrence
+
 **Pulse** :
 Une exécution d'un Pulsar, avec son statut et son rapport.
 _À éviter_ : run, exécution, lancement

@@ -7,6 +7,7 @@ Avant d'explorer : lire `CONTEXT.md` (vocabulaire : Nebula, Proto, Stellar, Prev
 ## Langue
 
 - **En anglais** : tout ce qui est livré aux utilisateurs (code, noms de variables, commentaires, modèles, README, messages, interface).
+- **Exception, l'interface de l'Observatory** : écrite d'abord en anglais, puis traduite en français, espagnol et allemand (vue-i18n), les quatre fichiers de langue ayant les mêmes clés (ADR 0019).
 - **En français** : les documents de travail (`CLAUDE.md`, définitions de `CONTEXT.md`, ADR, tickets GitHub) et les échanges avec le mainteneur.
 
 ## Cible
@@ -141,6 +142,8 @@ scripts/observatory-npm.sh run check                                     # types
 - [x] Phase 7 — Observatory V1
 - [x] Phase 8 — Pulsars
   - Validé si : depuis le téléphone, un Pulsar `claude` ouvre une PR brouillon et notifie, un Pulsar `shell` planifié tourne seul, la suspension globale empêche un Pulse
+- [ ] Phase 9 — Refonte de l'Observatory : tableau de bord avec barre latérale, identité visuelle Nebula, Planning des Pulsars sans syntaxe, quatre langues, mode démo
+  - Validé si : depuis le téléphone, chaque page est utilisable en clair comme en sombre ; `run check` passe ; `site.yml` donne `changed=0` au second passage ; `verify.yml` passe
 
 ## Compétences des agents
 
