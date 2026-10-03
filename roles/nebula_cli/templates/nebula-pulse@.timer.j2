@@ -6,6 +6,9 @@
 Description=Nebula: the schedule of the Pulsar %i
 
 [Timer]
+# Through nebula pulsar run, which starts the Pulse ({{ nebula_cli_pulse_unit }}@<proto>.<pulsar>.service):
+# started directly, the service would merge a start into its Pulse still running, unnoted.
+Unit={{ nebula_cli_pulse_unit }}-start@%i.service
 # A Pulse missed while the server was off runs once at boot.
 Persistent=true
 
