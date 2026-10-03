@@ -48,8 +48,7 @@ watch(
 
 <template>
   <Sidebar collapsible="icon">
-    <!-- The sidebar is dark in both themes: the logo takes its light colour. -->
-    <SidebarHeader class="starfield [--logo:var(--sidebar-primary)]">
+    <SidebarHeader class="starfield">
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton size="lg" as-child class="hover:bg-transparent">

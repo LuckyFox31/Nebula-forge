@@ -1,58 +1,38 @@
 <script setup lang="ts">
-import { DOTS, MARK, SPARKLES } from "@/assets/logo";
+import large from "@/assets/logo-512.webp";
+import small from "@/assets/logo-128.webp";
 
-// The logo of Nebula: the galaxy alone, or with its dust (full) where it shows large. Animated, on the
-// login page only, the galaxy floats and its dust twinkles; never under reduced motion. Its colour is
-// --logo, that of the theme.
-defineProps<{ full?: boolean; animated?: boolean }>();
+// The logo of Nebula, as the maintainer drew it, on a transparent background. Animated, on the login
+// page only, it floats slowly; never under reduced motion. Decorative: the name of Nebula is always
+// written beside it.
+// sizes: how wide it shows, for the browser to pick the image that suffices.
+withDefaults(defineProps<{ animated?: boolean; sizes?: string }>(), { sizes: "4rem" });
 </script>
 
 <template>
-  <svg viewBox="0 0 64 64" aria-hidden="true" class="nebula-logo" :class="{ 'nebula-logo-animated': animated }">
-    <g v-if="full" class="nebula-logo-dust">
-      <path :d="SPARKLES" />
-      <circle v-for="([x, y, r], index) in DOTS" :key="index" :cx="x" :cy="y" :r="r" :class="`twinkle-${index % 3}`" />
-    </g>
-    <path class="nebula-logo-galaxy" :d="MARK" />
-  </svg>
+  <img
+    :src="small"
+    :srcset="`${small} 128w, ${large} 512w`"
+    :sizes="sizes"
+    alt=""
+    aria-hidden="true"
+    draggable="false"
+    class="nebula-logo object-contain select-none"
+    :class="{ 'nebula-logo-animated': animated }"
+  />
 </template>
 
 <style scoped>
-.nebula-logo {
-  fill: var(--logo);
-  overflow: visible;
-}
-.nebula-logo-animated .nebula-logo-galaxy {
+.nebula-logo-animated {
   animation: float 6s ease-in-out infinite;
-}
-.nebula-logo-animated .nebula-logo-dust path {
-  animation: twinkle 4s ease-in-out infinite;
-}
-.nebula-logo-animated .twinkle-0 {
-  animation: twinkle 3s ease-in-out infinite;
-}
-.nebula-logo-animated .twinkle-1 {
-  animation: twinkle 4s ease-in-out 1s infinite;
-}
-.nebula-logo-animated .twinkle-2 {
-  animation: twinkle 5s ease-in-out 2s infinite;
 }
 @keyframes float {
   0%,
   100% {
-    transform: translateY(0);
+    transform: translateY(0) rotate(0deg);
   }
   50% {
-    transform: translateY(-1.2px);
-  }
-}
-@keyframes twinkle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
+    transform: translateY(-4px) rotate(-1.5deg);
   }
 }
 </style>

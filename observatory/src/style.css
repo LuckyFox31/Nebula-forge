@@ -69,8 +69,6 @@
   --glow: oklch(0.6 0.22 290 / 0.18);
   --card-shadow: 0 1px 2px oklch(0.2 0.05 285 / 0.06), 0 4px 16px -8px oklch(0.3 0.1 285 / 0.12);
   --stars: oklch(1 0 0 / 0.7);
-  /* The colour of the logo, as the maintainer drew it; lighter on a dark background. */
-  --logo: #671bc1;
 }
 
 .dark {
@@ -110,7 +108,6 @@
   --nebula-via: oklch(0.64 0.18 265);
   --nebula-to: oklch(0.8 0.12 205);
   --glow: oklch(0.7 0.2 292 / 0.22);
-  --logo: oklch(0.72 0.17 292);
   --card-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -12px oklch(0 0 0 / 0.5);
 }
 
