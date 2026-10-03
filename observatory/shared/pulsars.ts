@@ -84,3 +84,33 @@ export interface PulsarsState {
   /** true while all the Pulsars are paused: each Pulse is skipped. */
   paused: boolean;
 }
+
+/** The models of a claude Pulsar, as the CLI takes them: default is the one of the subscription. */
+export const PULSAR_MODELS = ["default", "opus", "sonnet", "haiku"] as const;
+
+/** The defaults of the CLI, which a new Pulsar starts from: see nebula pulsar create --help. */
+export const DEFAULT_TIMEOUT = 30;
+export const DEFAULT_MAX_TURNS = 50;
+
+/** The fields of the form of a Pulsar: text is its command (shell) or its prompt (claude). */
+export const PULSAR_FIELDS = ["name", "kind", "text", "schedule", "modify", "timeout", "max_turns", "model"] as const;
+export type PulsarField = (typeof PULSAR_FIELDS)[number];
+
+/**
+ * The form of a Pulsar, as the API takes it: all of it to create one (only the name, the kind, the
+ * text and the schedule are needed, the CLI gives the rest its defaults), what changes to edit one.
+ */
+export interface PulsarForm {
+  /** Only to create one: a Pulsar keeps its name. */
+  name?: string;
+  kind?: PulsarKind;
+  /** The command of a shell Pulsar, or the prompt of a claude one: given with its kind. */
+  text?: string;
+  schedule?: string;
+  modify?: boolean;
+  /** In minutes. */
+  timeout?: number;
+  /** claude only, like model: never given to a shell Pulsar. */
+  max_turns?: number;
+  model?: string;
+}

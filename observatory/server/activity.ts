@@ -30,31 +30,43 @@ export function openActivityStore(path: string): ActivityStore {
     );
     CREATE INDEX IF NOT EXISTS activity_by_time ON activity (at);
   `);
-  // The volumes of an action on them, as a JSON array: added after the first journals were written.
+  // Added after the first journals were written: the volumes of an action on them, as a JSON array,
+  // and the Pulsar of an action on one.
   const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
-  if (!columns.some((column) => column.name === "volumes")) db.exec("ALTER TABLE activity ADD COLUMN volumes TEXT");
+  for (const column of ["volumes", "pulsar"]) {
+    if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE activity ADD COLUMN ${column} TEXT`);
+  }
 
   const insert = db.prepare(
-    "INSERT INTO activity (at, action, proto, service, volumes, result, error) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
   const purge = db.prepare("DELETE FROM activity WHERE at < ?");
   const select = db.prepare(
-    "SELECT id, at, action, proto, service, volumes, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
+    "SELECT id, at, action, proto, service, volumes, pulsar, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
   );
 
   return {
     record(entry) {
       purge.run(entry.at - ACTIVITY_RETENTION_MS);
       const volumes = entry.volumes ? JSON.stringify(entry.volumes) : null;
-      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, entry.result, entry.error) as {
+      const pulsar = entry.pulsar ?? null;
+      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, entry.result, entry.error) as {
         id: number;
       };
       return { id, ...entry };
     },
     list(now) {
       purge.run(now - ACTIVITY_RETENTION_MS);
-      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes"> & { volumes: string | null })[];
-      return rows.map(({ volumes, ...entry }) => (volumes === null ? entry : { ...entry, volumes: JSON.parse(volumes) as string[] }));
+      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes" | "pulsar"> & {
+        volumes: string | null;
+        pulsar: string | null;
+      })[];
+      // Each absent when the action has none, as ActionTarget has it.
+      return rows.map(({ volumes, pulsar, ...entry }) => ({
+        ...entry,
+        ...(volumes === null ? {} : { volumes: JSON.parse(volumes) as string[] }),
+        ...(pulsar === null ? {} : { pulsar }),
+      }));
     },
     close() {
       db.close();

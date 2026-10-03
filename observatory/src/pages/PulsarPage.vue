@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, ChevronDown, GitPullRequest, RefreshCw } from "@lucide/vue";
+import { ArrowLeft, ChevronDown, GitPullRequest, Pause, Pencil, Play, RefreshCw, Rocket, Trash2 } from "@lucide/vue";
+import { type PulsarAction, pulsarKey } from "../../shared/activity";
 import type { Pulsar, PulsarsState, PulseList, PulseReport, PulseSummary } from "../../shared/pulsars";
+import ActionStatus from "@/components/ActionStatus.vue";
 import AppHeader from "@/components/AppHeader.vue";
+import PulsarForm from "@/components/PulsarForm.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,17 +14,41 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { api, errorMessage } from "@/lib/api";
 import { formatDuration, formatMoment } from "@/lib/format";
 import { pulseStatusLabel } from "@/lib/pulses";
+import { useActionsStore } from "@/stores/actions";
 
-// A Pulsar and its Pulses of the last 90 days, newest first: each opens on its report.
+// A Pulsar and its Pulses of the last 90 days, newest first: each opens on its report. It is run now,
+// paused, resumed, edited or deleted from here, through the CLI.
 const route = useRoute();
+const actions = useActionsStore();
 const proto = computed(() => String(route.params.name));
 const name = computed(() => String(route.params.pulsar));
 
 // null until read; undefined once read without it: the Pulsar was deleted, its reports stay.
 const pulsar = ref<Pulsar | null | undefined>(null);
 const pulses = ref<PulseSummary[] | null>(null);
+const allPaused = ref(false);
 const loading = ref(false);
 const error = ref("");
+
+const editing = ref(false);
+const confirmingDelete = ref(false);
+const key = computed(() => pulsarKey(proto.value, name.value));
+const busy = computed(() => actions.running(key.value));
+// How the last action on the Pulsar went, but its edit and a creation of the same name, which their form shows.
+const actionState = computed(() => {
+  const last = actions.states[key.value];
+  return last && last.target.action !== "pulsar-edit" && last.target.action !== "pulsar-create" ? last : undefined;
+});
+
+async function act(action: PulsarAction) {
+  confirmingDelete.value = false;
+  if (await actions.runOnPulsar(proto.value, name.value, action)) await load();
+}
+
+async function edited() {
+  editing.value = false;
+  await load();
+}
 
 // The reports opened, read once each.
 const open = ref<string | null>(null);
@@ -37,6 +64,7 @@ async function load() {
       api<PulseList>(`${base}/${encodeURIComponent(name.value)}/pulses`),
     ]);
     pulsar.value = state.pulsars.find((candidate) => candidate.name === name.value);
+    allPaused.value = state.paused;
     pulses.value = history.pulses;
   } catch (caught) {
     error.value = errorMessage(caught);
@@ -63,7 +91,11 @@ function failureDetail(pulse: PulseSummary): string | null {
 }
 
 onMounted(load);
-watch([proto, name], load);
+watch([proto, name], () => {
+  editing.value = false;
+  confirmingDelete.value = false;
+  load();
+});
 </script>
 
 <template>
@@ -84,7 +116,8 @@ watch([proto, name], load);
       </div>
       <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
 
-      <Card v-if="pulsar" class="gap-4">
+      <PulsarForm v-if="pulsar && editing" :key="pulsar.name" :proto="proto" :pulsar="pulsar" @done="edited" @cancel="editing = false" />
+      <Card v-else-if="pulsar" class="gap-4">
         <CardHeader>
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="secondary">{{ pulsar.kind }}</Badge>
@@ -109,11 +142,42 @@ watch([proto, name], load);
               <dd>{{ pulsar.max_turns }}</dd>
             </template>
           </dl>
+          <div class="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" :disabled="busy" @click="act('pulsar-run')">
+              <Rocket aria-hidden="true" />
+              Run now
+            </Button>
+            <Button v-if="pulsar.enabled" variant="outline" size="sm" :disabled="busy" @click="act('pulsar-pause')">
+              <Pause aria-hidden="true" />
+              Pause
+            </Button>
+            <Button v-else variant="outline" size="sm" :disabled="busy" @click="act('pulsar-resume')">
+              <Play aria-hidden="true" />
+              Resume
+            </Button>
+            <Button variant="outline" size="sm" :disabled="busy" @click="editing = true">
+              <Pencil aria-hidden="true" />
+              Edit
+            </Button>
+            <Button v-if="!confirmingDelete" variant="outline" size="sm" class="text-destructive" :disabled="busy" @click="confirmingDelete = true">
+              <Trash2 aria-hidden="true" />
+              Delete
+            </Button>
+          </div>
+          <div v-if="confirmingDelete" class="grid gap-3 rounded-lg border border-destructive/40 p-4">
+            <p>Delete the Pulsar {{ pulsar.name }}? Its timer stops for good; its reports stay 90 days.</p>
+            <div class="flex flex-wrap gap-2">
+              <Button variant="destructive" size="sm" :disabled="busy" @click="act('pulsar-delete')">Delete {{ pulsar.name }}</Button>
+              <Button variant="ghost" size="sm" @click="confirmingDelete = false">Cancel</Button>
+            </div>
+          </div>
+          <p v-if="allPaused" class="text-muted-foreground">All the Pulsars are paused: a Pulse run now is skipped, and noted.</p>
         </CardContent>
       </Card>
       <p v-else-if="pulsar === undefined" class="text-sm text-muted-foreground">
         No Pulsar {{ name }} on {{ proto }} any more: its reports stay 90 days.
       </p>
+      <ActionStatus v-if="actionState" :state="actionState" />
 
       <h2 class="text-lg font-semibold">Pulses</h2>
       <p v-if="pulses === null && !error" class="text-sm text-muted-foreground" role="status">Reading the Pulses…</p>

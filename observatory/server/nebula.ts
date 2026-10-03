@@ -7,6 +7,8 @@ import { execFile } from "node:child_process";
 export class NebulaError extends Error {}
 
 const ERROR_PREFIX = "nebula: error: ";
+// argparse refuses the arguments itself: its usage, then "nebula <command>: error: argument --x: <message>".
+const ARGUMENT_ERROR = /^usage: [\s\S]*^nebula[a-z -]*: error: (?:argument [^:]+: )?/m;
 
 export function runNebula(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -19,5 +21,6 @@ export function runNebula(command: string, args: string[]): Promise<string> {
 
 /** The failure of a call of the CLI: what it wrote on its error output, else why it failed. */
 export function cliFailure(command: string, args: string[], stderr: string, reason: string): NebulaError {
-  return new NebulaError(stderr.trim().replace(ERROR_PREFIX, "") || `${command} ${args.join(" ")} failed: ${reason}`);
+  const message = stderr.trim().replace(ARGUMENT_ERROR, "").replace(ERROR_PREFIX, "");
+  return new NebulaError(message || `${command} ${args.join(" ")} failed: ${reason}`);
 }

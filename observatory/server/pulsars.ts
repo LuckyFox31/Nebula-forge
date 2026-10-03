@@ -1,4 +1,4 @@
-import type { PulsarList, PulsarsState, PulseSummary } from "../shared/pulsars.ts";
+import type { PulsarField, PulsarForm, PulsarList, PulsarsState, PulseSummary } from "../shared/pulsars.ts";
 
 /**
  * The Pulsars of a Proto as the API serves them: each with its last Pulse, the first of its own in
@@ -11,4 +11,74 @@ export function withLastPulses(listed: PulsarList, pulses: PulseSummary[]): Puls
     pulsars: listed.pulsars.map((pulsar) => ({ ...pulsar, lastPulse: last.get(pulsar.name) ?? null })),
     paused: listed.paused,
   };
+}
+
+/** The options of nebula pulsar create or edit for a form; or why the form cannot be passed to the CLI, and on which field. */
+export type PulsarOptions = { options: string[] } | { error: string; field: PulsarField };
+
+/**
+ * Turns the form of a Pulsar into the options of nebula pulsar create (creating) or edit. Only the
+ * shape of the form is checked here; the CLI judges the values, by its own rules, and its refusals
+ * come back on their field (pulsarField). Each value is given with "=": one that starts with a dash
+ * stays a value.
+ */
+export function pulsarOptions(body: unknown, creating: boolean): PulsarOptions {
+  const form = (typeof body === "object" && body !== null ? body : {}) as Record<keyof PulsarForm, unknown>;
+  const refuse = (field: PulsarField, error: string): PulsarOptions => ({ error, field });
+  if (creating && (typeof form.name !== "string" || form.name === "")) return refuse("name", "Give the name of the Pulsar.");
+  if (form.kind !== undefined && form.kind !== "shell" && form.kind !== "claude") {
+    return refuse("kind", "A Pulsar runs a shell command or a prompt for Claude: choose shell or claude.");
+  }
+  if ((creating || form.kind !== undefined) && typeof form.text !== "string") {
+    return refuse("text", form.kind === "claude" ? "Give the prompt of the Pulsar." : "Give the command of the Pulsar.");
+  }
+  if (form.text !== undefined && form.kind === undefined) {
+    return refuse("kind", "Give the kind of the Pulsar with its command or prompt.");
+  }
+  if ((creating || form.schedule !== undefined) && typeof form.schedule !== "string") {
+    return refuse("schedule", "Give the schedule of the Pulsar.");
+  }
+  if (form.modify !== undefined && typeof form.modify !== "boolean") {
+    return refuse("modify", "Say whether the Pulsar may modify.");
+  }
+  if (form.timeout !== undefined && !Number.isInteger(form.timeout)) {
+    return refuse("timeout", "Give the timeout in whole minutes.");
+  }
+  if (form.max_turns !== undefined && !Number.isInteger(form.max_turns)) {
+    return refuse("max_turns", "Give the maximum number of turns as a whole number.");
+  }
+  if (form.model !== undefined && typeof form.model !== "string") return refuse("model", "Choose the model of Claude.");
+
+  const options: string[] = [];
+  if (form.kind !== undefined) options.push(`--${form.kind}=${form.text}`);
+  if (form.schedule !== undefined) options.push(`--schedule=${form.schedule}`);
+  if (form.timeout !== undefined) options.push(`--timeout=${form.timeout}`);
+  // A Pulsar is created read-only unless told otherwise; an edit says it either way.
+  if (form.modify === true) options.push("--modify");
+  else if (form.modify === false && !creating) options.push("--no-modify");
+  // The CLI refuses them for a shell Pulsar: the form of one may still hold those of its claude past.
+  if (form.kind !== "shell") {
+    if (form.model !== undefined) options.push(`--model=${form.model}`);
+    if (form.max_turns !== undefined) options.push(`--max-turns=${form.max_turns}`);
+  }
+  return { options };
+}
+
+// The refusals of nebula pulsar create and edit, by the start of their message (roles/nebula_cli/files/nebula).
+const FIELD_MESSAGES: [RegExp, PulsarField][] = [
+  [/^invalid Pulsar name /, "name"],
+  [/^\S+ already has a Pulsar named /, "name"],
+  [/^invalid schedule /, "schedule"],
+  [/^the schedule .* never comes again/, "schedule"],
+  [/^unknown model /, "model"],
+  [/^--model and --max-turns are only for a claude Pulsar/, "model"],
+  [/^empty (command|prompt):/, "text"],
+  [/^\S+ has no repository on GitHub: a Pulsar that may modify /, "modify"],
+  [/^invalid maximum duration /, "timeout"],
+  [/^invalid number of turns /, "max_turns"],
+];
+
+/** The field of the form a refusal of the CLI is about; null when it is about none, such as a missing Proto. */
+export function pulsarField(message: string): PulsarField | null {
+  return FIELD_MESSAGES.find(([pattern]) => pattern.test(message))?.[1] ?? null;
 }
