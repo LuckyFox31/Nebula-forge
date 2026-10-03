@@ -92,7 +92,7 @@ Toujours depuis la racine de `nebula-forge`, avec l'inventaire du dépôt privé
 ansible-galaxy collection install -r requirements.yml                    # collections épinglées, dans .ansible/collections
 security add-generic-password -a "$USER" -s nebula-vault -w              # une seule fois : range le mot de passe du Vault
 ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
-ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Protos et Playwright de test, supprimés à la fin, la session Claude de First Light arrêtée puis redémarrée, un Proto de test créé puis supprimé par l'Observatory avec son dépôt GitHub, un nettoyage Docker (images inutilisées, conteneurs arrêtés, cache de build ; jamais de volume) et des volumes de test supprimés par l'Observatory, un Proto de test, un Pulsar `shell` de test lancé par son timer et un Pulsar `claude` de test lancé aussitôt (un vrai `claude -p` sur haiku), deux Pulsars `shell` de test lancés ensemble (un seul Pulse à la fois), supprimés avec leurs rapports, un Pulsar `shell` de test en échec, dont la notification arrive sur le téléphone, un Pulsar `shell` de test qui modifie, sur un dépôt GitHub de test, avec sa PR brouillon fermée, sa branche et son dépôt supprimés, une sauvegarde et des entrées d'Activity de plus
+ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml      # vérification ; ne modifie rien, hors conteneurs, dépôt GitHub, Protos et Playwright de test, supprimés à la fin, la session Claude de First Light arrêtée puis redémarrée, un Proto de test créé puis supprimé par l'Observatory avec son dépôt GitHub, un nettoyage Docker (images inutilisées, conteneurs arrêtés, cache de build ; jamais de volume) et des volumes de test supprimés par l'Observatory, un Proto de test, un Pulsar `shell` de test lancé par son timer et un Pulsar `claude` de test lancé aussitôt (un vrai `claude -p` sur haiku), deux Pulsars `shell` de test lancés ensemble (un seul Pulse à la fois), supprimés avec leurs rapports, un Pulsar `shell` de test en échec, dont la notification arrive sur le téléphone, un Pulsar `shell` de test qui modifie, sur un dépôt GitHub de test, avec sa PR brouillon fermée, sa branche et son dépôt supprimés, et ses notifications envoyées sur le téléphone, tous les Pulsars suspendus puis repris par l'Observatory (un Pulse d'un autre Proto dû entre-temps est sauté), une sauvegarde et des entrées d'Activity de plus
 ansible-playbook -i ../nebula-config/inventory playbooks/bootstrap.yml   # premier passage, serveur fraîchement installé
 scripts/wizard.sh                                                        # assistant d'installation : toutes les étapes humaines dans l'ordre (dépôt de configuration, 2FA, DNSSEC, réinstallation, puis chaque assistant ci-dessous), puis passage complet et vérification
 scripts/wizard-wireguard.sh                                              # étapes humaines de WireGuard (clés, tunnels), puis amorçage et vérification
@@ -103,6 +103,7 @@ scripts/wizard-claude.sh                                                 # étap
 scripts/wizard-phone.sh                                                  # la promesse depuis le téléphone : Proto par la Nursery, Preview, rechargement à chaud, demande d'autorisation
 scripts/wizard-observatory.sh                                            # étape humaine de l'Observatory (mot de passe), puis build, application et vérification
 scripts/wizard-phone-observatory.sh                                      # validation de la phase 7 depuis le téléphone : métriques, Proto et session Claude, Preview, logs, nettoyage et Activity par l'Observatory, puis second passage d'Ansible et vérification
+scripts/wizard-phone-pulsars.sh                                          # validation de la phase 8 depuis le téléphone, sur First Light, avec un dépôt GitHub temporaire : Pulsar `claude` lancé maintenant avec PR brouillon et notification, Pulsar `shell` lancé par son timer, suspension globale, nettoyage, puis second passage d'Ansible et vérification
 scripts/wizard-monitoring.sh                                             # étape humaine des alertes (sujet ntfy.sh, abonnement), puis application, alerte de test et vérification
 scripts/wizard-backup.sh                                                 # étapes humaines des sauvegardes (bucket S3, clés), puis application, première sauvegarde, restauration réelle et vérification
 ansible-playbook -i ../nebula-config/inventory playbooks/cloudflare.yml  # tunnel, DNS wildcard et Access, par l'API depuis le Mac ; avant site.yml
@@ -138,7 +139,8 @@ scripts/observatory-npm.sh run check                                     # types
 - [x] Phase 6 — Installable par d'autres : assistant d'installation, README, `inventory.example/`, reconstruction depuis zéro
   - Validé si : réinstallation, puis assistant, puis Ansible, puis restauration = environnement complet ; dépôt rendu public
 - [x] Phase 7 — Observatory V1
-- [ ] Phase 8 — Tâches de nuit
+- [x] Phase 8 — Pulsars
+  - Validé si : depuis le téléphone, un Pulsar `claude` ouvre une PR brouillon et notifie, un Pulsar `shell` planifié tourne seul, la suspension globale empêche un Pulse
 
 ## Compétences des agents
 
