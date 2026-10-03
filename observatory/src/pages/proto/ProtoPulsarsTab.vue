@@ -159,7 +159,7 @@ watch(() => props.proto.name, load);
           <SheetTitle>{{ form?.pulsar ? t("pulsarForm.editTitle", { name: form.pulsar.name }) : t("pulsarForm.newTitle", { proto: proto.name }) }}</SheetTitle>
           <SheetDescription>{{ t("pulsars.description") }}</SheetDescription>
         </SheetHeader>
-        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+        <div class="min-h-0 flex-1 overflow-y-auto">
           <PulsarForm v-if="form" :key="form.pulsar?.name ?? ':new'" :proto="proto.name" :pulsar="form.pulsar" @done="saved" @cancel="form = null" />
         </div>
       </SheetContent>
