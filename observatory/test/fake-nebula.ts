@@ -2,12 +2,15 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } fro
 import { delimiter, join } from "node:path";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
+import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
 // real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery),
 // that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
-// --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, a line for any other command.
+// --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
+// list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_PULSE for pulse show, a line
+// for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -36,6 +39,12 @@ elif [ "$1 $2 $3" = "docker clean --dry-run" ]; then
   cat "$FAKE_NEBULA_CLEAN"
 elif [ "$1 $2" = "volume list" ]; then
   cat "$FAKE_NEBULA_VOLUMES"
+elif [ "$1 $2" = "pulsar list" ]; then
+  cat "$FAKE_NEBULA_PULSARS"
+elif [ "$1 $2" = "pulse list" ]; then
+  cat "$FAKE_NEBULA_PULSES"
+elif [ "$1 $2" = "pulse show" ]; then
+  cat "$FAKE_NEBULA_PULSE"
 else
   echo "Done"
 fi
@@ -93,6 +102,46 @@ export function volume(fields: Partial<Volume> = {}): Volume {
   };
 }
 
+/** A Pulsar as nebula pulsar list --json gives it. */
+export function pulsar(fields: Partial<CliPulsar> = {}): CliPulsar {
+  return {
+    proto: "shop",
+    name: "nightly",
+    kind: "shell",
+    command: "npm test",
+    schedule: "*-*-* 03:00:00",
+    modify: false,
+    timeout: 30,
+    enabled: true,
+    next: "2026-10-03T01:00:00Z",
+    ...fields,
+  };
+}
+
+/** A Pulse as nebula pulse list --json gives it. */
+export function pulse(fields: Partial<PulseSummary> = {}): PulseSummary {
+  return {
+    id: "shop.nightly.20261002T010000Z",
+    proto: "shop",
+    pulsar: "nightly",
+    kind: "shell",
+    status: "success",
+    reason: null,
+    started: "2026-10-02T03:00:00+02:00",
+    duration: 42,
+    exit_code: 0,
+    turns: null,
+    pull_request: null,
+    clone: null,
+    ...fields,
+  };
+}
+
+/** A report as nebula pulse show --json gives it. */
+export function report(fields: Partial<PulseReport> = {}): PulseReport {
+  return { ...pulse(), output: "All 12 tests passed\n", ...fields };
+}
+
 /**
  * Puts the fake CLI first in the PATH, its files in directory. The caller saves process.env before,
  * and restores it after the test.
@@ -108,6 +157,9 @@ export function installFakeNebula(directory: string) {
     proposal: join(directory, "proposal.json"),
     clean: join(directory, "clean.json"),
     volumes: join(directory, "volumes.json"),
+    pulsars: join(directory, "pulsars.json"),
+    pulses: join(directory, "pulses.json"),
+    pulse: join(directory, "pulse.json"),
     fails: join(directory, "fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
@@ -121,6 +173,9 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_PROPOSAL = files.proposal;
   process.env.FAKE_NEBULA_CLEAN = files.clean;
   process.env.FAKE_NEBULA_VOLUMES = files.volumes;
+  process.env.FAKE_NEBULA_PULSARS = files.pulsars;
+  process.env.FAKE_NEBULA_PULSES = files.pulses;
+  process.env.FAKE_NEBULA_PULSE = files.pulse;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
@@ -150,6 +205,18 @@ export function installFakeNebula(directory: string) {
     },
     setVolumes(volumes: Volume[]) {
       writeFileSync(files.volumes, JSON.stringify({ volumes }));
+    },
+    /** What pulsar list --json prints: the Pulsars, and whether all are paused. */
+    setPulsars(pulsars: CliPulsar[], paused = false) {
+      writeFileSync(files.pulsars, JSON.stringify({ pulsars, paused }));
+    },
+    /** What pulse list --json prints, whatever its arguments: newest first, as the CLI orders them. */
+    setPulses(pulses: PulseSummary[]) {
+      writeFileSync(files.pulses, JSON.stringify({ pulses }));
+    },
+    /** What pulse show --json prints: a report, or any text. */
+    setReport(report: PulseReport | string) {
+      writeFileSync(files.pulse, typeof report === "string" ? report : JSON.stringify(report));
     },
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
@@ -181,5 +248,8 @@ export function installFakeNebula(directory: string) {
   fake.setProposal(proposal());
   fake.setEstimate(estimate());
   fake.setVolumes([volume()]);
+  fake.setPulsars([pulsar()]);
+  fake.setPulses([pulse()]);
+  fake.setReport(report());
   return fake;
 }

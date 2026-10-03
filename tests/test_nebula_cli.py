@@ -263,7 +263,8 @@ exec REAL_GIT "$@"
 
 
 # systemd-analyze: "calendar -- <expression>" accepts any expression, and prints when it next comes,
-# unless FAKE_CALENDAR_INVALID is set (it fails as for a typo) or FAKE_CALENDAR_NEVER (it never comes).
+# in the time zone of the server then in UTC, or only once on a server in UTC (FAKE_CALENDAR_UTC), unless
+# FAKE_CALENDAR_INVALID is set (it fails as for a typo) or FAKE_CALENDAR_NEVER (it never comes).
 FAKE_SYSTEMD_ANALYZE = """\
 #!/bin/sh
 echo "systemd-analyze $*" >> "$FAKE_LOG"
@@ -275,8 +276,13 @@ echo "  Original form: $3"
 echo "Normalized form: $3"
 if [ -n "$FAKE_CALENDAR_NEVER" ]; then
   echo "    Next elapse: never"
+elif [ -n "$FAKE_CALENDAR_UTC" ]; then
+  echo "    Next elapse: Sat 2026-10-03 03:00:00 UTC"
+  echo "       From now: 5h left"
 else
   echo "    Next elapse: Sat 2026-10-03 03:00:00 CEST"
+  echo "       (in UTC): Sat 2026-10-03 01:00:00 UTC"
+  echo "       From now: 5h left"
 fi
 """
 
@@ -1953,7 +1959,29 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(pulsars[2], {
             "proto": "shop", "name": "weekly", "kind": "shell", "command": "echo hello",
             "schedule": "Mon *-*-* 09:00:00", "modify": False, "timeout": 30, "enabled": True,
+            "next": "2026-10-03T01:00:00Z",
         })
+        self.assertIn("systemd-analyze calendar -- Mon *-*-* 09:00:00", self.calls())
+
+    def test_gives_the_next_pulse_on_a_server_in_utc(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        result = self.pulsar("list", "--json", FAKE_CALENDAR_UTC="1")
+        self.assertEqual(json.loads(result.stdout)["pulsars"][0]["next"], "2026-10-03T03:00:00Z")
+
+    def test_gives_no_next_pulse_to_a_paused_pulsar(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause", "shop", "nightly")
+        pulsars = json.loads(self.pulsar("list", "--json").stdout)["pulsars"]
+        self.assertEqual((pulsars[0]["enabled"], pulsars[0]["next"]), (False, None))
+
+    def test_gives_no_next_pulse_to_a_schedule_that_no_longer_comes(self):
+        self.add_proto("shop")
+        self.create_pulsar(schedule="2026-10-04 03:00:00")
+        result = self.pulsar("list", "--json", FAKE_CALENDAR_NEVER="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(json.loads(result.stdout)["pulsars"][0]["next"])
 
     def test_lists_the_pulsars_of_one_proto(self):
         self.add_proto("shop")

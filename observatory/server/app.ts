@@ -9,12 +9,14 @@ import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
+import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
 import type { ActivityStore } from "./activity.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
+import { withLastPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -301,6 +303,30 @@ export function createApp({
     }
     const names = volumes as string[];
     return act(c, { action: "volume-prune", proto: null, service: null, volumes: names }, ["volume", "prune", "--", ...names]);
+  });
+
+  // The Pulsars of a Proto, each with its last Pulse, and whether all are paused. They only read:
+  // Activity does not list them, nor the Pulses, which the timers run.
+  api.get("/protos/:name/pulsars", async (c) => {
+    const proto = c.req.param("name");
+    const [listed, { pulses }] = await Promise.all([
+      readJson<{ pulsars: CliPulsar[]; paused: boolean }>(["pulsar", "list", "--json", "--", proto]),
+      readJson<{ pulses: PulseSummary[] }>(["pulse", "list", "--json", "--", proto]),
+    ]);
+    return c.json(withLastPulses(listed, pulses));
+  });
+
+  // The Pulses of a Pulsar, newest first, kept 90 days.
+  api.get("/protos/:name/pulsars/:pulsar/pulses", async (c) => {
+    const { name: proto, pulsar } = c.req.param();
+    const { pulses } = await readJson<{ pulses: PulseSummary[] }>(["pulse", "list", "--json", "--", proto, pulsar]);
+    return c.json({ pulses });
+  });
+
+  // The report of a Pulse, its output or the final message of Claude included.
+  api.get("/pulses/:id", async (c) => {
+    const pulse = await readJson<PulseReport>(["pulse", "show", "--json", "--", c.req.param("id")]);
+    return c.json({ pulse });
   });
 
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));

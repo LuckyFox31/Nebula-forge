@@ -1186,7 +1186,9 @@ never renamed nor removed:
      "max_turns": 50,                  claude only: the maximum number of turns of Claude
      "model": "default",               claude only: default (the one of the subscription), opus,
                                        sonnet or haiku
-     "enabled": true}],                false while paused: its timer is stopped
+     "enabled": true,                  false while paused: its timer is stopped
+     "next": "2026-10-03T01:00:00Z"}], when its schedule next comes, in UTC; null while paused, or
+                                       when it never comes again
    "paused": false}                    true while all the Pulsars are paused: each Pulse is skipped
 """
 
@@ -1278,6 +1280,22 @@ def check_schedule(schedule):
     if next_elapse == "never":
         raise NebulaError(f"the schedule '{schedule}' never comes again: {help_text}")
     return next_elapse
+
+
+def next_pulse(schedule):
+    """When a schedule next comes, in UTC and ISO 8601, as systemd computes it; None when it never
+    comes again, or systemd cannot tell. systemd-analyze gives it in the time zone of the server, then
+    "(in UTC)" unless that zone is UTC already."""
+    result = run("systemd-analyze", "calendar", "--", schedule)
+    for line in result.stdout.splitlines() if result.returncode == 0 else []:
+        label, _, value = line.partition(":")
+        if label.strip() in ("Next elapse", "(in UTC)"):
+            try:
+                moment = datetime.datetime.strptime(value.strip(), "%a %Y-%m-%d %H:%M:%S UTC")
+            except ValueError:
+                continue
+            return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
 
 
 def systemctl(*arguments):
@@ -1407,6 +1425,8 @@ def list_pulsars(proto, as_json, config):
     ]
     paused = all_paused(config)
     if as_json:
+        for pulsar in pulsars:
+            pulsar["next"] = next_pulse(pulsar["schedule"]) if pulsar["enabled"] else None
         print(json.dumps({"pulsars": pulsars, "paused": paused}, indent=2))
         return
     if paused:

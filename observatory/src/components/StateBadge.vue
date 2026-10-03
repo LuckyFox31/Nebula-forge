@@ -3,8 +3,9 @@ import { computed } from "vue";
 import { Badge } from "@/components/ui/badge";
 
 // The state of a Proto (running, partial, stopped), of a service (running, exited, created...), of a
-// Claude session (active, inactive, failed...), of a volume (orphan) or the result of an action (succeeded, failed): green
-// when it runs or succeeded, amber on the way, red when it failed, grey otherwise.
+// Claude session (active, inactive, failed...), of a volume (orphan), the result of an action (succeeded, failed) or
+// the status of a Pulse (success, failure, timeout, quota, skipped): green when it runs or succeeded, amber on the
+// way or held back, red when it failed, grey otherwise.
 const props = defineProps<{ state: string; label?: string }>();
 
 const dotColors: Record<string, string> = {
@@ -19,6 +20,10 @@ const dotColors: Record<string, string> = {
   succeeded: "bg-emerald-500",
   failed: "bg-destructive",
   orphan: "bg-amber-500",
+  success: "bg-emerald-500",
+  failure: "bg-destructive",
+  timeout: "bg-destructive",
+  quota: "bg-amber-500",
 };
 
 const dotColor = computed(() => dotColors[props.state] ?? "bg-muted-foreground");
