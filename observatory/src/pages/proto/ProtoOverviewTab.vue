@@ -30,8 +30,8 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
 </script>
 
 <template>
-  <div class="grid items-start gap-4 xl:grid-cols-12">
-    <div class="grid min-w-0 gap-4 xl:col-span-8">
+  <div class="grid items-start gap-4 2xl:grid-cols-12">
+    <div class="grid min-w-0 gap-4 2xl:col-span-8">
     <Card class="min-w-0 gap-3 card-elevated">
       <CardHeader class="flex flex-wrap items-start justify-between gap-2">
         <div class="grid gap-1">
@@ -40,8 +40,8 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
         </div>
         <RangePicker v-model="metrics.range" :label="t('history.range')" />
       </CardHeader>
-      <CardContent class="grid gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
-        <div class="grid content-start gap-3 sm:grid-cols-2 lg:grid-cols-1">
+      <CardContent class="grid gap-4">
+        <div class="grid gap-3 sm:grid-cols-2">
           <KpiTile
             :label="t('kpi.cpu')"
             :icon="ICONS.cpu"
@@ -60,18 +60,18 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
         <div class="min-w-0">
           <p v-if="metrics.historyError" class="text-sm text-destructive" role="alert">{{ metrics.historyError }}</p>
           <div v-else-if="!metrics.history" class="grid gap-4 sm:grid-cols-2">
-            <Skeleton class="h-40" />
-            <Skeleton class="h-40" />
+            <Skeleton class="h-52" />
+            <Skeleton class="h-52" />
           </div>
           <p v-else-if="points.length === 0" class="py-10 text-center text-sm text-muted-foreground">{{ t("proto.nothingInRange") }}</p>
           <div v-else class="grid gap-4 sm:grid-cols-2">
             <div class="grid min-w-0 grid-cols-1 gap-1">
               <h3 class="text-xs font-medium text-muted-foreground">{{ t("history.cpu") }}</h3>
-              <MetricChart class="h-44" :points="points" :series="[{ key: 'cpu', label: t('history.cpu'), color: 'var(--chart-1)' }]" :format="formatPercent" :tick="tick" :time="time" />
+              <MetricChart class="h-52" :points="points" :series="[{ key: 'cpu', label: t('history.cpu'), color: 'var(--chart-1)' }]" :format="formatPercent" :tick="tick" :time="time" />
             </div>
             <div class="grid min-w-0 grid-cols-1 gap-1">
               <h3 class="text-xs font-medium text-muted-foreground">{{ t("history.memory") }}</h3>
-              <MetricChart class="h-44" :points="points" :series="[{ key: 'memory', label: t('history.memory'), color: 'var(--chart-2)' }]" :format="formatBytes" :tick="tick" :time="time" />
+              <MetricChart class="h-52" :points="points" :series="[{ key: 'memory', label: t('history.memory'), color: 'var(--chart-2)' }]" :format="formatBytes" :tick="tick" :time="time" />
             </div>
           </div>
         </div>
@@ -103,7 +103,7 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
 
     </div>
 
-    <div class="grid content-start gap-4 xl:col-span-4">
+    <div class="grid content-start gap-4 md:grid-cols-2 2xl:col-span-4 2xl:grid-cols-1">
       <Card class="gap-3 card-elevated">
         <CardHeader>
           <CardTitle class="flex items-center gap-2">
@@ -133,7 +133,7 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
       </Card>
     </div>
 
-    <Card class="flex-row flex-wrap items-center justify-between gap-3 border-destructive/30 px-6 py-4 xl:col-span-12">
+    <Card class="flex-row flex-wrap items-center justify-between gap-3 border-destructive/30 px-6 py-4 2xl:col-span-12">
       <div class="grid gap-0.5">
         <p class="font-medium text-destructive">{{ t("proto.dangerTitle") }}</p>
         <p class="text-sm text-muted-foreground">{{ t("proto.dangerDescription") }}</p>

@@ -5,6 +5,7 @@ import { CalendarClock, GitPullRequest, LoaderCircle, Pause, Pencil, Play, Rocke
 import { type PulsarAction, pulsarKey } from "../../../shared/activity";
 import type { Pulsar, PulseList, PulseSummary } from "../../../shared/pulsars";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import FadeScroll from "@/components/FadeScroll.vue";
 import PulseFrieze from "@/components/pulsars/PulseFrieze.vue";
 import PulseReportSheet from "@/components/pulsars/PulseReportSheet.vue";
 import StateBadge from "@/components/StateBadge.vue";
@@ -149,7 +150,7 @@ defineExpose({ load });
         <p v-else-if="pulses.length === 0" class="py-6 text-center text-sm text-muted-foreground">{{ t("pulsars.noPulses") }}</p>
         <template v-else>
           <PulseFrieze :pulses="pulses" :selected="opened?.id" @open="openPulse" />
-          <div class="max-h-80 overflow-y-auto">
+          <FadeScroll class="max-h-80">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -180,7 +181,7 @@ defineExpose({ load });
                 </TableRow>
               </TableBody>
             </Table>
-          </div>
+          </FadeScroll>
         </template>
       </CardContent>
     </Card>

@@ -116,7 +116,18 @@ const en = {
   },
   nursery: {
     title: "Nursery",
-    description: "Nursery in the Claude app: ask it for a new Proto. Nebula keeps it running: it cannot be stopped.",
+    description: "The Claude session always open on the folder of the Protos. Nebula keeps it running: it cannot be stopped.",
+    how: "Open Nursery in the Claude app, on your phone or your computer, and ask it in your own words.",
+    examplesTitle: "Ask it, for instance",
+    examples: {
+      create: "Create a Proto recipes (Vue, Postgres).",
+      list: "Which of my Protos are stopped?",
+      preview: "Expose the web service of blog as a Preview.",
+      pulsar: "Add to shop a Pulsar testing it nightly at 03:00.",
+    },
+    copy: "Copy this request",
+    copied: "Copied: paste it in Nursery.",
+    perProto: "Each Proto also has its own Claude session, to work in its code.",
   },
   newProto: {
     open: "New Proto",

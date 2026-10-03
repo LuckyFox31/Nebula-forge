@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Sparkles } from "@lucide/vue";
+import FadeScroll from "@/components/FadeScroll.vue";
 import NebulaLogo from "@/components/NebulaLogo.vue";
 import KpiTile from "@/components/overview/KpiTile.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
@@ -116,7 +117,7 @@ onUnmounted(() => {
     <div class="grid gap-4 xl:grid-cols-12">
       <ServerHistory class="xl:col-span-7" />
 
-      <Card class="gap-2 card-elevated xl:col-span-5">
+      <Card class="gap-2 pb-0 card-elevated xl:col-span-5">
         <CardHeader class="flex items-center justify-between gap-2">
           <div class="grid gap-1">
             <CardTitle class="flex items-center gap-2">
@@ -128,7 +129,8 @@ onUnmounted(() => {
             </CardDescription>
           </div>
         </CardHeader>
-        <CardContent class="max-h-[16rem] overflow-y-auto">
+        <CardContent class="px-0">
+          <FadeScroll class="max-h-[16rem] px-6 pb-3">
           <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>
           <div v-else-if="protos.protos === null" class="grid gap-3 py-1">
             <Skeleton v-for="index in 4" :key="index" class="h-9 w-full" />
@@ -146,11 +148,12 @@ onUnmounted(() => {
             </p>
           </div>
           <ProtoQuickList v-else :protos="list" />
+          </FadeScroll>
         </CardContent>
       </Card>
 
-      <NurseryCard class="xl:col-span-5" />
-      <RecentActivity class="xl:col-span-7" />
+      <NurseryCard class="xl:col-span-7" />
+      <RecentActivity class="xl:col-span-5" />
     </div>
   </div>
 </template>

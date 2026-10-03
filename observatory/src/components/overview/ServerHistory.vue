@@ -47,10 +47,10 @@ const charts = computed(() => [
       <div v-else class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
         <div v-for="chart in charts" :key="chart.title" class="grid min-w-0 grid-cols-1 gap-1">
           <h3 class="text-xs font-medium text-muted-foreground">{{ chart.title }}</h3>
-          <Skeleton v-if="!metrics.history" class="h-24 w-full" />
+          <Skeleton v-if="!metrics.history" class="h-[5.5rem] w-full" />
           <MetricChart
             v-else
-            class="h-24"
+            class="h-[5.5rem]"
             :points="points"
             :series="chart.series"
             :format="chart.format"

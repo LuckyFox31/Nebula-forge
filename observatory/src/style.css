@@ -170,6 +170,20 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
   }
+  /* Whatever can be clicked shows the hand, as links do: Tailwind leaves buttons with the arrow. */
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([data-disabled]),
+  [role="menuitemradio"]:not([data-disabled]),
+  [role="option"]:not([data-disabled]),
+  [role="tab"],
+  select:not(:disabled),
+  summary,
+  label[for],
+  input[type="checkbox"]:not(:disabled) {
+    cursor: pointer;
+  }
 }
 
 @utility nebula-text {

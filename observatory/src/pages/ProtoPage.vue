@@ -49,14 +49,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
-    <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>
-    <div v-if="protos.protos === null" class="grid gap-3">
+  <div class="flex w-full flex-col gap-4">
+    <p v-if="protos.error" class="mx-auto w-full max-w-[1600px] text-sm text-destructive" role="alert">{{ protos.error }}</p>
+    <div v-if="protos.protos === null" class="mx-auto grid w-full max-w-[1600px] gap-3">
       <Skeleton class="h-9 w-64" />
       <Skeleton class="h-10 w-full" />
       <Skeleton class="h-72 w-full" />
     </div>
-    <Card v-else-if="!proto" class="border-dashed shadow-none">
+    <Card v-else-if="!proto" class="mx-auto w-full max-w-[1600px] border-dashed shadow-none">
       <CardHeader>
         <CardTitle>{{ t("protos.notFound", { name }) }}</CardTitle>
         <CardDescription>{{ t("protos.notFoundHint") }}</CardDescription>
@@ -64,7 +64,9 @@ onUnmounted(() => {
     </Card>
 
     <template v-else>
+      <!-- Over the whole width, beyond the content: nothing of the page shows beside it as it scrolls. -->
       <div class="sticky top-14 z-20 -mx-4 -mt-4 border-b bg-background/85 px-4 pt-4 backdrop-blur sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+        <div class="mx-auto max-w-[1600px]">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div class="flex min-w-0 items-center gap-3">
             <component :is="ICONS.proto" class="size-5 shrink-0 text-primary" aria-hidden="true" />
@@ -131,13 +133,16 @@ onUnmounted(() => {
             {{ tab.label }}
           </RouterLink>
         </nav>
+        </div>
       </div>
 
-      <RouterView v-slot="{ Component }">
-        <Transition name="page" mode="out-in">
-          <component :is="Component" :key="tabKey" :proto="proto" />
-        </Transition>
-      </RouterView>
+      <div class="mx-auto w-full max-w-[1600px]">
+        <RouterView v-slot="{ Component }">
+          <Transition name="page" mode="out-in">
+            <component :is="Component" :key="tabKey" :proto="proto" />
+          </Transition>
+        </RouterView>
+      </div>
       <DeleteProtoDialog v-model:open="deleting" :proto="proto" />
     </template>
   </div>

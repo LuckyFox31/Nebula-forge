@@ -5,6 +5,7 @@ import { RefreshCw, Search, Trash2 } from "@lucide/vue";
 import { DOCKER_DISK } from "../../shared/activity";
 import type { Volume } from "../../shared/docker";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import FadeScroll from "@/components/FadeScroll.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -116,11 +117,13 @@ onMounted(load);
       @confirm="purge"
     >
       <template #icon><Trash2 /></template>
-      <ul class="grid max-h-48 list-disc gap-1 overflow-y-auto pl-5 text-sm">
+      <FadeScroll class="max-h-48">
+      <ul class="grid list-disc gap-1 pl-5 text-sm">
         <li v-for="volume in shown" :key="volume.name" class="break-all">
           {{ volume.name }}<span class="text-muted-foreground"> · {{ volume.size === null ? t("common.unknownSize") : formatBytes(volume.size) }}</span>
         </li>
       </ul>
+      </FadeScroll>
     </ConfirmDialog>
   </div>
 </template>

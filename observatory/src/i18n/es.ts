@@ -114,7 +114,18 @@ const es: Messages = {
   },
   nursery: {
     title: "Nursery",
-    description: "La Nursery en la app de Claude: pídele un nuevo Proto. Nebula la mantiene en marcha: no se puede detener.",
+    description: "La sesión de Claude siempre abierta en la carpeta de los Protos. Nebula la mantiene en marcha: no se puede detener.",
+    how: "Abre Nursery en la app de Claude, en el teléfono o el ordenador, y pídeselo con tus palabras.",
+    examplesTitle: "Pídele, por ejemplo",
+    examples: {
+      create: "Crea un Proto recetas (Vue, Postgres).",
+      list: "¿Cuáles de mis Protos están detenidos?",
+      preview: "Expón el servicio web de blog como Preview.",
+      pulsar: "Añade a shop un Pulsar de tests a las 03:00.",
+    },
+    copy: "Copiar esta petición",
+    copied: "Copiado: pégalo en Nursery.",
+    perProto: "Cada Proto tiene también su propia sesión de Claude, para trabajar en su código.",
   },
   newProto: {
     open: "Nuevo Proto",
