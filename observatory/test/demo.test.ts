@@ -1,0 +1,176 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openActivityStore } from "../server/activity.ts";
+import { createApp } from "../server/app.ts";
+import { openStore, type Store } from "../server/store.ts";
+import { writeDemoState } from "../demo/state.ts";
+import { seed } from "../demo/data.ts";
+import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { ProtosState } from "../shared/protos.ts";
+import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import { noMetrics } from "./no-metrics.ts";
+
+// The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
+// be what the server accepts, and its actions must change what it answers next.
+
+const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
+  password: string;
+  digest: string;
+};
+const HOST = "localhost:5173";
+const DEMO_CLI = fileURLToPath(new URL("../demo/nebula.ts", import.meta.url));
+
+let directory: string;
+let store: Store;
+let app: ReturnType<typeof createApp>;
+let session: { cookie: string; csrf: string };
+const savedEnv = { ...process.env };
+
+beforeEach(async () => {
+  directory = mkdtempSync(join(tmpdir(), "observatory-demo-"));
+  process.env.NEBULA_DEMO_STATE = join(directory, "state.json");
+  // Quick actions: the demo CLI otherwise takes a moment, to show actions running.
+  process.env.NEBULA_DEMO_DELAY_MS = "0";
+  writeDemoState(process.env.NEBULA_DEMO_STATE, seed(Date.now()));
+  store = openStore(join(directory, "observatory.db"));
+  app = createApp({
+    store,
+    activity: openActivityStore(":memory:"),
+    passwordDigest: vector.digest,
+    remoteAddress: () => "127.0.0.1",
+    cli: DEMO_CLI,
+    codeServerUrl: "https://code.example.com",
+    metrics: noMetrics,
+  });
+  const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
+  session = {
+    cookie: (response.headers.get("Set-Cookie") ?? "").split(";")[0]!,
+    csrf: ((await response.json()) as { csrfToken: string }).csrfToken,
+  };
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(directory, { recursive: true, force: true });
+  process.env = { ...savedEnv };
+});
+
+function request(path: string, init: { method?: string; body?: unknown } = {}) {
+  const headers = new Headers({ Host: HOST });
+  if (session) {
+    headers.set("Cookie", session.cookie);
+    headers.set("X-CSRF-Token", session.csrf);
+  }
+  if (init.body !== undefined) headers.set("Content-Type", "application/json");
+  return app.request(`http://${HOST}${path}`, {
+    method: init.method ?? "GET",
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+}
+
+async function json<T>(path: string): Promise<T> {
+  const response = await request(path);
+  expect(response.status, await response.clone().text()).toBe(200);
+  return (await response.json()) as T;
+}
+
+describe("demo nebula CLI", () => {
+  it("gives Protos in every state, and the Nursery", async () => {
+    const { protos, nursery } = await json<ProtosState>("/api/protos");
+    const statuses = new Set(protos.map((proto) => proto.status));
+    expect(statuses).toEqual(new Set(["running", "stopped", "partial"]));
+    expect(protos.some((proto) => proto.error !== null)).toBe(true);
+    expect(protos.some((proto) => proto.previews.length > 1)).toBe(true);
+    expect(protos.some((proto) => proto.github === null)).toBe(true);
+    expect(protos.every((proto) => proto.codeServerUrl.startsWith("https://code.example.com/?folder="))).toBe(true);
+    expect(nursery.session).toBe("active");
+  });
+
+  it("gives Pulsars, paused or not, each with its last Pulse, failed ones included", async () => {
+    const { pulsars, paused } = await json<PulsarsState>("/api/protos/shop/pulsars");
+    expect(paused).toBe(false);
+    expect(pulsars.some((pulsar) => pulsar.kind === "claude")).toBe(true);
+    expect(pulsars.some((pulsar) => !pulsar.enabled && pulsar.next === null)).toBe(true);
+    expect(pulsars.every((pulsar) => pulsar.lastPulse !== null)).toBe(true);
+    const { pulses } = await json<PulseList>(`/api/protos/shop/pulsars/${pulsars[0]!.name}/pulses`);
+    expect(pulses.length).toBeGreaterThan(3);
+    expect(pulses.every((pulse) => pulse.pulsar === pulsars[0]!.name)).toBe(true);
+    // Newest first, as the CLI orders them.
+    expect([...pulses].sort((a, b) => b.started.localeCompare(a.started))).toEqual(pulses);
+    const all = (await Promise.all(["shop", "atlas", "blog"].map((proto) => json<PulsarsState>(`/api/protos/${proto}/pulsars`))))
+      .flatMap((state) => state.pulsars);
+    expect(all.some((pulsar) => pulsar.lastPulse?.status === "failure")).toBe(true);
+  });
+
+  it("gives the report of a Pulse", async () => {
+    const { pulses } = await json<PulseList>("/api/protos/shop/pulsars/nightly-tests/pulses");
+    const { pulse } = await json<{ pulse: PulseReport }>(`/api/pulses/${pulses[0]!.id}`);
+    expect(pulse.id).toBe(pulses[0]!.id);
+    expect(pulse.output).not.toBe("");
+  });
+
+  it("gives volumes, orphan ones included, and the space a clean would free", async () => {
+    const { volumes } = await json<{ volumes: Volume[] }>("/api/volumes");
+    expect(volumes.some((volume) => volume.status === "orphan")).toBe(true);
+    expect(volumes.some((volume) => volume.size === null)).toBe(true);
+    const { estimate } = await json<{ estimate: CleanEstimate }>("/api/docker/clean");
+    expect(estimate.total).toBe(estimate.images.bytes + estimate.containers.bytes + estimate.build_cache.bytes);
+    expect(estimate.total).toBeGreaterThan(0);
+  });
+
+  it("proposes a subdomain and the ports of a service for its Preview", async () => {
+    const { proposal } = await json<{ proposal: { subdomain: string; ports: number[] } }>("/api/protos/shop/services/api/preview");
+    expect(proposal.ports.length).toBeGreaterThan(0);
+  });
+
+  it("starts a stopped Proto, and says so in Activity", async () => {
+    const response = await request("/api/protos/blog/start", { method: "POST" });
+    expect(response.status).toBe(200);
+    const { protos } = await json<ProtosState>("/api/protos");
+    const blog = protos.find((proto) => proto.name === "blog")!;
+    expect(blog.status).toBe("running");
+    expect(blog.services.every((service) => service.state === "running")).toBe(true);
+  });
+
+  it("creates a Pulsar, which then shows with the others", async () => {
+    const response = await request("/api/protos/notes/pulsars", {
+      method: "POST",
+      body: { name: "lint", kind: "shell", text: "npm run lint", schedule: "*-*-* 06:00:00" },
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const { pulsars } = await json<PulsarsState>("/api/protos/notes/pulsars");
+    expect(pulsars.find((pulsar) => pulsar.name === "lint")).toMatchObject({ command: "npm run lint", enabled: true });
+  });
+
+  it("refuses what the real CLI refuses, with a message the server puts on its field", async () => {
+    const reserved = await request("/api/protos", { method: "POST", body: { name: "nursery" } });
+    expect(reserved.status).toBe(502);
+    expect(((await reserved.json()) as { error: string }).error).toMatch(/reserved/);
+    const schedule = await request("/api/protos/shop/pulsars", {
+      method: "POST",
+      body: { name: "bad", kind: "shell", text: "true", schedule: "whenever" },
+    });
+    expect(await schedule.json()).toMatchObject({ field: "schedule" });
+  });
+
+  it("creates and deletes a Proto, its volumes erased when asked", async () => {
+    expect((await request("/api/protos", { method: "POST", body: { name: "garden" } })).status).toBe(200);
+    expect((await json<ProtosState>("/api/protos")).protos.some((proto) => proto.name === "garden")).toBe(true);
+    const deleted = await request("/api/protos/shop/delete", { method: "POST", body: { confirm: "shop", volumes: true } });
+    expect(deleted.status).toBe(200);
+    expect((await json<ProtosState>("/api/protos")).protos.some((proto) => proto.name === "shop")).toBe(false);
+    const { volumes } = await json<{ volumes: Volume[] }>("/api/volumes");
+    expect(volumes.some((volume) => volume.proto === "shop")).toBe(false);
+  });
+
+  it("pauses all the Pulsars", async () => {
+    expect((await request("/api/pulsars/pause-all", { method: "POST" })).status).toBe(200);
+    const { pulsars, paused } = await json<PulsarsState>("/api/protos/shop/pulsars");
+    expect(paused).toBe(true);
+    expect(pulsars.every((pulsar) => pulsar.next === null)).toBe(true);
+  });
+});

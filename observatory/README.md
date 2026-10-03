@@ -1,0 +1,44 @@
+# The Observatory
+
+The web application that supervises and drives Nebula, on `nebula.<your-domain>`, for your Devices
+only (ADR 0016, ADR 0017). A Vue 3 interface (shadcn-vue, Tailwind) and a Hono server in TypeScript;
+every action goes through the `nebula` CLI.
+
+npm never runs on the Mac: everything below runs in a throwaway container of the image the server
+builds with, through `scripts/observatory-npm.sh`.
+
+```bash
+scripts/observatory-npm.sh run check   # types, tests (Vitest) and build
+scripts/observatory-npm.sh run demo    # demo mode, on http://localhost:5173
+```
+
+## Demo mode
+
+`run demo` starts the real server of the Observatory (`createApp`) and the development server of
+Vite in one process, published on the loopback of the Mac only (`127.0.0.1:5173`). It prints the
+password of the demo (`nebula-demo`). The interface reloads at each change of its sources.
+
+The server runs on two stand-ins, in `demo/`:
+
+- a **demo `nebula` CLI** (`demo/nebula.ts`), which answers the same commands with the same JSON and
+  refusals as the real one, from sample data covering every state (a Proto stopped, partial or that
+  Docker Compose cannot read, several Previews, Pulses failed, skipped or timed out, Pulsars paused,
+  orphan volumes, failed actions in Activity). Its actions change that data: a Proto started runs, a
+  Pulsar created shows, a Pulse run now appears;
+- **demo metrics**, which move every 5 seconds, over a history of 7 days filled at the start.
+
+Everything lives in a temporary folder, forgotten when the demo stops (Ctrl-C). The demo never enters
+a build: neither the interface nor the bundled server imports it, and the `observatory` role does not
+copy `demo/` to the server.
+
+## Languages
+
+The interface is written in English, then translated into French, Spanish and German (ADR 0019):
+`src/i18n/en.ts` is the source, and `fr.ts`, `es.ts` and `de.ts` have exactly the same keys, which
+`test/locales.test.ts` checks. The Observatory opens in the language of the browser among the four,
+English otherwise; the language chosen in the top bar is kept on the Device. Dates, numbers, sizes
+and durations follow it.
+
+The names of the platform (Proto, Preview, Pulsar, Pulse, Nursery, First Light) stay the
+same in every language; Activity, a common word, is translated. What comes from the server or the
+CLI (error messages, logs, reports of the Pulses) stays as it was written.

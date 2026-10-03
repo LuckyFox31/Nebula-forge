@@ -1,0 +1,381 @@
+import type { CliProto, PreviewProposal, ProtoService } from "../shared/protos.ts";
+import { inUse } from "../shared/docker.ts";
+import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsars.ts";
+import { pulseReport } from "./data.ts";
+import { nextPulse } from "./schedule.ts";
+import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
+
+// What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
+// JSON as the real CLI (roles/nebula_cli/files/nebula) and its refusals, on the state of the demo,
+// which its actions change.
+
+/** A refusal, with the message the real CLI would give: printed after "nebula: error: ". */
+export class DemoError extends Error {}
+
+const NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const RESERVED_NAMES = ["code", "nebula", "dash", "vpn", "admin", "nursery"];
+const GITHUB = "https://github.com/nebula-protos";
+
+/** Whether a command only reads: it answers at once, where an action takes a moment. */
+export function readsOnly(args: string[]): boolean {
+  const command = args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ");
+  return (
+    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show"].includes(command) ||
+    args.includes("--dry-run") ||
+    args.includes("--propose")
+  );
+}
+
+/** Runs a command of the CLI on the state, which it may change, and gives what it prints. */
+export function runDemoCommand(state: DemoState, args: string[], now: number): string {
+  const split = args.indexOf("--");
+  const head = split < 0 ? args : args.slice(0, split);
+  const names = split < 0 ? [] : args.slice(split + 1);
+  const words = head.filter((arg) => !arg.startsWith("-"));
+  const flags = head.filter((arg) => arg.startsWith("-"));
+  const option = (name: string) => flags.find((flag) => flag.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const command = words.join(" ");
+
+  switch (command) {
+    case "proto list":
+      return json({ protos: state.protos.map(cliProto), nursery: state.nursery });
+    case "proto create":
+      return createProto(state, names[0]!);
+    case "proto delete":
+      return deleteProto(state, names[0]!, flags.includes("--volumes"));
+    case "proto start":
+    case "proto stop":
+    case "proto restart":
+      return lifecycle(state, words[1]!, names[0]!, names[1]);
+    case "proto expose":
+      if (flags.includes("--propose")) return json(propose(state, names[0]!, names[1]!));
+      return expose(state, names[0]!, names[1]!, option("subdomain")!, Number(option("port")));
+    case "proto unexpose":
+      return unexpose(state, names[0]!, names[1]!);
+    case "session start":
+    case "session stop":
+    case "session restart":
+      return session(state, words[1]!, names[0]!);
+    case "docker clean":
+      if (flags.includes("--dry-run")) return json(state.clean);
+      state.clean = { images: { count: 0, bytes: 0 }, containers: { count: 0, bytes: 0 }, build_cache: { count: 0, bytes: 0 }, total: 0 };
+      return "Freed the space.\n";
+    case "volume list":
+      return json({ volumes: state.volumes });
+    case "volume delete":
+      return deleteVolume(state, names[0]!);
+    case "volume prune":
+      return prune(state, names);
+    case "pulsar list":
+      return json({ pulsars: listPulsars(state, names[0], now), paused: state.paused });
+    case "pulsar create":
+    case "pulsar edit":
+      return savePulsar(state, words[1] === "create", names[0]!, names[1]!, flags, option);
+    case "pulsar pause":
+    case "pulsar resume":
+    case "pulsar delete":
+    case "pulsar run":
+      return pulsarAction(state, words[1]!, names[0]!, names[1]!, now);
+    case "pulsar pause-all":
+    case "pulsar resume-all":
+      state.paused = words[1] === "pause-all";
+      return state.paused ? "Paused all the Pulsars.\n" : "Resumed all the Pulsars.\n";
+    case "pulse list": {
+      const [proto, pulsar] = names;
+      const pulses = state.pulses
+        .filter((pulse) => (proto === undefined || pulse.proto === proto) && (pulsar === undefined || pulse.pulsar === pulsar))
+        .sort((a, b) => b.started.localeCompare(a.started))
+        .map(({ output: _output, ...summary }) => summary);
+      return json({ pulses });
+    }
+    case "pulse show": {
+      const pulse = state.pulses.find((report) => report.id === names[0]);
+      if (!pulse) throw new DemoError(`no Pulse '${names[0]}': see nebula pulse list`);
+      return json(pulse);
+    }
+    default:
+      throw new DemoError(`the demo CLI does not know nebula ${args.join(" ")}`);
+  }
+}
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function cliProto({ ports: _ports, ...proto }: DemoProto): CliProto {
+  return proto;
+}
+
+function checkLabel(name: string, kind = "name") {
+  if (!NAME_PATTERN.test(name)) {
+    throw new DemoError(`invalid ${kind} '${name}': use 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit`);
+  }
+  if (RESERVED_NAMES.includes(name)) throw new DemoError(`'${name}' is reserved by Nebula: choose another ${kind}`);
+}
+
+function findProto(state: DemoState, name: string): DemoProto {
+  const proto = state.protos.find((candidate) => candidate.name === name);
+  if (!proto) throw new DemoError(`no Proto named '${name}' in /home/dev/protos: see nebula proto list`);
+  return proto;
+}
+
+function findService(proto: DemoProto, name: string): ProtoService {
+  const service = proto.services.find((candidate) => candidate.name === name);
+  if (!service) {
+    throw new DemoError(`${proto.name} has no service '${name}': its services are ${proto.services.map((known) => known.name).join(", ")}`);
+  }
+  return service;
+}
+
+/** The subdomains of the Previews, with the Proto each one belongs to. */
+function subdomains(state: DemoState): Map<string, string> {
+  const taken = new Map<string, string>();
+  for (const proto of state.protos) {
+    for (const preview of proto.previews) taken.set(new URL(preview.url).hostname.split(".")[0]!, proto.name);
+  }
+  return taken;
+}
+
+function createProto(state: DemoState, name: string): string {
+  checkLabel(name);
+  if (state.protos.some((proto) => proto.name === name)) throw new DemoError(`a Proto named '${name}' already exists in /home/dev/protos`);
+  const owner = subdomains(state).get(name);
+  if (owner) throw new DemoError(`'${name}' is the subdomain of a Preview of ${owner}: ${name}.${DEMO_DOMAIN}`);
+  state.protos.push({
+    name,
+    path: `/home/dev/protos/${name}`,
+    status: "stopped",
+    services: [],
+    error: null,
+    previews: [],
+    session: "active",
+    github: `${GITHUB}/${name}`,
+    ports: {},
+  });
+  state.protos.sort((a, b) => a.name.localeCompare(b.name));
+  return `Created the Proto ${name}: its Claude session is ready.\n`;
+}
+
+function deleteProto(state: DemoState, name: string, volumes: boolean): string {
+  findProto(state, name);
+  state.protos = state.protos.filter((proto) => proto.name !== name);
+  state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
+  state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
+  state.volumes = volumes
+    ? state.volumes.filter((volume) => volume.proto !== name)
+    : state.volumes.map((volume) => (volume.proto === name ? { ...volume, status: "orphan", containers: [] } : volume));
+  return `Deleted the Proto ${name}.\n`;
+}
+
+function lifecycle(state: DemoState, verb: string, name: string, serviceName: string | undefined): string {
+  const proto = findProto(state, name);
+  if (proto.error) throw new DemoError(`Docker Compose cannot read the Proto ${name}: ${proto.error}`);
+  if (proto.services.length === 0) throw new DemoError(`${name} has no compose file yet: its Claude session sets up the stack`);
+  const services = serviceName === undefined ? proto.services : [findService(proto, serviceName)];
+  for (const service of services) {
+    service.state = verb === "stop" ? "exited" : "running";
+    if (verb !== "stop" && service.health === "unhealthy") service.health = "starting";
+  }
+  const running = proto.services.filter((service) => service.state === "running").length;
+  proto.status = running === proto.services.length ? "running" : running === 0 ? "stopped" : "partial";
+  const containerState = (container: string) => {
+    const service = proto.services.find((candidate) => container === `${name}-${candidate.name}-1`);
+    return service ? (service.state === "running" ? "running" : "exited") : undefined;
+  };
+  for (const volume of state.volumes) {
+    volume.containers = volume.containers.map((container) => ({ ...container, state: containerState(container.name) ?? container.state }));
+  }
+  return `${verb === "stop" ? "Stopped" : verb === "start" ? "Started" : "Restarted"} ${serviceName ?? name}.\n`;
+}
+
+function propose(state: DemoState, name: string, serviceName: string): PreviewProposal {
+  const proto = findProto(state, name);
+  findService(proto, serviceName);
+  const ports = proto.ports[serviceName] ?? [];
+  const existing = proto.previews.find((preview) => preview.service === serviceName);
+  if (existing) {
+    return {
+      proto: name,
+      service: serviceName,
+      exposed: true,
+      subdomain: new URL(existing.url).hostname.split(".")[0]!,
+      subdomain_error: null,
+      domain: DEMO_DOMAIN,
+      port: existing.port,
+      ports,
+    };
+  }
+  const subdomain = proto.previews.length === 0 ? name : `${name}-${serviceName}`;
+  const owner = subdomains(state).get(subdomain);
+  return {
+    proto: name,
+    service: serviceName,
+    exposed: false,
+    subdomain,
+    subdomain_error: owner ? `'${subdomain}' is the subdomain of a Preview of ${owner}: ${subdomain}.${DEMO_DOMAIN}` : null,
+    domain: DEMO_DOMAIN,
+    port: ports[0] ?? null,
+    ports,
+  };
+}
+
+function expose(state: DemoState, name: string, serviceName: string, subdomain: string, port: number): string {
+  const proto = findProto(state, name);
+  findService(proto, serviceName);
+  checkLabel(subdomain, "subdomain");
+  const owner = subdomains(state).get(subdomain);
+  const own = proto.previews.find((preview) => preview.service === serviceName);
+  if (owner && !(own && new URL(own.url).hostname.startsWith(`${subdomain}.`))) {
+    throw new DemoError(`'${subdomain}' is the subdomain of a Preview of ${owner}: ${subdomain}.${DEMO_DOMAIN}`);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DemoError(`invalid port '${port}': give a port from 1 to 65535`);
+  proto.previews = [
+    ...proto.previews.filter((preview) => preview.service !== serviceName),
+    { service: serviceName, url: `https://${subdomain}.${DEMO_DOMAIN}`, port },
+  ];
+  return `Exposed ${serviceName} of ${name} on https://${subdomain}.${DEMO_DOMAIN}\n`;
+}
+
+function unexpose(state: DemoState, name: string, serviceName: string): string {
+  const proto = findProto(state, name);
+  if (!proto.previews.some((preview) => preview.service === serviceName)) {
+    throw new DemoError(`${serviceName} of ${name} is not exposed: see nebula proto list`);
+  }
+  proto.previews = proto.previews.filter((preview) => preview.service !== serviceName);
+  return `Removed the Preview of ${serviceName}.\n`;
+}
+
+function session(state: DemoState, verb: string, name: string): string {
+  if (name === "nursery") {
+    if (verb === "stop") throw new DemoError("the Nursery is never stopped: restart it instead");
+    state.nursery.session = "active";
+  } else {
+    findProto(state, name).session = verb === "stop" ? "inactive" : "active";
+  }
+  return `The Claude session of ${name} is ${verb === "stop" ? "stopped" : "running"}.\n`;
+}
+
+function deleteVolume(state: DemoState, name: string): string {
+  const volume = state.volumes.find((candidate) => candidate.name === name);
+  if (!volume) throw new DemoError(`no volume named '${name}': see nebula volume list`);
+  if (inUse(volume)) {
+    const running = volume.containers.filter((container) => container.state === "running").map((container) => container.name);
+    throw new DemoError(`${name} is used by the running container ${running.join(", ")}: stop its Proto, then delete it`);
+  }
+  state.volumes = state.volumes.filter((candidate) => candidate !== volume);
+  return `Deleted the volume ${name}.\n`;
+}
+
+function prune(state: DemoState, names: string[]): string {
+  for (const name of names) {
+    if (state.volumes.find((volume) => volume.name === name)?.status !== "orphan") {
+      throw new DemoError(`${name} is not an orphan: nothing was deleted, see nebula volume list`);
+    }
+  }
+  state.volumes = state.volumes.filter((volume) => !names.includes(volume.name));
+  return `Deleted ${names.length} orphan volumes.\n`;
+}
+
+function listPulsars(state: DemoState, proto: string | undefined, now: number): CliPulsar[] {
+  return state.pulsars
+    .filter((pulsar) => proto === undefined || pulsar.proto === proto)
+    .map((pulsar) => ({ ...pulsar, next: pulsar.enabled && !state.paused ? nextPulse(pulsar.schedule, now) : null }));
+}
+
+function findPulsar(state: DemoState, proto: string, name: string) {
+  findProto(state, proto);
+  const pulsar = state.pulsars.find((candidate) => candidate.proto === proto && candidate.name === name);
+  if (!pulsar) throw new DemoError(`no Pulsar named '${name}' in ${proto}: see nebula pulsar list`);
+  return pulsar;
+}
+
+function savePulsar(
+  state: DemoState,
+  creating: boolean,
+  protoName: string,
+  name: string,
+  flags: string[],
+  option: (name: string) => string | undefined,
+): string {
+  const proto = findProto(state, protoName);
+  if (creating) {
+    checkLabel(name, "Pulsar name");
+    if (state.pulsars.some((pulsar) => pulsar.proto === protoName && pulsar.name === name)) {
+      throw new DemoError(`${protoName} already has a Pulsar named '${name}': see nebula pulsar list ${protoName}`);
+    }
+  }
+  const existing = creating ? undefined : findPulsar(state, protoName, name);
+  const shell = option("shell");
+  const claude = option("claude");
+  const kind = shell !== undefined ? "shell" : claude !== undefined ? "claude" : existing?.kind ?? "shell";
+  const text = shell ?? claude;
+  if (text !== undefined && text.trim() === "") {
+    throw new DemoError(kind === "shell" ? "empty command: give the command of the Pulsar with --shell" : "empty prompt: give the prompt of the Pulsar with --claude");
+  }
+  const schedule = option("schedule");
+  if (schedule !== undefined) checkSchedule(schedule);
+  const model = option("model");
+  const maxTurns = option("max-turns");
+  if (kind === "shell" && (model !== undefined || maxTurns !== undefined)) {
+    throw new DemoError("--model and --max-turns are only for a claude Pulsar, given --claude <prompt>");
+  }
+  if (model !== undefined && !(PULSAR_MODELS as readonly string[]).includes(model)) {
+    throw new DemoError(`unknown model '${model}': use ${PULSAR_MODELS.join(", ")}`);
+  }
+  const timeout = option("timeout");
+  if (timeout !== undefined && !(Number(timeout) >= 1 && Number(timeout) <= 1440)) {
+    throw new DemoError(`invalid maximum duration '${timeout}': give a number of minutes from 1 to 1440`);
+  }
+  if (maxTurns !== undefined && !(Number(maxTurns) >= 1 && Number(maxTurns) <= 500)) {
+    throw new DemoError(`invalid number of turns '${maxTurns}': give a number from 1 to 500`);
+  }
+  const modify = flags.includes("--modify") ? true : flags.includes("--no-modify") ? false : existing?.modify ?? false;
+  if (modify && proto.github === null) {
+    throw new DemoError(`${protoName} has no repository on GitHub: a Pulsar that may modify pushes its branch there`);
+  }
+  const finalModel = model ?? existing?.model ?? "default";
+  if (kind === "claude" && modify && finalModel === "haiku") {
+    throw new DemoError("a claude Pulsar on haiku cannot modify: the auto mode does not run on haiku, choose sonnet or opus");
+  }
+  if (creating && schedule === undefined) throw new DemoError("give the schedule of the Pulsar with --schedule");
+
+  const pulsar = existing ?? { proto: protoName, name, kind, schedule: schedule!, modify, timeout: 30, enabled: true };
+  pulsar.kind = kind;
+  if (kind === "shell") {
+    pulsar.command = text ?? pulsar.command;
+    delete pulsar.prompt;
+    delete pulsar.model;
+    delete pulsar.max_turns;
+  } else {
+    pulsar.prompt = text ?? pulsar.prompt;
+    delete pulsar.command;
+    pulsar.model = finalModel;
+    pulsar.max_turns = maxTurns === undefined ? pulsar.max_turns ?? 50 : Number(maxTurns);
+  }
+  if (schedule !== undefined) pulsar.schedule = schedule;
+  if (timeout !== undefined) pulsar.timeout = Number(timeout);
+  pulsar.modify = modify;
+  if (!existing) state.pulsars.push(pulsar);
+  return `${existing ? "Changed" : "Created"} the Pulsar ${name} of ${protoName}.\n`;
+}
+
+/** Refuses what systemd-analyze calendar would refuse, as far as the demo can tell. */
+function checkSchedule(schedule: string) {
+  if (nextPulse(schedule, Date.now()) === null) {
+    throw new DemoError(`invalid schedule '${schedule}': Failed to parse calendar specification '${schedule}': Invalid argument\nPlease give a calendar expression of systemd, such as '*-*-* 03:00:00'`);
+  }
+}
+
+function pulsarAction(state: DemoState, verb: string, proto: string, name: string, now: number): string {
+  const pulsar = findPulsar(state, proto, name);
+  if (verb === "pause" || verb === "resume") pulsar.enabled = verb === "resume";
+  if (verb === "delete") {
+    state.pulsars = state.pulsars.filter((candidate) => candidate !== pulsar);
+    state.pulses = state.pulses.filter((pulse) => !(pulse.proto === proto && pulse.pulsar === name));
+  }
+  if (verb === "run") {
+    const status: PulseStatus = state.paused ? "skipped" : Math.random() < 0.75 ? "success" : "failure";
+    state.pulses.push(pulseReport(pulsar, now, status));
+  }
+  return `Done: ${verb} ${proto}.${name}.\n`;
+}

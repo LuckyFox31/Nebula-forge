@@ -13,7 +13,7 @@ defineProps<{ state: ActionState }>();
     :role="state.status === 'failed' ? 'alert' : 'status'"
   >
     <LoaderCircle v-if="state.status === 'running'" class="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden="true" />
-    <CircleCheck v-else-if="state.status === 'succeeded'" class="mt-0.5 size-4 shrink-0 text-emerald-500" aria-hidden="true" />
+    <CircleCheck v-else-if="state.status === 'succeeded'" class="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
     <CircleX v-else class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
     <span class="break-words whitespace-pre-line">{{ state.message }}</span>
   </p>

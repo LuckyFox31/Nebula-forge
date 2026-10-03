@@ -1,38 +1,39 @@
 import { type ActionTarget, type ActivityAction, isPulsarsSwitch, NURSERY, sessionAction } from "../../shared/activity";
+import { i18n } from "@/i18n";
 
-const START = { verb: "Start", doing: "Starting", done: "started" };
-const STOP = { verb: "Stop", doing: "Stopping", done: "stopped" };
-const RESTART = { verb: "Restart", doing: "Restarting", done: "restarted" };
-const DELETE = { verb: "Delete", doing: "Deleting", done: "deleted" };
-const CREATE = { verb: "Create", doing: "Creating", done: "created" };
-const PAUSE = { verb: "Pause", doing: "Pausing", done: "paused" };
-const RESUME = { verb: "Resume", doing: "Resuming", done: "resumed" };
+// What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
+// "Restart web of shop…" while it runs, "Restart web of shop: done" once it succeeded. Each language
+// orders the verb and the subject itself (activity.label).
 
-const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string }> = {
-  start: START,
-  stop: STOP,
-  restart: RESTART,
-  expose: { verb: "Expose", doing: "Exposing", done: "exposed" },
-  unexpose: { verb: "Unexpose", doing: "Unexposing", done: "no longer exposed" },
-  "session-start": START,
-  "session-stop": STOP,
-  "session-restart": RESTART,
-  create: CREATE,
-  delete: DELETE,
-  "delete-with-volumes": DELETE,
-  "docker-clean": { verb: "Clean", doing: "Cleaning", done: "cleaned" },
-  "volume-delete": DELETE,
-  "volume-prune": { verb: "Purge", doing: "Purging", done: "purged" },
-  "pulsar-create": CREATE,
-  "pulsar-edit": { verb: "Edit", doing: "Editing", done: "edited" },
-  "pulsar-pause": PAUSE,
-  "pulsar-resume": RESUME,
-  "pulsar-delete": DELETE,
-  // The CLI starts the Pulse, and does not wait for its end.
-  "pulsar-run": { verb: "Run", doing: "Starting", done: "started" },
-  "pulsars-pause-all": PAUSE,
-  "pulsars-resume-all": RESUME,
+type Verb = "start" | "stop" | "restart" | "expose" | "unexpose" | "create" | "delete" | "clean" | "purge" | "edit" | "pause" | "resume" | "run";
+
+const VERBS: Record<ActivityAction, Verb> = {
+  start: "start",
+  stop: "stop",
+  restart: "restart",
+  expose: "expose",
+  unexpose: "unexpose",
+  "session-start": "start",
+  "session-stop": "stop",
+  "session-restart": "restart",
+  create: "create",
+  delete: "delete",
+  "delete-with-volumes": "delete",
+  "docker-clean": "clean",
+  "volume-delete": "delete",
+  "volume-prune": "purge",
+  "pulsar-create": "create",
+  "pulsar-edit": "edit",
+  "pulsar-pause": "pause",
+  "pulsar-resume": "resume",
+  "pulsar-delete": "delete",
+  "pulsar-run": "run",
+  "pulsars-pause-all": "pause",
+  "pulsars-resume-all": "resume",
 };
+
+const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
+  plural === undefined ? i18n.global.t(key, values) : i18n.global.t(key, values, plural);
 
 /**
  * What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop",
@@ -40,30 +41,32 @@ const VERBS: Record<ActivityAction, { verb: string; doing: string; done: string 
  * nightly of shop", "all the Pulsars".
  */
 function subject({ action, proto, service, volumes = [], pulsar }: ActionTarget): string {
-  if (pulsar !== undefined) return `the Pulsar ${pulsar} of ${proto}`;
-  if (isPulsarsSwitch(action)) return "all the Pulsars";
-  if (action === "docker-clean") return "Docker";
-  if (action === "volume-delete") return `the volume ${volumes.join(", ")}`;
-  if (action === "volume-prune") return `the orphan volume${volumes.length === 1 ? "" : "s"} ${volumes.join(", ")}`;
-  if (sessionAction(action)) {
-    return proto === NURSERY ? "the Nursery" : `the Claude session of ${proto}`;
-  }
-  if (action === "delete-with-volumes") return `${proto} and its volumes`;
-  return service ? `${service} of ${proto}` : (proto ?? "");
+  if (pulsar !== undefined) return t("activity.subjects.pulsar", { pulsar, proto });
+  if (isPulsarsSwitch(action)) return t("activity.subjects.allPulsars");
+  if (action === "docker-clean") return t("activity.subjects.docker");
+  if (action === "volume-delete") return t("activity.subjects.volume", { volumes: volumes.join(", ") });
+  if (action === "volume-prune") return t("activity.subjects.orphans", { volumes: volumes.join(", ") }, volumes.length);
+  if (sessionAction(action)) return proto === NURSERY ? t("activity.subjects.nursery") : t("activity.subjects.session", { proto });
+  if (action === "delete-with-volumes") return t("activity.subjects.withVolumes", { proto });
+  return service ? t("activity.subjects.service", { service, proto }) : (proto ?? "");
+}
+
+/** The verb of an action, alone: "Restart". */
+export function actionVerb(action: ActivityAction): string {
+  return t(`activity.verbs.${VERBS[action]}`);
 }
 
 /** The action, as Activity lists it: "Restart web of shop". */
 export function actionLabel(target: ActionTarget): string {
-  return `${VERBS[target.action].verb} ${subject(target)}`;
+  return t("activity.label", { verb: actionVerb(target.action), subject: subject(target) });
 }
 
-/** While it runs: "Restarting web of shop…". */
+/** While it runs: "Restart web of shop…". */
 export function actionPending(target: ActionTarget): string {
-  return `${VERBS[target.action].doing} ${subject(target)}…`;
+  return `${actionLabel(target)}…`;
 }
 
-/** Once it succeeded: "web of shop restarted.", "The Nursery restarted.", "All the Pulsars paused.". */
+/** Once it succeeded: "Restart web of shop: done". */
 export function actionDone(target: ActionTarget): string {
-  const text = subject(target);
-  return `${text.replace(/^(the|all) /, (word) => word[0]!.toUpperCase() + word.slice(1))} ${VERBS[target.action].done}.`;
+  return t("activity.done", { action: actionLabel(target) });
 }

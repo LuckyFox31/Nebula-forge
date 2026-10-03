@@ -1,0 +1,235 @@
+import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
+import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
+
+// The sample data of the demo mode: every state the interface shows (Proto stopped, partial or that
+// Docker Compose cannot read, several Previews, Pulses failed or skipped, Pulsars paused, orphan
+// volume...), typed by the shared types, so that it cannot drift from what the real CLI gives.
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const GITHUB = "https://github.com/nebula-protos";
+
+function preview(service: string, subdomain: string, port: number) {
+  return { service, url: `https://${subdomain}.${DEMO_DOMAIN}`, port };
+}
+
+function protos(): DemoProto[] {
+  return [
+    {
+      name: "first-light",
+      path: "/home/dev/protos/first-light",
+      status: "running",
+      services: [{ name: "web", state: "running", health: null }],
+      error: null,
+      previews: [preview("web", "first-light", 5173)],
+      session: "active",
+      github: `${GITHUB}/first-light`,
+      ports: { web: [5173] },
+    },
+    {
+      name: "shop",
+      path: "/home/dev/protos/shop",
+      status: "running",
+      services: [
+        { name: "web", state: "running", health: null },
+        { name: "api", state: "running", health: "healthy" },
+        { name: "db", state: "running", health: "healthy" },
+        { name: "worker", state: "running", health: null },
+      ],
+      error: null,
+      previews: [preview("web", "shop", 3000), preview("api", "shop-api", 8080)],
+      session: "active",
+      github: `${GITHUB}/shop`,
+      ports: { web: [3000], api: [8080, 9229], db: [5432], worker: [] },
+    },
+    {
+      name: "atlas",
+      path: "/home/dev/protos/atlas",
+      status: "partial",
+      services: [
+        { name: "api", state: "running", health: "unhealthy" },
+        { name: "tiles", state: "exited", health: null },
+        { name: "db", state: "running", health: "healthy" },
+      ],
+      error: null,
+      previews: [preview("api", "atlas", 4000)],
+      session: "failed",
+      github: `${GITHUB}/atlas`,
+      ports: { api: [4000], tiles: [8081], db: [5432] },
+    },
+    {
+      name: "blog",
+      path: "/home/dev/protos/blog",
+      status: "stopped",
+      services: [
+        { name: "web", state: "exited", health: null },
+        { name: "db", state: "exited", health: null },
+      ],
+      error: null,
+      previews: [preview("web", "blog", 4321)],
+      session: "inactive",
+      github: `${GITHUB}/blog`,
+      ports: { web: [4321], db: [5432] },
+    },
+    {
+      name: "notes",
+      path: "/home/dev/protos/notes",
+      status: "running",
+      services: [{ name: "app", state: "running", health: null }],
+      error: null,
+      previews: [],
+      session: "inactive",
+      github: null,
+      ports: { app: [8000] },
+    },
+    {
+      name: "sketch",
+      path: "/home/dev/protos/sketch",
+      status: "stopped",
+      services: [],
+      error: "services.web.ports must be a list: compose.yml, line 7",
+      previews: [],
+      session: "active",
+      github: `${GITHUB}/sketch`,
+      ports: {},
+    },
+  ];
+}
+
+function pulsars(): DemoPulsar[] {
+  return [
+    { proto: "shop", name: "nightly-tests", kind: "shell", command: "npm test", schedule: "*-*-* 03:00:00", modify: false, timeout: 30, enabled: true },
+    {
+      proto: "shop",
+      name: "deps-update",
+      kind: "claude",
+      prompt: "Update the dependencies that have a new minor or patch version, run the tests, and open a draft pull request if they pass.",
+      schedule: "Mon,Thu *-*-* 08:30:00",
+      modify: true,
+      timeout: 45,
+      max_turns: 50,
+      model: "sonnet",
+      enabled: true,
+    },
+    {
+      proto: "shop",
+      name: "weekly-report",
+      kind: "claude",
+      prompt: "Summarise the commits of the week in REPORT.md.",
+      schedule: "Fri *-*-* 17:00:00",
+      modify: false,
+      timeout: 30,
+      max_turns: 20,
+      model: "haiku",
+      enabled: false,
+    },
+    { proto: "atlas", name: "health-check", kind: "shell", command: "./scripts/check-tiles.sh", schedule: "*-*-* *:15:00", modify: false, timeout: 5, enabled: true },
+    { proto: "blog", name: "backup-check", kind: "shell", command: "./scripts/check-backup.sh", schedule: "*-*-01 04:00:00", modify: false, timeout: 15, enabled: true },
+    { proto: "first-light", name: "office-hours", kind: "shell", command: "date", schedule: "Mon..Fri *-*-* 09..18:00:00", modify: false, timeout: 1, enabled: true },
+  ];
+}
+
+/** A generator of numbers from 0 to 1, always the same from the same seed: the demo looks the same at each start. */
+function random(seed: number) {
+  let value = seed;
+  return () => {
+    value = (value * 1103515245 + 12345) % 2147483648;
+    return value / 2147483648;
+  };
+}
+
+const OUTPUTS: Record<string, Record<PulseStatus, string>> = {
+  shell: {
+    success: "> shop@1.4.0 test\n> vitest run\n\n ✓ test/cart.test.ts (14 tests)\n ✓ test/checkout.test.ts (9 tests)\n\n Test Files  2 passed (2)\n      Tests  23 passed (23)\n",
+    failure: " ✓ test/cart.test.ts (14 tests)\n ✗ test/checkout.test.ts > applies the discount once\n   AssertionError: expected 90 to be 81\n\n Test Files  1 failed | 1 passed (2)\n",
+    timeout: "Generating the tiles of zoom level 14...\nGenerating the tiles of zoom level 15...\n",
+    quota: "",
+    skipped: "",
+  },
+  claude: {
+    success: "Updated 4 dependencies (vite 8.3.1 → 8.3.2, vue 3.5.42 → 3.5.43, pinia, zod). All 23 tests pass. Opened the draft pull request.",
+    failure: "The update of zod to 4.2 breaks the schema of the checkout: I left it out, but the tests still fail on main.",
+    timeout: "Still running the tests when the time ran out.",
+    quota: "Claude usage limit reached: the Pulse will run again at its next schedule.",
+    skipped: "",
+  },
+};
+
+/** The Pulses of the last two weeks, at the times of their Pulsar, each with its report. */
+function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
+  const next = random(42);
+  const reports: PulseReport[] = [];
+  // How often each one ran, and its luck: atlas fails often, so that a series of failures shows.
+  const plans: Record<string, { every: number; count: number; failures: number }> = {
+    "shop.nightly-tests": { every: DAY, count: 14, failures: 0.15 },
+    "shop.deps-update": { every: 3.5 * DAY, count: 4, failures: 0.25 },
+    "shop.weekly-report": { every: 7 * DAY, count: 2, failures: 0 },
+    "atlas.health-check": { every: HOUR, count: 24, failures: 0.45 },
+    "blog.backup-check": { every: 30 * DAY, count: 1, failures: 0 },
+    "first-light.office-hours": { every: HOUR, count: 6, failures: 0 },
+  };
+  for (const pulsar of list) {
+    const plan = plans[`${pulsar.proto}.${pulsar.name}`]!;
+    for (let index = 0; index < plan.count; index++) {
+      const started = now - (index + 1) * plan.every + next() * 10 * 60 * 1000;
+      const roll = next();
+      let status: PulseStatus = roll < plan.failures ? "failure" : "success";
+      if (pulsar.name === "deps-update" && index === 2) status = "quota";
+      // The last three failed: a series of failures, as the frieze of the Pulses shows it.
+      if (pulsar.name === "health-check" && index < 3) status = "failure";
+      if (pulsar.name === "health-check" && index === 5) status = "timeout";
+      if (pulsar.name === "nightly-tests" && index === 6) status = "skipped";
+      reports.push(pulseReport(pulsar, started, status, next));
+    }
+  }
+  return reports;
+}
+
+/** A Pulse of a Pulsar, started at a time, with what it printed. */
+export function pulseReport(pulsar: DemoPulsar, started: number, status: PulseStatus, next: () => number = Math.random): PulseReport {
+  const stamp = new Date(started).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const ran = status !== "skipped" && status !== "quota";
+  const pullRequest = pulsar.modify && status === "success" ? `${GITHUB}/${pulsar.proto}/pull/${12 + Math.floor(next() * 30)}` : null;
+  return {
+    id: `${pulsar.proto}.${pulsar.name}.${stamp}`,
+    proto: pulsar.proto,
+    pulsar: pulsar.name,
+    kind: pulsar.kind,
+    status,
+    reason: status === "skipped" ? "all the Pulsars were paused" : null,
+    started: new Date(started).toISOString(),
+    duration: status === "skipped" ? 0 : status === "timeout" ? pulsar.timeout * 60 : Math.round(8 + next() * (pulsar.kind === "claude" ? 600 : 90)),
+    exit_code: status === "success" ? 0 : status === "failure" ? 1 : null,
+    turns: pulsar.kind === "claude" && ran ? Math.round(4 + next() * 30) : null,
+    pull_request: pullRequest,
+    clone: status === "failure" || status === "timeout" ? `/home/dev/.local/state/nebula/pulses/${pulsar.proto}.${pulsar.name}` : null,
+    output: OUTPUTS[pulsar.kind]![status],
+  };
+}
+
+/** The state the demo starts from, around a time. */
+export function seed(now: number): DemoState {
+  const list = pulsars();
+  return {
+    protos: protos(),
+    nursery: { session: "active" },
+    volumes: [
+      { name: "shop_db", proto: "shop", size: 1_480_000_000, status: "used", containers: [{ name: "shop-db-1", state: "running" }] },
+      { name: "shop_uploads", proto: "shop", size: 326_000_000, status: "used", containers: [{ name: "shop-web-1", state: "running" }] },
+      { name: "atlas_pgdata", proto: "atlas", size: 4_920_000_000, status: "used", containers: [{ name: "atlas-db-1", state: "running" }] },
+      { name: "atlas_tiles", proto: "atlas", size: 12_700_000_000, status: "used", containers: [{ name: "atlas-tiles-1", state: "exited" }] },
+      { name: "blog_db", proto: "blog", size: 88_000_000, status: "used", containers: [{ name: "blog-db-1", state: "exited" }] },
+      { name: "old-api_data", proto: "old-api", size: 2_150_000_000, status: "orphan", containers: [] },
+      { name: "4f9c1e0b7a2d", proto: null, size: null, status: "orphan", containers: [] },
+    ],
+    clean: {
+      images: { count: 7, bytes: 3_412_000_000 },
+      containers: { count: 3, bytes: 48_200_000 },
+      build_cache: { count: 52, bytes: 1_870_000_000 },
+      total: 3_412_000_000 + 48_200_000 + 1_870_000_000,
+    },
+    pulsars: list,
+    paused: false,
+    pulses: pulses(now, list),
+  };
+}

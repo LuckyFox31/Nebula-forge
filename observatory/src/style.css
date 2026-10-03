@@ -1,58 +1,119 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "vue-sonner/style.css";
 
-/* Theme of shadcn-vue (neutral). Dark or light follows the setting of the Device. */
+/* Geist, served by the Observatory itself (no CDN, CSP unchanged): the Latin alphabets only, enough
+   for English, French, Spanish and German. */
+@import "@fontsource/geist/latin-400.css";
+@import "@fontsource/geist/latin-ext-400.css";
+@import "@fontsource/geist/latin-500.css";
+@import "@fontsource/geist/latin-ext-500.css";
+@import "@fontsource/geist/latin-600.css";
+@import "@fontsource/geist/latin-ext-600.css";
+@import "@fontsource/geist-mono/latin-400.css";
+@import "@fontsource/geist-mono/latin-ext-400.css";
+
+/* Dark when the html element has the class dark: set by the theme (auto follows the Device). */
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * The identity of Nebula (chosen at the checkpoint of #91): indigo, violet and cyan, in the style of
+ * the tokens of shadcn-vue, redefined for the dark theme. A deep space sidebar in both themes, a
+ * violet primary, and nebula gradients kept for the logo, the accents and the charts.
+ */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --radius: 0.75rem;
+  --nebula-font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --nebula-font-mono: "Geist Mono", ui-monospace, monospace;
+
+  --background: oklch(0.985 0.004 285);
+  --foreground: oklch(0.19 0.03 285);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  --card-foreground: oklch(0.19 0.03 285);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.19 0.03 285);
+  --primary: oklch(0.52 0.22 288);
+  --primary-foreground: oklch(0.985 0.01 288);
+  --secondary: oklch(0.955 0.015 285);
+  --secondary-foreground: oklch(0.27 0.05 285);
+  --muted: oklch(0.955 0.012 285);
+  --muted-foreground: oklch(0.48 0.03 285);
+  --accent: oklch(0.94 0.03 288);
+  --accent-foreground: oklch(0.3 0.1 288);
+  --destructive: oklch(0.55 0.22 25);
+  --success: oklch(0.56 0.15 158);
+  --warning: oklch(0.66 0.16 65);
+  --border: oklch(0.91 0.012 285);
+  --input: oklch(0.89 0.015 285);
+  --ring: oklch(0.6 0.18 288);
+  --chart-1: oklch(0.56 0.22 290);
+  --chart-2: oklch(0.66 0.13 210);
+  --chart-3: oklch(0.5 0.19 265);
+  --chart-4: oklch(0.65 0.2 340);
+  --chart-5: oklch(0.6 0.14 180);
+
+  --sidebar: oklch(0.2 0.06 280);
+  --sidebar-foreground: oklch(0.93 0.02 285);
+  --sidebar-primary: oklch(0.72 0.17 292);
+  --sidebar-primary-foreground: oklch(0.16 0.05 285);
+  --sidebar-accent: oklch(0.28 0.07 285);
+  --sidebar-accent-foreground: oklch(0.98 0.01 285);
+  --sidebar-border: oklch(0.3 0.06 285);
+  --sidebar-ring: oklch(0.7 0.17 292);
+  --sidebar-muted: oklch(0.72 0.04 285);
+
+  /* The nebula: logo, accents and charts only, with restraint. */
+  --nebula-from: oklch(0.55 0.24 290);
+  --nebula-via: oklch(0.58 0.2 265);
+  --nebula-to: oklch(0.72 0.14 205);
+  --glow: oklch(0.6 0.22 290 / 0.18);
+  --card-shadow: 0 1px 2px oklch(0.2 0.05 285 / 0.06), 0 4px 16px -8px oklch(0.3 0.1 285 / 0.12);
+  --stars: oklch(1 0 0 / 0.7);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.488 0.243 264.376);
-    --chart-2: oklch(0.696 0.17 162.48);
-    --chart-3: oklch(0.769 0.188 70.08);
-    --chart-4: oklch(0.627 0.265 303.9);
-    --chart-5: oklch(0.645 0.246 16.439);
-  }
+.dark {
+  --background: oklch(0.155 0.025 282);
+  --foreground: oklch(0.95 0.012 285);
+  --card: oklch(0.195 0.03 282);
+  --card-foreground: oklch(0.95 0.012 285);
+  --popover: oklch(0.21 0.035 282);
+  --popover-foreground: oklch(0.95 0.012 285);
+  --primary: oklch(0.72 0.17 292);
+  --primary-foreground: oklch(0.17 0.05 285);
+  --secondary: oklch(0.26 0.035 282);
+  --secondary-foreground: oklch(0.95 0.012 285);
+  --muted: oklch(0.25 0.03 282);
+  --muted-foreground: oklch(0.72 0.03 285);
+  --accent: oklch(0.29 0.06 288);
+  --accent-foreground: oklch(0.96 0.02 288);
+  --destructive: oklch(0.68 0.19 22);
+  --success: oklch(0.72 0.15 158);
+  --warning: oklch(0.8 0.14 75);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 13%);
+  --ring: oklch(0.68 0.17 292);
+  --chart-1: oklch(0.7 0.19 292);
+  --chart-2: oklch(0.78 0.12 205);
+  --chart-3: oklch(0.64 0.18 265);
+  --chart-4: oklch(0.72 0.18 340);
+  --chart-5: oklch(0.74 0.12 175);
+
+  --sidebar: oklch(0.13 0.03 282);
+  --sidebar-foreground: oklch(0.93 0.015 285);
+  --sidebar-accent: oklch(0.23 0.05 285);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar-muted: oklch(0.68 0.03 285);
+
+  --nebula-from: oklch(0.66 0.22 292);
+  --nebula-via: oklch(0.64 0.18 265);
+  --nebula-to: oklch(0.8 0.12 205);
+  --glow: oklch(0.7 0.2 292 / 0.22);
+  --card-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -12px oklch(0 0 0 / 0.5);
 }
 
 @theme inline {
+  --font-sans: var(--nebula-font-sans);
+  --font-mono: var(--nebula-font-mono);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -61,6 +122,8 @@
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
@@ -70,16 +133,148 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-nebula-from: var(--nebula-from);
+  --color-nebula-via: var(--nebula-via);
+  --color-nebula-to: var(--nebula-to);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+  /* Whatever can be clicked shows the hand, as links do: Tailwind leaves buttons with the arrow. */
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([data-disabled]),
+  [role="menuitemradio"]:not([data-disabled]),
+  [role="option"]:not([data-disabled]),
+  [role="tab"],
+  select:not(:disabled),
+  summary,
+  label[for],
+  input[type="checkbox"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@utility nebula-text {
+  background-image: linear-gradient(110deg, var(--nebula-from), var(--nebula-via) 50%, var(--nebula-to));
+  background-clip: text;
+  color: transparent;
+}
+
+@utility nebula-gradient {
+  background-image: linear-gradient(120deg, var(--nebula-from), var(--nebula-via) 55%, var(--nebula-to));
+}
+
+@utility card-elevated {
+  box-shadow: var(--card-shadow);
+}
+
+/*
+ * A discreet field of stars, drawn by gradients: the login page and the head of the sidebar only.
+ * Its colour is that of --stars, white on a dark background.
+ */
+@utility starfield {
+  background-image:
+    radial-gradient(1px 1px at 12% 22%, var(--stars), transparent),
+    radial-gradient(1px 1px at 28% 68%, var(--stars), transparent),
+    radial-gradient(1.5px 1.5px at 41% 31%, var(--stars), transparent),
+    radial-gradient(1px 1px at 55% 82%, var(--stars), transparent),
+    radial-gradient(1px 1px at 63% 14%, var(--stars), transparent),
+    radial-gradient(1.5px 1.5px at 77% 57%, var(--stars), transparent),
+    radial-gradient(1px 1px at 88% 29%, var(--stars), transparent),
+    radial-gradient(1px 1px at 94% 76%, var(--stars), transparent),
+    radial-gradient(1px 1px at 6% 88%, var(--stars), transparent),
+    radial-gradient(1px 1px at 35% 6%, var(--stars), transparent);
+  background-size: 220px 140px;
+}
+
+/* A soft glow of the nebula at the top of each page. */
+.nebula-glow {
+  background: radial-gradient(60% 100% at 30% 0%, var(--glow), transparent 70%);
+}
+/* The live dot: it pulses on what runs. */
+@keyframes live-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  80%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+@utility animate-live {
+  animation: live-pulse 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@utility animate-twinkle {
+  animation: twinkle 6s ease-in-out infinite;
+}
+
+/* Pages and tabs fade and rise a little as they come. */
+.page-enter-active,
+.page-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+}
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.page-leave-to {
+  opacity: 0;
+}
+
+/* A Device that asks for less motion gets none: no pulse, no twinkle, no transition. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

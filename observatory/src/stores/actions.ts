@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { toast } from "vue-sonner";
 import {
   type ActionTarget,
   type ActivityAction,
@@ -13,7 +14,7 @@ import {
   sessionAction,
 } from "../../shared/activity";
 import { ApiError, api, errorMessage } from "@/lib/api";
-import { actionDone, actionPending } from "@/lib/activity";
+import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
 /** The actions on the disk of Docker, on no Proto. */
 export type DiskAction = (typeof DISK_ACTIONS)[number];
@@ -71,9 +72,11 @@ export const useActionsStore = defineStore("actions", () => {
     try {
       await api(actionPath(target), { method: "POST", body });
       set(target, "succeeded", actionDone(target));
+      toast.success(actionDone(target));
       return true;
     } catch (error) {
       set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null);
+      toast.error(actionLabel(target), { description: errorMessage(error) });
       return false;
     }
   }

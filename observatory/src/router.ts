@@ -1,25 +1,30 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { useSessionStore } from "@/stores/session";
-import ActivityPage from "@/pages/ActivityPage.vue";
-import CleanPage from "@/pages/CleanPage.vue";
-import LoginPage from "@/pages/LoginPage.vue";
-import LogsPage from "@/pages/LogsPage.vue";
-import OverviewPage from "@/pages/OverviewPage.vue";
-import ProtoPage from "@/pages/ProtoPage.vue";
-import PulsarPage from "@/pages/PulsarPage.vue";
-import VolumesPage from "@/pages/VolumesPage.vue";
 
+// Each page is loaded when first opened: the first screen does not wait for the others. A Proto has
+// a tab per address; the older addresses of the logs of a service and of a Pulsar open their tab.
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", name: "overview", component: OverviewPage },
-    { path: "/protos/:name", name: "proto", component: ProtoPage },
-    { path: "/protos/:name/services/:service/logs", name: "logs", component: LogsPage },
-    { path: "/protos/:name/pulsars/:pulsar", name: "pulsar", component: PulsarPage },
-    { path: "/volumes", name: "volumes", component: VolumesPage },
-    { path: "/clean", name: "clean", component: CleanPage },
-    { path: "/activity", name: "activity", component: ActivityPage },
-    { path: "/login", name: "login", component: LoginPage, meta: { public: true } },
+    { path: "/", name: "overview", component: () => import("@/pages/OverviewPage.vue") },
+    { path: "/protos", name: "protos", component: () => import("@/pages/ProtosPage.vue") },
+    {
+      path: "/protos/:name",
+      component: () => import("@/pages/ProtoPage.vue"),
+      children: [
+        { path: "", name: "proto", component: () => import("@/pages/proto/ProtoOverviewTab.vue") },
+        { path: "services", name: "proto-services", component: () => import("@/pages/proto/ProtoServicesTab.vue") },
+        { path: "services/:service/logs", name: "logs", component: () => import("@/pages/proto/ProtoServicesTab.vue") },
+        { path: "previews", name: "proto-previews", component: () => import("@/pages/proto/ProtoPreviewsTab.vue") },
+        { path: "pulsars", name: "proto-pulsars", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
+        { path: "pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
+        { path: "volumes", name: "proto-volumes", component: () => import("@/pages/proto/ProtoVolumesTab.vue") },
+      ],
+    },
+    { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
+    { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
+    { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
+    { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],
 });

@@ -19,7 +19,7 @@ La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle 
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
-Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours.
+Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
 **Device** :
@@ -43,6 +43,10 @@ _À éviter_ : démo, staging, URL du projet
 **Pulsar** :
 Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans surveillance : un prompt Claude ou une commande shell. Elle ne touche jamais le dossier du Proto ; ce qu'elle produit sort au plus sous forme de PR brouillon.
 _À éviter_ : tâche de nuit, cron, job, routine
+
+**Planning** :
+Les moments où un Pulsar se répète (toutes les heures, chaque jour, certains jours de la semaine, chaque mois), dans le fuseau horaire de Nebula.
+_À éviter_ : cron, schedule, horaire, récurrence
 
 **Pulse** :
 Une exécution d'un Pulsar, avec son statut et son rapport.

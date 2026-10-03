@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { VisArea, VisAxis, VisLine, VisXYContainer } from "@unovis/vue";
 import { type ChartConfig, ChartContainer, ChartCrosshair, ChartLegendContent, ChartTooltip } from "@/components/ui/chart";
+import { cn } from "@/lib/utils";
 
 interface ChartSeries {
   /** The field of the points it shows: a number. */
@@ -19,6 +20,8 @@ const props = defineProps<{
   tick: (at: number) => string;
   time: (at: number) => string;
   max?: number;
+  /** Its height, h-44 by default. */
+  class?: string;
 }>();
 
 const config = computed<ChartConfig>(() =>
@@ -55,7 +58,7 @@ function tooltip(point: Point): string {
 </script>
 
 <template>
-  <ChartContainer :config="config" class="aspect-auto h-44" cursor>
+  <ChartContainer :config="config" :class="cn('aspect-auto h-44', props.class)" cursor>
     <VisXYContainer :data="points" :y-domain="[0, max]" :margin="{ left: 4, right: 8 }">
       <VisArea v-if="series.length === 1" :x="x" :y="y[0]" :color="colors[0]" :opacity="0.25" />
       <VisLine :x="x" :y="y" :color="colors" :line-width="1.5" />

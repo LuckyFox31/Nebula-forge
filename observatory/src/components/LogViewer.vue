@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { LoaderCircle, Pause, Play, RotateCw } from "@lucide/vue";
+import LiveDot from "@/components/LiveDot.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLogStream } from "@/lib/log-stream";
@@ -9,6 +11,7 @@ import { filterLines } from "@/lib/logs";
 // The logs of a service, live, read on a phone as well as on a Mac: a text filter, a pause, and the
 // newest lines kept in view unless scrolled up to older ones.
 const props = defineProps<{ proto: string; service: string }>();
+const { t } = useI18n();
 
 const logs = useLogStream(props.proto, props.service);
 const filter = ref("");
@@ -33,15 +36,15 @@ watch(shown, async () => {
 const status = computed(() => {
   switch (logs.state.value) {
     case "connecting":
-      return "Reading the logs…";
+      return t("logs.reading");
     case "reconnecting":
-      return "Reconnecting…";
+      return t("logs.reconnecting");
     case "ended":
-      return `The logs of ${props.service} ended: its container stopped or was removed.`;
+      return t("logs.ended", { service: props.service });
     case "failed":
-      return logs.error.value || "The logs could not be read.";
+      return logs.error.value || t("logs.failed");
     default:
-      return logs.paused.value ? `Paused: ${logs.pending.value.length} new lines wait.` : "Live";
+      return logs.paused.value ? t("logs.paused", { n: logs.pending.value.length }, logs.pending.value.length) : t("logs.live");
   }
 });
 </script>
@@ -52,8 +55,8 @@ const status = computed(() => {
       <Input
         v-model="filter"
         type="search"
-        placeholder="Filter"
-        aria-label="Show only the lines that hold this text"
+        :placeholder="t('logs.filter')"
+        :aria-label="t('logs.filterLabel')"
         autocapitalize="off"
         autocomplete="off"
         spellcheck="false"
@@ -61,11 +64,11 @@ const status = computed(() => {
       />
       <Button v-if="logs.paused.value" variant="outline" @click="logs.resume()">
         <Play aria-hidden="true" />
-        Resume
+        {{ t("logs.resume") }}
       </Button>
       <Button v-else variant="outline" :disabled="logs.state.value !== 'live'" @click="logs.pause()">
         <Pause aria-hidden="true" />
-        Pause
+        {{ t("logs.pause") }}
       </Button>
     </div>
 
@@ -75,9 +78,9 @@ const status = computed(() => {
         class="size-4 animate-spin"
         aria-hidden="true"
       />
-      <span v-else-if="logs.state.value === 'live' && !logs.paused.value" class="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+      <LiveDot v-else-if="logs.state.value === 'live' && !logs.paused.value" state="running" />
       <span class="break-words whitespace-pre-line" :role="logs.state.value === 'failed' ? 'alert' : 'status'">{{ status }}</span>
-      <span v-if="filter.trim()">· {{ shown.length }} of {{ logs.lines.value.length }} lines</span>
+      <span v-if="filter.trim()">· {{ t("logs.filtered", { shown: shown.length, total: logs.lines.value.length }) }}</span>
       <Button
         v-if="logs.state.value === 'ended' || logs.state.value === 'failed'"
         variant="outline"
@@ -85,19 +88,19 @@ const status = computed(() => {
         @click="logs.restart()"
       >
         <RotateCw aria-hidden="true" />
-        Read again
+        {{ t("logs.readAgain") }}
       </Button>
     </div>
 
     <div
       ref="box"
-      class="min-h-64 flex-1 overflow-y-auto overscroll-contain rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed"
+      class="min-h-48 flex-1 overflow-y-auto overscroll-contain rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed"
       tabindex="0"
-      :aria-label="`Logs of ${service}`"
+      :aria-label="t('logs.label', { service })"
       @scroll.passive="onScroll"
     >
       <p v-if="shown.length === 0 && logs.state.value === 'live'" class="text-muted-foreground">
-        {{ filter.trim() ? "No line holds this text." : "No lines yet." }}
+        {{ filter.trim() ? t("logs.noMatch") : t("logs.noLines") }}
       </p>
       <!-- A long line goes on indented, so that each line reads apart on a narrow screen. -->
       <div v-for="(line, index) in shown" :key="index" class="-indent-4 pl-4 break-all whitespace-pre-wrap">{{ line || " " }}</div>
