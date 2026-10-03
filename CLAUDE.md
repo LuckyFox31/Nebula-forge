@@ -114,6 +114,7 @@ ansible-playbook -i ../nebula-config/inventory playbooks/site.yml --tags docker
 ansible-lint
 python3 -m unittest discover tests                                       # tests des filtres et scripts Python (bibliothèque standard)
 scripts/observatory-npm.sh run check                                     # types, tests Vitest et build de l'Observatory, dans un conteneur node épinglé (jamais npm sur le Mac)
+scripts/observatory-npm.sh run demo                                      # mode démo de l'Observatory sur http://localhost:5173 (mot de passe nebula-demo) : vrai serveur, CLI nebula et métriques de démo, données d'exemple modifiées par les actions
 ```
 
 ## Méthode de travail
