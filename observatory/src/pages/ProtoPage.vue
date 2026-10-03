@@ -7,6 +7,7 @@ import DeleteProto from "@/components/DeleteProto.vue";
 import ProtoActions from "@/components/ProtoActions.vue";
 import ProtoLinks from "@/components/ProtoLinks.vue";
 import ProtoPreviews from "@/components/ProtoPreviews.vue";
+import ProtoPulsars from "@/components/ProtoPulsars.vue";
 import ProtoResources from "@/components/ProtoResources.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import SessionControl from "@/components/SessionControl.vue";
@@ -109,6 +110,8 @@ onUnmounted(() => {
         </Card>
 
         <ProtoPreviews :proto="proto" />
+
+        <ProtoPulsars :name="proto.name" />
 
         <Card class="gap-4">
           <CardHeader>

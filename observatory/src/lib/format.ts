@@ -24,6 +24,19 @@ export function formatPercent(share: number): string {
   return `${percent.toFixed(percent < 10 ? 1 : 0)}%`;
 }
 
+/** A moment, from the CLI in ISO 8601 or in milliseconds, in the time of the Device: "3 Oct 2026, 03:00". */
+export function formatMoment(moment: string | number): string {
+  const date = new Date(moment);
+  return Number.isNaN(date.getTime()) ? String(moment) : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** A duration in seconds: "42 s", "3 min 12 s". */
+export function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.floor(seconds % 60);
+  return minutes ? `${minutes} min ${rest} s` : `${rest} s`;
+}
+
 /** A time on the axis of a chart: the hour for a day or less, the day for a week. */
 export function formatTick(at: number, range: HistoryRange): string {
   const date = new Date(at);
