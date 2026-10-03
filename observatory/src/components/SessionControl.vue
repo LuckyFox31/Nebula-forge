@@ -10,7 +10,8 @@ import { useActionsStore } from "@/stores/actions";
 // The state of the Claude session of a Proto, or of the Nursery (NURSERY), with its actions; how they
 // went shows as a notification. The Nursery is never cut from here: no Stop, which the CLI refuses
 // anyway, and no Restart; only Start, should it not run.
-const props = defineProps<{ name: string; session: string }>();
+// badge: false when the card shows the state itself; full: the buttons share the whole width.
+const props = withDefaults(defineProps<{ name: string; session: string; badge?: boolean; full?: boolean }>(), { badge: true, full: false });
 
 const { t } = useI18n();
 const actions = useActionsStore();
@@ -20,9 +21,9 @@ const label = computed(() => `${t("session.label")} · ${t(`session.${props.sess
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-2">
-    <StateBadge :state="session" :label="label" />
-    <LoaderCircle v-if="busy" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+  <div :class="full ? 'grid auto-cols-fr grid-flow-col gap-2' : 'flex flex-wrap items-center gap-2'">
+    <StateBadge v-if="badge" :state="session" :label="label" />
+    <LoaderCircle v-if="busy && !full" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
     <!-- The Nursery always runs: its Start shows only should it not. -->
     <Button
       v-if="!nursery || session !== 'active'"

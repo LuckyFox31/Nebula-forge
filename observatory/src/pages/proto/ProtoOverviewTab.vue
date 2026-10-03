@@ -105,14 +105,17 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
 
     <div class="grid content-start gap-4 md:grid-cols-2 2xl:col-span-4 2xl:grid-cols-1">
       <Card class="gap-3 card-elevated">
-        <CardHeader>
-          <CardTitle class="flex items-center gap-2">
-            <component :is="ICONS.session" class="size-4 text-muted-foreground" aria-hidden="true" />
-            {{ t("proto.sessionTitle") }}
-          </CardTitle>
+        <CardHeader class="grid gap-1">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle class="flex items-center gap-2">
+              <component :is="ICONS.session" class="size-4 text-muted-foreground" aria-hidden="true" />
+              {{ t("proto.sessionTitle") }}
+            </CardTitle>
+            <StateBadge :state="proto.session" :label="`${t('session.label')} · ${t(`session.${proto.session}`, proto.session)}`" />
+          </div>
           <CardDescription>{{ t("proto.sessionDescription", { name: proto.name }) }}</CardDescription>
         </CardHeader>
-        <CardContent><SessionControl :name="proto.name" :session="proto.session" /></CardContent>
+        <CardContent><SessionControl :name="proto.name" :session="proto.session" :badge="false" full /></CardContent>
       </Card>
 
       <Card class="gap-2 card-elevated">
