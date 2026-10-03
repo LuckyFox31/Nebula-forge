@@ -26,6 +26,15 @@ monitoring_ping_schedule: "*-*-* 09:00:00"
 # OnFailure={{ monitoring_failure_unit }}@%N.service: the backup does (backup role).
 monitoring_failure_unit: nebula-unit-failed
 
+# A Pulse that fails, or opens or updates its draft pull request, tells the phone: dev starts
+# <monitoring_pulse_notify_unit>@<proto>.<pulsar>.<notice>.service, a system unit of root, which a rule
+# of polkit lets it start, and no other unit. The name and the statuses are written in the nebula CLI
+# and in nebula-monitor too.
+monitoring_pulse_notify_unit: nebula-pulse-notify
+monitoring_pulse_notify_user: "{{ claude_user }}"
+monitoring_pulse_notices: [failure, timeout, quota, pull-request]
+monitoring_polkit_rule: /etc/polkit-1/rules.d/50-nebula-pulse-notify.rules
+
 monitoring_disk_unit: nebula-disk-alert
 monitoring_ping_unit: nebula-health-ping
 monitoring_timers:

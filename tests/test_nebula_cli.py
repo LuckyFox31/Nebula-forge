@@ -2765,6 +2765,78 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(f"Pull request: {url}", self.pulse("show", self.pulse_ids()[0]).stdout)
         self.assertEqual(json.loads(self.pulse("list", "--json").stdout)["pulses"][0]["pull_request"], url)
 
+    # --- notifications of the Pulses --------------------------------------------
+
+    def notifications(self):
+        """The root units of nebula-monitor the runner started: the topic stays out of reach of dev."""
+        return [call.split()[-1] for call in self.calls()
+                if call.startswith("systemctl ") and "nebula-pulse-notify@" in call]
+
+    def test_notifies_a_pulse_that_failed(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 3")
+        self.log.write_text("")
+        self.assertEqual(self.pulse("run", "shop", "nightly").returncode, 1)
+        self.assertEqual(self.notifications(), ["nebula-pulse-notify@shop.nightly.failure.service"])
+        # A system unit, started without waiting for ntfy nor asking for a password.
+        call = next(call for call in self.calls() if "nebula-pulse-notify@" in call)
+        self.assertEqual(call, "systemctl --no-ask-password start --no-block nebula-pulse-notify@shop.nightly.failure.service")
+
+    def test_notifies_a_pulse_stopped_at_its_maximum_duration(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="sleep 30")
+        self.set_timeout(0.02)
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.notifications(), ["nebula-pulse-notify@shop.nightly.timeout.service"])
+
+    def test_notifies_a_pulse_stopped_at_the_usage_limit_of_claude(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_claude_pulsar()
+        self.pulse("run", "shop", "nightly", FAKE_CLAUDE="quota")
+        self.assertEqual(self.notifications(), ["nebula-pulse-notify@shop.nightly.quota.service"])
+
+    def test_notifies_a_pulse_that_opened_or_updated_its_pull_request(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command='echo "$PULSE_TEXT" > README')
+        self.pulse("run", "shop", "nightly", PULSE_TEXT="first")
+        self.pulse("run", "shop", "nightly", PULSE_TEXT="second")
+        self.assertEqual(len(self.pull_requests()), 1)
+        self.assertEqual(self.notifications(), ["nebula-pulse-notify@shop.nightly.pull-request.service"] * 2)
+
+    def test_never_notifies_a_pulse_that_succeeded_without_a_pull_request(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar()
+        self.create_pulsar("--modify", name="tidy", command="cat README")
+        self.assertEqual(self.pulse("run", "shop", "nightly").returncode, 0)
+        self.assertEqual(self.pulse("run", "shop", "tidy").returncode, 0)
+        self.assertEqual(self.report()["pull_request"], None)
+        self.assertEqual(self.notifications(), [])
+
+    def test_never_notifies_a_skipped_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.add_github_proto("empty")
+        self.create_pulsar()
+        self.create_pulsar(proto="empty")
+        self.pulsar("pause", "shop", "nightly")
+        self.pulse("run", "shop", "nightly")
+        self.pulse("run", "empty", "nightly")
+        self.pulsar("pause-all")
+        self.pulse("run", "empty", "nightly")
+        self.assertEqual([report["status"] for report in json.loads(self.pulse("list", "--json").stdout)["pulses"]],
+                         ["skipped"] * 3)
+        self.assertEqual(self.notifications(), [])
+
+    # The report is written first: a notification that cannot start changes nothing of the Pulse.
+    def test_keeps_the_status_of_a_pulse_whose_notification_cannot_start(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 3")
+        refusal = "Access denied"
+        result = self.pulse("run", "shop", "nightly", FAKE_SYSTEMCTL_FAILS=refusal)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.report()["status"], "failure")
+        self.assertIn(f"could not notify the phone: {refusal}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     # --- pulse list and show ----------------------------------------------------
 
     def test_lists_the_pulses_newest_first(self):
@@ -3150,6 +3222,7 @@ class NebulaCliTest(unittest.TestCase):
         # The skipped Pulse left the running one alone: its clone, its stack, its end.
         self.assertEqual(runs.read_text(), "ran\n")
         self.assertFalse(self.clone().exists())
+        self.assertEqual(self.notifications(), [])
 
     def test_runs_the_pulses_of_two_protos_at_the_same_time(self):
         for proto, other in (("shop", "blog"), ("blog", "shop")):

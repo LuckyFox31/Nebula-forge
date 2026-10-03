@@ -78,6 +78,10 @@
     # Two shell Pulsars on the same Proto, run at once through their services: one Pulse at a time.
     verify_pulsar_queue_names: [verify-queue-a, verify-queue-b]
     verify_pulsar_queue_log: "{{ nebula_cli_pulses_dir }}/{{ verify_pulsar_proto }}.queue.log"
+    # A shell Pulsar on the same Proto that fails, run at once: its Pulse tells the phone, through a
+    # system unit of root that dev starts without reading the ntfy topic.
+    verify_pulsar_failing_name: verify-failing
+    verify_pulsar_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_proto }}.{{ verify_pulsar_failing_name }}.failure.service"
     # A Proto of GitHub made by hand, with a shell Pulsar that may modify, run at once twice: one draft
     # pull request on pulsar/<name>, then closed, with its branch, its repository and the Proto deleted.
     verify_pulsar_pr_proto: nebula-verify-pulsar-pr
@@ -3724,6 +3728,94 @@
               {{ verify_pulsar_queue_runs.results | map(attribute='stdout') | list }}).
             quiet: true
 
+        - name: Read when the failing Pulse starts
+          ansible.builtin.command: date +%s
+          register: verify_pulsar_failing_since
+          changed_when: false
+
+        - name: As dev, create a shell Pulsar on the test Proto that fails
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_proto }}"
+              - "{{ verify_pulsar_failing_name }}"
+              - --shell
+              - exit 3
+              - --schedule
+              - "{{ (verify_pulsar_schedule.stdout[:4] | int + 1) ~ verify_pulsar_schedule.stdout[4:] }}"
+          register: verify_pulsar_failing_create
+          changed_when: true
+
+        - name: As dev, run a Pulse of the failing Pulsar
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_failing_name }}"]
+          register: verify_pulsar_failing_run
+          changed_when: true
+          failed_when: false
+
+        # Its notification is a real one: it reaches the phone. The unit, once done, may be unloaded by
+        # systemd: the journal tells how it ended.
+        - name: Wait for the notification of the failing Pulse
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --unit
+              - "{{ verify_pulsar_notify_unit }}"
+              - --since
+              - "@{{ verify_pulsar_failing_since.stdout }}"
+              - --output
+              - cat
+          become: true
+          become_user: root
+          register: verify_pulsar_notify_journal
+          until: verify_pulsar_notify_journal.stdout is search('Deactivated successfully|Failed with result')
+          retries: 12
+          delay: 5
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the failing Pulse failed and told the phone
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_failing_run.rc == 1
+              - "'failure' in verify_pulsar_failing_run.stdout"
+              - verify_pulsar_notify_journal.stdout is search('Deactivated successfully')
+            fail_msg: >-
+              The failing Pulse ended with {{ verify_pulsar_failing_run.rc }}
+              ({{ verify_pulsar_failing_run.stdout }} {{ verify_pulsar_failing_run.stderr }}), and
+              {{ verify_pulsar_notify_unit }} logged: {{ verify_pulsar_notify_journal.stdout_lines | default([]) }}.
+              Read why with journalctl -u {{ verify_pulsar_notify_unit }}.
+            quiet: true
+
+        - name: As dev, try to read the ntfy topic
+          ansible.builtin.command: "cat {{ monitoring_config }}"
+          register: verify_pulsar_dev_topic
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        # Another system unit of root, harmless if it ran: the health ping.
+        - name: As dev, try to start another system unit than the notification of a Pulse
+          ansible.builtin.command: >-  # noqa: command-instead-of-module (the refusal of polkit is what is checked)
+            systemctl --no-ask-password start --no-block {{ monitoring_ping_unit }}.service
+          register: verify_pulsar_dev_other_unit
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that dev neither reads the ntfy topic nor starts another system unit
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_dev_topic.rc != 0
+              - verify_pulsar_dev_other_unit.rc != 0
+            fail_msg: >-
+              dev {{ 'reads ' ~ monitoring_config if verify_pulsar_dev_topic.rc == 0 else 'does not read the topic' }},
+              and {{ 'starts ' ~ monitoring_ping_unit ~ '.service' if verify_pulsar_dev_other_unit.rc == 0
+              else 'cannot start ' ~ monitoring_ping_unit ~ '.service' }}: polkit should let it start
+              {{ monitoring_pulse_notify_unit }}@ alone ({{ monitoring_polkit_rule }}).
+            quiet: true
+
         - name: Read the files of the test Proto of the Pulsars, after its Pulse
           ansible.builtin.shell: >-
             set -o pipefail;
@@ -3758,6 +3850,13 @@
           ansible.builtin.file:
             path: "{{ verify_pulsar_queue_log }}"
             state: absent
+
+        - name: As dev, delete the failing Pulsar of the test Proto, and the clone its Pulse kept
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ verify_pulsar_failing_name }}"]
+          register: verify_pulsar_failing_delete
+          changed_when: true
+          failed_when: false
 
         - name: As dev, delete the claude Pulsar of the test Proto, and what its Pulse left
           ansible.builtin.command:
@@ -3805,10 +3904,12 @@
             that:
               - verify_pulsar_delete.rc == 0 or verify_pulsar_create.rc | default(1) != 0
               - verify_pulsar_claude_delete.rc == 0 or verify_pulsar_claude_create.rc | default(1) != 0
+              - verify_pulsar_failing_delete.rc == 0 or verify_pulsar_failing_create.rc | default(1) != 0
               - verify_pulsar_queue_delete.results | default([]) | rejectattr('rc', '==', 0) | list | length == 0
             fail_msg: >-
               nebula pulsar delete failed: {{ verify_pulsar_delete.stderr }}
               {{ verify_pulsar_claude_delete.stderr | default('') }}
+              {{ verify_pulsar_failing_delete.stderr | default('') }}
               {{ verify_pulsar_queue_delete.results | default([]) | map(attribute='stderr') | join(' ') }}
             quiet: true
 

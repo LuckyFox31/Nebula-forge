@@ -1,0 +1,17 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ monitoring_pulse_notify_user }} at the end of a Pulse that failed, or that opened or updated its
+# draft pull request (nebula pulse run): %i is <proto>.<pulsar>.<notice>. Root reads the ntfy topic,
+# {{ monitoring_pulse_notify_user }} only starts this unit ({{ monitoring_polkit_rule }}).
+# Its output goes to the journal: journalctl -u {{ monitoring_pulse_notify_unit }}@*
+[Unit]
+Description=Nebula: tell the phone of the end of the Pulse %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ monitoring_binary }} pulse %i
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

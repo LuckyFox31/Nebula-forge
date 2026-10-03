@@ -47,7 +47,8 @@ the user asks for it: a volume holds data, such as a database. Never run `docker
 
 A Pulsar is a task that runs on a schedule on a Proto, unattended: a shell command, or a prompt for
 Claude (`claude -p`). Each run, a Pulse, works in a throwaway clone of the repository of the Proto,
-never in its folder, and leaves a report. When the user asks for a recurring task, create a Pulsar:
+never in its folder, and leaves a report. The phone of the user is notified when a Pulse fails, or
+opens or updates its draft pull request. When the user asks for a recurring task, create a Pulsar:
 `nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar>`, or
 `--claude <prompt>` instead of `--shell`. The name is made of lowercase letters, digits and dashes,
 unique in the Proto. The schedule uses the `OnCalendar=` syntax of systemd, in the time zone of the

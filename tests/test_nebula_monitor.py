@@ -160,11 +160,52 @@ class NebulaMonitorTest(unittest.TestCase):
             alert["body"], "nebula-backup failed. Read why on the server: journalctl -u nebula-backup",
         )
 
+    # Started by dev through nebula-pulse-notify@<proto>.<pulsar>.<status>.service, at the end of a Pulse.
+    def test_a_pulse_that_did_not_pass_raises_an_alert_naming_its_proto_and_pulsar(self):
+        for status, words in (("failure", "failed"), ("timeout", "stopped at its maximum duration"),
+                              ("quota", "stopped at the usage limit of Claude")):
+            with self.subTest(status=status):
+                self.ntfy.received.clear()
+                result = self.monitor("pulse", f"shop.nightly.{status}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                [alert] = self.ntfy.received
+                self.assertEqual(alert["headers"]["Priority"], "high")
+                self.assertEqual(
+                    alert["body"],
+                    f"A Pulse of the Pulsar nightly of shop {words}. "
+                    "Read its report with: nebula pulse list shop nightly",
+                )
+
+    def test_a_pulse_that_opened_a_pull_request_says_so_without_urgency(self):
+        result = self.monitor("pulse", "my-shop.deps-2.pull-request")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [notice] = self.ntfy.received
+        self.assertEqual(notice["headers"]["Priority"], "default")
+        self.assertEqual(
+            notice["body"],
+            "A Pulse of the Pulsar deps-2 of my-shop opened or updated its draft pull request. "
+            "Read its report with: nebula pulse list my-shop deps-2",
+        )
+
+    # dev starts the unit with any instance: nothing else than a Proto, a Pulsar and a known status
+    # reaches the phone.
+    def test_refuses_a_pulse_it_cannot_read(self):
+        for instance in ("shop.nightly", "shop.nightly.success", "shop.nightly.skipped", "Shop.nightly.failure",
+                         "shop.night.ly.failure", "shop.nightly.failure.x", "shop..failure",
+                         "https://evil.example.failure", "shop.nightly.failure\nmore"):
+            with self.subTest(instance=instance):
+                result = self.monitor("pulse", instance)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not a Pulse", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.ntfy.received, [])
+
     def test_messages_never_hold_the_topic(self):
         self.configure(threshold=0)
         self.monitor("disk")
         self.monitor("ping")
         self.monitor("failed", "nebula-backup")
+        self.monitor("pulse", "shop.nightly.failure")
         for notification in self.ntfy.received:
             self.assertNotIn(TOPIC, notification["body"])
             self.assertNotIn(TOPIC, str(notification["headers"]))

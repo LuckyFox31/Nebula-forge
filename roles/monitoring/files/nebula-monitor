@@ -7,6 +7,11 @@
     nebula-monitor ping                  say that Nebula is up (the health ping)
     nebula-monitor failed UNIT           alert that the systemd unit UNIT failed: started by systemd
                                          through OnFailure= (nebula-unit-failed@UNIT.service)
+    nebula-monitor pulse PROTO.PULSAR.NOTICE
+                                         tell that a Pulse failed (failure, timeout, quota) or opened
+                                         or updated its draft pull request (pull-request): started
+                                         by dev at the end of the Pulse, through
+                                         nebula-pulse-notify@PROTO.PULSAR.NOTICE.service
 
 A disk alert is sent again after disk_repeat_hours while the disk stays too full, and at once when
 it went back below the threshold in between. A failed notification makes the command fail: the
@@ -24,6 +29,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import socket
 import ssl
 import sys
@@ -33,6 +39,15 @@ import urllib.parse
 CONFIG_FILE = "/etc/nebula/monitoring.conf"
 STATE_FILE = "disk-alerts.json"
 TIMEOUT_SECONDS = 30
+# What dev may tell of a Pulse: names of Protos and Pulsars hold no dot, and each notice its words:
+# how the Pulse ended, or that it opened or updated its draft pull request.
+PULSE = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z-]+)")
+PULSE_NOTICES = {
+    "failure": ("failed", "high", "warning"),
+    "timeout": ("stopped at its maximum duration", "high", "warning"),
+    "quota": ("stopped at the usage limit of Claude", "high", "warning"),
+    "pull-request": ("opened or updated its draft pull request", "default", "memo"),
+}
 
 
 class MonitorError(Exception):
@@ -164,6 +179,19 @@ def unit_failed(config, unit):
     notify(config, f"{unit} failed. Read why on the server: journalctl -u {unit}", "high", "warning")
 
 
+def pulse_ended(config, instance):
+    """dev names the Pulse: only a Proto, a Pulsar and a known status reach the phone, never the
+    report nor the domain."""
+    match = PULSE.fullmatch(instance)
+    if not match or match.group(3) not in PULSE_NOTICES:
+        raise MonitorError(f"not a Pulse: {instance!r}, expected <proto>.<pulsar>.<notice>, the notice one of "
+                           f"{', '.join(PULSE_NOTICES)}")
+    proto, pulsar, notice = match.groups()
+    words, priority, tags = PULSE_NOTICES[notice]
+    notify(config, f"A Pulse of the Pulsar {pulsar} of {proto} {words}. "
+                   f"Read its report with: nebula pulse list {proto} {pulsar}", priority, tags)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="nebula-monitor", description="Notifies the phone through ntfy.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -172,6 +200,8 @@ def main():
     commands.add_parser("ping", help="say that Nebula is up")
     failed = commands.add_parser("failed", help="alert that a systemd unit failed")
     failed.add_argument("unit", help="name of the unit, without .service")
+    pulse = commands.add_parser("pulse", help="tell that a Pulse failed or opened a pull request")
+    pulse.add_argument("instance", help="<proto>.<pulsar>.<notice>: failure, timeout, quota or pull-request")
     arguments = parser.parse_args()
     try:
         config = load_config()
@@ -179,6 +209,8 @@ def main():
             check_disks(config, arguments.threshold)
         elif arguments.command == "failed":
             unit_failed(config, arguments.unit)
+        elif arguments.command == "pulse":
+            pulse_ended(config, arguments.instance)
         else:
             ping(config)
     except MonitorError as error:

@@ -1,0 +1,13 @@
+// Managed by Ansible (nebula-forge) — do not edit by hand
+// {{ monitoring_pulse_notify_user }} tells the phone of the end of a Pulse by starting
+// {{ monitoring_pulse_notify_unit }}@<proto>.<pulsar>.<notice>.service, a system unit of root: it never
+// reads the ntfy topic (ADR 0013). Nothing else: no other unit, no other verb than start.
+polkit.addRule(function (action, subject) {
+  if (action.id === "org.freedesktop.systemd1.manage-units"
+      && subject.user === "{{ monitoring_pulse_notify_user }}"
+      && action.lookup("verb") === "start"
+      && /^{{ monitoring_pulse_notify_unit }}@[a-z0-9]+(-[a-z0-9]+)*\.[a-z0-9]+(-[a-z0-9]+)*\.({{ monitoring_pulse_notices | join('|') }})\.service$/
+        .test(action.lookup("unit"))) {
+    return polkit.Result.YES;
+  }
+});
