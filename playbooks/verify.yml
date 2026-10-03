@@ -6,8 +6,12 @@
 # opens then closes, actions of the Observatory on a Proto that does not exist, on the test Proto of
 # the Previews, on the Nursery and on the Claude session of First Light, which it stops then starts
 # again, a test Proto it creates through the Observatory, with its repository and its Claude session,
-# then deletes with its repository (eleven more entries in Activity, purged after 90 days; the trust
-# of Claude for its folder stays in ~/.claude.json of dev), and a backup it runs (one more snapshot,
+# then deletes with its repository, test Pulsars it runs then deletes with their reports, on test
+# Protos it removes, one of them with a test repository whose draft pull request it closes before
+# deleting the repository, all the Pulsars it pauses then resumes through the Observatory (a Pulse
+# of another Proto due meanwhile is skipped, and noted), notifications of test Pulses sent to the
+# phone (fifteen more entries in Activity, purged after 90 days; the trust of Claude for the folder
+# of its test Proto stays in ~/.claude.json of dev), and a backup it runs (one more snapshot,
 # forgotten by the retention). Each phase adds its own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
@@ -89,6 +93,7 @@
     verify_pulsar_pr_repository: "{{ nebula_github_org }}/{{ verify_pulsar_pr_proto }}"
     verify_pulsar_pr_name: verify-pr
     verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
+    verify_pulsar_pr_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_pr_proto }}.{{ verify_pulsar_pr_name }}.pull-request.service"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
@@ -3383,7 +3388,22 @@
         fail_msg: "{{ verify_pulsar_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: Check a shell Pulsar run by its timer, and a claude Pulsar run at once
+    - name: As dev, read whether all the Pulsars are paused
+      ansible.builtin.command:
+        argv: ["{{ nebula_cli_binary }}", pulsar, list, --json]
+      become: true
+      become_user: "{{ claude_user }}"
+      register: verify_pulsars_switch
+      changed_when: false
+
+    # Each Pulse of the verification would be skipped; and the verification resumes them at its end.
+    - name: Assert that the Pulsars are not all paused
+      ansible.builtin.assert:
+        that: not (verify_pulsars_switch.stdout | from_json).paused
+        fail_msg: "All the Pulsars are paused: resume them (nebula pulsar resume-all) before running the verification"
+        quiet: true
+
+    - name: Check a shell Pulsar run by its timer and through the Observatory, and a claude Pulsar run at once
       become: true
       become_user: "{{ claude_user }}"
       environment:
@@ -3816,6 +3836,154 @@
               {{ monitoring_pulse_notify_unit }}@ alone ({{ monitoring_polkit_rule }}).
             quiet: true
 
+        # From the Mac, as the phone does: the global switch, then Run now on the shell Pulsar. While all
+        # the Pulsars are paused, the Pulse it starts is skipped, and noted; once they are resumed, it
+        # runs. A Pulse of another Proto due in between is skipped too, and noted.
+        - name: From the Mac, log in to the Observatory to act on the Pulsars
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_login
+          no_log: true
+
+        - name: Pause all the Pulsars, and run the shell Pulsar now, through the Observatory
+          vars:
+            verify_pulsars_headers:
+              Cookie: "{{ verify_pulsars_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_pulsars_login.json.csrfToken }}"
+            verify_pulsars_api: "{{ verify_observatory_url }}/api"
+            verify_pulsars_test_api: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsar_proto }}/pulsars"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, pause all the Pulsars through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_api }}/pulsars/pause-all"
+                method: POST
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_pause_all
+              no_log: true
+
+            - name: From the Mac, read the Pulsars of the test Proto through the Observatory, all paused
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_test_api }}"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_paused
+              no_log: true
+
+            - name: From the Mac, run the shell Pulsar now through the Observatory, all the Pulsars paused
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/run"
+                method: POST
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              no_log: true
+
+            # Newest first: a Pulse newer than the one of the timer.
+            - name: From the Mac, wait for the Pulse run while all the Pulsars are paused, through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/pulses"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_skipped
+              until: (verify_pulsars_skipped.json.pulses | default([{}]))[0].id | default('') != verify_pulsar_report.id
+              retries: 24
+              delay: 5
+              no_log: true
+
+            - name: From the Mac, resume all the Pulsars through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_api }}/pulsars/resume-all"
+                method: POST
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_resume_all
+              no_log: true
+
+            - name: From the Mac, run the shell Pulsar now through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/run"
+                method: POST
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              no_log: true
+
+            - name: From the Mac, wait for the Pulse run now through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/pulses"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_run
+              until: (verify_pulsars_run.json.pulses | default([{}]))[0].id | default('') != verify_pulsars_skipped.json.pulses[0].id
+              retries: 24
+              delay: 5
+              no_log: true
+
+            - name: From the Mac, open the report of the Pulse run now through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_api }}/pulses/{{ verify_pulsars_run.json.pulses[0].id }}"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_run_report
+              no_log: true
+
+            - name: From the Mac, read Activity after the Pulsars
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_api }}/activity"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              register: verify_pulsars_activity
+              no_log: true
+
+            - name: Assert that the Observatory pauses all the Pulsars, runs one now, and writes both in Activity
+              vars:
+                verify_pulsars_skipped_pulse: "{{ verify_pulsars_skipped.json.pulses[0] }}"
+                verify_pulsars_run_pulse: "{{ verify_pulsars_run_report.json.pulse }}"
+                verify_pulsars_entries: "{{ verify_pulsars_activity.json.entries[:4] }}"
+              ansible.builtin.assert:
+                that:
+                  - verify_pulsars_paused.json.paused
+                  - verify_pulsars_paused.json.pulsars | map(attribute='next') | select | list == []
+                  - verify_pulsars_skipped_pulse.status == 'skipped'
+                  - verify_pulsars_skipped_pulse.reason == 'all Pulsars paused'
+                  - verify_pulsars_run_pulse.status == 'success'
+                  - verify_pulsars_run_pulse.clone is none
+                  - ('project=' ~ verify_pulsar_project) in verify_pulsars_run_pulse.output.splitlines()
+                  - verify_pulsars_entries | map(attribute='action') | list == ['pulsar-run', 'pulsars-resume-all', 'pulsar-run', 'pulsars-pause-all']
+                  - verify_pulsars_entries | map(attribute='result') | unique | list == ['succeeded']
+                  - verify_pulsars_entries | map(attribute='pulsar', default='') | list == [verify_pulsar_name, '', verify_pulsar_name, '']
+                fail_msg: >-
+                  The Pulsars of the Observatory misbehave (site.yml --tags nebula_cli,observatory): all paused,
+                  it showed {{ verify_pulsars_paused.json | default('nothing') }}; the Pulse run then ended in
+                  {{ verify_pulsars_skipped_pulse.status | default('nothing') }} ({{ verify_pulsars_skipped_pulse.reason | default('') }}),
+                  it should be skipped as all Pulsars paused; once resumed, the Pulse run ended in
+                  {{ verify_pulsars_run_pulse.status | default('nothing') }}, it should succeed:
+                  {{ verify_pulsars_run_pulse.output | default('') }}. Activity begins with {{ verify_pulsars_entries }}.
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after acting on the Pulsars
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_pulsars_login.json.csrfToken is defined
+
         - name: Read the files of the test Proto of the Pulsars, after its Pulse
           ansible.builtin.shell: >-
             set -o pipefail;
@@ -3836,6 +4004,15 @@
             quiet: true
 
       always:
+        # They were not paused before the verification.
+        - name: As dev, resume all the Pulsars, unless the Observatory did
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, resume-all]
+          changed_when: true
+          when:
+            - verify_pulsars_login.json is defined
+            - verify_pulsars_resume_all.status | default(0) != 200
+
         - name: As dev, delete the queued Pulsars of the test Proto
           ansible.builtin.command:
             argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_proto }}", "{{ item.item }}"]
@@ -3995,6 +4172,11 @@
           register: verify_pulsar_pr_create
           changed_when: true
 
+        - name: Read when the Pulses that may modify start
+          ansible.builtin.command: date +%s
+          register: verify_pulsar_pr_since
+          changed_when: false
+
         - name: As dev, run two Pulses of the Pulsar that may modify
           ansible.builtin.command:
             argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_name }}"]
@@ -4062,6 +4244,38 @@
               {{ verify_pulsar_pr.commits | length }} commits (it should be an open draft from
               {{ verify_pulsar_pr_branch }} to main, with the one commit and the report of the last Pulse);
               main went from {{ verify_pulsar_pr_main_before.stdout }} to {{ verify_pulsar_pr_main_after.stdout }}.
+            quiet: true
+
+        # A real one too: it reaches the phone. Both Pulses ask for it, the first having opened the pull
+        # request, the second having updated it; systemd merges a start into the run still going.
+        - name: Wait for the notifications of the draft pull request
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --unit
+              - "{{ verify_pulsar_pr_notify_unit }}"
+              - --since
+              - "@{{ verify_pulsar_pr_since.stdout }}"
+              - --output
+              - cat
+          become: true
+          become_user: root
+          register: verify_pulsar_pr_notify_journal
+          until: verify_pulsar_pr_notify_journal.stdout is search('Deactivated successfully|Failed with result')
+          retries: 12
+          delay: 5
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the draft pull request told the phone
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_pr_notify_journal.stdout is search('Deactivated successfully')
+              - verify_pulsar_pr_notify_journal.stdout is not search('Failed with result')
+            fail_msg: >-
+              {{ verify_pulsar_pr_notify_unit }} logged: {{ verify_pulsar_pr_notify_journal.stdout_lines | default([]) }};
+              each Pulse that opens or updates the draft pull request should tell the phone. Read why with
+              journalctl -u {{ verify_pulsar_pr_notify_unit }}.
             quiet: true
 
       always:
