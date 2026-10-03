@@ -6,8 +6,8 @@ import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts"
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
-// real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery),
-// that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
+// real one, or with the error output of FAKE_NEBULA_RAW_FAILS as is, like argparse; or prints the
+// JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show, a line
 // for any other command.
@@ -23,6 +23,10 @@ fi
 if [ -s "$FAKE_NEBULA_FAILS" ]; then
   echo "nebula: error: $(cat "$FAKE_NEBULA_FAILS")" >&2
   exit 1
+fi
+if [ -s "$FAKE_NEBULA_RAW_FAILS" ]; then
+  cat "$FAKE_NEBULA_RAW_FAILS" >&2
+  exit 2
 fi
 if [ "$1 $2" = "proto logs" ]; then
   echo $$ > "$FAKE_NEBULA_LOGS_PID"
@@ -161,12 +165,13 @@ export function installFakeNebula(directory: string) {
     pulses: join(directory, "pulses.json"),
     report: join(directory, "report.json"),
     fails: join(directory, "fails"),
+    rawFails: join(directory, "raw-fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
     logsPid: join(directory, "logs.pid"),
     logsEnd: join(directory, "logs-end"),
   };
-  for (const file of [files.log, files.fails, files.delay, files.logs, files.logsPid, files.logsEnd]) writeFileSync(file, "");
+  for (const file of [files.log, files.fails, files.rawFails, files.delay, files.logs, files.logsPid, files.logsEnd]) writeFileSync(file, "");
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_NEBULA_LOG = files.log;
   process.env.FAKE_NEBULA_PROTOS = files.protos;
@@ -177,6 +182,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_PULSES = files.pulses;
   process.env.FAKE_NEBULA_REPORT = files.report;
   process.env.FAKE_NEBULA_FAILS = files.fails;
+  process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
   process.env.FAKE_NEBULA_LOGS_PID = files.logsPid;
@@ -221,6 +227,10 @@ export function installFakeNebula(directory: string) {
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
       writeFileSync(files.fails, message);
+    },
+    /** What the CLI writes on its error output as it fails from now on, as is; "" to make it answer again. */
+    setRawFailure(stderr: string) {
+      writeFileSync(files.rawFails, stderr);
     },
     /** How long each call of the CLI takes from now on. */
     setDelay(seconds: number) {

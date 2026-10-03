@@ -7,6 +7,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The field of the form the refusal is about, when the API tells it; null otherwise. */
+    readonly field: string | null = null,
   ) {
     super(message);
   }
@@ -35,8 +37,8 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     throw new ApiError(0, "The Observatory does not answer. Is the WireGuard tunnel on?");
   }
   if (response.status === 204) return undefined as T;
-  const data = (await response.json().catch(() => ({}))) as { error?: string };
-  if (!response.ok) throw new ApiError(response.status, data.error ?? `Unexpected answer (${response.status}).`);
+  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null };
+  if (!response.ok) throw new ApiError(response.status, data.error ?? `Unexpected answer (${response.status}).`, data.field ?? null);
   return data as T;
 }
 

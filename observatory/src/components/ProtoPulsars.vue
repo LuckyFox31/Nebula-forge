@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
-import { ChevronRight, RefreshCw } from "@lucide/vue";
+import { ChevronRight, Pause, Play, Plus, RefreshCw } from "@lucide/vue";
+import { ALL_PULSARS } from "../../shared/activity";
 import type { PulsarsState } from "../../shared/pulsars";
+import ActionStatus from "@/components/ActionStatus.vue";
+import PulsarForm from "@/components/PulsarForm.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,14 +13,28 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { api, errorMessage } from "@/lib/api";
 import { formatMoment } from "@/lib/format";
 import { pulseStatusLabel } from "@/lib/pulses";
+import { useActionsStore } from "@/stores/actions";
 
 // The Pulsars of a Proto: its tasks run on a schedule in a clone of it, each with its last Pulse and
 // when it next runs. Read when the page opens, and on demand: the timers run them, not the Observatory.
+// A new one is created here; the global switch pauses or resumes the Pulsars of every Proto.
 const props = defineProps<{ name: string }>();
 
+const actions = useActionsStore();
 const state = ref<PulsarsState | null>(null);
 const loading = ref(false);
 const error = ref("");
+const creating = ref(false);
+const switchState = computed(() => actions.states[ALL_PULSARS]);
+
+async function created() {
+  creating.value = false;
+  await load();
+}
+
+async function toggleAll() {
+  if (await actions.runOnAllPulsars(state.value?.paused ? "pulsars-resume-all" : "pulsars-pause-all")) await load();
+}
 
 async function load() {
   loading.value = true;
@@ -50,13 +67,25 @@ watch(() => props.name, load);
     </CardHeader>
     <CardContent class="grid gap-3">
       <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
+      <div v-if="state" class="flex flex-wrap items-center gap-2">
+        <Button v-if="!creating" variant="outline" size="sm" @click="creating = true">
+          <Plus aria-hidden="true" />
+          New Pulsar
+        </Button>
+        <Button variant="outline" size="sm" :disabled="actions.running(ALL_PULSARS)" @click="toggleAll">
+          <component :is="state.paused ? Play : Pause" aria-hidden="true" />
+          {{ state.paused ? "Resume all the Pulsars" : "Pause all the Pulsars" }}
+        </Button>
+      </div>
+      <ActionStatus v-if="switchState" :state="switchState" />
       <p v-if="state?.paused" class="rounded-lg border border-amber-500/40 p-3 text-sm" role="status">
-        All the Pulsars are paused: each Pulse is skipped until they are resumed.
+        All the Pulsars of Nebula are paused: each Pulse is skipped until they are resumed.
       </p>
+      <PulsarForm v-if="creating" :proto="name" @done="created" @cancel="creating = false" />
 
       <p v-if="state === null && !error" class="text-sm text-muted-foreground" role="status">Reading the Pulsars…</p>
       <p v-else-if="state?.pulsars.length === 0" class="text-sm text-muted-foreground">
-        No Pulsars yet: ask the Claude session of {{ name }}, or the Nursery, to create one.
+        No Pulsars yet: create one here, or ask the Claude session of {{ name }}, or the Nursery.
       </p>
       <ul v-else-if="state" class="divide-y">
         <li v-for="pulsar in state.pulsars" :key="pulsar.name">

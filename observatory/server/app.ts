@@ -4,19 +4,27 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { type ActionTarget, actionKey, DOCKER_DISK, PROTO_ACTIONS, SESSION_ACTIONS } from "../shared/activity.ts";
+import {
+  ALL_PULSARS,
+  type ActionTarget,
+  actionKey,
+  DOCKER_DISK,
+  PROTO_ACTIONS,
+  PULSAR_ACTIONS,
+  SESSION_ACTIONS,
+} from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
-import type { PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import type { ActivityStore } from "./activity.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
-import { withLastPulses } from "./pulsars.ts";
+import { pulsarField, pulsarOptions, withLastPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -328,6 +336,43 @@ export function createApp({
     return c.json({ pulse });
   });
 
+  // Creates a Pulsar on a Proto, and its timer. The CLI judges each value: its refusal comes back on
+  // the field of the form it is about.
+  api.post("/protos/:name/pulsars", async (c) => {
+    const proto = c.req.param("name");
+    const body: unknown = await c.req.json().catch(() => null);
+    const checked = pulsarOptions(body, true);
+    if (!("options" in checked)) return c.json(checked, 400);
+    const pulsar = (body as { name: string }).name;
+    const args = ["pulsar", "create", ...checked.options, "--", proto, pulsar];
+    return act(c, { action: "pulsar-create", proto, service: null, pulsar }, args, pulsarField);
+  });
+
+  // Changes what the form gives of a Pulsar, checked by the CLI as at its creation, and its timer.
+  api.post("/protos/:name/pulsars/:pulsar/edit", async (c) => {
+    const { name: proto, pulsar } = c.req.param();
+    const checked = pulsarOptions(await c.req.json().catch(() => null), false);
+    if (!("options" in checked)) return c.json(checked, 400);
+    const args = ["pulsar", "edit", ...checked.options, "--", proto, pulsar];
+    return act(c, { action: "pulsar-edit", proto, service: null, pulsar }, args, pulsarField);
+  });
+
+  // Pauses, resumes or deletes a Pulsar, or starts a Pulse of it now ("Run now"): the CLI starts its
+  // service as its timer does, and the Pulse waits its turn among those of the Proto.
+  for (const action of PULSAR_ACTIONS) {
+    api.post(`/protos/:name/pulsars/:pulsar/${action}`, (c) => {
+      const { name: proto, pulsar } = c.req.param();
+      return act(c, { action: `pulsar-${action}`, proto, service: null, pulsar }, ["pulsar", action, "--", proto, pulsar]);
+    });
+  }
+
+  // The global switch: while all the Pulsars are paused, each Pulse their timers start is skipped.
+  for (const action of ["pause-all", "resume-all"] as const) {
+    api.post(`/pulsars/${action}`, (c) =>
+      act(c, { action: `pulsars-${action}`, proto: null, service: null }, ["pulsar", action]),
+    );
+  }
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
 
   /** What a reading command of the CLI prints in JSON. */
@@ -342,13 +387,26 @@ export function createApp({
 
   /**
    * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
-   * procedure of every action of the Observatory. A failure gives the message of the CLI as is.
-   * One action at a time on the same Proto, or on the disk of Docker (DOCKER_DISK).
+   * procedure of every action of the Observatory. A failure gives the message of the CLI as is, and
+   * for a form, the field it is about (fieldOf). One action at a time on the same Proto, Pulsar, the
+   * disk of Docker (DOCKER_DISK) or all the Pulsars (ALL_PULSARS).
    */
-  async function act(c: Context<Env>, what: ActionTarget, args: string[]) {
+  async function act(
+    c: Context<Env>,
+    what: ActionTarget,
+    args: string[],
+    fieldOf?: (message: string) => PulsarField | null,
+  ) {
     const key = actionKey(what);
     if (busy.has(key)) {
-      const on = key === DOCKER_DISK ? "the disk of Docker" : key;
+      const on =
+        key === DOCKER_DISK
+          ? "the disk of Docker"
+          : key === ALL_PULSARS
+            ? "all the Pulsars"
+            : what.pulsar !== undefined
+              ? `the Pulsar ${what.pulsar} of ${what.proto}`
+              : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
     busy.add(key);
@@ -359,7 +417,7 @@ export function createApp({
     } catch (error) {
       if (!(error instanceof NebulaError)) throw error;
       const entry = activity.record({ at, ...what, result: "failed", error: error.message });
-      return c.json({ error: error.message, entry }, 502);
+      return c.json({ error: error.message, ...(fieldOf ? { field: fieldOf(error.message) } : {}), entry }, 502);
     } finally {
       busy.delete(key);
     }
