@@ -907,6 +907,8 @@ def delete(name, volumes, config):
     # Under the lock of the Previews: an exposure elsewhere reads them while it checks a subdomain.
     with previews_lock(config):
         erase_folder(folder)
+    # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
+    delete_proto_pulsars(name, config)
     print(f"Deleted {name}: {folder} is erased" + ("" if volumes else ", its volumes are kept"))
     if repository:
         print(f"Its repository {repository} stays on GitHub")
@@ -1391,6 +1393,8 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
     check_modify(pulsar, folder)
     next_elapse = check_schedule(schedule)
     with pulsars_lock(config):
+        # Again under the lock: a deletion of the Proto may have ended while it was awaited.
+        existing_proto(proto, config)
         pulsars = read_pulsars(proto, config)
         if any(other["name"] == name for other in pulsars):
             raise NebulaError(f"{proto} already has a Pulsar named '{name}': see nebula pulsar list {proto}")

@@ -8,6 +8,7 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
 """
 
+import fcntl
 import json
 import os
 import pathlib
@@ -156,10 +157,14 @@ fi
 # FAKE_VOLUME_LIST, a volume and its compose project per line; "container ls" prints FAKE_CONTAINERS,
 # a container, its state and its mounts per line; "system df" prints FAKE_DF, and "system df -v"
 # FAKE_DF_VERBOSE, or fail with FAKE_DF_FAILS; "volume rm" and the prunes fail with
-# FAKE_DOCKER_RM_FAILS. Each call is logged with the folder it runs in.
+# FAKE_DOCKER_RM_FAILS. "compose down" first runs the command FAKE_COMPOSE_DOWN_RUNS, if any: what
+# another nebula does meanwhile. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+if [ "$1 $2" = "compose down" ] && [ -n "$FAKE_COMPOSE_DOWN_RUNS" ]; then
+  sh -c "$FAKE_COMPOSE_DOWN_RUNS"
+fi
 if [ "$1 $2 $4" = "compose --project-name down" ] && [ -n "$FAKE_COMPOSE_FAILS" ]; then
   echo "$FAKE_COMPOSE_FAILS" >&2
   exit 1
@@ -3495,6 +3500,41 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(len(self.pulse_ids("blog")), 1)
         self.assertTrue(self.timer_dropin("blog.audit").exists())
         self.assertIn("Pulsars", result.stdout)
+
+    def test_deletes_a_pulsar_created_while_its_proto_is_deleted(self):
+        folder = self.add_proto("shop")
+        (folder / "compose.yml").write_text("services: {}\n")
+        # Another nebula creates a Pulsar once the Pulsars of shop are gone, while its containers are
+        # removed: its folder is still there.
+        late = f"{sys.executable} {CLI} pulsar create shop late --shell true --schedule '{self.SCHEDULE}'"
+        result = self.delete("shop", FAKE_COMPOSE_DOWN_RUNS=late)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nebula-pulse@shop.late.timer", "\n".join(self.calls()))
+        self.assertFalse(folder.exists())
+        self.assertFalse((self.pulsars / "shop.json").exists())
+        self.assertFalse(self.timer_dropin("shop.late").parent.exists())
+        self.assertEqual(self.unit_state("nebula-pulse@shop.late.timer"), (False, False))
+
+    def test_refuses_a_pulsar_whose_proto_is_deleted_while_it_waits_for_the_lock(self):
+        folder = self.add_proto("shop")
+        self.pulsars.mkdir(parents=True)
+        with open(self.pulsars / ".lock", "w") as lock:
+            # Held as the deletion of shop holds it: the creation checks shop, then waits for it.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            creation = subprocess.Popen(
+                [sys.executable, CLI, "pulsar", "create", "shop", "late", "--shell", "true", "--schedule", self.SCHEDULE],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.root, env=self.env,
+            )
+            deadline = time.monotonic() + 10
+            while "systemd-analyze" not in self.log.read_text() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.3)
+            shutil.rmtree(folder)
+        _, stderr = creation.communicate(timeout=10)
+        self.assertEqual(creation.returncode, 1)
+        self.assertIn("no Proto named 'shop'", stderr)
+        self.assertFalse((self.pulsars / "shop.json").exists())
+        self.assertNotIn("enable --now nebula-pulse@shop.late.timer", "\n".join(self.calls()))
 
     def test_deletes_a_proto_without_pulsars_without_touching_any(self):
         self.add_proto("shop")
