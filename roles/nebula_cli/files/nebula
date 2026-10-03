@@ -175,6 +175,9 @@ PULSE_NOTIFY_UNIT = "nebula-pulse-notify@{proto}.{pulsar}.{notice}.service"
 # The models a claude Pulsar may run on: default is the one of the subscription, without --model.
 DEFAULT_MODEL = "default"
 MODELS = (DEFAULT_MODEL, "opus", "sonnet", "haiku")
+# The auto mode of Claude Code does not run this model: each write or command asks for a permission
+# nobody grants during a Pulse. A claude Pulsar on it only reads.
+UNATTENDED_READ_ONLY_MODEL = "haiku"
 # The turns of Claude in a Pulse: 50 by default.
 DEFAULT_MAX_TURNS = 50
 MAX_TURNS = 1000
@@ -1366,6 +1369,11 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
     model = DEFAULT_MODEL if model is None else model
     if model not in MODELS:
         raise NebulaError(f"unknown model '{model}': use {', '.join(MODELS)}")
+    if model == UNATTENDED_READ_ONLY_MODEL and modify:
+        raise NebulaError(
+            f"a claude Pulsar on {model} cannot modify: the auto mode of Claude Code, which lets a Pulse write "
+            f"unattended, does not run {model}; choose another model, or give it without --modify"
+        )
     if not text.strip():
         raise NebulaError("empty prompt: give the prompt of the Pulsar with --claude")
     return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": modify,
@@ -2380,7 +2388,8 @@ def parse_arguments():
     )
     pulsar_create_parser.add_argument(
         "--model", metavar="MODEL",
-        help=f"with --claude: {', '.join(MODELS)}; default: {DEFAULT_MODEL}, the one of the subscription",
+        help=f"with --claude: {', '.join(MODELS)}; default: {DEFAULT_MODEL}, the one of the subscription; "
+             f"on {UNATTENDED_READ_ONLY_MODEL}, Claude only reads, without --modify",
     )
     pulsar_create_parser.add_argument(
         "--max-turns", type=turn_count, metavar="N",

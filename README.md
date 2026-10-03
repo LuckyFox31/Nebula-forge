@@ -187,7 +187,8 @@ becomes your Nebula again.
                                                   # clone of the Proto, never in its folder (ADR 0018)
   nebula pulsar create <proto> <name> --claude <prompt> --schedule <OnCalendar> [--model M] [--max-turns N]
                                                   # the same with a prompt, run by claude -p; model: default,
-                                                  # opus, sonnet or haiku; Claude may neither push nor use gh
+                                                  # opus, sonnet or haiku (which only reads); Claude may
+                                                  # neither push nor use gh
   nebula pulsar create ... --modify               # either of them, its changes proposed: the runner commits
                                                   # them, force-pushes pulsar/<name> and opens one draft pull
                                                   # request, updated by the next Pulses; never main; GitHub only

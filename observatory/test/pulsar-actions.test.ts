@@ -211,6 +211,11 @@ describe("creating a Pulsar", () => {
     ],
     ["nebula: error: unknown model 'gpt': use default, opus, sonnet, haiku", "model", "unknown model 'gpt': use default, opus, sonnet, haiku"],
     [
+      "nebula: error: a claude Pulsar on haiku cannot modify: the auto mode of Claude Code, which lets a Pulse write unattended, does not run haiku; choose another model, or give it without --modify",
+      "model",
+      "a claude Pulsar on haiku cannot modify: the auto mode of Claude Code, which lets a Pulse write unattended, does not run haiku; choose another model, or give it without --modify",
+    ],
+    [
       "nebula: error: --model and --max-turns are only for a claude Pulsar, given --claude <prompt>",
       "model",
       "--model and --max-turns are only for a claude Pulsar, given --claude <prompt>",
