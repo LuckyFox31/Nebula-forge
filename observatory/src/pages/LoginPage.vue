@@ -39,24 +39,26 @@ async function submit() {
 
 <template>
   <main class="login relative flex min-h-dvh items-center justify-center overflow-hidden px-4 py-10">
-    <div class="starfield animate-twinkle pointer-events-none absolute inset-0" aria-hidden="true" />
+    <div class="login-stars starfield animate-twinkle pointer-events-none absolute inset-0" aria-hidden="true" />
     <div class="login-nebula pointer-events-none absolute inset-0" aria-hidden="true" />
-    <div class="absolute top-4 right-4 flex items-center gap-1 text-white">
+    <div class="login-text absolute top-4 right-4 flex items-center gap-1">
       <LanguageMenu />
       <ThemeMenu />
     </div>
 
-    <div class="relative grid w-full max-w-sm gap-6">
-      <div class="grid justify-items-center gap-3 text-center">
-        <NebulaLogo animated sizes="10rem" class="size-40 drop-shadow-[0_0_28px_oklch(0.75_0.2_292/0.45)]" />
-        <div class="grid gap-1">
-          <h1 class="text-3xl font-semibold tracking-tight text-white">{{ t("login.title") }}</h1>
-          <p class="text-sm text-white/70">{{ t("login.description") }}</p>
+    <div class="relative grid w-full max-w-sm gap-7">
+      <div class="grid justify-items-center gap-4 text-center">
+        <div class="login-halo relative grid place-items-center">
+          <NebulaLogo animated sizes="11rem" class="relative size-44" />
+        </div>
+        <div class="grid gap-1.5">
+          <h1 class="login-text text-3xl font-semibold tracking-tight">{{ t("login.title") }}</h1>
+          <p class="login-muted text-sm">{{ t("login.description") }}</p>
         </div>
       </div>
-      <form class="grid gap-4 rounded-2xl border border-white/10 bg-white/5 p-6 shadow-2xl backdrop-blur-md" @submit.prevent="submit">
+      <form class="login-card grid gap-4 rounded-2xl border p-6 backdrop-blur-md" @submit.prevent="submit">
         <div class="grid gap-2">
-          <Label for="password" class="text-white/90">{{ t("login.password") }}</Label>
+          <Label for="password" class="login-text">{{ t("login.password") }}</Label>
           <Input
             id="password"
             v-model="password"
@@ -65,13 +67,13 @@ async function submit() {
             autocomplete="current-password"
             required
             autofocus
-            class="border-white/15 bg-white/10 text-white placeholder:text-white/40"
+            class="login-input h-10"
             :aria-invalid="error ? 'true' : undefined"
             aria-describedby="login-error"
           />
         </div>
-        <p id="login-error" class="min-h-5 text-sm text-red-300" role="alert" aria-live="polite">{{ error }}</p>
-        <Button type="submit" class="nebula-gradient w-full text-white hover:opacity-90" :disabled="pending || password.length === 0">
+        <p id="login-error" class="login-error min-h-5 text-sm" role="alert" aria-live="polite">{{ error }}</p>
+        <Button type="submit" class="login-button h-10 w-full" :disabled="pending || password.length === 0">
           <LoaderCircle v-if="pending" class="animate-spin" />
           {{ pending ? t("login.signingIn") : t("login.signIn") }}
         </Button>
@@ -81,15 +83,83 @@ async function submit() {
 </template>
 
 <style scoped>
-/* Deep space in both themes: the login page is the one place of the stronger effect. */
+/*
+ * Around the colours of the logo, a deep violet: a pale lavender sky in the light theme, a violet
+ * night in the dark one, with a halo behind the logo so that its violet reads on it.
+ */
 .login {
-  background: oklch(0.13 0.04 282);
-  --stars: oklch(1 0 0 / 0.75);
+  --login-violet: #671bc1;
+  --login-bg: oklch(0.975 0.015 300);
+  --login-cloud-1: oklch(0.82 0.12 300 / 0.55);
+  --login-cloud-2: oklch(0.85 0.1 340 / 0.45);
+  --login-cloud-3: oklch(0.88 0.06 280 / 0.5);
+  --login-halo: oklch(1 0 0 / 0.95);
+  --login-text: oklch(0.24 0.08 295);
+  --login-muted: oklch(0.45 0.06 295);
+  --login-card: oklch(1 0 0 / 0.7);
+  --login-border: oklch(0.55 0.15 295 / 0.18);
+  --login-input: oklch(1 0 0 / 0.85);
+  --login-error: oklch(0.52 0.2 25);
+  --stars: oklch(0.5 0.18 295 / 0.35);
+  background: var(--login-bg);
+  color: var(--login-text);
+}
+.dark .login {
+  --login-bg: oklch(0.15 0.05 295);
+  --login-cloud-1: oklch(0.45 0.22 295 / 0.45);
+  --login-cloud-2: oklch(0.5 0.22 330 / 0.28);
+  --login-cloud-3: oklch(0.4 0.16 275 / 0.35);
+  --login-halo: oklch(0.78 0.14 300 / 0.42);
+  --login-text: oklch(0.97 0.01 300);
+  --login-muted: oklch(0.8 0.04 300);
+  --login-card: oklch(0.22 0.05 295 / 0.6);
+  --login-border: oklch(1 0 0 / 0.1);
+  --login-input: oklch(1 0 0 / 0.07);
+  --login-error: oklch(0.8 0.12 25);
+  --stars: oklch(1 0 0 / 0.7);
 }
 .login-nebula {
   background:
-    radial-gradient(40% 35% at 30% 30%, oklch(0.55 0.24 292 / 0.35), transparent 70%),
-    radial-gradient(35% 30% at 72% 68%, oklch(0.72 0.14 205 / 0.25), transparent 70%),
-    radial-gradient(50% 40% at 60% 20%, oklch(0.5 0.2 265 / 0.2), transparent 70%);
+    radial-gradient(38% 32% at 24% 26%, var(--login-cloud-1), transparent 70%),
+    radial-gradient(34% 30% at 78% 74%, var(--login-cloud-2), transparent 70%),
+    radial-gradient(45% 38% at 70% 18%, var(--login-cloud-3), transparent 70%);
+}
+/* A soft disc of light behind the logo: its violet stands out in both themes. */
+.login-halo::before {
+  content: "";
+  position: absolute;
+  inset: -32%;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, var(--login-halo), transparent);
+}
+.login-text {
+  color: var(--login-text);
+}
+.login-muted {
+  color: var(--login-muted);
+}
+.login-card {
+  background: var(--login-card);
+  border-color: var(--login-border);
+  box-shadow: 0 24px 60px -24px oklch(0.35 0.2 295 / 0.45);
+}
+.login-input {
+  background: var(--login-input);
+  border-color: var(--login-border);
+  color: var(--login-text);
+}
+.login-input:focus-visible {
+  border-color: var(--login-violet);
+  box-shadow: 0 0 0 3px oklch(0.55 0.22 295 / 0.3);
+}
+.login-error {
+  color: var(--login-error);
+}
+.login-button {
+  background: var(--login-violet);
+  color: white;
+}
+.login-button:hover:not(:disabled) {
+  background: oklch(0.5 0.24 295);
 }
 </style>
