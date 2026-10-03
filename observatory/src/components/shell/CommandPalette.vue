@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { Languages, Monitor, Moon, Sun } from "@lucide/vue";
 import LiveDot from "@/components/LiveDot.vue";
 import {
@@ -15,6 +15,7 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { LOCALE_NAMES, LOCALES, setLocale } from "@/i18n";
+import { ICONS } from "@/lib/icons";
 import { SECTIONS } from "@/lib/navigation";
 import { THEMES, useTheme } from "@/lib/theme";
 import { useProtosStore } from "@/stores/protos";
@@ -24,6 +25,16 @@ import { useProtosStore } from "@/stores/protos";
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const router = useRouter();
+const route = useRoute();
+// The tabs of the Proto open, to go from one to the other.
+const currentProto = computed(() => (typeof route.params.name === "string" ? route.params.name : null));
+const TABS = [
+  { route: "proto", label: "proto.tabs.overview", icon: ICONS.overview },
+  { route: "proto-services", label: "proto.tabs.services", icon: ICONS.logs },
+  { route: "proto-previews", label: "proto.tabs.previews", icon: ICONS.preview },
+  { route: "proto-pulsars", label: "proto.tabs.pulsars", icon: ICONS.pulsar },
+  { route: "proto-volumes", label: "proto.tabs.volumes", icon: ICONS.volume },
+];
 const protos = useProtosStore();
 const { store: theme } = useTheme();
 const themeIcons = { light: Sun, dark: Moon, auto: Monitor };
@@ -67,6 +78,12 @@ function apply(change: () => void) {
         >
           <LiveDot :state="proto.error ? 'unreadable' : proto.status" />
           {{ proto.name }}
+        </CommandItem>
+      </CommandGroup>
+      <CommandGroup v-if="currentProto" :heading="currentProto">
+        <CommandItem v-for="tab in TABS" :key="tab.route" :value="`tab-${tab.route}`" @select="go({ name: tab.route, params: { name: currentProto } })">
+          <component :is="tab.icon" />
+          {{ t(tab.label) }}
         </CommandItem>
       </CommandGroup>
       <CommandSeparator />

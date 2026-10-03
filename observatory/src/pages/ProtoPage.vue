@@ -1,30 +1,42 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from "vue";
-import { RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, RotateCw, ScrollText } from "@lucide/vue";
-import DeleteProto from "@/components/DeleteProto.vue";
-import ProtoActions from "@/components/ProtoActions.vue";
-import ProtoLinks from "@/components/ProtoLinks.vue";
-import ProtoPreviews from "@/components/ProtoPreviews.vue";
-import ProtoPulsars from "@/components/ProtoPulsars.vue";
-import ProtoResources from "@/components/ProtoResources.vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { RouterLink, RouterView, useRoute } from "vue-router";
+import { Code, ExternalLink, GitBranch, LoaderCircle, Play, RotateCw, Square, Trash2 } from "@lucide/vue";
+import DeleteProtoDialog from "@/components/protos/DeleteProtoDialog.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
-import SessionControl from "@/components/SessionControl.vue";
 import StateBadge from "@/components/StateBadge.vue";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ICONS } from "@/lib/icons";
+import { useCurrentProto } from "@/lib/proto";
 import { useActionsStore } from "@/stores/actions";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
+// A Proto: a header that stays in view, with its status, its links and its actions, then its tabs,
+// each with its own address.
+const { t } = useI18n();
 const route = useRoute();
 const protos = useProtosStore();
-const name = computed(() => String(route.params.name));
-const proto = computed(() => protos.protos?.find((candidate) => candidate.name === name.value));
-
 const metrics = useMetricsStore();
 const actions = useActionsStore();
+const { name, proto } = useCurrentProto();
+const deleting = ref(false);
+const busy = computed(() => actions.running(name.value));
+const startable = computed(() => proto.value !== undefined && !proto.value.error && proto.value.services.length > 0);
+
+const tabs = computed(() => [
+  { route: "proto", label: t("proto.tabs.overview"), icon: ICONS.overview, active: ["proto"] },
+  { route: "proto-services", label: t("proto.tabs.services"), icon: ICONS.logs, active: ["proto-services", "logs"] },
+  { route: "proto-previews", label: t("proto.tabs.previews"), icon: ICONS.preview, active: ["proto-previews"] },
+  { route: "proto-pulsars", label: t("proto.tabs.pulsars"), icon: ICONS.pulsar, active: ["proto-pulsars", "pulsar"] },
+  { route: "proto-volumes", label: t("proto.tabs.volumes"), icon: ICONS.volume, active: ["proto-volumes"] },
+]);
+// The tab of the route: the logs of a service and a Pulsar are in theirs.
+const tabKey = computed(() => tabs.value.find((tab) => tab.active.includes(String(route.name)))?.route);
+const hostOf = (url: string) => new URL(url).host;
 
 onMounted(() => {
   protos.listen();
@@ -37,94 +49,96 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-5xl flex-col">
-
-    <div class="flex flex-1 flex-col gap-4">
-      <RouterLink :to="{ name: 'overview' }" class="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:underline">
-        <ArrowLeft class="size-4" aria-hidden="true" />
-        Protos
-      </RouterLink>
-      <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>
-
-      <p v-if="protos.protos === null && !protos.error" class="text-sm text-muted-foreground" role="status">
-        Reading the state of {{ name }}…
-      </p>
-      <Card v-else-if="protos.protos && !proto" class="border-dashed shadow-none">
-        <CardHeader>
-          <CardTitle>No Proto named {{ name }}</CardTitle>
-          <CardDescription>It may have been deleted.</CardDescription>
-        </CardHeader>
-      </Card>
-
-      <template v-else-if="proto">
-        <div class="flex flex-wrap items-center gap-3">
-          <h1 class="text-2xl font-semibold tracking-tight">{{ proto.name }}</h1>
-          <ProtoStatus :status="proto.status" />
-          <span v-if="!protos.connected" class="text-sm text-muted-foreground" role="status">Reconnecting…</span>
-        </div>
-        <ProtoLinks :proto="proto" />
-        <!-- Without a compose file, Docker has nothing to start yet. -->
-        <ProtoActions v-if="proto.services.length > 0" :proto="proto" />
-
-        <ProtoResources :name="proto.name" />
-
-        <Card class="gap-4">
-          <CardHeader>
-            <CardTitle>Services</CardTitle>
-            <CardDescription>From the compose file of the Proto.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <p v-if="proto.error" class="text-sm text-destructive" role="alert">{{ proto.error }}</p>
-            <p v-else-if="proto.services.length === 0" class="text-sm text-muted-foreground">
-              No compose file yet: its Claude session sets up the stack.
-            </p>
-            <ul v-else class="divide-y">
-              <li v-for="service in proto.services" :key="service.name" class="flex items-center justify-between gap-2 py-2">
-                <span class="font-medium">{{ service.name }}</span>
-                <span class="flex items-center gap-2">
-                  <Badge v-if="service.health" variant="secondary">{{ service.health }}</Badge>
-                  <StateBadge :state="service.state" />
-                  <Button as-child variant="ghost" size="icon" class="size-8" :title="`Logs of ${service.name}`">
-                    <RouterLink :to="{ name: 'logs', params: { name: proto.name, service: service.name } }">
-                      <ScrollText aria-hidden="true" />
-                      <span class="sr-only">Logs of {{ service.name }}</span>
-                    </RouterLink>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="size-8"
-                    :disabled="actions.running(proto.name)"
-                    :title="`Restart ${service.name}`"
-                    @click="actions.run(proto.name, 'restart', service.name)"
-                  >
-                    <RotateCw aria-hidden="true" />
-                    <span class="sr-only">Restart {{ service.name }}</span>
-                  </Button>
-                </span>
-              </li>
-            </ul>
-          </CardContent>
-        </Card>
-
-        <ProtoPreviews :proto="proto" />
-
-        <ProtoPulsars :name="proto.name" />
-
-        <Card class="gap-4">
-          <CardHeader>
-            <CardTitle>Claude session</CardTitle>
-            <CardDescription>
-              {{ proto.name }} in the Claude app. Stopped, it starts again with the server.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <SessionControl :name="proto.name" :session="proto.session" />
-          </CardContent>
-        </Card>
-
-        <DeleteProto :proto="proto" />
-      </template>
+  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
+    <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>
+    <div v-if="protos.protos === null" class="grid gap-3">
+      <Skeleton class="h-9 w-64" />
+      <Skeleton class="h-10 w-full" />
+      <Skeleton class="h-72 w-full" />
     </div>
+    <Card v-else-if="!proto" class="border-dashed shadow-none">
+      <CardHeader>
+        <CardTitle>{{ t("protos.notFound", { name }) }}</CardTitle>
+        <CardDescription>{{ t("protos.notFoundHint") }}</CardDescription>
+      </CardHeader>
+    </Card>
+
+    <template v-else>
+      <div class="sticky top-14 z-20 -mx-4 -mt-4 border-b bg-background/85 px-4 pt-4 backdrop-blur sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div class="flex min-w-0 items-center gap-3">
+            <component :is="ICONS.proto" class="size-5 shrink-0 text-primary" aria-hidden="true" />
+            <h1 class="truncate text-2xl font-semibold tracking-tight">{{ proto.name }}</h1>
+            <ProtoStatus :status="proto.status" />
+            <StateBadge :state="proto.session" :label="`${t('session.label')} · ${t(`session.${proto.session}`, proto.session)}`" class="hidden sm:inline-flex" />
+          </div>
+          <div class="ml-auto flex items-center gap-1.5">
+            <LoaderCircle v-if="busy" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+            <template v-if="startable">
+              <Button variant="outline" size="sm" :disabled="busy || proto.status === 'running'" @click="actions.run(proto.name, 'start')">
+                <Play />
+                {{ t("activity.verbs.start") }}
+              </Button>
+              <Button variant="outline" size="sm" :disabled="busy || proto.status === 'stopped'" @click="actions.run(proto.name, 'stop')">
+                <Square />
+                {{ t("activity.verbs.stop") }}
+              </Button>
+              <Button variant="outline" size="sm" :disabled="busy" @click="actions.run(proto.name, 'restart')">
+                <RotateCw />
+                {{ t("activity.verbs.restart") }}
+              </Button>
+            </template>
+            <Button variant="ghost" size="icon-sm" class="text-destructive hover:text-destructive" :disabled="busy" :aria-label="t('proto.deleteProto', { name: proto.name })" @click="deleting = true">
+              <Trash2 />
+            </Button>
+          </div>
+        </div>
+        <div class="mt-2">
+          <div class="flex flex-wrap items-center gap-1">
+            <Button
+              v-for="preview in proto.previews"
+              :key="preview.url"
+              as="a"
+              :href="preview.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="secondary"
+              size="sm"
+            >
+              <ExternalLink />
+              {{ hostOf(preview.url) }}
+            </Button>
+            <Button as="a" :href="proto.codeServerUrl" target="_blank" rel="noopener noreferrer" variant="ghost" size="sm">
+              <Code />
+              {{ t("protoRow.code") }}
+            </Button>
+            <Button v-if="proto.github" as="a" :href="proto.github" target="_blank" rel="noopener noreferrer" variant="ghost" size="sm">
+              <GitBranch />
+              {{ t("protoRow.github") }}
+            </Button>
+          </div>
+        </div>
+        <nav class="-mb-px mt-2 flex gap-1 overflow-x-auto" :aria-label="t('proto.tabs.label')">
+          <RouterLink
+            v-for="tab in tabs"
+            :key="tab.route"
+            :to="{ name: tab.route, params: { name: proto.name } }"
+            class="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors"
+            :class="tab.active.includes(String(route.name)) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+            :aria-current="tab.active.includes(String(route.name)) ? 'page' : undefined"
+          >
+            <component :is="tab.icon" class="size-4" aria-hidden="true" />
+            {{ tab.label }}
+          </RouterLink>
+        </nav>
+      </div>
+
+      <RouterView v-slot="{ Component }">
+        <Transition name="page" mode="out-in">
+          <component :is="Component" :key="tabKey" :proto="proto" />
+        </Transition>
+      </RouterView>
+      <DeleteProtoDialog v-model:open="deleting" :proto="proto" />
+    </template>
   </div>
 </template>

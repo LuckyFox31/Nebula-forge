@@ -1,14 +1,9 @@
 import type { PulseStatus } from "../../shared/pulsars";
+import { i18n } from "@/i18n";
 
-const STATUS_LABELS: Record<PulseStatus, string> = {
-  success: "Succeeded",
-  failure: "Failed",
-  timeout: "Timed out",
-  quota: "Usage limit",
-  skipped: "Skipped",
-};
+const STATUSES: readonly string[] = ["success", "failure", "timeout", "quota", "skipped"] satisfies PulseStatus[];
 
 /** The status of a Pulse, as a badge says it; an unknown one from a newer CLI, as it comes. */
 export function pulseStatusLabel(status: string): string {
-  return STATUS_LABELS[status as PulseStatus] ?? status;
+  return STATUSES.includes(status) ? i18n.global.t(`pulsars.statuses.${status}`) : status;
 }

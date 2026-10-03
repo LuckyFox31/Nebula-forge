@@ -23,14 +23,25 @@ interface Crumb {
 
 const crumbs = computed<Crumb[]>(() => {
   const { name, service, pulsar } = route.params as Record<string, string | undefined>;
+  const protos = { label: t("nav.protos"), to: { name: "protos" } };
   const proto = name ? { label: name, to: { name: "proto", params: { name } } } : null;
   switch (route.name) {
+    case "protos":
+      return [{ label: t("nav.protos") }];
     case "proto":
-      return [{ label: t("nav.protos") }, { label: name! }];
+      return [protos, { label: name! }];
+    case "proto-services":
+      return [protos, proto!, { label: t("nav.services") }];
     case "logs":
-      return [{ label: t("nav.protos") }, proto!, { label: t("nav.logs", { service }) }];
+      return [protos, proto!, { label: t("nav.services"), to: { name: "proto-services", params: { name } } }, { label: service! }];
+    case "proto-previews":
+      return [protos, proto!, { label: t("proto.tabs.previews") }];
+    case "proto-pulsars":
+      return [protos, proto!, { label: t("nav.pulsars") }];
     case "pulsar":
-      return [{ label: t("nav.protos") }, proto!, { label: t("nav.pulsars") }, { label: pulsar! }];
+      return [protos, proto!, { label: t("nav.pulsars"), to: { name: "proto-pulsars", params: { name } } }, { label: pulsar! }];
+    case "proto-volumes":
+      return [protos, proto!, { label: t("proto.tabs.volumes") }];
     case "volumes":
     case "clean":
     case "activity":

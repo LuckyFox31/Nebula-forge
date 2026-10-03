@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fromOnCalendar, nextRuns, type Planning, toOnCalendar } from "../shared/planning.ts";
+import { describePlanning } from "../src/lib/planning-phrase.ts";
 
 const iso = (times: number[]) => times.map((time) => new Date(time).toISOString());
 
@@ -113,5 +114,34 @@ describe("next runs", () => {
       "2026-03-29T01:15:00.000Z",
       "2026-03-29T02:15:00.000Z",
     ]);
+  });
+});
+
+describe("readable Planning", () => {
+  const weekly: Planning = { mode: "weekly", days: ["Thu", "Mon"], hour: 3, minute: 0 };
+
+  it.each([
+    ["en", "Every Monday and Thursday at 03:00"],
+    ["fr", "Chaque lundi et jeudi à 03:00"],
+    ["es", "Cada lunes y jueves a las 03:00"],
+    ["de", "Jeden Montag und Donnerstag um 03:00 Uhr"],
+  ] as const)("says some days of the week in %s", (locale, phrase) => {
+    expect(describePlanning(weekly, locale)).toBe(phrase);
+  });
+
+  it.each([
+    ["en", "Every hour at minute 15", "Every day at 08:30", "Every month on day 31 at 23:05"],
+    ["fr", "Toutes les heures à la minute 15", "Tous les jours à 08:30", "Chaque mois le 31 à 23:05"],
+    ["es", "Cada hora en el minuto 15", "Cada día a las 08:30", "Cada mes el día 31 a las 23:05"],
+    ["de", "Jede Stunde zur Minute 15", "Jeden Tag um 08:30 Uhr", "Jeden Monat am 31. um 23:05 Uhr"],
+  ] as const)("says every hour, day and month in %s", (locale, hourly, daily, monthly) => {
+    expect(describePlanning({ mode: "hourly", minute: 15 }, locale)).toBe(hourly);
+    expect(describePlanning({ mode: "daily", hour: 8, minute: 30 }, locale)).toBe(daily);
+    expect(describePlanning({ mode: "monthly", day: 31, hour: 23, minute: 5 }, locale)).toBe(monthly);
+  });
+
+  it("says every day when all seven days are chosen", () => {
+    const all: Planning = { mode: "weekly", days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], hour: 7, minute: 0 };
+    expect(describePlanning(all, "en")).toBe("Every day at 07:00");
   });
 });

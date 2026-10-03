@@ -1,14 +1,26 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { useSessionStore } from "@/stores/session";
 
-// Each page is loaded when first opened: the first screen does not wait for the others.
+// Each page is loaded when first opened: the first screen does not wait for the others. A Proto has
+// a tab per address; the older addresses of the logs of a service and of a Pulsar open their tab.
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", name: "overview", component: () => import("@/pages/OverviewPage.vue") },
-    { path: "/protos/:name", name: "proto", component: () => import("@/pages/ProtoPage.vue") },
-    { path: "/protos/:name/services/:service/logs", name: "logs", component: () => import("@/pages/LogsPage.vue") },
-    { path: "/protos/:name/pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/PulsarPage.vue") },
+    { path: "/protos", name: "protos", component: () => import("@/pages/ProtosPage.vue") },
+    {
+      path: "/protos/:name",
+      component: () => import("@/pages/ProtoPage.vue"),
+      children: [
+        { path: "", name: "proto", component: () => import("@/pages/proto/ProtoOverviewTab.vue") },
+        { path: "services", name: "proto-services", component: () => import("@/pages/proto/ProtoServicesTab.vue") },
+        { path: "services/:service/logs", name: "logs", component: () => import("@/pages/proto/ProtoServicesTab.vue") },
+        { path: "previews", name: "proto-previews", component: () => import("@/pages/proto/ProtoPreviewsTab.vue") },
+        { path: "pulsars", name: "proto-pulsars", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
+        { path: "pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
+        { path: "volumes", name: "proto-volumes", component: () => import("@/pages/proto/ProtoVolumesTab.vue") },
+      ],
+    },
     { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
     { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },

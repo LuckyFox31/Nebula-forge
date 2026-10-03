@@ -7,6 +7,8 @@ import { useSidebar } from "./utils"
 
 const props = defineProps<{
   class?: HTMLAttributes["class"]
+  /** What a screen reader says of the button, in the language of the interface. */
+  label?: string
 }>()
 
 const { toggleSidebar } = useSidebar()
@@ -22,6 +24,6 @@ const { toggleSidebar } = useSidebar()
     @click="toggleSidebar"
   >
     <PanelLeft />
-    <span class="sr-only">Toggle Sidebar</span>
+    <span class="sr-only">{{ label ?? "Toggle Sidebar" }}</span>
   </Button>
 </template>

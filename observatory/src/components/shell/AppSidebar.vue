@@ -13,6 +13,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -32,8 +33,10 @@ const route = useRoute();
 const protos = useProtosStore();
 const { isMobile, setOpenMobile } = useSidebar();
 
-const [overview, ...others] = SECTIONS;
+const overview = SECTIONS[0]!;
+const others = SECTIONS.filter((section) => section.route !== "overview" && section.route !== "protos");
 const currentProto = computed(() => (typeof route.params.name === "string" ? route.params.name : null));
+const onProtos = computed(() => route.name === "protos" || currentProto.value !== null);
 
 watch(
   () => route.fullPath,
@@ -68,22 +71,26 @@ watch(
         <SidebarGroupLabel class="text-sidebar-muted">{{ t("nav.navigation") }}</SidebarGroupLabel>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton as-child :is-active="route.name === 'overview'" :tooltip="t(overview!.label)">
+            <SidebarMenuButton as-child :is-active="route.name === 'overview'" :tooltip="t(overview.label)">
               <RouterLink :to="{ name: 'overview' }">
-                <component :is="overview!.icon" />
-                <span>{{ t(overview!.label) }}</span>
+                <component :is="overview.icon" />
+                <span>{{ t(overview.label) }}</span>
               </RouterLink>
             </SidebarMenuButton>
           </SidebarMenuItem>
 
           <Collapsible as-child default-open class="group/collapsible">
             <SidebarMenuItem>
-              <CollapsibleTrigger as-child>
-                <SidebarMenuButton :tooltip="t('nav.protos')" :is-active="currentProto !== null">
+              <SidebarMenuButton as-child :tooltip="t('nav.protos')" :is-active="onProtos">
+                <RouterLink :to="{ name: 'protos' }">
                   <component :is="ICONS.proto" />
                   <span>{{ t("nav.protos") }}</span>
-                  <ChevronRight class="ml-auto transition-transform group-data-[state=open]/collapsible:rotate-90" />
-                </SidebarMenuButton>
+                </RouterLink>
+              </SidebarMenuButton>
+              <CollapsibleTrigger as-child>
+                <SidebarMenuAction class="data-[state=open]:rotate-90" :aria-label="t('nav.protos')">
+                  <ChevronRight />
+                </SidebarMenuAction>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <SidebarMenuSub>

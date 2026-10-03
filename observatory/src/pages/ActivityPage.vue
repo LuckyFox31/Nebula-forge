@@ -1,70 +1,165 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { RefreshCw } from "@lucide/vue";
-import type { ActivityEntry } from "../../shared/activity";
+import { computed, onMounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { ChevronDown, RefreshCw } from "@lucide/vue";
+import { ACTIVITY_ACTIONS, type ActivityAction, type ActivityEntry, NURSERY } from "../../shared/activity";
 import StateBadge from "@/components/StateBadge.vue";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { actionLabel } from "@/lib/activity";
+import { Card, CardContent } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { actionLabel, actionVerb } from "@/lib/activity";
 import { api, errorMessage } from "@/lib/api";
-import { formatMoment } from "@/lib/format";
+import { formatMoment, formatRelative } from "@/lib/format";
+import { ICONS } from "@/lib/icons";
 
-// Every action of the Observatory of the last 90 days, newest first.
+// Every action of the Observatory of the last 90 days, newest first, filtered in the browser by
+// Proto, action and result; the message of a failure unfolds.
+const { t } = useI18n();
 const entries = ref<ActivityEntry[] | null>(null);
 const loading = ref(false);
 const error = ref("");
+const proto = ref("");
+const action = ref("");
+const result = ref("");
+const opened = ref(new Set<number>());
+const NONE = ":none";
+
+const protoOptions = computed(() => [...new Set((entries.value ?? []).map((entry) => entry.proto ?? NONE))].sort());
+const actionOptions = computed(() => {
+  const present = new Set((entries.value ?? []).map((entry) => entry.action));
+  return ACTIVITY_ACTIONS.filter((candidate) => present.has(candidate));
+});
+const shown = computed(() =>
+  (entries.value ?? []).filter(
+    (entry) =>
+      (!proto.value || (entry.proto ?? NONE) === proto.value) &&
+      (!action.value || entry.action === action.value) &&
+      (!result.value || entry.result === result.value),
+  ),
+);
+const now = ref(Date.now());
+
+/** An action in the filter: its verb and what it is on, without its Proto. */
+function actionOption(name: ActivityAction): string {
+  if (name.startsWith("session-")) return `${actionVerb(name)} · ${t("session.label")}`;
+  if (name.startsWith("pulsar")) return `${actionVerb(name)} · ${name.startsWith("pulsars-") ? t("activity.subjects.allPulsars") : "Pulsar"}`;
+  if (name.startsWith("volume")) return `${actionVerb(name)} · ${t("volumes.title")}`;
+  if (name === "delete-with-volumes") return `${actionVerb(name)} · ${t("activity.subjects.withVolumes", { proto: "Proto" })}`;
+  if (name === "docker-clean") return `${actionVerb(name)} · Docker`;
+  if (name === "expose" || name === "unexpose") return `${actionVerb(name)} · Preview`;
+  return `${actionVerb(name)} · Proto`;
+}
+
+function toggle(id: number) {
+  const next = new Set(opened.value);
+  if (!next.delete(id)) next.add(id);
+  opened.value = next;
+}
 
 async function load() {
   loading.value = true;
   error.value = "";
   try {
     entries.value = (await api<{ entries: ActivityEntry[] }>("/activity")).entries;
+    now.value = Date.now();
   } catch (caught) {
     error.value = errorMessage(caught);
   }
   loading.value = false;
 }
 
+const selectClass =
+  "h-9 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+
 onMounted(load);
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-5xl flex-col">
-
-    <div class="flex flex-1 flex-col gap-4">
-      <div class="flex items-center justify-between gap-2">
-        <h1 class="text-2xl font-semibold tracking-tight">Activity</h1>
+  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div class="grid gap-0.5">
+        <h1 class="text-2xl font-semibold tracking-tight">{{ t("activity.title") }}</h1>
+        <p class="text-sm text-muted-foreground">{{ t("activity.description") }}</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select v-model="proto" :class="selectClass" :aria-label="t('activity.filterProto')">
+          <option value="">{{ t("activity.allProtos") }}</option>
+          <option v-for="option in protoOptions" :key="option" :value="option">
+            {{ option === NONE ? t("activity.noProto") : option === NURSERY ? "Nursery" : option }}
+          </option>
+        </select>
+        <select v-model="action" :class="selectClass" :aria-label="t('activity.filterAction')">
+          <option value="">{{ t("activity.allActions") }}</option>
+          <option v-for="option in actionOptions" :key="option" :value="option">{{ actionOption(option) }}</option>
+        </select>
+        <select v-model="result" :class="selectClass" :aria-label="t('activity.filterResult')">
+          <option value="">{{ t("activity.allResults") }}</option>
+          <option value="succeeded">{{ t("activity.succeeded") }}</option>
+          <option value="failed">{{ t("activity.failed") }}</option>
+        </select>
         <Button variant="outline" size="sm" :disabled="loading" @click="load">
-          <RefreshCw :class="{ 'animate-spin': loading }" aria-hidden="true" />
-          Refresh
+          <RefreshCw :class="{ 'animate-spin': loading }" />
+          {{ t("common.refresh") }}
         </Button>
       </div>
-      <p class="text-sm text-muted-foreground">Every action of the Observatory, kept 90 days.</p>
-      <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
-
-      <p v-if="entries === null && !error" class="text-sm text-muted-foreground" role="status">Reading Activity…</p>
-      <Card v-else-if="entries?.length === 0" class="border-dashed shadow-none">
-        <CardHeader>
-          <CardTitle>No actions yet</CardTitle>
-          <CardDescription>Starting, stopping or restarting a Proto shows here.</CardDescription>
-        </CardHeader>
-      </Card>
-      <Card v-else-if="entries" class="py-2">
-        <CardContent>
-          <ul class="divide-y">
-            <li v-for="entry in entries" :key="entry.id" class="grid gap-1 py-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-medium">{{ actionLabel(entry) }}</span>
-                <StateBadge :state="entry.result" :label="entry.result === 'succeeded' ? 'Succeeded' : 'Failed'" />
-              </div>
-              <time :datetime="new Date(entry.at).toISOString()" class="text-sm text-muted-foreground">
-                {{ formatMoment(entry.at) }}
-              </time>
-              <p v-if="entry.error" class="break-words whitespace-pre-line text-sm text-destructive">{{ entry.error }}</p>
-            </li>
-          </ul>
-        </CardContent>
-      </Card>
     </div>
+    <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
+
+    <Card v-if="entries === null && !error" class="gap-3 p-4 card-elevated">
+      <Skeleton v-for="index in 8" :key="index" class="h-9 w-full" />
+    </Card>
+    <Card v-else-if="entries?.length === 0" class="items-center gap-3 py-12 text-center card-elevated">
+      <component :is="ICONS.activity" class="size-10 text-muted-foreground" aria-hidden="true" />
+      <p class="max-w-md text-sm text-muted-foreground">{{ t("activity.empty") }}</p>
+    </Card>
+    <Card v-else-if="entries" class="py-2 card-elevated">
+      <CardContent class="px-2">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead class="w-56">{{ t("activity.when") }}</TableHead>
+              <TableHead>{{ t("activity.action") }}</TableHead>
+              <TableHead class="w-40">{{ t("activity.result") }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-if="shown.length === 0">
+              <TableCell colspan="3" class="py-8 text-center text-muted-foreground">{{ t("activity.noMatch") }}</TableCell>
+            </TableRow>
+            <template v-for="entry in shown" :key="entry.id">
+              <TableRow>
+                <TableCell class="align-top tabular-nums">
+                  <time :datetime="new Date(entry.at).toISOString()" :title="formatMoment(entry.at)">{{ formatMoment(entry.at) }}</time>
+                  <span class="block text-xs text-muted-foreground">{{ formatRelative(entry.at, now) }}</span>
+                </TableCell>
+                <TableCell class="align-top font-medium whitespace-normal">{{ actionLabel(entry) }}</TableCell>
+                <TableCell class="align-top">
+                  <div class="flex items-center gap-2">
+                    <StateBadge :state="entry.result" :label="entry.result === 'succeeded' ? t('activity.succeeded') : t('activity.failed')" />
+                    <Button
+                      v-if="entry.error"
+                      variant="ghost"
+                      size="icon-xs"
+                      :aria-expanded="opened.has(entry.id)"
+                      :aria-label="opened.has(entry.id) ? t('activity.hideError') : t('activity.showError')"
+                      @click="toggle(entry.id)"
+                    >
+                      <ChevronDown class="transition-transform" :class="{ 'rotate-180': opened.has(entry.id) }" />
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+              <TableRow v-if="entry.error && opened.has(entry.id)" class="hover:bg-transparent">
+                <TableCell colspan="3" class="pt-0">
+                  <pre class="rounded-md border border-destructive/30 bg-destructive/5 p-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{{ entry.error }}</pre>
+                </TableCell>
+              </TableRow>
+            </template>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+    <p v-if="entries?.length" class="text-right text-xs text-muted-foreground">{{ t("activity.count", { n: shown.length }, shown.length) }}</p>
   </div>
 </template>

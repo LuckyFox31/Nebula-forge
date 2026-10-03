@@ -29,7 +29,7 @@ onUnmounted(() => protos.stop());
         <main id="content" class="relative flex-1 px-4 py-4 sm:px-6 lg:px-8">
           <RouterView v-slot="{ Component, route }">
             <Transition name="page" mode="out-in">
-              <component :is="Component" :key="route.name" />
+              <component :is="Component" :key="route.matched[0]?.path" />
             </Transition>
           </RouterView>
         </main>

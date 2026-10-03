@@ -1,4 +1,5 @@
 import { changesSomething, CSRF_HEADER } from "../../shared/csrf";
+import { i18n } from "@/i18n";
 
 // Calls to the API of the Observatory. A request that changes something carries the CSRF token
 // of the session (stores/session.ts); the session itself is an HttpOnly cookie.
@@ -34,15 +35,15 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
       credentials: "same-origin",
     });
   } catch {
-    throw new ApiError(0, "The Observatory does not answer. Is the WireGuard tunnel on?");
+    throw new ApiError(0, i18n.global.t("errors.noAnswer"));
   }
   if (response.status === 204) return undefined as T;
   const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null };
-  if (!response.ok) throw new ApiError(response.status, data.error ?? `Unexpected answer (${response.status}).`, data.field ?? null);
+  if (!response.ok) throw new ApiError(response.status, data.error ?? i18n.global.t("errors.unexpected", { status: response.status }), data.field ?? null);
   return data as T;
 }
 
 /** The message to show for an error caught around a call to the API. */
 export function errorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Something went wrong. Try again.";
+  return error instanceof ApiError ? error.message : i18n.global.t("errors.generic");
 }
