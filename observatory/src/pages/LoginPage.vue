@@ -40,8 +40,13 @@ async function submit() {
 
 <template>
   <main class="login relative flex min-h-dvh items-center justify-center overflow-hidden px-4 py-10">
+    <!-- The nebula: three clouds of colour drifting slowly under the stars. -->
+    <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+      <div class="cloud cloud-1" />
+      <div class="cloud cloud-2" />
+      <div class="cloud cloud-3" />
+    </div>
     <StarField />
-    <div class="login-nebula pointer-events-none absolute inset-0" aria-hidden="true" />
     <div class="login-text absolute top-4 right-4 flex items-center gap-1">
       <LanguageMenu />
       <ThemeMenu />
@@ -70,10 +75,10 @@ async function submit() {
             autofocus
             class="login-input h-10"
             :aria-invalid="error ? 'true' : undefined"
-            aria-describedby="login-error"
+            :aria-describedby="error ? 'login-error' : undefined"
           />
         </div>
-        <p id="login-error" class="login-error min-h-5 text-sm" role="alert" aria-live="polite">{{ error }}</p>
+        <p v-if="error" id="login-error" class="login-error -mt-1 text-sm" role="alert">{{ error }}</p>
         <Button type="submit" class="login-button h-10 w-full" :disabled="pending || password.length === 0">
           <LoaderCircle v-if="pending" class="animate-spin" />
           {{ pending ? t("login.signingIn") : t("login.signIn") }}
@@ -119,11 +124,65 @@ async function submit() {
   --login-error: oklch(0.8 0.12 25);
   --stars: oklch(0.98 0.02 300);
 }
-.login-nebula {
-  background:
-    radial-gradient(38% 32% at 24% 26%, var(--login-cloud-1), transparent 70%),
-    radial-gradient(34% 30% at 78% 74%, var(--login-cloud-2), transparent 70%),
-    radial-gradient(45% 38% at 70% 18%, var(--login-cloud-3), transparent 70%);
+.cloud {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(40px);
+  will-change: transform, opacity;
+}
+.cloud-1 {
+  left: -6%;
+  top: 4%;
+  width: 62vw;
+  height: 50vh;
+  background: radial-gradient(closest-side, var(--login-cloud-1), transparent);
+  animation: drift-1 32s ease-in-out infinite alternate;
+}
+.cloud-2 {
+  right: -8%;
+  bottom: 0;
+  width: 56vw;
+  height: 52vh;
+  background: radial-gradient(closest-side, var(--login-cloud-2), transparent);
+  animation: drift-2 40s ease-in-out infinite alternate;
+}
+.cloud-3 {
+  right: 6%;
+  top: -8%;
+  width: 60vw;
+  height: 46vh;
+  background: radial-gradient(closest-side, var(--login-cloud-3), transparent);
+  animation: drift-3 24s ease-in-out infinite alternate;
+}
+@keyframes drift-1 {
+  from {
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    opacity: 0.8;
+  }
+  to {
+    transform: translate(9vw, 6vh) scale(1.18) rotate(8deg);
+    opacity: 1;
+  }
+}
+@keyframes drift-2 {
+  from {
+    transform: translate(0, 0) scale(1.1) rotate(0deg);
+    opacity: 1;
+  }
+  to {
+    transform: translate(-10vw, -7vh) scale(0.92) rotate(-10deg);
+    opacity: 0.7;
+  }
+}
+@keyframes drift-3 {
+  from {
+    transform: translate(0, 0) scale(0.95);
+    opacity: 0.6;
+  }
+  to {
+    transform: translate(-7vw, 9vh) scale(1.15);
+    opacity: 1;
+  }
 }
 /*
  * A soft light behind the logo, so that its violet stands out: an ellipse along the tilt of the
