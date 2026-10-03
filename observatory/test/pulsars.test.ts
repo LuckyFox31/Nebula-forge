@@ -119,7 +119,7 @@ describe("Pulsars of a Proto", () => {
     fake.setPulsars([]);
     fake.setReport("not JSON");
     // pulsar list prints JSON; an older CLI without pulse list would print anything else.
-    process.env.FAKE_NEBULA_PULSES = process.env.FAKE_NEBULA_PULSE;
+    process.env.FAKE_NEBULA_PULSES = process.env.FAKE_NEBULA_REPORT;
     const response = await request("/api/protos/shop/pulsars", { cookie });
     expect(response.status).toBe(502);
     expect(((await response.json()) as { error: string }).error).toContain("it printed no JSON");

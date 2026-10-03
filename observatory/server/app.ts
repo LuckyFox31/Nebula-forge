@@ -9,7 +9,7 @@ import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
-import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
+import type { PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import type { ActivityStore } from "./activity.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
@@ -310,8 +310,8 @@ export function createApp({
   api.get("/protos/:name/pulsars", async (c) => {
     const proto = c.req.param("name");
     const [listed, { pulses }] = await Promise.all([
-      readJson<{ pulsars: CliPulsar[]; paused: boolean }>(["pulsar", "list", "--json", "--", proto]),
-      readJson<{ pulses: PulseSummary[] }>(["pulse", "list", "--json", "--", proto]),
+      readJson<PulsarList>(["pulsar", "list", "--json", "--", proto]),
+      readJson<PulseList>(["pulse", "list", "--json", "--", proto]),
     ]);
     return c.json(withLastPulses(listed, pulses));
   });
@@ -319,8 +319,7 @@ export function createApp({
   // The Pulses of a Pulsar, newest first, kept 90 days.
   api.get("/protos/:name/pulsars/:pulsar/pulses", async (c) => {
     const { name: proto, pulsar } = c.req.param();
-    const { pulses } = await readJson<{ pulses: PulseSummary[] }>(["pulse", "list", "--json", "--", proto, pulsar]);
-    return c.json({ pulses });
+    return c.json(await readJson<PulseList>(["pulse", "list", "--json", "--", proto, pulsar]));
   });
 
   // The report of a Pulse, its output or the final message of Claude included.

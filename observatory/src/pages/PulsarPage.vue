@@ -2,14 +2,15 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft, ChevronDown, GitPullRequest, RefreshCw } from "@lucide/vue";
-import type { Pulsar, PulsarsState, PulseReport, PulseSummary } from "../../shared/pulsars";
+import type { Pulsar, PulsarsState, PulseList, PulseReport, PulseSummary } from "../../shared/pulsars";
 import AppHeader from "@/components/AppHeader.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api";
-import { formatDuration, formatMoment, pulseStatusLabel } from "@/lib/pulses";
+import { formatDuration, formatMoment } from "@/lib/format";
+import { pulseStatusLabel } from "@/lib/pulses";
 
 // A Pulsar and its Pulses of the last 90 days, newest first: each opens on its report.
 const route = useRoute();
@@ -33,7 +34,7 @@ async function load() {
   try {
     const [state, history] = await Promise.all([
       api<PulsarsState>(base),
-      api<{ pulses: PulseSummary[] }>(`${base}/${encodeURIComponent(name.value)}/pulses`),
+      api<PulseList>(`${base}/${encodeURIComponent(name.value)}/pulses`),
     ]);
     pulsar.value = state.pulsars.find((candidate) => candidate.name === name.value);
     pulses.value = history.pulses;
@@ -54,7 +55,8 @@ async function toggle(id: string) {
   }
 }
 
-function outcome(pulse: PulseSummary): string | null {
+/** Why a Pulse did not pass, in short: the reason of a skip, or the exit code of a failure. */
+function failureDetail(pulse: PulseSummary): string | null {
   if (pulse.reason) return pulse.reason;
   if (pulse.exit_code !== null && pulse.exit_code !== 0) return `exit code ${pulse.exit_code}`;
   return null;
@@ -139,7 +141,7 @@ watch([proto, name], load);
                   <span class="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
                     <span>{{ formatDuration(pulse.duration) }}</span>
                     <span v-if="pulse.turns !== null">{{ pulse.turns }} {{ pulse.turns === 1 ? "turn" : "turns" }}</span>
-                    <span v-if="outcome(pulse)" class="break-all">{{ outcome(pulse) }}</span>
+                    <span v-if="failureDetail(pulse)" class="break-all">{{ failureDetail(pulse) }}</span>
                     <span v-if="pulse.pull_request">pull request</span>
                   </span>
                 </span>

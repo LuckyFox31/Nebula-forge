@@ -25,7 +25,7 @@ export interface CliPulsar {
   model?: string;
   /** false while paused: its timer is stopped. */
   enabled: boolean;
-  /** When its schedule next comes, in UTC; null while paused, or when it never comes again. */
+  /** When its schedule next comes, in UTC; null while it or all the Pulsars are paused, or when it never comes again. */
   next: string | null;
 }
 
@@ -59,6 +59,18 @@ export interface PulseSummary {
 export interface PulseReport extends PulseSummary {
   /** The end of what the command printed, or the final message of Claude, 64 KiB at most. */
   output: string;
+}
+
+/** What nebula pulsar list --json prints. */
+export interface PulsarList {
+  pulsars: CliPulsar[];
+  /** true while all the Pulsars are paused: each Pulse is skipped. */
+  paused: boolean;
+}
+
+/** What nebula pulse list --json prints, and the API serves as the history of a Pulsar: newest first. */
+export interface PulseList {
+  pulses: PulseSummary[];
 }
 
 /** A Pulsar as the API serves it: with its last Pulse, if any. */

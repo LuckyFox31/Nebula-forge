@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { actionLabel } from "@/lib/activity";
 import { api, errorMessage } from "@/lib/api";
+import { formatMoment } from "@/lib/format";
 
 // Every action of the Observatory of the last 90 days, newest first.
 const entries = ref<ActivityEntry[] | null>(null);
@@ -23,10 +24,6 @@ async function load() {
     error.value = errorMessage(caught);
   }
   loading.value = false;
-}
-
-function formatWhen(at: number): string {
-  return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 onMounted(load);
@@ -63,7 +60,7 @@ onMounted(load);
                 <StateBadge :state="entry.result" :label="entry.result === 'succeeded' ? 'Succeeded' : 'Failed'" />
               </div>
               <time :datetime="new Date(entry.at).toISOString()" class="text-sm text-muted-foreground">
-                {{ formatWhen(entry.at) }}
+                {{ formatMoment(entry.at) }}
               </time>
               <p v-if="entry.error" class="break-words whitespace-pre-line text-sm text-destructive">{{ entry.error }}</p>
             </li>

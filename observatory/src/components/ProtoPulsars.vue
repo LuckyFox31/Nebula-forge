@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, errorMessage } from "@/lib/api";
-import { formatMoment, pulseStatusLabel } from "@/lib/pulses";
+import { formatMoment } from "@/lib/format";
+import { pulseStatusLabel } from "@/lib/pulses";
 
 // The Pulsars of a Proto: its tasks run on a schedule in a clone of it, each with its last Pulse and
 // when it next runs. Read when the page opens, and on demand: the timers run them, not the Observatory.

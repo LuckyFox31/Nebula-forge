@@ -1976,6 +1976,13 @@ class NebulaCliTest(unittest.TestCase):
         pulsars = json.loads(self.pulsar("list", "--json").stdout)["pulsars"]
         self.assertEqual((pulsars[0]["enabled"], pulsars[0]["next"]), (False, None))
 
+    def test_gives_no_next_pulse_while_all_the_pulsars_are_paused(self):
+        self.add_proto("shop")
+        self.create_pulsar()
+        self.pulsar("pause-all")
+        listed = json.loads(self.pulsar("list", "--json").stdout)
+        self.assertEqual((listed["paused"], listed["pulsars"][0]["next"]), (True, None))
+
     def test_gives_no_next_pulse_to_a_schedule_that_no_longer_comes(self):
         self.add_proto("shop")
         self.create_pulsar(schedule="2026-10-04 03:00:00")

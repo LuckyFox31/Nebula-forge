@@ -9,7 +9,7 @@ import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts"
 // real one, or prints the JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery),
 // that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
-// list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_PULSE for pulse show, a line
+// list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show, a line
 // for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
@@ -44,7 +44,7 @@ elif [ "$1 $2" = "pulsar list" ]; then
 elif [ "$1 $2" = "pulse list" ]; then
   cat "$FAKE_NEBULA_PULSES"
 elif [ "$1 $2" = "pulse show" ]; then
-  cat "$FAKE_NEBULA_PULSE"
+  cat "$FAKE_NEBULA_REPORT"
 else
   echo "Done"
 fi
@@ -159,7 +159,7 @@ export function installFakeNebula(directory: string) {
     volumes: join(directory, "volumes.json"),
     pulsars: join(directory, "pulsars.json"),
     pulses: join(directory, "pulses.json"),
-    pulse: join(directory, "pulse.json"),
+    report: join(directory, "report.json"),
     fails: join(directory, "fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
@@ -175,7 +175,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_VOLUMES = files.volumes;
   process.env.FAKE_NEBULA_PULSARS = files.pulsars;
   process.env.FAKE_NEBULA_PULSES = files.pulses;
-  process.env.FAKE_NEBULA_PULSE = files.pulse;
+  process.env.FAKE_NEBULA_REPORT = files.report;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
@@ -216,7 +216,7 @@ export function installFakeNebula(directory: string) {
     },
     /** What pulse show --json prints: a report, or any text. */
     setReport(report: PulseReport | string) {
-      writeFileSync(files.pulse, typeof report === "string" ? report : JSON.stringify(report));
+      writeFileSync(files.report, typeof report === "string" ? report : JSON.stringify(report));
     },
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
