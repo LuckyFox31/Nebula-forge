@@ -31,4 +31,4 @@ nebula_cli_pulse_unit: nebula-pulse
 # the Previews, the CLI starts the sync of the Guests with Cloudflare Access, this user unit of dev
 # (observatory role): it never reaches Cloudflare itself.
 nebula_cli_guests_file: /home/dev/.config/nebula/guests.json
-nebula_cli_guests_sync_unit: nebula-guests-sync.service
+nebula_cli_guests_sync_unit: nebula-guests-sync
