@@ -32,8 +32,8 @@ observatory_service: nebula-observatory.service
 # named after the state directory: finding ~/.config/nebula-observatory, systemd would take it for
 # the state directory of a systemd older than 254 and link ~/.local/state/nebula-observatory to it.
 observatory_config: "{{ observatory_home }}/.config/nebula/observatory.json"
-# The databases (sessions, metrics of the last 7 days), created by systemd (StateDirectory=):
-# never backed up.
+# The databases (sessions, metrics of the last 7 days, Activity) and the status of the sync of the
+# Guests, created by systemd (StateDirectory=): never backed up.
 observatory_state_dir: "{{ observatory_home }}/.local/state/nebula-observatory"
 # Where the configuration was before: removed with its database, and with the link systemd made
 # to it. The Devices then sign in again.
@@ -44,6 +44,29 @@ observatory_node: /usr/bin/node
 observatory_cli: /usr/local/bin/nebula
 # The folder of the Protos (nebula_cli role): the metrics count the containers of its folders.
 observatory_protos_dir: "{{ nebula_cli_protos_dir }}"
+# The Guests (ADR 0020): their state file (nebula_cli role), and their sync with Cloudflare Access, a
+# oneshot user unit of dev started by its timer, by the Observatory after each of its actions on the
+# Guests, and by the nebula CLI after each change of the Previews. It runs the bundled sync-guests.mjs.
+observatory_guests_file: "{{ nebula_cli_guests_file }}"
+observatory_guests_sync_service: "{{ nebula_cli_guests_sync_unit }}"
+observatory_guests_sync_timer: "{{ observatory_guests_sync_service | regex_replace('[.]service$', '.timer') }}"
+# Every 5 minutes: a Guest is cut at most that long after the end of its access.
+observatory_guests_sync_schedule: "*:0/5"
+# A failed sync alerts the phone through this system unit of the monitoring role, that dev may start.
+observatory_guests_alert_unit: "{{ monitoring_guests_alert_unit }}.service"
+# What playbooks/cloudflare.yml sets up in Access, that the sync reads or follows. Read from the
+# defaults of the cloudflare role (observatory_cloudflare, tasks/configure.yml): one source for both.
+observatory_access:
+  domain: "{{ nebula_domain }}"
+  ownerEmail: "{{ nebula_email }}"
+  ownerPolicy: "{{ observatory_cloudflare.cloudflare_access_policy_name }}"
+  guestsEnrollmentPolicy: "{{ observatory_cloudflare.cloudflare_access_guests_enrollment_policy_name }}"
+  guestsPlaceholder: "{{ observatory_cloudflare.cloudflare_access_guests_placeholder }}"
+  sessionDuration: "{{ observatory_cloudflare.cloudflare_access_session_duration }}"
+  mfa:
+    allowedAuthenticators: "{{ observatory_cloudflare.cloudflare_mfa_authenticators }}"
+    sessionDuration: "{{ observatory_cloudflare.cloudflare_mfa_session_duration }}"
+
 # Each Proto links to code-server (code_server role), opened on its folder.
 observatory_code_server_url: "https://code.{{ nebula_domain }}"
 

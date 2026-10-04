@@ -1079,6 +1079,50 @@
           ({{ verify_observatory_service.status.SubState | default('') }})
         quiet: true
 
+    # The sync of the Guests (ADR 0020): its timer runs it every few minutes, and one run now, with
+    # the Access token of the server, must succeed. It changes nothing when Access already matches
+    # the Guests.
+    - name: As dev, run the sync of the Guests with Cloudflare Access once
+      ansible.builtin.command:
+        argv: [systemctl, --user, start, "{{ observatory_guests_sync_service }}"]
+      become: true
+      become_user: "{{ observatory_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[observatory_user][1] }}"
+      register: verify_guests_sync_run
+      changed_when: false
+      failed_when: false
+
+    - name: As dev, read the state of the sync of the Guests and of its timer
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        scope: user
+      become: true
+      become_user: "{{ observatory_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[observatory_user][1] }}"
+      loop:
+        - "{{ observatory_guests_sync_service }}"
+        - "{{ observatory_guests_sync_timer }}"
+      register: verify_guests_sync
+
+    - name: Assert that the sync of the Guests succeeds, and that its timer runs it
+      vars:
+        verify_guests_sync_service: "{{ verify_guests_sync.results[0].status }}"
+        verify_guests_sync_timer: "{{ verify_guests_sync.results[1].status }}"
+      ansible.builtin.assert:
+        that:
+          - verify_guests_sync_run.rc == 0
+          - verify_guests_sync_service.Result | default('') == 'success'
+          - verify_guests_sync_timer.ActiveState | default('') == 'active'
+          - verify_guests_sync_timer.UnitFileState | default('') == 'enabled'
+        fail_msg: >-
+          The sync of the Guests failed ({{ verify_guests_sync_run.stderr | default('') }}), or its timer
+          is {{ verify_guests_sync_timer.UnitFileState | default('missing') }} and
+          {{ verify_guests_sync_timer.ActiveState | default('missing') }}. Read why with
+          journalctl _SYSTEMD_USER_UNIT={{ observatory_guests_sync_service }}, and in the Activity of the Observatory.
+        quiet: true
+
     # As root: ops cannot even list the directory, which belongs to dev alone.
     - name: Read the configuration of the Observatory and its directory
       ansible.builtin.stat:

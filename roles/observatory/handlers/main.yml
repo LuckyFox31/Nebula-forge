@@ -13,3 +13,18 @@
   when:
     - observatory_server.stat.exists | default(false)
     - observatory_start is not changed
+
+# Not when this run just started it: it already runs the new unit.
+- name: Restart the timer of the sync of the Guests
+  ansible.builtin.systemd_service:
+    name: "{{ observatory_guests_sync_timer }}"
+    scope: user
+    state: restarted
+    daemon_reload: true
+  become: true
+  become_user: "{{ observatory_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  when:
+    - observatory_server.stat.exists | default(false)
+    - observatory_guests_sync_start is not changed

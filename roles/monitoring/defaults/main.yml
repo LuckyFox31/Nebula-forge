@@ -35,6 +35,11 @@ monitoring_pulse_notify_user: "{{ claude_user }}"
 monitoring_pulse_notices: [failure, timeout, quota, pull-request]
 monitoring_polkit_rule: /etc/polkit-1/rules.d/50-nebula-pulse-notify.rules
 
+# The sync of the Guests with Cloudflare Access (observatory role), a user unit of dev, alerts the
+# phone when it starts failing, then once a day while it fails: dev starts this system unit of root,
+# which the same rule of polkit lets it start (observatory_guests_alert_unit).
+monitoring_guests_alert_unit: nebula-guests-alert
+
 monitoring_disk_unit: nebula-disk-alert
 monitoring_ping_unit: nebula-health-ping
 monitoring_timers:

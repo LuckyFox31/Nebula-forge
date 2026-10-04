@@ -200,12 +200,25 @@ class NebulaMonitorTest(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.ntfy.received, [])
 
+    # Started by dev through nebula-guests-alert.service, when the sync of the Guests starts failing.
+    def test_a_failed_sync_of_the_guests_raises_an_alert(self):
+        result = self.monitor("guests")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [alert] = self.ntfy.received
+        self.assertEqual(alert["headers"]["Priority"], "high")
+        self.assertEqual(
+            alert["body"],
+            "The sync of the Guests with Cloudflare Access fails: a Guest may keep an access that ended. "
+            "Read why in the Activity of the Observatory.",
+        )
+
     def test_messages_never_hold_the_topic(self):
         self.configure(threshold=0)
         self.monitor("disk")
         self.monitor("ping")
         self.monitor("failed", "nebula-backup")
         self.monitor("pulse", "shop.nightly.failure")
+        self.monitor("guests")
         for notification in self.ntfy.received:
             self.assertNotIn(TOPIC, notification["body"])
             self.assertNotIn(TOPIC, str(notification["headers"]))

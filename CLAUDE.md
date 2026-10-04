@@ -48,6 +48,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 - Les Protos se gèrent avec la CLI `nebula` installée sur le serveur (`nebula proto create/expose/list`), appelée depuis la Nursery, puis plus tard par l'Observatory.
 - Une Preview est exposée par un `compose.override.yml` généré, jamais en modifiant le compose de l'utilisateur (ADR 0005).
 - Les sessions Claude par Proto tournent via le modèle d'unité `claude-rc@.service`, en mode `same-dir`. L'instance `claude-rc@nursery` est la Nursery, ouverte sur le dossier des Protos : `nursery` n'est donc jamais un nom de Proto.
+- Après `nebula proto expose`, `unexpose` et la suppression d'un Proto, la CLI démarre l'unité `nebula-guests-sync.service`, qui synchronise les Guests avec Cloudflare Access : la CLI n'appelle jamais Cloudflare (ADR 0020).
 - Claude ne s'ouvre sans interaction que dans un dossier dont la confiance est acceptée dans `~/.claude.json` de `dev` (ADR 0012) : `nebula proto create` doit l'accepter pour chaque Proto.
 
 ## Règles de sécurité NON NÉGOCIABLES

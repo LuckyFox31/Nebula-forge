@@ -1,0 +1,16 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ monitoring_pulse_notify_user }} when the sync of the Guests with Cloudflare Access starts failing, then once a
+# day while it fails (observatory role). Root reads the ntfy topic, {{ monitoring_pulse_notify_user }} only starts this unit
+# ({{ monitoring_polkit_rule }}). Its output goes to the journal: journalctl -u {{ monitoring_guests_alert_unit }}
+[Unit]
+Description=Nebula: alert the phone that the sync of the Guests fails
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ monitoring_binary }} guests
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

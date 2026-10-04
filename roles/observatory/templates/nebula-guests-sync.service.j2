@@ -1,0 +1,23 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The sync of the Guests with Cloudflare Access (ADR 0020), as a user unit of {{ observatory_user }}:
+#   systemctl --user status {{ observatory_guests_sync_service }}
+# Started by {{ observatory_guests_sync_timer }}, by the Observatory after each of its actions on the Guests, and by
+# the nebula CLI after each change of the Previews, which never reaches Cloudflare itself. It reads
+# {{ observatory_guests_file }} and the Previews (nebula proto list), then applies the differences in Access.
+# A failure is written in Activity and alerts the phone ({{ observatory_guests_alert_unit }}).
+[Unit]
+Description=Nebula: sync the Guests with Cloudflare Access
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=NODE_ENV=production
+Environment=NEBULA_OBSERVATORY_CONFIG={{ observatory_config }}
+WorkingDirectory={{ observatory_app_dir }}
+ExecStart={{ observatory_node }} {{ observatory_app_dir }}/sync-guests.mjs
+# The state directory of the Observatory: Activity, and what the sync keeps for itself.
+StateDirectory={{ observatory_state_dir | basename }}
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=10min

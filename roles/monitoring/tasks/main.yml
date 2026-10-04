@@ -79,6 +79,15 @@
     group: root
     mode: "0644"
 
+# Read by systemd at the next daemon reload, done below when the timers start.
+- name: Write the service that alerts when the sync of the Guests fails
+  ansible.builtin.template:
+    src: nebula-guests-alert.service.j2
+    dest: "/etc/systemd/system/{{ monitoring_guests_alert_unit }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+
 # polkit decides whether dev may start a system unit: without it, systemctl refuses dev.
 - name: Install polkit
   ansible.builtin.apt:
@@ -89,7 +98,7 @@
 # On a fresh server in --check mode, polkit is not installed: its folder of rules is missing.
 
 # polkitd reads its rules again as soon as they change.
-- name: Let dev start the service that tells the phone of the end of a Pulse, and nothing else
+- name: Let dev start the services that tell the phone of the end of a Pulse and of a failed sync of the Guests, and nothing else
   ansible.builtin.template:
     src: nebula-pulse-notify.rules.j2
     dest: "{{ monitoring_polkit_rule }}"
