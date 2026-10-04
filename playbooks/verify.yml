@@ -4680,8 +4680,29 @@
               {{ verify_guests_policy_found }}; the invitation gave {{ verify_guests_invite.json | default({}) }}
             quiet: true
 
-        # Nothing starts the sync anymore: only its timer cuts the test Guest, within its period.
-        - name: From the Mac, wait for the sync to take the application of the test Proto out of Access, at the end of the test Guest
+        # Nothing starts the sync anymore: only its timer cuts the test Guest, within its period. Its
+        # run writes the end in Activity last, once the policies changed and the revocations are done.
+        - name: From the Mac, wait for the sync to note the end of the test Guest in Activity
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_expired
+          until: >-
+            verify_guests_expired.json.entries | default([])
+            | selectattr('at', 'gt', (verify_guests_activity_before.json.entries | map(attribute='at') | list + [0]) | max)
+            | selectattr('action', 'equalto', 'guest-expire') | selectattr('guest', 'defined')
+            | selectattr('guest', 'equalto', verify_guests_email) | list | length > 0
+          retries: 48
+          delay: 15
+          no_log: true
+
+        - name: From the Mac, read the applications of Access after the end of the test Guest
           ansible.builtin.uri:
             url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/apps?per_page={{ cloudflare_access_page_size }}"
             headers: "{{ cloudflare_headers }}"
@@ -4691,9 +4712,6 @@
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_guests_apps_after
-          until: verify_guests_app not in (verify_guests_apps_after.json.result | default([]) | map(attribute='name') | list)
-          retries: 48
-          delay: 15
 
         - name: From the Mac, read the policies of Access after the end of the test Guest
           ansible.builtin.uri:
@@ -4769,6 +4787,7 @@
             verify_guests_pending: "{{ (verify_guests_status.content | b64decode | from_json).pending | default(['unreadable']) }}"
           ansible.builtin.assert:
             that:
+              - verify_guests_app not in (verify_guests_apps_after.json.result | map(attribute='name') | list)
               - verify_guests_left == []
               - verify_guests_email not in verify_guests_enrolled
               - verify_guests_users.json.result | map(attribute='email') | map('lower') | select('equalto', verify_guests_email) | list == []
@@ -4780,6 +4799,7 @@
             fail_msg: >-
               the test Guest was not cut at its end, {{ verify_guests_until.stdout }} on the server, by the sync of its
               timer ({{ observatory_guests_sync_schedule }}; journalctl _SYSTEMD_USER_UNIT={{ observatory_guests_sync_service }}):
+              its application is {{ verify_guests_apps_after.json.result | selectattr('name', 'equalto', verify_guests_app) | list }};
               its policy is {{ verify_guests_left }}; the enrollment policy lets in {{ verify_guests_enrolled }};
               {{ verify_guests_users.json.result | length }} user(s) of the organization have its email; the revocations
               left to do are {{ verify_guests_pending }}; the Observatory shows {{ verify_guests_listed }}; Activity holds
@@ -4815,7 +4835,8 @@
           changed_when: true
           when: verify_guests_leftover.stat.exists
 
-        # Whatever happened, Access no longer holds anything of the test Guest nor of the test Proto.
+        # Whatever happened, one run of the sync ends here, after the removal and the deletion: Access
+        # holds nothing of them anymore, even when the Proto was never created.
         - name: As dev, sync the Guests with Cloudflare Access after the removal of the test Guest
           ansible.builtin.command:
             argv: [systemctl, --user, start, "{{ observatory_guests_sync_service }}"]
