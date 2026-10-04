@@ -2696,14 +2696,18 @@ def skill_status(entry):
     return "tracked"
 
 
+def is_skill_folder(path):
+    """Whether the folder, or the link to one, is a Skill: it holds its SKILL.md. Claude Code keeps other
+    folders there, such as synced/, the Skills it syncs from the claude.ai account."""
+    return not path.name.startswith(".") and (path / SKILL_FILE).is_file()
+
+
 def global_skills(config):
     """The global Skills, from the state file and the disk: tracked, modified in place since installed,
-    missing (an entry without its folder), or unmanaged (a folder installed outside of nebula)."""
+    missing (an entry without its folder), or unmanaged (a Skill installed outside of nebula)."""
     entries = {entry["name"]: entry for entry in read_skill_state(config) if is_global(entry)}
     folder = global_skills_dir()
-    on_disk = sorted(
-        path for path in folder.iterdir() if not path.name.startswith(".") and (path.is_dir() or path.is_symlink())
-    ) if folder.is_dir() else []
+    on_disk = sorted(path for path in folder.iterdir() if is_skill_folder(path)) if folder.is_dir() else []
     skills = []
     for name in sorted({path.name for path in on_disk} | set(entries)):
         entry = entries.get(name, {})
@@ -2771,7 +2775,8 @@ def remove_skill(name, config):
     with skills_lock(config):
         entries = read_skill_state(config)
         noted = any(is_global(entry) and entry["name"] == name for entry in entries)
-        if not noted and not os.path.lexists(folder):
+        # A folder that is no Skill, nebula never installed it: it is not one to remove.
+        if not noted and not is_skill_folder(folder):
             raise NebulaError(f"no global Skill named '{name}': see nebula skill list --global")
         if folder.is_symlink() or folder.is_file():
             folder.unlink()

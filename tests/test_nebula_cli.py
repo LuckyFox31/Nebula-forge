@@ -4063,6 +4063,19 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIsNone(listed["mine"]["source"])
         self.assertIsNone(listed["mine"]["commit"])
 
+    def test_list_and_remove_leave_the_folders_that_are_no_skill(self):
+        # Claude Code keeps there the Skills it syncs from the claude.ai account: a folder without a
+        # SKILL.md of its own, never a Skill.
+        synced = self.skills / "synced/account-id"
+        (synced / "xlsx").mkdir(parents=True)
+        (synced / "xlsx/SKILL.md").write_text(self.skill_file("xlsx", "Spreadsheets."))
+        (synced / "manifest.json").write_text("{}")
+        self.assertEqual(self.list_skills(), {})
+        result = self.nebula("skill", "remove", "--global", "synced")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no global Skill named 'synced'", result.stderr)
+        self.assertTrue((synced / "xlsx/SKILL.md").is_file())
+
     def test_list_with_no_skills(self):
         self.assertEqual(self.list_skills(), {})
         result = self.nebula("skill", "list", "--global")
