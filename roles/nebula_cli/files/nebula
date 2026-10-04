@@ -3580,21 +3580,41 @@ def show_mcp(proto, config):
     print(json.dumps(shown, indent=2))
 
 
-def approve_project_server(folder, name, approved):
-    """Approves the server of the .mcp.json of a Proto in ~/.claude.json, or takes the approval back: Claude
-    Code loads such a server once approved, and its session, headless, cannot ask. As trust_folder, only this
-    key of the folder changes, and the file is replaced in one step."""
-    config_path = pathlib.Path.home() / ".claude.json"
-    try:
-        claude_config = json.loads(config_path.read_text())
-    except FileNotFoundError:
-        claude_config = {}
-    except (OSError, ValueError) as error:
-        raise NebulaError(f"cannot read {config_path}: {error}") from None
-    project = claude_config.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})
-    enabled = [server for server in project.get("enabledMcpjsonServers", []) if server != name]
-    project["enabledMcpjsonServers"] = enabled + [name] if approved else enabled
-    write_atomically(config_path, json.dumps(claude_config, indent=2) + "\n", 0o600)
+# Where Claude Code reads the approval of the servers of the .mcp.json of a Proto: an untracked settings
+# file of its folder, which it trusts (ADR 0012). Never committed: excluded in .git/info/exclude, a file of
+# the clone alone.
+MCP_APPROVAL_FILE = ".claude/settings.local.json"
+
+
+def project_approval(folder, name, approved):
+    """The settings.local.json of a Proto with its server approved, or the approval taken back, as a path and
+    its new text: Claude Code loads such a server once approved, and the session, headless, cannot ask.
+    Read before anything is written: a file that is no JSON object refuses the change."""
+    path = folder / MCP_APPROVAL_FILE
+    for part in (path.parent, path):
+        if part.is_symlink():
+            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
+    data, _ = read_config_file(path)
+    settings = settings_object(data.decode(errors="replace"), path) if data else {}
+    enabled = settings.get("enabledMcpjsonServers", [])
+    if not isinstance(enabled, list):
+        raise NebulaError(f"enabledMcpjsonServers of {path} is no JSON array: fix it by hand")
+    enabled = [server for server in enabled if server != name]
+    return path, json.dumps({**settings, "enabledMcpjsonServers": enabled + [name] if approved else enabled}, indent=2) + "\n"
+
+
+def write_project_approval(folder, path, text):
+    """Writes the approval of the servers of a Proto, and keeps its file out of git."""
+    path.parent.mkdir(mode=0o755, exist_ok=True)
+    write_atomically(path, text, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+    exclude = folder / ".git" / "info" / "exclude"
+    line = "/" + MCP_APPROVAL_FILE
+    if exclude.parent.parent.is_dir() and not exclude.is_symlink():
+        lines = exclude.read_text().splitlines() if exclude.exists() else []
+        if line not in lines:
+            exclude.parent.mkdir(exist_ok=True)
+            with open(exclude, "a") as file:
+                file.write(("\n" if lines and not exclude.read_text().endswith("\n") else "") + line + "\n")
 
 
 def change_mcp(name, proto, expect, server, tokens, config, new=False):
@@ -3602,7 +3622,7 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
     (expect), and with new only if none has its name: the servers, then their tokens, given apart, then
     the tokens nothing references any more. A token that cannot be written leaves the server showing it
     missing, never a token nothing refers to. Of ~/.claude.json, only the key of the servers changes,
-    replaced in one step; the server of a Proto is approved there for its folder."""
+    replaced in one step. The server of a Proto is approved in its settings.local.json, never committed."""
     path = mcp_path(proto, config)
     if server is not None:
         check_mcp_server(name, server)
@@ -3618,18 +3638,20 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
         current = read_tokens(config)
         next_tokens = {token: value for token, value in current.items() if tokens.get(token, value) is not None}
         next_tokens.update({token: value for token, value in tokens.items() if value is not None})
+        global_level = proto is None
+        if not global_level:
+            approval = project_approval(config_dir(proto, config), name, server is not None)
         servers = dict(servers)
         if server is None:
             del servers[name]
         else:
             servers[name] = server
         document = {**document, MCP_KEY: servers}
-        global_level = proto is None
         try:
             mode = path.stat().st_mode & 0o777 if path.exists() else (0o600 if global_level else 0o644)
             write_atomically(path, json.dumps(document, indent=2) + "\n", mode)
             if not global_level:
-                approve_project_server(config_dir(proto, config), name, server is not None)
+                write_project_approval(config_dir(proto, config), *approval)
         except OSError as error:
             raise NebulaError(f"cannot write {path}: {error}") from None
         kept = forget_tokens(next_tokens, config)

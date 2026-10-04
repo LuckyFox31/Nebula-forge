@@ -5352,14 +5352,21 @@
               no_log: true
               when: verify_mcp_login.json.csrfToken is defined
 
-        - name: Read the .mcp.json of the test Proto, the tokens file and the state of Claude
+        - name: Read the .mcp.json of the test Proto, the tokens file and the approval of the server
           ansible.builtin.slurp:
             src: "{{ item }}"
-          loop: ["{{ verify_mcp_proto_dir }}/.mcp.json", "{{ nebula_cli_mcp_tokens_file }}", "{{ claude_home }}/.claude.json"]
+          loop: ["{{ verify_mcp_proto_dir }}/.mcp.json", "{{ nebula_cli_mcp_tokens_file }}", "{{ verify_mcp_proto_dir }}/.claude/settings.local.json"]
           become: true
           become_user: root
           register: verify_mcp_files
           no_log: true
+
+        - name: As dev, ask git whether it ignores the approval of the server in the test Proto
+          ansible.builtin.command:
+            argv: [git, -C, "{{ verify_mcp_proto_dir }}", check-ignore, --quiet, .claude/settings.local.json]
+          register: verify_mcp_ignored
+          changed_when: false
+          failed_when: false
 
         - name: Read who may read the tokens file
           ansible.builtin.stat:
@@ -5393,9 +5400,10 @@
               - (verify_mcp_project | from_json).mcpServers[verify_mcp_server].env.NEBULA_VERIFY_TOKEN == '${' ~ verify_mcp_token_name ~ '}'
               - verify_mcp_token not in verify_mcp_project
               - >-
-                verify_mcp_server in ((verify_mcp_files.results[2].content | b64decode | from_json).projects[verify_mcp_proto_dir]
+                verify_mcp_server in ((verify_mcp_files.results[2].content | b64decode | from_json)
                 .enabledMcpjsonServers | default([]))
               - verify_mcp_token not in (verify_mcp_files.results[2].content | b64decode)
+              - verify_mcp_ignored.rc == 0
               - (verify_mcp_token_name ~ '="' ~ verify_mcp_token ~ '"') in verify_mcp_tokens.splitlines()
               - verify_mcp_tokens_stat.stat.pw_name == claude_user
               - verify_mcp_tokens_stat.stat.mode == '0600'
@@ -5405,8 +5413,8 @@
               ({{ verify_mcp_tokens_stat.stat.pw_name | default('missing') }}, {{ verify_mcp_tokens_stat.stat.mode | default('') }};
               expected {{ claude_user }}, 0600), referred to as {{ '${' ~ verify_mcp_token_name ~ '}' }} in
               {{ verify_mcp_proto_dir }}/.mcp.json, and in the environment of claude-rc@{{ verify_mcp_proto }} once
-              restarted (EnvironmentFile=, claude role), the server approved for the folder of the Proto in
-              ~/.claude.json
+              restarted (EnvironmentFile=, claude role), the server approved in .claude/settings.local.json of the
+              Proto, which git ignores (check-ignore: {{ verify_mcp_ignored.rc }})
             quiet: true
 
         # The very service the timer starts, while the tokens file holds the test token.

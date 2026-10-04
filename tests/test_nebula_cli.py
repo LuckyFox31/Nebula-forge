@@ -5075,9 +5075,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn("secret", mcp.read_text())
         self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text())
         self.assertEqual(self.proto_commits(folder), before)
-        # Only its approval for the folder goes into ~/.claude.json, never the server nor its token.
-        self.assertNotIn("mcpServers", self.claude_config())
-        self.assertNotIn("secret", (self.home / ".claude.json").read_text())
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertNotIn("secret", (folder / ".claude/settings.local.json").read_text())
         shown = self.show_mcp("--proto", "shop")
         self.assertEqual(shown["sha256"], self.sha256(mcp))
         self.assertFalse(shown["committed"])
@@ -5101,17 +5100,35 @@ class NebulaCliTest(unittest.TestCase):
 
     def test_mcp_of_a_proto_is_approved_for_its_session_and_no_longer_once_removed(self):
         folder = self.add_repository_proto("shop")
-        (self.home / ".claude.json").write_text(json.dumps({"projects": {os.path.realpath(folder): {
-            "hasTrustDialogAccepted": True, "enabledMcpjsonServers": ["other"]}}}))
+        local = folder / ".claude/settings.local.json"
+        local.parent.mkdir()
+        local.write_text(json.dumps({"enabledMcpjsonServers": ["other"], "model": "opus"}))
         self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR).returncode, 0)
-        project = self.claude_config()["projects"][os.path.realpath(folder)]
-        # Claude Code loads a server of a .mcp.json once approved: its session, headless, cannot ask.
-        self.assertEqual(project, {"hasTrustDialogAccepted": True, "enabledMcpjsonServers": ["other", "linear"]})
+        # Claude Code loads a server of a .mcp.json once approved in an untracked settings.local.json of a
+        # trusted folder: its session, headless, cannot ask.
+        self.assertEqual(json.loads(local.read_text()), {"enabledMcpjsonServers": ["other", "linear"], "model": "opus"})
         mcp = folder / ".mcp.json"
         self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], self.sha256(mcp), self.LINEAR).returncode, 0)
-        self.assertEqual(self.claude_config()["projects"][os.path.realpath(folder)]["enabledMcpjsonServers"], ["other", "linear"])
+        self.assertEqual(json.loads(local.read_text())["enabledMcpjsonServers"], ["other", "linear"])
+        # Untracked for good, without touching a file of the repository: git never offers to commit it.
+        ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "--quiet", ".claude/settings.local.json"])
+        self.assertEqual(ignored.returncode, 0)
+        self.assertEqual(subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "--", ".claude"],
+                                        capture_output=True, text=True).stdout, "")
         self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
-        self.assertEqual(self.claude_config()["projects"][os.path.realpath(folder)]["enabledMcpjsonServers"], ["other"])
+        self.assertEqual(json.loads(local.read_text())["enabledMcpjsonServers"], ["other"])
+        exclude = (folder / ".git/info/exclude").read_text().splitlines()
+        self.assertEqual(exclude.count("/.claude/settings.local.json"), 1)
+
+    def test_mcp_of_a_proto_refuses_settings_local_it_cannot_read(self):
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude").mkdir()
+        (folder / ".claude/settings.local.json").write_text("{nope")
+        result = self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("settings.local.json", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((folder / ".mcp.json").exists())
 
     def test_mcp_of_a_proto_keeps_the_rest_of_its_file_and_tells_one_unreadable(self):
         folder = self.add_repository_proto("shop")
