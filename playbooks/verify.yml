@@ -17,7 +17,8 @@
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
 # Like the main playbook, it goes through WireGuard: the Mac must be connected to the VPN.
-# The Cloudflare administrator token only serves from the Mac, to read the status of the tunnel.
+# The Cloudflare administrator token only serves from the Mac, to read the status of the tunnel and
+# the settings of Access.
 - name: Verify Nebula
   hosts: nebula
   gather_facts: false
@@ -656,6 +657,60 @@
       ansible.builtin.assert:
         that: verify_admin_token_files.stdout_lines == []
         fail_msg: "the Cloudflare administrator token is on the server: {{ verify_admin_token_files.stdout_lines }}"
+        quiet: true
+
+    # The Access token of the server can change Access on the whole account (ADR 0020): what
+    # playbooks/cloudflare.yml set must still be there. Read with the administrator token, from the Mac.
+    - name: From the Mac, read the Zero Trust organization, the login methods, the policies and the applications of Access
+      ansible.builtin.uri:
+        url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/{{ item }}"
+        headers: "{{ cloudflare_headers }}"
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      loop:
+        - organizations
+        - identity_providers
+        - policies
+        - apps
+      register: verify_access
+
+    - name: Assert that Access is as playbooks/cloudflare.yml set it
+      vars:
+        verify_access_drift: >-
+          {{ {'organization': verify_access.results[0].json.result,
+              'identity_providers': verify_access.results[1].json.result,
+              'policies': verify_access.results[2].json.result,
+              'apps': verify_access.results[3].json.result}
+             | cloudflare_access_drift(cloudflare_access_wanted) }}
+      ansible.builtin.assert:
+        that:
+          - verify_access_drift == []
+          - verify_access.results[1:] | map(attribute='json.result_info.total_pages', default=1) | max <= 1
+        fail_msg: >-
+          Access drifted (run playbooks/cloudflare.yml to put it back, then find out who changed it:
+          the Access token of the server can): {{ verify_access_drift }}
+          {{ verify_access.results[1:] | map(attribute='json.result_info') | list }}
+        quiet: true
+
+    # The Access token goes to the configuration of the Observatory, readable by dev only (its
+    # mode is checked with the Observatory), and nowhere else.
+    - name: Look for the Access token on the server
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../scripts/find-secret-files.py
+        {{ nebula_cloudflare_access_token | hash('sha256') }} {{ nebula_cloudflare_access_token | length }}
+        {{ verify_secret_directories }}
+      args:
+        executable: python3
+      become: true
+      register: verify_access_token_files
+      changed_when: false
+
+    - name: Assert that the Access token is in the configuration of the Observatory only
+      ansible.builtin.assert:
+        that: verify_access_token_files.stdout_lines == [observatory_config]
+        fail_msg: "the Access token must be in {{ observatory_config }} only: {{ verify_access_token_files.stdout_lines }}"
         quiet: true
 
     # A test Preview, started by dev like a Proto would: a container on the proxy network with

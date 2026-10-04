@@ -102,6 +102,18 @@ nebula_cloudflare_tunnel_secret: "{{ vault_cloudflare_tunnel_secret }}"
 #   Zone > DNS > Edit
 nebula_cloudflare_dns_token: "{{ vault_cloudflare_dns_token }}"
 
+# Cloudflare Access token of the Observatory, which invites Guests on the Previews (ADR 0020). It
+# lives on the server, readable by dev only. Cloudflare scopes these permissions to the whole
+# account, never to one application: whoever gets the server can change every Access application of
+# the account. Prefer a Cloudflare account dedicated to Nebula. playbooks/verify.yml checks that the
+# Access settings of playbooks/cloudflare.yml are intact; running that playbook puts them back.
+# Permissions, scoped to your account:
+#   Account > Access: Apps and Policies > Edit
+#   Account > Access: Audit Logs > Read
+#   Account > Access: Organizations, Identity Providers, and Groups > Edit
+# scripts/wizard-cloudflare.sh walks you through creating it.
+nebula_cloudflare_access_token: "{{ vault_cloudflare_access_token }}"
+
 # Password of code-server (code.<domain>), 12 characters or more. Only its SHA-256 digest reaches
 # the server (ADR 0010).
 nebula_code_server_password: "{{ vault_code_server_password }}"

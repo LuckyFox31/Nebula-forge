@@ -228,7 +228,9 @@ and fills it in with you.
 
 Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
 token, a GitHub token scoped to the organization of the Protos, the ntfy topic and the backup
-credentials. The passwords of code-server and of the Observatory never reach it: only their
+credentials. One is wider: the Access token of the Observatory, which invites Guests on the Previews.
+Cloudflare scopes it to the whole account, so prefer a Cloudflare account dedicated to Nebula;
+`verify.yml` checks that the Access settings of `cloudflare.yml` are intact. The passwords of code-server and of the Observatory never reach it: only their
 digests do, readable by `dev` only. The Cloudflare administrator token and the Vault password never
 leave your Mac. The `dev` user, which runs Claude, is in the `docker` group and therefore effectively
 root on the server: never put production secrets on it.

@@ -615,8 +615,9 @@ pause "Press Enter to continue"
 # ── Services ─────────────────────────────────────────────────────────────
 stage "Part 3 · Cloudflare, the tunnel and Access"
 say "scripts/wizard-cloudflare.sh sets up Zero Trust, puts the ${BOLD}administrator token${RESET} (it"
-say "never leaves this Mac) and the tunnel secret in the Vault, configures Cloudflare and starts"
-say "the tunnel. You then log in to a test Preview with $EMAIL and a second factor."
+say "never leaves this Mac), the ${BOLD}Access token${RESET} of the Observatory (for the Guests) and the"
+say "tunnel secret in the Vault, configures Cloudflare and starts the tunnel. You then log in"
+say "to a test Preview with $EMAIL and a second factor."
 say ""
 run_part wizard-cloudflare.sh
 

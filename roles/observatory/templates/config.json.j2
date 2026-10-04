@@ -1,9 +1,10 @@
 {{ {
   "_managed": "Managed by Ansible (nebula-forge) — do not edit by hand",
-  "_about": "Read by the Observatory (" ~ observatory_service ~ ") at start. It listens on the server side of the " ~ observatory_network ~ " network, behind Traefik on " ~ observatory_host ~ ". passwordDigest is the scrypt digest of the password of the Vault (ADR 0017).",
+  "_about": "Read by the Observatory (" ~ observatory_service ~ ") at start. It listens on the server side of the " ~ observatory_network ~ " network, behind Traefik on " ~ observatory_host ~ ". passwordDigest is the scrypt digest of the password of the Vault (ADR 0017). cloudflare.accessToken is the Cloudflare token of the Guests, valid on the whole account (ADR 0020).",
   "listen": {"host": observatory_address, "port": observatory_port | int},
   "passwordDigest": observatory_password_digest,
   "cli": observatory_cli,
   "codeServerUrl": observatory_code_server_url,
   "protosDir": observatory_protos_dir,
+  "cloudflare": {"accountId": nebula_cloudflare_account_id, "accessToken": nebula_cloudflare_access_token},
 } | to_nice_json(indent=2, ensure_ascii=False) }}
