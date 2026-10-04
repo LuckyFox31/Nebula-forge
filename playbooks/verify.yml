@@ -663,7 +663,7 @@
     # playbooks/cloudflare.yml set must still be there. Read with the administrator token, from the Mac.
     - name: From the Mac, read the Zero Trust organization, the login methods, the policies and the applications of Access
       ansible.builtin.uri:
-        url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/{{ item }}"
+        url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/{{ item }}?per_page={{ cloudflare_access_page_size }}"
         headers: "{{ cloudflare_headers }}"
       delegate_to: localhost
       connection: local
@@ -678,20 +678,23 @@
 
     - name: Assert that Access is as playbooks/cloudflare.yml set it
       vars:
+        verify_access_state: >-
+          {{ dict(verify_access.results | map(attribute='item')
+                  | zip(verify_access.results | map(attribute='json.result'))) }}
         verify_access_drift: >-
-          {{ {'organization': verify_access.results[0].json.result,
-              'identity_providers': verify_access.results[1].json.result,
-              'policies': verify_access.results[2].json.result,
-              'apps': verify_access.results[3].json.result}
+          {{ {'organization': verify_access_state.organizations,
+              'identity_providers': verify_access_state.identity_providers,
+              'policies': verify_access_state.policies,
+              'apps': verify_access_state.apps}
              | cloudflare_access_drift(cloudflare_access_wanted) }}
       ansible.builtin.assert:
         that:
           - verify_access_drift == []
-          - verify_access.results[1:] | map(attribute='json.result_info.total_pages', default=1) | max <= 1
+          - verify_access.results | map(attribute='json.result_info.total_pages', default=1) | max <= 1
         fail_msg: >-
           Access drifted (run playbooks/cloudflare.yml to put it back, then find out who changed it:
           the Access token of the server can): {{ verify_access_drift }}
-          {{ verify_access.results[1:] | map(attribute='json.result_info') | list }}
+          {{ verify_access.results | map(attribute='json.result_info', default={}) | list }}
         quiet: true
 
     # The Access token goes to the configuration of the Observatory, readable by dev only (its

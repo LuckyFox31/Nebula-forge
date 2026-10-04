@@ -178,6 +178,12 @@ class AccessDriftTest(unittest.TestCase):
         state["apps"].append({"id": "x", "name": "Open bar", "type": "self_hosted", "domain": "*.example.com", "policies": []})
         self.assertDrift(state, "Open bar", "*.example.com")
 
+    def test_another_application_with_the_wildcard_among_its_hostnames(self):
+        state = intact_state()
+        state["apps"].append({"id": "x", "name": "Open bar", "type": "self_hosted", "domain": "shop.example.com",
+                              "self_hosted_domains": ["shop.example.com", "*.example.com"], "policies": []})
+        self.assertDrift(state, "Open bar", "*.example.com")
+
     def test_the_policies_of_the_app_launcher_swapped(self):
         state = intact_state()
         state["apps"][1]["policies"] = [{"id": "guests", "precedence": 1}, {"id": "enroll", "precedence": 2}]

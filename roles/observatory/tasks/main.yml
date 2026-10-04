@@ -9,8 +9,8 @@
       scripts/wizard-observatory.sh walks you through it.
     quiet: true
 
-# The Access token lets the Observatory invite Guests on the Previews (ADR 0020). Cloudflare tokens
-# are 40 characters long; the wizard checks the same shape.
+# The Access token lets the Observatory invite Guests on the Previews (ADR 0020). It has the
+# shape of a Cloudflare token, as the wizard checks, and is not the administrator token.
 - name: Check that the Cloudflare Access token is in the Vault
   ansible.builtin.assert:
     that:

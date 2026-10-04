@@ -102,7 +102,8 @@ def cloudflare_access_drift(state, wanted):
     if app is not None:
         check_app(app, wildcard, ["owner_policy"])
     for other in state["apps"]:
-        if other is not app and other.get("domain") == wanted["domain"]:
+        hostnames = [other.get("domain")] + list(other.get("self_hosted_domains") or [])
+        if other is not app and wanted["domain"] in hostnames:
             drift.append(f"Access application {other.get('name')}: it covers {wanted['domain']} too")
 
     launcher = wanted["app_launcher"]

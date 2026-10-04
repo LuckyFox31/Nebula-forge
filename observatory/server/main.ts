@@ -20,8 +20,6 @@ interface Config {
   codeServerUrl: string;
   /** The folder of the Protos: the metrics count the containers of its folders. */
   protosDir: string;
-  /** The Cloudflare account, and the Access token that manages the Guests on it (ADR 0020). */
-  cloudflare: { accountId: string; accessToken: string };
 }
 
 function required(name: string): string {

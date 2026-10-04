@@ -30,6 +30,9 @@ cloudflare_access_policy_name: Nebula owner
 cloudflare_access_enrollment_policy_name: Nebula owner, MFA enrollment
 cloudflare_access_guests_enrollment_policy_name: Nebula guests, MFA enrollment
 cloudflare_access_session_duration: 24h
+# The Observatory adds one application and one policy per shared Proto: lists of Access are read
+# in pages this large (100 by default for the policies), so that one page holds them all.
+cloudflare_access_page_size: 1000
 # A policy must let someone in: the Guests enrollment policy starts with an address that receives
 # no email (.invalid is reserved, RFC 2606). The Observatory then writes the emails of the Guests.
 cloudflare_access_guests_placeholder: nobody@nebula.invalid

@@ -77,6 +77,7 @@
     cloudflare_upsert:
       label: Access policy
       collection: "{{ cloudflare_account_api }}/access/policies"
+      query: "?per_page={{ cloudflare_access_page_size }}"
       body: "{{ cloudflare_access_owner_policy }}"
 
 - name: Note the policy
@@ -92,6 +93,7 @@
     cloudflare_upsert:
       label: Access policy for the MFA enrollment
       collection: "{{ cloudflare_account_api }}/access/policies"
+      query: "?per_page={{ cloudflare_access_page_size }}"
       body: "{{ cloudflare_access_enrollment_policy }}"
 
 - name: Note the enrollment policy
@@ -102,7 +104,7 @@
 # Observatory writes their emails in this policy: they are kept, the rest is put back.
 - name: List the Access policies
   ansible.builtin.uri:
-    url: "{{ cloudflare_account_api }}/access/policies"
+    url: "{{ cloudflare_account_api }}/access/policies?per_page={{ cloudflare_access_page_size }}"
     headers: "{{ cloudflare_headers }}"
   check_mode: false
   register: cloudflare_policies
@@ -113,6 +115,7 @@
     cloudflare_upsert:
       label: Access policy for the MFA enrollment of the Guests
       collection: "{{ cloudflare_account_api }}/access/policies"
+      query: "?per_page={{ cloudflare_access_page_size }}"
       body: >-
         {{ cloudflare_policies.json.result
            | cloudflare_guests_enrollment_policy(cloudflare_access_guests_enrollment_policy) }}
