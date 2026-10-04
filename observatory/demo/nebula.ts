@@ -5,7 +5,7 @@
 // (NEBULA_DEMO_DELAY_MS, 800 ms by default), to show them running.
 import { setTimeout as sleep } from "node:timers/promises";
 import { DemoError, readsOnly, runDemoCommand } from "./cli.ts";
-import { readDemoState, updateDemoState } from "./state.ts";
+import { readDemoState, unshareDemoProto, updateDemoState } from "./state.ts";
 
 const args = process.argv.slice(2);
 const statePath = process.env.NEBULA_DEMO_STATE;
@@ -22,6 +22,7 @@ try {
       ? runDemoCommand(readDemoState(statePath), args, Date.now())
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now()));
     process.stdout.write(output);
+    if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
   }
 } catch (error) {
   if (!(error instanceof DemoError)) throw error;

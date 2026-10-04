@@ -1,5 +1,6 @@
 import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { GuestsState } from "../shared/guests.ts";
 import type { CliProto } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
 
@@ -32,6 +33,20 @@ export const DEMO_TIMEZONE = "Europe/Paris";
 
 /** The domain the Previews of the demo are served on. */
 export const DEMO_DOMAIN = "example.com";
+
+/**
+ * Takes a deleted Proto out of the state file of the Guests of the demo (NEBULA_DEMO_GUESTS), as the
+ * real CLI does: they stay, without it.
+ */
+export function unshareDemoProto(name: string) {
+  const path = process.env.NEBULA_DEMO_GUESTS;
+  if (!path) return;
+  const state = JSON.parse(readFileSync(path, "utf8")) as GuestsState;
+  for (const guest of state.guests) guest.protos = guest.protos.filter((proto) => proto !== name);
+  delete state.protos[name];
+  writeFileSync(`${path}.tmp`, JSON.stringify(state, null, 2));
+  renameSync(`${path}.tmp`, path);
+}
 
 export function readDemoState(path: string): DemoState {
   return JSON.parse(readFileSync(path, "utf8")) as DemoState;

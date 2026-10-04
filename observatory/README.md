@@ -22,8 +22,14 @@ and `Nebula Proto guests: …`, and the emails of the policy `Nebula guests, MFA
 removed or cut at the end of its access leaves the policies, then its sessions end, then it leaves the
 Zero Trust organization.
 
-It runs as the user unit `nebula-guests-sync.service`: every 5 minutes on its timer, and after
-`nebula proto expose`, `unexpose` and `delete`, which only start the unit. A failure is written in
+The Observatory writes that file: its page Guests invites a Guest, extends its access, changes its
+Protos or removes it, and the tab Sharing of a Proto adds or takes off its Guests and sets "Require
+MFA of the Guests". Each action is checked by the server (never the email of the owner, nor what is no
+email; only Protos that exist), written in Activity, then starts the sync.
+
+The sync runs as the user unit `nebula-guests-sync.service`: every 5 minutes on its timer, after each
+action of the Observatory on the Guests, and after `nebula proto expose`, `unexpose` and `delete`,
+which only start the unit. A failure is written in
 Activity and alerts the phone, then again once a day while it lasts. The tests run it against a fake
 API of Cloudflare (`test/fake-cloudflare.ts`).
 
@@ -38,7 +44,9 @@ The server runs on two stand-ins, in `demo/`:
 - a **demo `nebula` CLI** (`demo/nebula.ts`), which answers the same commands with the same JSON and
   refusals as the real one, from sample data covering every state (a Proto stopped, partial or that
   Docker Compose cannot read, several Previews, Pulses failed, skipped or timed out, Pulsars paused,
-  orphan volumes, failed actions in Activity). Its actions change that data: a Proto started runs, a
+  orphan volumes, failed actions in Activity, Guests expired or for good). The Guests live in their
+  own state file, which the server of the demo writes as on Nebula; no sync runs, since the demo has
+  no Cloudflare. Its actions change that data: a Proto started runs, a
   Pulsar created shows, a Pulse run now appears;
 - **demo metrics**, which move every 5 seconds, over a history of 7 days filled at the start.
 
@@ -55,5 +63,5 @@ English otherwise; the language chosen in the top bar is kept on the Device. Dat
 and durations follow it.
 
 The names of the platform (Proto, Preview, Pulsar, Pulse, Nursery, First Light) stay the
-same in every language; Activity, a common word, is translated. What comes from the server or the
+same in every language; Activity and Guest, common words, are translated. What comes from the server or the
 CLI (error messages, logs, reports of the Pulses) stays as it was written.
