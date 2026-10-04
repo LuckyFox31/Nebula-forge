@@ -108,6 +108,15 @@
     verify_skill_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_skill_proto }}"
     verify_skill_other_proto: nebula-verify-skills-other
     verify_skill_other_dir: "{{ nebula_cli_protos_dir }}/{{ verify_skill_other_proto }}"
+    # The configuration of Claude (ADR 0021): a test setting written into the global settings.json by
+    # nebula config, read again, defaultMode refused, then the file put back as it was; and a Proto made
+    # by hand whose settings and CLAUDE.md the Observatory writes, then deleted. The global write goes
+    # through the CLI, the only door of the Observatory: through the Observatory, it would leave every
+    # session of the owner showing "Restart needed".
+    verify_config_settings: "{{ claude_home }}/.claude/settings.json"
+    verify_config_env: NEBULA_VERIFY_CONFIG
+    verify_config_proto: nebula-verify-config
+    verify_config_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_config_proto }}"
     # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
     # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
     verify_guests_proto: nebula-verify-guests
@@ -4907,6 +4916,268 @@
           failed_when: >-
             verify_skill_repository_delete.rc != 0
             and verify_skill_repository_create.rc | default(1) == 0
+
+    # --- Configuration of Claude (ADR 0021) ------------------------------------
+
+    - name: Read the global settings of Claude and whether a Proto has the name of the test Proto of the configuration
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: ["{{ verify_config_settings }}", "{{ verify_config_proto_dir }}"]
+      become: true
+      become_user: root
+      register: verify_config_existing
+
+    - name: Assert that the global settings of Claude exist, and the test Proto of the configuration does not
+      ansible.builtin.assert:
+        that:
+          - verify_config_existing.results[0].stat.exists
+          - not verify_config_existing.results[1].stat.exists
+        fail_msg: >-
+          {{ verify_config_settings }} is missing (site.yml --tags claude), or {{ verify_config_proto_dir }}
+          exists: remove that Proto before running the verification
+        quiet: true
+
+    - name: Read the global settings of Claude as they are
+      ansible.builtin.slurp:
+        src: "{{ verify_config_settings }}"
+      become: true
+      become_user: root
+      register: verify_config_initial
+
+    - name: Check that nebula config writes a global setting, refuses defaultMode, and that the Observatory writes those of a Proto
+      vars:
+        verify_config_settings_initial: "{{ verify_config_initial.content | b64decode | from_json }}"
+      block:
+        - name: As dev, read the global configuration of Claude
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, show, --global]
+          register: verify_config_show
+          changed_when: false
+
+        - name: As dev, write a test setting into the global settings, over the file read
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - config
+              - write
+              - settings
+              - --global
+              - "--expect={{ (verify_config_show.stdout | from_json).settings.sha256 }}"
+            stdin: >-
+              {{ verify_config_settings_initial
+                 | combine({'env': {verify_config_env: 'ok'}}, recursive=true) | to_json }}
+          register: verify_config_write
+          changed_when: true
+
+        - name: As dev, read the global configuration of Claude after the write
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, show, --global]
+          register: verify_config_written
+          changed_when: false
+
+        - name: As dev, try to change defaultMode in the global settings
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - config
+              - write
+              - settings
+              - --global
+              - "--expect={{ (verify_config_written.stdout | from_json).settings.sha256 }}"
+            stdin: '{"permissions": {"defaultMode": "default"}}'
+          register: verify_config_mode
+          changed_when: false
+          failed_when: verify_config_mode.rc == 0
+
+        - name: As dev, try to write the global settings over the file as it was first read
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - config
+              - write
+              - settings
+              - --global
+              - "--expect={{ (verify_config_show.stdout | from_json).settings.sha256 }}"
+            stdin: "{}"
+          register: verify_config_stale
+          changed_when: false
+          failed_when: verify_config_stale.rc == 0
+
+        - name: As dev, read the global configuration of Claude after the refusals
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, show, --global]
+          register: verify_config_refused
+          changed_when: false
+
+        # What the claude role does at each run of site.yml: merge its settings into the file, written
+        # only when that changes it. Nothing to change: a second run gives changed=0.
+        - name: Assert that the test setting is written and read again, defaultMode refused, and nothing left for site.yml to change
+          vars:
+            verify_config_after: "{{ (verify_config_written.stdout | from_json).settings.text | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_config_after.env[verify_config_env] | default('') == 'ok'
+              - verify_config_after.permissions.defaultMode == claude_settings.permissions.defaultMode
+              - (verify_config_written.stdout | from_json).managed['permissions.defaultMode'] == claude_settings.permissions.defaultMode
+              - verify_config_after | combine(claude_settings, recursive=true) == verify_config_after
+              - "'managed by Ansible' in verify_config_mode.stderr"
+              - verify_config_stale.rc == 3
+              - (verify_config_refused.stdout | from_json).settings.sha256 == (verify_config_written.stdout | from_json).settings.sha256
+            fail_msg: >-
+              nebula config wrote {{ (verify_config_written.stdout | from_json).settings.text }}, refused defaultMode
+              with "{{ verify_config_mode.stderr }}" and the stale write with status {{ verify_config_stale.rc }}
+            quiet: true
+
+        - name: Create the test Proto of the configuration
+          ansible.builtin.file:
+            path: "{{ verify_config_proto_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+          register: verify_config_proto_created
+
+        - name: As dev, make the test Proto of the configuration a repository, with a first commit
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot init nor commit)
+            set -e
+            git init --quiet
+            echo '# Test Proto' > README.md
+            git add README.md
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test Proto'
+          args:
+            chdir: "{{ verify_config_proto_dir }}"
+            creates: "{{ verify_config_proto_dir }}/.git"
+
+        - name: From the Mac, log in to the Observatory to write the configuration of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_config_login
+          no_log: true
+
+        - name: Write the configuration of the test Proto through the Observatory
+          vars:
+            verify_config_headers:
+              Cookie: "{{ verify_config_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_config_login.json.csrfToken }}"
+            verify_config_api: "{{ verify_observatory_url }}/api/configurations/protos/{{ verify_config_proto }}/claude"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the configuration of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_config_api }}"
+                headers: "{{ verify_config_headers }}"
+                status_code: [200]
+              register: verify_config_proto_read
+
+            - name: From the Mac, write the settings and the CLAUDE.md of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_config_api }}/{{ item.file }}"
+                method: POST
+                headers: "{{ verify_config_headers }}"
+                body_format: json
+                body:
+                  text: "{{ item.text }}"
+                  expect: "{{ item.expect }}"
+                status_code: [200]
+              loop:
+                - file: settings
+                  text: '{"model": "haiku"}'
+                  expect: "{{ verify_config_proto_read.json.config.settings.sha256 }}"
+                - file: claude-md
+                  text: "# Test Proto of the verification\n"
+                  expect: "{{ verify_config_proto_read.json.config.claude_md.sha256 }}"
+              loop_control:
+                label: "{{ item.file }}"
+
+            - name: From the Mac, try to set defaultMode in the settings of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_config_api }}/settings"
+                method: POST
+                headers: "{{ verify_config_headers }}"
+                body_format: json
+                body:
+                  text: '{"permissions": {"defaultMode": "bypassPermissions"}}'
+                  expect: "{{ verify_config_proto_read.json.config.settings.sha256 }}"
+                status_code: [502]
+              register: verify_config_proto_refused
+
+            - name: From the Mac, read the configuration of the test Proto and Activity after the writes
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_config_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_config_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_config_proto_after
+
+            - name: Assert that the Observatory writes the configuration of a Proto, uncommitted, refuses defaultMode on it, and writes it in Activity
+              vars:
+                verify_config_proto_config: "{{ verify_config_proto_after.results[0].json.config }}"
+                # Newest first: the three of this run, apart from those of the runs before.
+                verify_config_entries: >-
+                  {{ (verify_config_proto_after.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_config_proto) | list)[:3] }}
+              ansible.builtin.assert:
+                that:
+                  - >-
+                    verify_config_proto_config.settings.text | from_json == {'model': 'haiku'}
+                  - >-
+                    verify_config_proto_config.claude_md.text == '# Test Proto of the verification\n'
+                  - not verify_config_proto_config.settings.committed
+                  - not verify_config_proto_config.claude_md.committed
+                  - "'managed by Ansible' in verify_config_proto_refused.json.error"
+                  - >-
+                    verify_config_entries | map(attribute='action') | list
+                    == ['config-settings', 'config-claude-md', 'config-settings']
+                  - verify_config_entries | map(attribute='result') | list == ['failed', 'succeeded', 'succeeded']
+                fail_msg: >-
+                  the Observatory wrote {{ verify_config_proto_config | to_json }}, answered
+                  {{ verify_config_proto_refused.json | default({}) | to_json }} for defaultMode, and wrote in Activity
+                  {{ verify_config_entries | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after writing the configuration of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_config_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_config_login.json.csrfToken is defined
+
+      always:
+        - name: Put the global settings of Claude back as they were, whatever happened
+          ansible.builtin.copy:
+            content: "{{ verify_config_initial.content | b64decode }}"
+            dest: "{{ verify_config_settings }}"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0600"
+          become: true
+          become_user: root
+
+        - name: Remove the test Proto of the configuration, whatever happened
+          ansible.builtin.file:
+            path: "{{ verify_config_proto_dir }}"
+            state: absent
+          become: true
+          become_user: root
+          when: verify_config_proto_created is defined
 
     # --- Guests (ADR 0020) ---------------------------------------------------
 
