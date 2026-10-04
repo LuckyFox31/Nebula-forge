@@ -5104,6 +5104,14 @@
               loop_control:
                 label: "{{ item.file }}"
 
+            # Over the file as now written: refused for defaultMode, not as changed since read.
+            - name: From the Mac, read the configuration of the test Proto again after the writes
+              ansible.builtin.uri:
+                url: "{{ verify_config_api }}"
+                headers: "{{ verify_config_headers }}"
+                status_code: [200]
+              register: verify_config_proto_written
+
             - name: From the Mac, try to set defaultMode in the settings of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_config_api }}/settings"
@@ -5112,7 +5120,7 @@
                 body_format: json
                 body:
                   text: '{"permissions": {"defaultMode": "bypassPermissions"}}'
-                  expect: "{{ verify_config_proto_read.json.config.settings.sha256 }}"
+                  expect: "{{ verify_config_proto_written.json.config.settings.sha256 }}"
                 status_code: [502]
               register: verify_config_proto_refused
 
@@ -5140,6 +5148,7 @@
                   - not verify_config_proto_config.settings.committed
                   - not verify_config_proto_config.claude_md.committed
                   - "'managed by Ansible' in verify_config_proto_refused.json.error"
+                  - verify_config_proto_refused.json.changed is not defined
                   - >-
                     verify_config_entries | map(attribute='action') | list
                     == ['config-settings', 'config-claude-md', 'config-settings']
