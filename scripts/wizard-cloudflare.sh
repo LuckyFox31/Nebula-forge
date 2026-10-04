@@ -364,7 +364,7 @@ else
   unset SECRET_VALUE
 fi
 main_reference cloudflare_access_token
-note "It reaches the server with the Observatory (site.yml, or scripts/wizard-observatory.sh)."
+note "It reaches the server with the Observatory, a few stages from now if it is installed."
 pause "Press Enter to continue"
 
 # ── Tunnel secret ────────────────────────────────────────────────────────
@@ -428,15 +428,24 @@ pause "Press Enter to continue"
 
 # ── Server ───────────────────────────────────────────────────────────────
 stage "Start Traefik and the tunnel on the server (Ansible)"
-say "The main playbook, limited to two roles, goes through WireGuard:"
+# Once the Observatory is installed (its password is in the Vault), its role brings the Access
+# token to the server. Before that, scripts/wizard-observatory.sh does it.
+TAGS="traefik,cloudflared"
+if vault_has vault_observatory_password '^.{12,}$'; then TAGS="$TAGS,observatory"; fi
+say "The main playbook, limited to a few roles, goes through WireGuard:"
 step "traefik: the reverse proxy, on the proxy network, with no published port;"
-step "cloudflared: the tunnel connector, with the token built from the Vault."
+step "cloudflared: the tunnel connector, with the token built from the Vault;"
+if [[ "$TAGS" == *observatory ]]; then
+  step "observatory: its configuration, with the Access token, readable by dev only."
+else
+  note "The Access token reaches the server later, with the Observatory (scripts/wizard-observatory.sh)."
+fi
 note "Neither the administrator token nor the API is used here."
 say ""
-if ! confirm "Run ansible-playbook site.yml --tags traefik,cloudflared now?"; then
+if ! confirm "Run ansible-playbook site.yml --tags $TAGS now?"; then
   warn "Run the wizard again when ready."; exit 1
 fi
-if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags traefik,cloudflared; then
+if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags "$TAGS"; then
   warn "The playbook failed: is the WireGuard tunnel active? Read the error above."
   exit 1
 fi
