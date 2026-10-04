@@ -102,6 +102,12 @@
     verify_skill_repository: "{{ nebula_github_org }}/nebula-verify-skills"
     verify_skill_name: nebula-verify-skill
     verify_skill_dir: "{{ claude_home }}/.claude/skills/{{ verify_skill_name }}"
+    # Two Protos made by hand: the test Skill installed on the first alone, never committed, refused
+    # globally while it is there, then the first deleted with what Nebula knew of its Skills.
+    verify_skill_proto: nebula-verify-skills
+    verify_skill_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_skill_proto }}"
+    verify_skill_other_proto: nebula-verify-skills-other
+    verify_skill_other_dir: "{{ nebula_cli_protos_dir }}/{{ verify_skill_other_proto }}"
     # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
     # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
     verify_guests_proto: nebula-verify-guests
@@ -4479,6 +4485,14 @@
       become: true
       register: verify_skill_existing
 
+    - name: Read whether a Proto has the name of a test Proto of the Skills
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      become: true
+      loop: ["{{ verify_skill_proto_dir }}", "{{ verify_skill_other_dir }}"]
+      register: verify_skill_protos_existing
+
     - name: As dev, read whether the test repository of the Skills exists
       ansible.builtin.command: "gh repo view {{ verify_skill_repository }} --json name"
       become: true
@@ -4487,19 +4501,23 @@
       changed_when: false
       failed_when: false
 
-    - name: Assert that neither the test Skill nor its repository exists
+    - name: Assert that neither the test Skill, its repository nor the test Protos of the Skills exist
       ansible.builtin.assert:
         that:
           - not verify_skill_existing.stat.exists
           - verify_skill_repository_existing.rc != 0
+          - verify_skill_protos_existing.results | map(attribute='stat.exists') | select | list == []
         fail_msg: >-
-          {{ verify_skill_dir }} or the repository {{ verify_skill_repository }} exists: remove them
-          before running the verification
+          {{ verify_skill_dir }}, the repository {{ verify_skill_repository }}, {{ verify_skill_proto_dir }} or
+          {{ verify_skill_other_dir }} exists: remove them before running the verification
         quiet: true
 
-    - name: Check that nebula skill installs a global Skill from GitHub, then removes it
+    - name: Check that nebula skill installs a Skill from GitHub globally, then on a Proto alone, and removes it
       become: true
       become_user: "{{ claude_user }}"
+      # nebula proto delete stops the Claude session of the Proto, a user unit of dev.
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
       block:
         - name: As dev, create the test repository of the Skills
           ansible.builtin.command: >-
@@ -4616,6 +4634,126 @@
             fail_msg: "The test Skill is still there: {{ verify_skill_list_after.stdout }}"
             quiet: true
 
+        # On a Proto alone: copied into its repository, never committed, absent from another Proto.
+        - name: Create the test Protos of the Skills for dev
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          loop: ["{{ verify_skill_proto_dir }}", "{{ verify_skill_other_dir }}"]
+          become: true
+          become_user: root
+          register: verify_skill_protos
+
+        - name: As dev, make the first test Proto of the Skills a repository, with a first commit
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot init nor commit)
+            set -e
+            git init --quiet
+            echo '# Test Proto' > README.md
+            git add README.md
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test Proto'
+            git rev-parse HEAD
+          args:
+            chdir: "{{ verify_skill_proto_dir }}"
+            creates: "{{ verify_skill_proto_dir }}/.git"
+          register: verify_skill_proto_commit
+
+        - name: As dev, install the test Skill on the first test Proto
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - skill
+              - add
+              - "--proto={{ verify_skill_proto }}"
+              - "--skill={{ verify_skill_name }}"
+              - --
+              - "{{ verify_skill_repository }}"
+          register: verify_skill_proto_add
+          changed_when: true
+
+        - name: Read the test Skill in each test Proto
+          ansible.builtin.stat:
+            path: "{{ item }}/.claude/skills/{{ verify_skill_name }}/SKILL.md"
+            follow: false
+          loop: ["{{ verify_skill_proto_dir }}", "{{ verify_skill_other_dir }}"]
+          register: verify_skill_proto_files
+
+        - name: As dev, list the Skills of each test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, "--proto={{ item }}", --json]
+          loop: ["{{ verify_skill_proto }}", "{{ verify_skill_other_proto }}"]
+          register: verify_skill_proto_lists
+          changed_when: false
+
+        - name: As dev, read the commits of the first test Proto
+          ansible.builtin.command: git rev-list --all  # noqa: command-instead-of-module (the git module does not list commits)
+          args:
+            chdir: "{{ verify_skill_proto_dir }}"
+          register: verify_skill_proto_commits
+          changed_when: false
+
+        - name: As dev, try to install the test Skill globally while a Proto has it
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, add, --global, "--skill={{ verify_skill_name }}", --, "{{ verify_skill_repository }}"]
+          register: verify_skill_global_refused
+          changed_when: false
+          failed_when: false
+
+        - name: Read the folder of the global test Skill, after the refusal
+          ansible.builtin.stat:
+            path: "{{ verify_skill_dir }}"
+            follow: false
+          register: verify_skill_global_after_refusal
+
+        - name: Assert that the test Skill is on the first test Proto alone, not committed, and refused globally
+          vars:
+            verify_skill_proto_listed: "{{ (verify_skill_proto_lists.results[0].stdout | from_json).skills }}"
+          ansible.builtin.assert:
+            that:
+              - verify_skill_proto_files.results[0].stat.isreg | default(false)
+              - not verify_skill_proto_files.results[1].stat.exists
+              - verify_skill_proto_listed | map(attribute='name') | list == [verify_skill_name]
+              - verify_skill_proto_listed[0].status == 'tracked'
+              - verify_skill_proto_listed[0].committed == false
+              - (verify_skill_proto_lists.results[1].stdout | from_json).skills == []
+              - verify_skill_proto_commits.stdout_lines == [verify_skill_proto_commit.stdout_lines[-1]]
+              - verify_skill_global_refused.rc == 1
+              - (verify_skill_proto ~ ' has a Skill named ' ~ verify_skill_name) in verify_skill_global_refused.stderr
+              - not verify_skill_global_after_refusal.stat.exists
+            fail_msg: >-
+              The test Skill of the Proto is not as it should: {{ verify_skill_proto_lists.results | map(attribute='stdout') | list }},
+              the global installation answered {{ verify_skill_global_refused.rc }} {{ verify_skill_global_refused.stderr }}
+            quiet: true
+
+        - name: As dev, remove the test Skill from the first test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, remove, "--proto={{ verify_skill_proto }}", --, "{{ verify_skill_name }}"]
+          changed_when: true
+
+        - name: As dev, install the test Skill on the first test Proto again, then delete that Proto
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - ["{{ nebula_cli_binary }}", skill, add, "--proto={{ verify_skill_proto }}", "--skill={{ verify_skill_name }}",
+               --, "{{ verify_skill_repository }}"]
+            - ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_skill_proto }}"]
+          changed_when: true
+
+        - name: Read what Nebula knows of the Skills, after the deletion of the first test Proto
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_skills_file }}"
+          register: verify_skill_state
+
+        - name: Assert that the deletion of the first test Proto forgot its Skills
+          ansible.builtin.assert:
+            that: >-
+              (verify_skill_state.content | b64decode | from_json).skills
+              | selectattr('proto', 'equalto', verify_skill_proto) | list == []
+            fail_msg: "{{ nebula_cli_skills_file }} still knows the Skills of {{ verify_skill_proto }}"
+            quiet: true
+
       always:
         - name: As dev, remove the test Skill, whatever happened
           ansible.builtin.command:
@@ -4625,6 +4763,22 @@
           # Already removed above when the check went to its end: then it refuses, and changes nothing.
           failed_when: false
           when: verify_skill_add is defined
+
+        - name: As dev, delete the first test Proto of the Skills, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_skill_proto }}"]
+          register: verify_skill_proto_cleanup
+          changed_when: verify_skill_proto_cleanup.rc == 0
+          # Already deleted above when the check went to its end: then it refuses, and changes nothing.
+          failed_when: false
+          when: verify_skill_protos is defined
+
+        - name: Remove the other test Proto of the Skills
+          ansible.builtin.file:
+            path: "{{ verify_skill_other_dir }}"
+            state: absent
+          become: true
+          become_user: root
 
         - name: As dev, delete the test repository of the Skills
           ansible.builtin.command: "gh repo delete {{ verify_skill_repository }} --yes"
