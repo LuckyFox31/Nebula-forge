@@ -22,6 +22,10 @@ _À éviter_ : Pouponnière, Atelier, session d'accueil
 Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
+**Guest** :
+Une adresse email, autre que celle du propriétaire, autorisée par l'Observatory à ouvrir les Previews de Protos choisis un à un, pour une durée limitée ou sans limite. Un Proto créé plus tard n'est jamais partagé d'office. Un Guest ne voit que des Previews : jamais l'Observatory, code-server ni le serveur ; Nebula reste celui d'une seule personne. Comme Activity, c'est un mot courant que l'interface traduit (Invité, Invitado, Gast).
+_À éviter_ : utilisateur, membre, collaborateur, visiteur
+
 **Device** :
 Un appareil personnel autorisé à rejoindre le réseau WireGuard de Nebula (Mac, PC fixe, téléphone), avec sa propre paire de clés.
 _À éviter_ : Appareil, client, machine, poste
