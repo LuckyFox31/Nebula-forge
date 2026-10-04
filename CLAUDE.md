@@ -147,7 +147,7 @@ scripts/observatory-npm.sh run demo                                      # mode 
   - Validé si : depuis le téléphone, un Pulsar `claude` ouvre une PR brouillon et notifie, un Pulsar `shell` planifié tourne seul, la suspension globale empêche un Pulse
 - [x] Phase 9 — Refonte de l'Observatory : tableau de bord avec barre latérale, identité visuelle Nebula, Planning des Pulsars sans syntaxe, quatre langues, mode démo
   - Validé si : depuis le téléphone, chaque page est utilisable en clair comme en sombre ; `run check` passe ; `site.yml` donne `changed=0` au second passage ; `verify.yml` passe
-- [ ] Phase 10 — Guests : invitation depuis l'Observatory sur des Protos choisis, durée limitée ou permanente, MFA par Proto, synchronisation avec Cloudflare Access (ADR 0020)
+- [x] Phase 10 — Guests : invitation depuis l'Observatory sur des Protos choisis, durée limitée ou permanente, MFA par Proto, synchronisation avec Cloudflare Access (ADR 0020)
   - Validé si : depuis le téléphone, un Guest ouvre la Preview d'un Proto partagé avec le seul code par email, pas celle d'un autre Proto, passe le MFA sur un Proto qui l'exige et perd l'accès à l'échéance d'un preset de 24 h sans action humaine
 
 ## Compétences des agents
