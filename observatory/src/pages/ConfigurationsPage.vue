@@ -9,7 +9,10 @@ import { ICONS } from "@/lib/icons";
 const { t } = useI18n();
 const route = useRoute();
 
-const tabs = computed(() => [{ route: "configurations-skills", label: t("configurations.tabs.skills"), icon: ICONS.skill }]);
+const tabs = computed(() => [
+  { route: "configurations-skills", label: t("configurations.tabs.skills"), icon: ICONS.skill },
+  { route: "configurations-claude", label: t("configurations.tabs.claude"), icon: ICONS.session },
+]);
 </script>
 
 <template>

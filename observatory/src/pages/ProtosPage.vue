@@ -10,6 +10,7 @@ import NebulaLogo from "@/components/NebulaLogo.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
 import ProtoRowMenu from "@/components/protos/ProtoRowMenu.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
+import RestartNeeded from "@/components/RestartNeeded.vue";
 import Sparkline from "@/components/Sparkline.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Card } from "@/components/ui/card";
@@ -138,7 +139,12 @@ onUnmounted(() => {
                   <span class="w-16 text-right text-sm">{{ metrics.protoMetrics(proto.name) ? formatBytes(metrics.protoMetrics(proto.name)!.memory) : "—" }}</span>
                 </div>
               </TableCell>
-              <TableCell><StateBadge :state="proto.session" :label="sessionLabel(proto.session)" /></TableCell>
+              <TableCell>
+                <span class="inline-flex items-center gap-1.5">
+                  <StateBadge :state="proto.session" :label="sessionLabel(proto.session)" />
+                  <RestartNeeded v-if="proto.restartNeeded" />
+                </span>
+              </TableCell>
               <TableCell class="pr-3 text-right"><ProtoRowMenu :proto="proto" /></TableCell>
             </motion.tr>
           </TableBody>
@@ -158,6 +164,7 @@ onUnmounted(() => {
             <p class="text-sm text-muted-foreground">{{ servicesOf(proto) }}</p>
             <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
               <StateBadge :state="proto.session" :label="sessionLabel(proto.session)" />
+              <RestartNeeded v-if="proto.restartNeeded" />
               <span v-if="metrics.protoMetrics(proto.name)">
                 {{ formatPercent(metrics.protoMetrics(proto.name)!.cpu) }} · {{ formatBytes(metrics.protoMetrics(proto.name)!.memory) }}
               </span>

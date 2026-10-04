@@ -87,7 +87,19 @@ export function isSkillAction(action: ActivityAction): boolean {
   return (SKILL_ACTIONS as readonly string[]).includes(action);
 }
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars and on the Skills; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
+/**
+ * The changes of the configuration of Claude (ADR 0021), global with no Proto, or of a Proto: its
+ * settings.json, its CLAUDE.md. Each takes effect once the sessions it concerns restart.
+ */
+export const CONFIG_ACTIONS = ["config-settings", "config-claude-md"] as const;
+export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
+
+/** Whether the action changes the configuration of Claude. */
+export function isConfigAction(action: ActivityAction): action is ConfigAction {
+  return (CONFIG_ACTIONS as readonly string[]).includes(action);
+}
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
   ...PREVIEW_ACTIONS,
@@ -100,6 +112,7 @@ export const ACTIVITY_ACTIONS = [
   ...SHARING_ACTIONS,
   ...GUESTS_SYNC_ACTIONS,
   ...SKILL_ACTIONS,
+  ...CONFIG_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -136,6 +149,9 @@ export const ALL_GUESTS = ":guests";
 /** The key of the actions on the global Skills, on no Proto. */
 export const GLOBAL_SKILLS = ":skills";
 
+/** The key of the changes of the global configuration of Claude, on no Proto. */
+export const GLOBAL_CONFIG = ":config";
+
 const ALL_GUESTS_ACTIONS: readonly string[] = [...GUEST_ACTIONS, ...SHARING_ACTIONS, ...GUESTS_SYNC_ACTIONS];
 
 /** Whether the action is about the Guests, their state file, rather than a Proto: the setting of a Proto included. */
@@ -151,11 +167,12 @@ export function pulsarKey(proto: string, pulsar: string): string {
 /**
  * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
  * of its Proto; the disk of Docker; all the Pulsars; the Guests, the setting of a Proto included,
- * since they share one state file; or the global Skills.
+ * since they share one state file; the global Skills; or the global configuration of Claude.
  */
 export function actionKey(target: ActionTarget): string {
   if (isGuestsAction(target.action)) return ALL_GUESTS;
   if (isSkillAction(target.action) && target.proto === null) return GLOBAL_SKILLS;
+  if (isConfigAction(target.action) && target.proto === null) return GLOBAL_CONFIG;
   if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);
   if (target.proto !== null) return target.proto;
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;

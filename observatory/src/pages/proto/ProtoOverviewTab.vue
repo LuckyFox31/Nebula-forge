@@ -115,7 +115,7 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
           </div>
           <CardDescription>{{ t("proto.sessionDescription", { name: proto.name }) }}</CardDescription>
         </CardHeader>
-        <CardContent><SessionControl :name="proto.name" :session="proto.session" :badge="false" full /></CardContent>
+        <CardContent><SessionControl :name="proto.name" :session="proto.session" :restart-needed="proto.restartNeeded" :badge="false" full /></CardContent>
       </Card>
 
       <Card class="gap-2 card-elevated">

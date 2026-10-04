@@ -6,6 +6,7 @@ import {
   type ActivityAction,
   actionKey,
   DISK_ACTIONS,
+  isConfigAction,
   isDeletion,
   isPulsarsSwitch,
   isSkillAction,
@@ -15,6 +16,7 @@ import {
   type PulsarsSwitchAction,
   sessionAction,
 } from "../../shared/activity";
+import { configFile, configPath } from "../../shared/claude-config";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
@@ -30,6 +32,8 @@ export interface ActionState {
   field: string | null;
   /** Whether the failure is the refusal of a Skill modified in place since installed. */
   modified: boolean;
+  /** Whether the failure is the refusal of a file of the configuration changed since it was read. */
+  changed: boolean;
 }
 
 // The actions on the Protos, one at a time per Proto: kept here, and not in a page, so that the
@@ -88,6 +92,15 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ ...target, service: null }, body);
   }
 
+  /**
+   * Writes a file of the configuration of Claude, global (no Proto) or of a Proto, with its text and
+   * the SHA-256 of the file read; one at a time, on the global configuration, or with the other actions
+   * on the Proto. Tells whether it succeeded.
+   */
+  function runOnConfig(target: Omit<ActionTarget, "service">, body: { text: string; expect: string }): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -97,23 +110,25 @@ export const useActionsStore = defineStore("actions", () => {
       toast.success(actionDone(target));
       return true;
     } catch (error) {
-      set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null, error instanceof ApiError && error.modified);
+      const refusal = error instanceof ApiError ? error : null;
+      set(target, "failed", errorMessage(error), refusal?.field ?? null, refusal?.modified ?? false, refusal?.changed ?? false);
       toast.error(actionLabel(target), { description: errorMessage(error) });
       return false;
     }
   }
 
-  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null, modified = false) {
-    states.value[actionKey(target)] = { target, status, message, field, modified };
+  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null, modified = false, changed = false) {
+    states.value[actionKey(target)] = { target, status, message, field, modified, changed };
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig };
 });
 
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
+  if (isConfigAction(action)) return `${configPath(proto)}/${configFile(action)}`;
   if (isSkillAction(action)) {
     const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;
     if (action === "skill-add") return level;

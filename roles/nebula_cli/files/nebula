@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nebula: manages the Protos of a Nebula server, their Pulsars, the Skills of Claude and the disk of its Docker, as dev.
+"""nebula: manages the Protos of a Nebula server, their Pulsars, the Skills and configuration of Claude and the disk of its Docker, as dev.
 
     nebula proto create <name>   create a Proto: its GitHub repository, its folder, its Claude session
     nebula proto create --local <name>
@@ -97,6 +97,16 @@
                                  place since installed (exit status 4), unless --force overwrites it
     nebula skill remove <name> --global|--proto <proto>
                                  remove a Skill, and what nebula knows of it
+    nebula config show --global|--proto <proto>
+                                 print in JSON the CLAUDE.md and the settings.json of Claude of a level,
+                                 each with its SHA-256, and the settings Ansible enforces: see
+                                 nebula config --help
+    nebula config write settings|claude-md --global|--proto <proto> --expect <sha256|none>
+                                 replace the settings.json or the CLAUDE.md of a level with what is read
+                                 on stdin, only if it is still the file of that SHA-256 (none: no file
+                                 yet; exit status 3 when it changed). settings.json is a JSON object,
+                                 merged with what Ansible enforces, which it never changes; those of a
+                                 Proto are in its repository, never committed
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -253,8 +263,16 @@ class SkillModified(NebulaError):
 # The exit status of nebula skill update when a Skill was modified in place: --force overwrites it.
 SKILL_MODIFIED_STATUS = 4
 
+class ConfigChanged(NebulaError):
+    """A file of the configuration of Claude changed since it was read: read it again, then write."""
+
+
+# The exit status of nebula config write when the file changed since it was read, as for the Guests.
+CONFIG_CHANGED_STATUS = 3
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
-ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS))
+ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
+                  (ConfigChanged, CONFIG_CHANGED_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -293,9 +311,21 @@ def load_config():
             "guests_file": pathlib.Path(section["guests_file"]),
             "guests_sync_unit": section["guests_sync_unit"],
             "skills_file": pathlib.Path(section["skills_file"]),
+            "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
+
+
+def managed_settings(text, path):
+    """The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role), as a JSON object."""
+    try:
+        settings = json.loads(text)
+    except ValueError as error:
+        raise NebulaError(f"cannot read managed_settings in {path}: {error}") from None
+    if not isinstance(settings, dict):
+        raise NebulaError(f"cannot read managed_settings in {path}: it must be a JSON object")
+    return settings
 
 
 def run(*command, cwd=None, input=None):
@@ -321,6 +351,27 @@ def session_unit(name):
 
 def session_state(name):
     return run("systemctl", "--user", "is-active", session_unit(name)).stdout.strip() or "unknown"
+
+
+def session_started(name, state):
+    """When an active session started, in UTC to the microsecond: a change of the configuration of
+    Claude made after it takes effect once it restarts. None when it is not active, or systemd cannot tell."""
+    if state != "active":
+        return None
+    value = run("systemctl", "--user", "show", "--property=ActiveEnterTimestamp", "--value",
+                "--timestamp=us+utc", session_unit(name)).stdout.split()
+    # Sun 2026-10-04 12:00:01.250000 UTC: the day of the week depends on the locale, not the rest.
+    try:
+        started = datetime.datetime.strptime(" ".join(value[1:3]), "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        return None
+    return started.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def session_fields(name):
+    """The state of a Claude session and when it started, as nebula proto list --json gives them."""
+    state = session_state(name)
+    return {"session": state, "session_started": session_started(name, state)}
 
 
 def proto_folders(protos_dir):
@@ -458,9 +509,12 @@ never renamed nor removed:
         "url": "https://shop.example.com",   did not generate
         "port": 80}],
      "session": "active",              the state of its Claude session, from systemctl is-active
+     "session_started": "2026-10-04T12:00:01.250000Z",
+                                       when its active session started, in UTC; else null
      "github": "https://github.com/my-protos/shop"}],
                                        its repository on GitHub, from the origin remote; else null
-   "nursery": {"session": "active"}}   the state of the Claude session of the Nursery
+   "nursery": {"session": "active",    the state of the Claude session of the Nursery
+               "session_started": "2026-10-04T12:00:01.250000Z"}}
 """
 
 
@@ -533,14 +587,14 @@ def describe_proto(folder, config):
         "services": services,
         "error": error,
         "previews": preview_entries(folder, config),
-        "session": session_state(folder.name),
+        **session_fields(folder.name),
         "github": github_repository(folder),
     }
 
 
 def list_protos_json(config):
     protos = [describe_proto(folder, config) for folder in proto_folders(config["protos_dir"])]
-    print(json.dumps({"protos": protos, "nursery": {"session": session_state(NURSERY)}}, indent=2))
+    print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
 
 def existing_proto(name, config):
@@ -3112,6 +3166,192 @@ def forget_proto_skills(name, config):
         write_skill_state(kept, config)
 
 
+# The configuration of Claude of a level (ADR 0021): global, in ~/.claude for every session of dev, the
+# Nursery and the Pulsars included; or of a Proto, in its repository, never committed by nebula.
+# Each file, relative to the home of dev, then to the folder of a Proto.
+CONFIG_FILES = {
+    "settings": (".claude/settings.json", ".claude/settings.json"),
+    "claude-md": (".claude/CLAUDE.md", "CLAUDE.md"),
+}
+CONFIG_JSON_FORMAT = """\
+nebula config show prints one JSON object, for the Observatory. Fields may be added, never renamed
+nor removed:
+
+  {"level": "proto",                   global, or proto
+   "proto": "shop",                    the Proto of the level; null when global
+   "claude_md": {                      ~/.claude/CLAUDE.md, or CLAUDE.md at the root of the Proto
+     "path": "/home/dev/protos/shop/CLAUDE.md",
+     "sha256": "9f2c...",              the SHA-256 of the file, the --expect of a write; none without one
+     "text": "# Shop\\n",              its text; "" without one
+     "committed": false},              of a Proto: whether it is committed as it is on disk, which its
+                                       Pulsars need, once pushed; null when global
+   "settings": {                       ~/.claude/settings.json, or .claude/settings.json of the Proto
+     "path": "/home/dev/protos/shop/.claude/settings.json",
+     "sha256": "none",
+     "text": "",
+     "error": null,                    why its text is no JSON object; else null
+     "committed": false},
+   "managed": {                        the settings Ansible enforces globally, by their path: never
+     "permissions.defaultMode": "auto"}}   changed by nebula, nor set by a Proto
+"""
+# A missing value, apart from null.
+ABSENT = object()
+
+
+def config_dir(proto, config):
+    """The folder of the configuration of a level: the home of dev, or the folder of the Proto."""
+    if proto is None:
+        return pathlib.Path.home()
+    return existing_proto(proto, config)
+
+
+def config_path(what, proto, config):
+    """A file of the configuration of a level. A link would lead nebula to read or replace a file
+    elsewhere: refused, as for the Skills of a Proto."""
+    folder = config_dir(proto, config)
+    relative = pathlib.Path(CONFIG_FILES[what][proto is not None])
+    path = folder / relative
+    for part in ([folder] if proto is not None else []) + [folder / parent for parent in relative.parents[:-1]] + [path]:
+        if part.is_symlink():
+            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
+    return path
+
+
+def read_config_file(path):
+    """The bytes of a file of the configuration, and their SHA-256; b"" and none without it."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return b"", "none"
+    except OSError as error:
+        raise NebulaError(f"cannot read {path}: {error}") from None
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def settings_object(text, source):
+    """The settings of Claude as a JSON object; NebulaError naming where they come from otherwise."""
+    try:
+        settings = json.loads(text)
+    except ValueError as error:
+        raise NebulaError(f"{source} is no JSON object: {error}") from None
+    if not isinstance(settings, dict):
+        raise NebulaError(f"{source} is no JSON object")
+    return settings
+
+
+def managed_leaves(managed, prefix=()):
+    """Each setting Ansible enforces, as its path and its value."""
+    for key, value in managed.items():
+        if isinstance(value, dict):
+            yield from managed_leaves(value, (*prefix, key))
+        else:
+            yield (*prefix, key), value
+
+
+def setting_at(settings, path):
+    """The value at a path of the settings: ABSENT without one, the settings themselves when a step of
+    the path holds no object, which no value equals."""
+    value = settings
+    for key in path:
+        if not isinstance(value, dict):
+            return settings
+        if key not in value:
+            return ABSENT
+        value = value[key]
+    return value
+
+
+def merged(settings, managed):
+    """The settings with what Ansible enforces merged in, as the claude role merges it."""
+    result = dict(settings)
+    for key, value in managed.items():
+        result[key] = merged(result[key], value) if isinstance(value, dict) and isinstance(result.get(key), dict) else value
+    return result
+
+
+def check_managed(settings, current, proto, managed):
+    """Refuses settings that change what Ansible enforces: globally, its value or none; on a Proto, none
+    or the one it already had, since the settings of a project win over the global ones in Claude Code."""
+    for path, value in managed_leaves(managed):
+        given = setting_at(settings, path)
+        allowed = value if proto is None else setting_at(current, path)
+        if given is not ABSENT and (given is settings or given != allowed):
+            name = ".".join(path)
+            if proto is None:
+                raise NebulaError(f"{name} is managed by Ansible ({json.dumps(value)}): nebula never changes it")
+            raise NebulaError(f"{name} is managed by Ansible ({json.dumps(value)}) for every session: a Proto never "
+                              "sets it, since it would win over the global one")
+
+
+@contextlib.contextmanager
+def config_lock(config):
+    """One change of the configuration of Claude at a time: the Observatory and a terminal may write it at
+    once, and each checks the file it read before it replaces it. Next to the state file of the Skills."""
+    folder = config["skills_file"].parent
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(folder / "config.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the configuration of Claude: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def show_config(proto, config):
+    folder = config_dir(proto, config)
+    shown = {"level": GLOBAL if proto is None else PROTO, "proto": proto}
+    for key, what in (("claude_md", "claude-md"), ("settings", "settings")):
+        path = config_path(what, proto, config)
+        data, digest = read_config_file(path)
+        text = data.decode(errors="replace")
+        entry = {"path": str(path), "sha256": digest, "text": text}
+        if what == "settings":
+            entry["error"] = None
+            if digest != "none":
+                try:
+                    settings_object(text, path)
+                except NebulaError as error:
+                    entry["error"] = str(error)
+        entry["committed"] = None if proto is None else is_committed(folder, path)
+        shown[key] = entry
+    shown["managed"] = {".".join(path): value for path, value in managed_leaves(config["managed_settings"])}
+    print(json.dumps(shown, indent=2))
+
+
+def write_config(what, proto, expect, text, config):
+    """Replaces a file of the configuration of a level with text, only if it is still the one read: its
+    SHA-256, or none when there was none. settings.json is checked and merged with what Ansible enforces
+    first. Never half written."""
+    path = config_path(what, proto, config)
+    managed = config["managed_settings"]
+    if what == "settings":
+        settings = settings_object(text, "the settings given")
+    with config_lock(config):
+        data, digest = read_config_file(path)
+        if digest != expect:
+            raise ConfigChanged(f"{path} changed since it was read: read it again")
+        if what == "settings":
+            try:
+                current = settings_object(data.decode(errors="replace"), path) if data else {}
+            except NebulaError:
+                current = {}
+            check_managed(settings, current, proto, managed)
+            text = json.dumps(merged(settings, managed) if proto is None else settings, indent=2) + "\n"
+        global_level = proto is None
+        try:
+            path.parent.mkdir(mode=0o700 if global_level else 0o755, parents=True, exist_ok=True)
+            mode = 0o600 if global_level else (path.stat().st_mode & 0o777 if data else 0o644)
+            write_atomically(path, text, mode)
+        except OSError as error:
+            raise NebulaError(f"cannot write {path}: {error}") from None
+    if global_level:
+        print(f"Wrote {path}: every Claude session reads it once restarted, the Nursery and the Pulsars included")
+    else:
+        print(f"Wrote {path}, not committed: the session of {proto} reads it once restarted, its Pulsars once "
+              "committed and pushed")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -3140,7 +3380,7 @@ def turn_count(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests,skill}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests,skill,config}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -3421,6 +3661,41 @@ def parse_arguments():
     )
     skill_remove_parser.add_argument("name")
     skill_level(skill_remove_parser)
+    config_parser = commands.add_parser(
+        "config", help="read and write the CLAUDE.md and the settings.json of Claude, global or of a Proto (ADR 0021)",
+        epilog=CONFIG_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    config_actions = config_parser.add_subparsers(dest="action", required=True)
+
+    def config_level(action_parser):
+        level = action_parser.add_mutually_exclusive_group(required=True)
+        level.add_argument(
+            "--global", dest="global_level", action="store_true",
+            help="~/.claude/settings.json and ~/.claude/CLAUDE.md: for every session, the Nursery and the Pulsars included",
+        )
+        level.add_argument(
+            "--proto", metavar="PROTO",
+            help=".claude/settings.json and CLAUDE.md of the repository of a Proto, never committed by nebula: its "
+                 "Pulsars see them once committed and pushed",
+        )
+
+    config_show_parser = config_actions.add_parser(
+        "show", help="print in JSON the CLAUDE.md and the settings.json of a level, with their SHA-256",
+        epilog=CONFIG_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    config_level(config_show_parser)
+    config_write_parser = config_actions.add_parser(
+        "write", help="replace the CLAUDE.md or the settings.json of a level with what is read on stdin, if unchanged "
+                      "since read",
+    )
+    config_write_parser.add_argument(
+        "file", choices=sorted(CONFIG_FILES),
+        help="settings: a JSON object, merged with what Ansible enforces, which it never changes; claude-md: any text",
+    )
+    config_level(config_write_parser)
+    config_write_parser.add_argument(
+        "--expect", required=True, help="the SHA-256 of the file as it was read, or none when there was none",
+    )
     arguments = parser.parse_args()
     # <proto>.<pulsar>, as the units of a Pulsar give them.
     for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
@@ -3482,6 +3757,10 @@ def main():
             update_skills(arguments.names, arguments.source, arguments.proto, arguments.force, config)
         elif arguments.command == "skill":
             remove_skill(arguments.name, arguments.proto, config)
+        elif arguments.command == "config" and arguments.action == "show":
+            show_config(arguments.proto, config)
+        elif arguments.command == "config":
+            write_config(arguments.file, arguments.proto, arguments.expect, sys.stdin.read(), config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":

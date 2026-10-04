@@ -22,8 +22,24 @@ export interface Store {
   /** The failed attempts of an address since a time, oldest first. */
   failuresSince(address: string, since: number): number[];
   clearFailures(address: string): void;
+  /**
+   * Notes a change of the configuration of Claude, global (proto null) or of a Proto: the sessions
+   * started before it must restart to read it.
+   */
+  noteConfigChange(proto: string | null, at: number): void;
+  /** The last change of the configuration of Claude, globally and of each Proto. */
+  configChanges(): ConfigChanges;
   close(): void;
 }
+
+/** When the configuration of Claude last changed, in milliseconds since the epoch: globally, and of each Proto. */
+export interface ConfigChanges {
+  global: number | null;
+  protos: Record<string, number>;
+}
+
+/** The scope of the global changes in the database: never the name of a Proto. */
+const GLOBAL_SCOPE = "";
 
 function digest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -51,6 +67,7 @@ export function openStore(path: string): Store {
     );
     CREATE TABLE IF NOT EXISTS login_failures (address TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS login_failures_by_address ON login_failures (address, at);
+    CREATE TABLE IF NOT EXISTS config_changes (scope TEXT PRIMARY KEY, at INTEGER NOT NULL);
   `);
 
   const insertSession = db.prepare("INSERT INTO sessions (id, csrf_token, created_at, expires_at) VALUES (?, ?, ?, ?)");
@@ -63,6 +80,10 @@ export function openStore(path: string): Store {
   const selectFailures = db.prepare("SELECT at FROM login_failures WHERE address = ? AND at > ? ORDER BY at");
   const deleteFailures = db.prepare("DELETE FROM login_failures WHERE address = ?");
   const deleteOldFailures = db.prepare("DELETE FROM login_failures WHERE at <= ?");
+  const upsertChange = db.prepare(
+    "INSERT INTO config_changes (scope, at) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET at = max(at, excluded.at)",
+  );
+  const selectChanges = db.prepare("SELECT scope, at FROM config_changes");
 
   return {
     createSession(now) {
@@ -98,6 +119,17 @@ export function openStore(path: string): Store {
     },
     clearFailures(address) {
       deleteFailures.run(address);
+    },
+    noteConfigChange(proto, at) {
+      upsertChange.run(proto ?? GLOBAL_SCOPE, at);
+    },
+    configChanges() {
+      const changes: ConfigChanges = { global: null, protos: {} };
+      for (const { scope, at } of selectChanges.all() as { scope: string; at: number }[]) {
+        if (scope === GLOBAL_SCOPE) changes.global = at;
+        else changes.protos[scope] = at;
+      }
+      return changes;
     },
     close() {
       db.close();

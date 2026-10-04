@@ -33,7 +33,7 @@ async function copy(text: string) {
           <component :is="ICONS.nursery" class="size-4 text-muted-foreground" aria-hidden="true" />
           {{ t("nursery.title") }}
         </CardTitle>
-        <SessionControl v-if="protos.nursery" :name="NURSERY" :session="protos.nursery.session" />
+        <SessionControl v-if="protos.nursery" :name="NURSERY" :session="protos.nursery.session" :restart-needed="protos.nursery.restartNeeded" />
         <Skeleton v-else class="h-8 w-40" />
       </div>
       <CardDescription>{{ t("nursery.description") }}</CardDescription>

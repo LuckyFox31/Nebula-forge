@@ -26,6 +26,7 @@ export const router = createRouter({
           children: [
             { path: "", name: "proto-configurations", redirect: { name: "proto-configurations-skills" } },
             { path: "skills", name: "proto-configurations-skills", component: () => import("@/pages/proto/configurations/ProtoSkillsTab.vue") },
+            { path: "claude", name: "proto-configurations-claude", component: () => import("@/pages/proto/configurations/ProtoClaudeTab.vue") },
           ],
         },
       ],
@@ -37,6 +38,7 @@ export const router = createRouter({
       children: [
         { path: "", name: "configurations", redirect: { name: "configurations-skills" } },
         { path: "skills", name: "configurations-skills", component: () => import("@/pages/configurations/SkillsTab.vue") },
+        { path: "claude", name: "configurations-claude", component: () => import("@/pages/configurations/ClaudeTab.vue") },
       ],
     },
     { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },

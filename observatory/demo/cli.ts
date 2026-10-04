@@ -4,6 +4,7 @@ import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsa
 import { pulseReport } from "./data.ts";
 import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
+import { showConfig, writeConfig } from "./claude-config.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
@@ -21,14 +22,14 @@ const GITHUB = "https://github.com/nebula-protos";
 export function readsOnly(args: string[]): boolean {
   const command = args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ");
   return (
-    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect"].includes(command) ||
+    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
 }
 
-/** Runs a command of the CLI on the state, which it may change, and gives what it prints. */
-export function runDemoCommand(state: DemoState, args: string[], now: number): string {
+/** Runs a command of the CLI on the state, which it may change, with what it reads on its input, and gives what it prints. */
+export function runDemoCommand(state: DemoState, args: string[], now: number, input = ""): string {
   const split = args.indexOf("--");
   const head = split < 0 ? args : args.slice(0, split);
   const names = split < 0 ? [] : args.slice(split + 1);
@@ -56,7 +57,7 @@ export function runDemoCommand(state: DemoState, args: string[], now: number): s
     case "session start":
     case "session stop":
     case "session restart":
-      return session(state, words[1]!, names[0]!);
+      return session(state, words[1]!, names[0]!, now);
     case "docker clean":
       if (flags.includes("--dry-run")) return json(state.clean);
       state.clean = { images: { count: 0, bytes: 0 }, containers: { count: 0, bytes: 0 }, build_cache: { count: 0, bytes: 0 }, total: 0 };
@@ -109,6 +110,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number): s
     }
     case "skill remove":
       return removeSkill(state, names[0]!, skillLevel(state, option("proto")));
+    case "config show":
+      return json(showConfig(state, option("proto") ?? null));
+    case "config write settings":
+    case "config write claude-md":
+      return writeConfig(state, words[2] as "settings" | "claude-md", option("proto") ?? null, option("expect")!, input);
     default:
       throw new DemoError(`the demo CLI does not know nebula ${args.join(" ")}`);
   }
@@ -267,13 +273,12 @@ function unexpose(state: DemoState, name: string, serviceName: string): string {
   return `Removed the Preview of ${serviceName}.\n`;
 }
 
-function session(state: DemoState, verb: string, name: string): string {
-  if (name === "nursery") {
-    if (verb === "stop") throw new DemoError("the Nursery is never stopped: restart it instead");
-    state.nursery.session = "active";
-  } else {
-    findProto(state, name).session = verb === "stop" ? "inactive" : "active";
-  }
+function session(state: DemoState, verb: string, name: string, now: number): string {
+  if (name === "nursery" && verb === "stop") throw new DemoError("the Nursery is never stopped: restart it instead");
+  const target = name === "nursery" ? state.nursery : findProto(state, name);
+  // A start of a running session leaves it as it was, as systemd does.
+  if (verb === "stop") Object.assign(target, { session: "inactive", session_started: null });
+  else if (verb === "restart" || target.session !== "active") Object.assign(target, { session: "active", session_started: new Date(now).toISOString() });
   return `The Claude session of ${name} is ${verb === "stop" ? "stopped" : "running"}.\n`;
 }
 

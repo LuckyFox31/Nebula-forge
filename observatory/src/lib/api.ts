@@ -12,6 +12,8 @@ export class ApiError extends Error {
     readonly field: string | null = null,
     /** Whether the refusal is of a Skill modified in place since installed: an update asks before overwriting it. */
     readonly modified = false,
+    /** Whether the refusal is of a file changed since it was read: the editor offers to read it again. */
+    readonly changed = false,
   ) {
     super(message);
   }
@@ -40,9 +42,15 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     throw new ApiError(0, i18n.global.t("errors.noAnswer"));
   }
   if (response.status === 204) return undefined as T;
-  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null; modified?: boolean };
+  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null; modified?: boolean; changed?: boolean };
   if (!response.ok) {
-    throw new ApiError(response.status, data.error ?? i18n.global.t("errors.unexpected", { status: response.status }), data.field ?? null, data.modified === true);
+    throw new ApiError(
+      response.status,
+      data.error ?? i18n.global.t("errors.unexpected", { status: response.status }),
+      data.field ?? null,
+      data.modified === true,
+      data.changed === true,
+    );
   }
   return data as T;
 }

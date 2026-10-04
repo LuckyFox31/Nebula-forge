@@ -5,6 +5,7 @@ import type { GuestsState } from "../shared/guests.ts";
 import type { CliProto } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
 import type { InstalledSkill } from "../shared/skills.ts";
+import type { DemoConfigs } from "./claude-config.ts";
 
 // The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
 // (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
@@ -20,7 +21,7 @@ export type DemoPulsar = Omit<CliPulsar, "next">;
 
 export interface DemoState {
   protos: DemoProto[];
-  nursery: { session: string };
+  nursery: { session: string; session_started: string | null };
   volumes: Volume[];
   clean: CleanEstimate;
   pulsars: DemoPulsar[];
@@ -30,6 +31,8 @@ export interface DemoState {
   pulses: PulseReport[];
   /** The Skills, global and of the Protos, as nebula skill list gives them. */
   skills: InstalledSkill[];
+  /** The CLAUDE.md and settings.json of each level, as nebula config shows them. */
+  configs: DemoConfigs;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

@@ -13,6 +13,7 @@ import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
+import type { ClaudeConfig } from "../shared/claude-config.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -189,6 +190,33 @@ describe("demo nebula CLI", () => {
     expect(guests.find((guest) => guest.email === "alice@client.example")?.protos).toEqual([]);
     expect(guests.find((guest) => guest.email === "bob@studio.example")?.protos).toEqual(["atlas"]);
     expect(protos.shop).toBeUndefined();
+  });
+
+  it("writes the configuration of Claude with the digest read, refusing the default mode, then asks to restart the sessions", async () => {
+    const { config } = await json<{ config: ClaudeConfig }>("/api/configurations/global/claude");
+    expect(config.managed).toEqual({ "permissions.defaultMode": "auto" });
+    expect(config.claude_md.text).toMatch(/Rules/);
+    const settings = { text: '{"model": "opus"}', expect: config.settings.sha256 };
+    const refused = await request("/api/configurations/global/claude/settings", { method: "POST", body: { ...settings, text: '{"permissions": {"defaultMode": "default"}}' } });
+    expect(refused.status).toBe(502);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/permissions.defaultMode is managed by Ansible/);
+    expect((await request("/api/configurations/global/claude/settings", { method: "POST", body: settings })).status).toBe(200);
+    const changed = await request("/api/configurations/global/claude/settings", { method: "POST", body: settings });
+    expect(changed.status).toBe(502);
+    expect(await changed.json()).toMatchObject({ changed: true });
+    const written = (await json<{ config: ClaudeConfig }>("/api/configurations/global/claude")).config.settings.text;
+    expect(JSON.parse(written)).toEqual({ model: "opus", permissions: { defaultMode: "auto" } });
+
+    let state = await json<ProtosState>("/api/protos");
+    expect(state.nursery.restartNeeded).toBe(true);
+    expect(state.protos.filter((proto) => proto.session === "active").every((proto) => proto.restartNeeded)).toBe(true);
+    expect((await request("/api/sessions/nursery/restart", { method: "POST" })).status).toBe(200);
+    state = await json<ProtosState>("/api/protos");
+    expect(state.nursery.restartNeeded).toBe(false);
+
+    const shop = (await json<{ config: ClaudeConfig }>("/api/configurations/protos/shop/claude")).config;
+    expect(shop.claude_md.committed).toBe(false);
+    expect((await request("/api/configurations/protos/shop/claude/claude-md", { method: "POST", body: { text: "# Shop\n", expect: shop.claude_md.sha256 } })).status).toBe(200);
   });
 
   it("gives global Skills, one modified in place and one installed outside of Nebula", async () => {
