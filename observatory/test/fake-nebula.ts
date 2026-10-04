@@ -4,6 +4,7 @@ import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
+import type { McpConfig } from "../shared/mcp.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
@@ -14,7 +15,8 @@ import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
 // its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; prints the JSON of
 // FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect, that of FAKE_NEBULA_CONFIG for
-// config show; writes its input in FAKE_NEBULA_CONFIG_WRITTEN for config write, whatever it expects; a line for any other command.
+// config show; writes its input in FAKE_NEBULA_CONFIG_WRITTEN for config write, whatever it expects; prints the JSON of
+// FAKE_NEBULA_MCP for config mcp show; writes its input in FAKE_NEBULA_MCP_WRITTEN for config mcp set; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -57,6 +59,11 @@ elif [ "$1 $2" = "skill list" ]; then
   cat "$FAKE_NEBULA_SKILLS"
 elif [ "$1 $2" = "skill inspect" ]; then
   cat "$FAKE_NEBULA_SKILL_SOURCE"
+elif [ "$1 $2 $3" = "config mcp show" ]; then
+  cat "$FAKE_NEBULA_MCP"
+elif [ "$1 $2 $3" = "config mcp set" ]; then
+  cat > "$FAKE_NEBULA_MCP_WRITTEN"
+  echo "Wrote"
 elif [ "$1 $2" = "config show" ]; then
   cat "$FAKE_NEBULA_CONFIG"
 elif [ "$1 $2" = "config write" ]; then
@@ -201,6 +208,28 @@ export function claudeConfig(fields: Partial<ClaudeConfig> = {}): ClaudeConfig {
   };
 }
 
+/** The MCP servers of a level, as nebula config mcp show gives them: global by default, one server whose token is set. */
+export function mcpConfig(fields: Partial<McpConfig> = {}): McpConfig {
+  return {
+    level: "global",
+    proto: null,
+    path: "/home/dev/.claude.json",
+    sha256: "2b7e8f0c1d4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c",
+    error: null,
+    committed: null,
+    servers: [
+      {
+        name: "linear",
+        config: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${NEBULA_MCP_LINEAR}" } },
+        variables: [{ name: "NEBULA_MCP_LINEAR", token: true, present: true }],
+        missing: false,
+      },
+    ],
+    tokens_file: "/home/dev/.config/nebula/mcp.env",
+    ...fields,
+  };
+}
+
 /** A source as nebula skill inspect --json gives it. */
 export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
   return {
@@ -238,6 +267,8 @@ export function installFakeNebula(directory: string) {
     skillSource: join(directory, "skill-source.json"),
     config: join(directory, "config.json"),
     configWritten: join(directory, "config-written"),
+    mcp: join(directory, "mcp.json"),
+    mcpWritten: join(directory, "mcp-written"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -260,6 +291,8 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_SKILL_SOURCE = files.skillSource;
   process.env.FAKE_NEBULA_CONFIG = files.config;
   process.env.FAKE_NEBULA_CONFIG_WRITTEN = files.configWritten;
+  process.env.FAKE_NEBULA_MCP = files.mcp;
+  process.env.FAKE_NEBULA_MCP_WRITTEN = files.mcpWritten;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -327,6 +360,18 @@ export function installFakeNebula(directory: string) {
         return null;
       }
     },
+    /** What config mcp show prints. */
+    setMcp(config: McpConfig) {
+      writeFileSync(files.mcp, JSON.stringify(config));
+    },
+    /** What the last config mcp set read on its input; null before any. */
+    mcpWritten(): string | null {
+      try {
+        return readFileSync(files.mcpWritten, "utf8");
+      } catch {
+        return null;
+      }
+    },
     /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
     setFailure(message: string, status = 1) {
       writeFileSync(files.fails, message);
@@ -369,5 +414,6 @@ export function installFakeNebula(directory: string) {
   fake.setSkills([installedSkill()]);
   fake.setSkillSource(skillSource());
   fake.setConfig(claudeConfig());
+  fake.setMcp(mcpConfig());
   return fake;
 }
