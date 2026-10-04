@@ -4512,7 +4512,7 @@
           {{ verify_skill_other_dir }} exists: remove them before running the verification
         quiet: true
 
-    - name: Check that nebula skill installs a Skill from GitHub globally, then on a Proto alone, and removes it
+    - name: Check that nebula skill installs a Skill from GitHub globally, updates it, then on a Proto alone, and removes it
       become: true
       become_user: "{{ claude_user }}"
       # nebula proto delete stops the Claude session of the Proto, a user unit of dev.
@@ -4606,6 +4606,120 @@
               - verify_skill_listed[0].source == verify_skill_repository
               - verify_skill_listed[0].commit == verify_skill_push.stdout_lines[-1]
             fail_msg: "The test Skill is not installed as it should: {{ verify_skill_list.stdout }}"
+            quiet: true
+
+        # Updated to a new commit of its source, found on demand; refused once modified in place, then
+        # overwritten with --force.
+        - name: As dev, push a new commit of the test Skill
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ verify_skill_repository }} "$work" -- --quiet
+            cd "$work"
+            echo 'Say NEBULA-SKILL-UPDATED.' >> skills/{{ verify_skill_name }}/SKILL.md
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --all --message 'Update the test Skill'
+            git push --quiet origin main
+            git rev-parse HEAD
+          args:
+            executable: /bin/bash
+          register: verify_skill_push_newer
+          changed_when: true
+
+        - name: As dev, check the newer commits of the sources of the global Skills
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, --global, --check, --json]
+          register: verify_skill_check
+          changed_when: false
+
+        - name: Assert that the check finds the new commit, the test Skill still at the first one
+          vars:
+            verify_skill_checked: >-
+              {{ (verify_skill_check.stdout | from_json).skills | selectattr('name', 'equalto', verify_skill_name) | first }}
+          ansible.builtin.assert:
+            that:
+              - verify_skill_checked.commit == verify_skill_push.stdout_lines[-1]
+              - verify_skill_checked.latest == verify_skill_push_newer.stdout_lines[-1]
+              - verify_skill_checked.latest_error is none
+            fail_msg: "nebula skill list --check read: {{ verify_skill_check.stdout }}"
+            quiet: true
+
+        - name: As dev, update the test Skill
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, update, --global, --, "{{ verify_skill_name }}"]
+          register: verify_skill_update
+          changed_when: true
+
+        - name: As dev, list the global Skills after the update
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, --global, --json]
+          register: verify_skill_list_updated
+          changed_when: false
+
+        - name: Read the SKILL.md of the updated test Skill
+          ansible.builtin.slurp:
+            path: "{{ verify_skill_dir }}/SKILL.md"
+          register: verify_skill_updated_file
+
+        - name: Assert that the test Skill is at the new commit, as installed
+          vars:
+            verify_skill_updated: >-
+              {{ (verify_skill_list_updated.stdout | from_json).skills | selectattr('name', 'equalto', verify_skill_name) | first }}
+          ansible.builtin.assert:
+            that:
+              - verify_skill_updated.commit == verify_skill_push_newer.stdout_lines[-1]
+              - verify_skill_updated.status == 'tracked'
+              - "'NEBULA-SKILL-UPDATED' in (verify_skill_updated_file.content | b64decode)"
+            fail_msg: "The test Skill is not updated: {{ verify_skill_update.stdout }} {{ verify_skill_list_updated.stdout }}"
+            quiet: true
+
+        - name: As dev, modify the test Skill in place
+          ansible.builtin.copy:
+            content: "Changed in place by the verification.\n"
+            dest: "{{ verify_skill_dir }}/notes.md"
+            mode: "0644"
+
+        - name: As dev, update the modified test Skill without --force
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, update, --global, --, "{{ verify_skill_name }}"]
+          register: verify_skill_update_refused
+          changed_when: false
+          failed_when: verify_skill_update_refused.rc != 4
+
+        - name: Read the notes of the refused test Skill
+          ansible.builtin.slurp:
+            path: "{{ verify_skill_dir }}/notes.md"
+          register: verify_skill_notes_refused
+
+        - name: As dev, update the modified test Skill with --force
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, update, --global, --force, --, "{{ verify_skill_name }}"]
+          register: verify_skill_update_forced
+          changed_when: true
+
+        - name: As dev, list the global Skills after the forced update
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, --global, --json]
+          register: verify_skill_list_forced
+          changed_when: false
+
+        - name: Read the notes of the overwritten test Skill
+          ansible.builtin.slurp:
+            path: "{{ verify_skill_dir }}/notes.md"
+          register: verify_skill_notes_forced
+
+        - name: Assert that the change in place was refused, then overwritten with --force
+          vars:
+            verify_skill_forced: >-
+              {{ (verify_skill_list_forced.stdout | from_json).skills | selectattr('name', 'equalto', verify_skill_name) | first }}
+          ansible.builtin.assert:
+            that:
+              - "'modified in place' in verify_skill_update_refused.stderr"
+              - (verify_skill_notes_refused.content | b64decode) == 'Changed in place by the verification.\n'
+              - (verify_skill_notes_forced.content | b64decode) == 'Read me too.\n'
+              - verify_skill_forced.status == 'tracked'
+              - verify_skill_forced.commit == verify_skill_push_newer.stdout_lines[-1]
+            fail_msg: "The forced update did not go as it should: {{ verify_skill_update_refused.stderr }} {{ verify_skill_list_forced.stdout }}"
             quiet: true
 
         - name: As dev, remove the test Skill
