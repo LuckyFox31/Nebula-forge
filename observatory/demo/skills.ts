@@ -71,6 +71,11 @@ export function seedSkills(now: number): InstalledSkill[] {
   ];
 }
 
+/** "a", "a and b", "a, b and c": names as the real CLI joins them, sorted by the caller. */
+function joinedNames(names: string[]): string {
+  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 /** Whether the Skill is of the level: global with no Proto, else of that Proto. */
 function atLevel(skill: InstalledSkill, proto: string | null): boolean {
   return skill.proto === proto;
@@ -98,7 +103,7 @@ function refusal(state: DemoState, name: string, proto: string | null): string |
   }
   const protos = [...new Set(present.map((skill) => skill.proto!))].sort();
   if (protos.length === 0) return null;
-  const names = protos.length === 1 ? protos[0]! : `${protos.slice(0, -1).join(", ")} and ${protos.at(-1)}`;
+  const names = joinedNames(protos);
   return `${names} ${protos.length === 1 ? "has" : "have"} a Skill named ${name}: Claude Code would prefer the global one, and ${protos.length === 1 ? `the one of ${names}` : "theirs"} would never be used. Remove it from ${names} first, or keep it there`;
 }
 
@@ -183,7 +188,7 @@ export function updateSkills(state: DemoState, proto: string | null, what: { nam
   }
   const modified = chosen.filter((skill) => skill.status === "modified").map((skill) => skill.name).sort();
   if (modified.length && !force) {
-    const names = modified.length === 1 ? modified[0]! : `${modified.slice(0, -1).join(", ")} and ${modified.at(-1)}`;
+    const names = joinedNames(modified);
     throw new DemoError(
       `${names} ${modified.length === 1 ? "was" : "were"} modified in place since ${modified.length === 1 ? "it was" : "they were"} installed: updating would lose those changes. Overwrite them with nebula skill update ${level} --force`,
     );

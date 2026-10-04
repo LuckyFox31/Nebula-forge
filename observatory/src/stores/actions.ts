@@ -28,6 +28,8 @@ export interface ActionState {
   message: string;
   /** The field of the form a failure is about, when the API tells it (the form of a Pulsar); null otherwise. */
   field: string | null;
+  /** Whether the failure is the refusal of a Skill modified in place since installed. */
+  modified: boolean;
 }
 
 // The actions on the Protos, one at a time per Proto: kept here, and not in a page, so that the
@@ -95,14 +97,14 @@ export const useActionsStore = defineStore("actions", () => {
       toast.success(actionDone(target));
       return true;
     } catch (error) {
-      set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null);
+      set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null, error instanceof ApiError && error.modified);
       toast.error(actionLabel(target), { description: errorMessage(error) });
       return false;
     }
   }
 
-  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null) {
-    states.value[actionKey(target)] = { target, status, message, field };
+  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null, modified = false) {
+    states.value[actionKey(target)] = { target, status, message, field, modified };
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 

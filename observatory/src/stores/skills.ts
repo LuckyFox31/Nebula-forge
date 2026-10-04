@@ -1,8 +1,12 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import type { InstalledSkill, SkillList, SkillSource } from "../../shared/skills";
+import { actionKey, skillUpdateAction } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
+
+/** How an update ended: refused as modified when a Skill was changed in place since the list was read. */
+export type UpdateOutcome = "succeeded" | "modified" | "failed";
 
 /** The key of a level in the store: "" for the global Skills, else the name of the Proto. */
 function levelKey(proto: string | null): string {
@@ -73,18 +77,17 @@ export const useSkillsStore = defineStore("skills", () => {
     await load(proto);
   }
 
-  /** Updates a Skill at the current commit of its source; force overwrites the changes made in place. */
-  async function update(proto: string | null, name: string, force: boolean): Promise<boolean> {
-    const succeeded = await actions.runOnSkills({ action: force ? "skill-overwrite" : "skill-update", proto, skills: [name] }, { force });
+  /**
+   * Updates a Skill at the current commit of its source, or every Skill of the level from a source;
+   * force overwrites the changes made in place. Tells whether it succeeded, or was refused because a
+   * Skill was modified in place since the list was read.
+   */
+  async function update(proto: string | null, what: { name: string } | { source: string }, force: boolean): Promise<UpdateOutcome> {
+    const target = { action: skillUpdateAction(force), proto, ...("name" in what ? { skills: [what.name] } : { source: what.source }) };
+    const succeeded = await actions.runOnSkills(target, "name" in what ? { force } : { source: what.source, force });
     await load(proto);
-    return succeeded;
-  }
-
-  /** Updates every Skill of the level from a source, as update does. */
-  async function updateSource(proto: string | null, source: string, force: boolean): Promise<boolean> {
-    const succeeded = await actions.runOnSkills({ action: force ? "skill-overwrite" : "skill-update", proto, source }, { source, force });
-    await load(proto);
-    return succeeded;
+    if (succeeded) return "succeeded";
+    return actions.states[actionKey({ ...target, service: null })]?.modified ? "modified" : "failed";
   }
 
   async function remove(proto: string | null, name: string): Promise<boolean> {
@@ -93,5 +96,5 @@ export const useSkillsStore = defineStore("skills", () => {
     return succeeded;
   }
 
-  return { skills, error, loading, checking, load, inspect, install, check, update, updateSource, remove };
+  return { skills, error, loading, checking, load, inspect, install, check, update, remove };
 });

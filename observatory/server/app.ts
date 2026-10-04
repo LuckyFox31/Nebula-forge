@@ -15,6 +15,7 @@ import {
   PULSAR_ACTIONS,
   PULSARS_SWITCH,
   SESSION_ACTIONS,
+  skillUpdateAction,
 } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
@@ -542,7 +543,7 @@ export function createApp({
   for (const level of ["/configurations/global/skills", "/configurations/protos/:name/skills"]) {
     api.post(`${level}/update`, async (c) => {
       const body = (await c.req.json().catch(() => null)) as { source?: unknown; force?: unknown } | null;
-      if (typeof body?.source !== "string" || body.source.trim() === "" || !isForce(body.force)) {
+      if (typeof body?.source !== "string" || body.source.trim() === "" || !isForceValue(body.force)) {
         return c.json({ error: "Give the source of the Skills to update." }, 400);
       }
       const source = body.source.trim();
@@ -550,8 +551,8 @@ export function createApp({
     });
 
     api.post(`${level}/:skill/update`, async (c) => {
-      const body = (await c.req.json().catch(() => ({}))) as { force?: unknown } | null;
-      if (!isForce(body?.force)) return c.json({ error: "Say whether to overwrite the changes made in place." }, 400);
+      const body = (await c.req.json().catch(() => null)) as { force?: unknown } | null;
+      if (!isForceValue(body?.force)) return c.json({ error: "Say whether to overwrite the changes made in place." }, 400);
       const skill = c.req.param("skill");
       return updateSkills(c, { skills: [skill] }, body?.force === true, ["--", skill]);
     });
@@ -564,7 +565,8 @@ export function createApp({
     return c.req.query("check") === "1" ? ["--check"] : [];
   }
 
-  function isForce(value: unknown): boolean {
+  /** Whether force is absent, or a boolean. */
+  function isForceValue(value: unknown): boolean {
     return value === undefined || typeof value === "boolean";
   }
 
@@ -574,7 +576,7 @@ export function createApp({
     const level = proto === null ? "--global" : `--proto=${proto}`;
     return perform(
       c,
-      { action: force ? "skill-overwrite" : "skill-update", proto, service: null, ...what },
+      { action: skillUpdateAction(force), proto, service: null, ...what },
       async () => {
         await runNebula(cli, ["skill", "update", level, ...(force ? ["--force"] : []), ...args]);
         return {};

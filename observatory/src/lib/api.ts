@@ -10,6 +10,8 @@ export class ApiError extends Error {
     message: string,
     /** The field of the form the refusal is about, when the API tells it; null otherwise. */
     readonly field: string | null = null,
+    /** Whether the refusal is of a Skill modified in place since installed: an update asks before overwriting it. */
+    readonly modified = false,
   ) {
     super(message);
   }
@@ -38,8 +40,10 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     throw new ApiError(0, i18n.global.t("errors.noAnswer"));
   }
   if (response.status === 204) return undefined as T;
-  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null };
-  if (!response.ok) throw new ApiError(response.status, data.error ?? i18n.global.t("errors.unexpected", { status: response.status }), data.field ?? null);
+  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null; modified?: boolean };
+  if (!response.ok) {
+    throw new ApiError(response.status, data.error ?? i18n.global.t("errors.unexpected", { status: response.status }), data.field ?? null, data.modified === true);
+  }
   return data as T;
 }
 

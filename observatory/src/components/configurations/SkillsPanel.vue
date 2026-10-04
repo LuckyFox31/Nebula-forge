@@ -20,9 +20,11 @@ import { useSkillsStore } from "@/stores/skills";
 
 // The Skills of a level, with their source and the commit they are frozen at; install more from
 // GitHub, check on demand whether their sources have a newer commit, update one or all those of a
-// source, or remove one. An update that would lose changes made in place asks first, then overwrites.
-// A Skill installed outside of Nebula has no source: it can only be removed. Global: those every session sees, the Nursery and the Pulsars included. Of a
-// Proto: in its repository, each committed or not, since the Pulsars see only what is pushed.
+// source, or remove one. An update that would lose changes made in place asks first, then overwrites;
+// so does one refused because they were made since the list was read. A Skill installed outside of
+// Nebula has no source: it can only be removed. Global: those every session sees, the Nursery and the
+// Pulsars included. Of a Proto: in its repository, each committed or not, since the Pulsars see only
+// what is pushed.
 const props = defineProps<{
   /** The Proto of the Skills; null for the global ones. */
   proto: string | null;
@@ -57,29 +59,29 @@ function updatable(skill: InstalledSkill): boolean {
   return skill.source !== null && skill.status !== "missing";
 }
 
-async function update(skill: InstalledSkill) {
-  if (skill.status === "modified") {
-    pending.value = { name: skill.name, names: [skill.name] };
-    overwriting.value = true;
-    return;
-  }
-  await skills.update(props.proto, skill.name, false);
+/** The Skills of the update modified in place, as the list last read them. */
+function modifiedNames(name?: string, source?: string): string[] {
+  return (listed.value ?? [])
+    .filter((skill) => skill.status === "modified" && (source !== undefined ? skill.source === source : skill.name === name))
+    .map((skill) => skill.name);
 }
 
-async function updateSource(source: string) {
-  const modified = (listed.value ?? []).filter((skill) => skill.source === source && skill.status === "modified").map((skill) => skill.name);
-  if (modified.length) {
-    pending.value = { source, names: modified };
-    overwriting.value = true;
-    return;
-  }
-  await skills.updateSource(props.proto, source, false);
+function askOverwrite(name?: string, source?: string) {
+  pending.value = { name, source, names: modifiedNames(name, source) };
+  overwriting.value = true;
+}
+
+/** Updates a Skill, or all those of a source; asks first when one was modified in place, even since the list was read. */
+async function update(name?: string, source?: string) {
+  if (modifiedNames(name, source).length) return askOverwrite(name, source);
+  const outcome = await skills.update(props.proto, source !== undefined ? { source } : { name: name! }, false);
+  if (outcome === "modified") askOverwrite(name, source);
 }
 
 async function overwrite() {
   const { name, source } = pending.value;
-  const succeeded = source !== undefined ? await skills.updateSource(props.proto, source, true) : await skills.update(props.proto, name!, true);
-  if (succeeded) overwriting.value = false;
+  const outcome = await skills.update(props.proto, source !== undefined ? { source } : { name: name! }, true);
+  if (outcome === "succeeded") overwriting.value = false;
 }
 
 function askRemove(skill: InstalledSkill) {
@@ -138,7 +140,7 @@ onMounted(load);
               <span class="font-mono wrap-anywhere">{{ source }}</span>
               <span class="text-muted-foreground"> · {{ t("skills.newerSource", { n: count }, count) }}</span>
             </p>
-            <Button size="sm" :disabled="busy" @click="updateSource(source)">
+            <Button size="sm" :disabled="busy" @click="update(undefined, source)">
               <ArrowUpCircle />
               {{ t("skills.updateAll") }}
             </Button>
@@ -226,7 +228,7 @@ onMounted(load);
                     :disabled="busy"
                     :aria-label="t('skills.updateOne', { name: skill.name })"
                     :title="t('skills.update')"
-                    @click="update(skill)"
+                    @click="update(skill.name)"
                   >
                     <ArrowUpCircle />
                   </Button>

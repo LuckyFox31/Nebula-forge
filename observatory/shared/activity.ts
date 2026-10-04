@@ -72,6 +72,11 @@ export const SHARING_ACTIONS = ["sharing-mfa-on", "sharing-mfa-off"] as const;
  */
 export const SKILL_ACTIONS = ["skill-add", "skill-update", "skill-overwrite", "skill-remove"] as const;
 
+/** The update of Skills: skill-overwrite when it overwrites the changes made in place. */
+export function skillUpdateAction(force: boolean): "skill-update" | "skill-overwrite" {
+  return force ? "skill-overwrite" : "skill-update";
+}
+
 /** The updates of Skills: of a Skill (skills), or of every Skill of the level from a source (source). */
 export function isSkillUpdate(action: ActivityAction): boolean {
   return action === "skill-update" || action === "skill-overwrite";
