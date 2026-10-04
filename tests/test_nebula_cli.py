@@ -119,7 +119,8 @@ elif action == "edit":
 path.write_text(json.dumps(prs))
 """
 
-# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive; "start", "stop",
+# systemctl: the sessions listed in FAKE_ACTIVE are active, the others inactive, and "show" gives
+# FAKE_SESSION_STARTED as when each active one started; "start", "stop",
 # "restart", "enable" and "disable" fail with the message of FAKE_SYSTEMCTL_FAILS when it is set.
 # The units of the Pulsars (nebula-pulse@) keep their state in the folder FAKE_UNITS, as systemd
 # would: "enable" and "disable" (with --now, "start" and "stop" too) change it, "is-enabled" and
@@ -156,6 +157,12 @@ case "$unit" in
     esac
     exit 0 ;;
 esac
+if [ "$2" = "show" ]; then
+  for session in $FAKE_ACTIVE; do
+    [ "$unit" = "claude-rc@$session.service" ] && echo "$FAKE_SESSION_STARTED" && exit 0
+  done
+  exit 0
+fi
 if [ "$2" = "is-active" ]; then
   for session in $FAKE_ACTIVE; do
     [ "$3" = "claude-rc@$session.service" ] && echo active && exit 0
@@ -406,6 +413,7 @@ class NebulaCliTest(unittest.TestCase):
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
             f"skills_file = {self.skills_state}\n"
+            'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -1088,6 +1096,7 @@ class NebulaCliTest(unittest.TestCase):
             "error": None,
             "previews": [{"service": "web", "url": f"https://shop.{DOMAIN}", "port": 80}],
             "session": "active",
+            "session_started": None,
             "github": f"https://github.com/{ORG}/shop",
         }])
 
@@ -1101,14 +1110,29 @@ class NebulaCliTest(unittest.TestCase):
     def test_lists_no_proto_in_json_as_an_empty_list(self):
         result = self.nebula("proto", "list", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"protos": [], "nursery": {"session": "inactive"}})
+        self.assertEqual(json.loads(result.stdout), {"protos": [], "nursery": {"session": "inactive", "session_started": None}})
 
     def test_gives_the_state_of_the_session_of_the_nursery(self):
         self.add_proto("blog")
         result = self.nebula("proto", "list", "--json", FAKE_ACTIVE="nursery")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["nursery"], {"session": "active"})
+        self.assertEqual(json.loads(result.stdout)["nursery"], {"session": "active", "session_started": None})
         self.assertIn("systemctl --user is-active claude-rc@nursery.service", self.calls())
+
+    def test_gives_when_each_active_session_started(self):
+        self.add_proto("blog")
+        self.add_proto("shop")
+        result = self.nebula("proto", "list", "--json", FAKE_ACTIVE="nursery shop",
+                             FAKE_SESSION_STARTED="Sun 2026-10-04 12:00:01.250000 UTC")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = json.loads(result.stdout)
+        self.assertEqual({proto["name"]: proto["session_started"] for proto in listed["protos"]},
+                         {"blog": None, "shop": "2026-10-04T12:00:01.250000Z"})
+        self.assertEqual(listed["nursery"]["session_started"], "2026-10-04T12:00:01.250000Z")
+        # Only the active sessions are asked, in UTC to the microsecond.
+        shows = [call for call in self.calls() if " show " in call]
+        self.assertEqual(len(shows), 2)
+        self.assertIn("--timestamp=us+utc", shows[0])
 
     def test_a_proto_is_running_when_all_its_services_run(self):
         self.add_stack("shop", {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
@@ -4666,6 +4690,195 @@ class NebulaCliTest(unittest.TestCase):
         tdd = json.loads(result.stdout)["skills"][0]
         self.assertEqual(tdd["latest"], tdd["commit"])
         self.assertIn("repos/mattpocock/skills/commits/v1", "\n".join(self.calls()))
+
+    # --- config: CLAUDE.md and settings.json ------------------------------------
+
+    def show_config(self, *level):
+        result = self.nebula("config", "show", *level)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def write_config(self, what, level, expect, text):
+        return subprocess.run(
+            [sys.executable, CLI, "config", "write", what, *level, f"--expect={expect}"],
+            capture_output=True, text=True, cwd=self.root, env=self.env, input=text,
+        )
+
+    @staticmethod
+    def sha256(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_config_show_without_files(self):
+        shown = self.show_config("--global")
+        self.assertEqual(shown, {
+            "level": "global",
+            "proto": None,
+            "claude_md": {"path": str(self.home / ".claude/CLAUDE.md"), "sha256": "none", "text": "", "committed": None},
+            "settings": {"path": str(self.home / ".claude/settings.json"), "sha256": "none", "text": "", "error": None,
+                         "committed": None},
+            "managed": {"permissions.defaultMode": "auto"},
+        })
+
+    def test_config_show_reads_the_global_files_with_their_digest(self):
+        (self.home / ".claude").mkdir()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"permissions": {"defaultMode": "auto"}, "model": "opus"}\n')
+        claude_md = self.home / ".claude/CLAUDE.md"
+        claude_md.write_text("# Rules\n")
+        shown = self.show_config("--global")
+        self.assertEqual(shown["settings"]["text"], settings.read_text())
+        self.assertEqual(shown["settings"]["sha256"], self.sha256(settings))
+        self.assertEqual(shown["claude_md"], {"path": str(claude_md), "sha256": self.sha256(claude_md),
+                                              "text": "# Rules\n", "committed": None})
+
+    def test_config_show_tells_settings_that_are_no_json_object(self):
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/settings.json").write_text("[1, 2]\n")
+        self.assertIn("JSON object", self.show_config("--global")["settings"]["error"])
+        (self.home / ".claude/settings.json").write_text("{nope\n")
+        settings = self.show_config("--global")["settings"]
+        self.assertEqual(settings["text"], "{nope\n")
+        self.assertIsNotNone(settings["error"])
+
+    def test_config_write_settings_merges_what_ansible_enforces(self):
+        result = self.write_config("settings", ["--global"], "none", '{"model": "opus", "effortLevel": "high"}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = self.home / ".claude/settings.json"
+        self.assertEqual(json.loads(settings.read_text()), {
+            "model": "opus", "effortLevel": "high", "permissions": {"defaultMode": "auto"},
+        })
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertIn(str(settings), result.stdout)
+        self.assertEqual(self.show_config("--global")["settings"]["sha256"], self.sha256(settings))
+
+    def test_config_write_settings_keeps_the_other_permissions(self):
+        text = json.dumps({"permissions": {"defaultMode": "auto", "allow": ["Bash(npm test)"]}, "env": {"A": "1"}})
+        self.assertEqual(self.write_config("settings", ["--global"], "none", text).returncode, 0)
+        self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
+                         {"permissions": {"defaultMode": "auto", "allow": ["Bash(npm test)"]}, "env": {"A": "1"}})
+
+    def test_config_write_settings_refuses_to_change_the_default_mode(self):
+        (self.home / ".claude").mkdir()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"permissions": {"defaultMode": "auto"}}\n')
+        for text in ('{"permissions": {"defaultMode": "default"}}', '{"permissions": "all"}'):
+            with self.subTest(text=text):
+                result = self.write_config("settings", ["--global"], self.sha256(settings), text)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("permissions.defaultMode", result.stderr)
+                self.assertIn("Ansible", result.stderr)
+                self.assertEqual(settings.read_text(), '{"permissions": {"defaultMode": "auto"}}\n')
+
+    def test_config_write_settings_refuses_what_is_no_json_object(self):
+        for text in ("{nope", "[1, 2]", '"opus"', ""):
+            with self.subTest(text=text):
+                result = self.write_config("settings", ["--global"], "none", text)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("JSON object", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.home / ".claude/settings.json").exists())
+
+    def test_config_write_refuses_a_file_changed_since_it_was_read(self):
+        (self.home / ".claude").mkdir()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"model": "haiku"}\n')
+        read = self.sha256(settings)
+        settings.write_text('{"model": "sonnet"}\n')
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.write_config("settings", ["--global"], expect, '{"model": "opus"}')
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(settings.read_text(), '{"model": "sonnet"}\n')
+        result = self.write_config("claude-md", ["--global"], read, "# New\n")
+        self.assertEqual(result.returncode, 3)
+        self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+
+    def test_config_write_claude_md_replaces_it_as_given(self):
+        result = self.write_config("claude-md", ["--global"], "none", "# Rules\n\nAnswer in French.\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        claude_md = self.home / ".claude/CLAUDE.md"
+        self.assertEqual(claude_md.read_text(), "# Rules\n\nAnswer in French.\n")
+        result = self.write_config("claude-md", ["--global"], self.sha256(claude_md), "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(claude_md.read_text(), "")
+
+    def test_config_write_refuses_a_file_reached_through_a_link(self):
+        (self.home / ".claude").mkdir()
+        target = self.root / "elsewhere.md"
+        target.write_text("# Elsewhere\n")
+        (self.home / ".claude/CLAUDE.md").symlink_to(target)
+        result = self.write_config("claude-md", ["--global"], self.sha256(target), "# New\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(target.read_text(), "# Elsewhere\n")
+
+    def test_config_of_a_proto_is_written_in_its_repository_without_committing(self):
+        folder = self.add_repository_proto("shop")
+        before = self.proto_commits(folder)
+        shown = self.show_config("--proto", "shop")
+        self.assertEqual((shown["level"], shown["proto"]), ("proto", "shop"))
+        self.assertEqual(shown["settings"]["path"], str(folder / ".claude/settings.json"))
+        self.assertEqual(shown["claude_md"]["path"], str(folder / "CLAUDE.md"))
+        self.assertEqual(shown["managed"], {"permissions.defaultMode": "auto"})
+
+        result = self.write_config("settings", ["--proto", "shop"], "none", '{"model": "sonnet"}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        # Nothing of Ansible goes into a Proto: its settings stay its own.
+        self.assertEqual(json.loads((folder / ".claude/settings.json").read_text()), {"model": "sonnet"})
+        self.assertEqual(self.write_config("claude-md", ["--proto", "shop"], "none", "# Shop\n").returncode, 0)
+        self.assertEqual((folder / "CLAUDE.md").read_text(), "# Shop\n")
+        self.assertEqual(self.proto_commits(folder), before)
+        self.assertFalse((self.home / ".claude").exists())
+
+        shown = self.show_config("--proto", "shop")
+        self.assertEqual((shown["settings"]["committed"], shown["claude_md"]["committed"]), (False, False))
+        self.commit_proto(folder, "Configuration")
+        shown = self.show_config("--proto", "shop")
+        self.assertEqual((shown["settings"]["committed"], shown["claude_md"]["committed"]), (True, True))
+
+    def test_config_of_a_proto_never_sets_the_default_mode(self):
+        folder = self.add_repository_proto("shop")
+        for mode in ("auto", "bypassPermissions"):
+            with self.subTest(mode=mode):
+                result = self.write_config("settings", ["--proto", "shop"], "none",
+                                           json.dumps({"permissions": {"defaultMode": mode}}))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("permissions.defaultMode", result.stderr)
+                self.assertFalse((folder / ".claude/settings.json").exists())
+
+    def test_config_of_a_proto_keeps_a_default_mode_written_before(self):
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude").mkdir()
+        settings = folder / ".claude/settings.json"
+        settings.write_text('{"permissions": {"defaultMode": "plan"}}\n')
+        result = self.write_config("settings", ["--proto", "shop"], self.sha256(settings),
+                                   '{"permissions": {"defaultMode": "plan"}, "model": "opus"}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.write_config("settings", ["--proto", "shop"], self.sha256(settings), '{"model": "opus"}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(settings.read_text()), {"model": "opus"})
+
+    def test_config_refuses_an_unknown_proto_or_a_folder_reached_through_a_link(self):
+        for name in ("nope", "nursery"):
+            with self.subTest(name=name):
+                result = self.nebula("config", "show", "--proto", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude").symlink_to(self.home)
+        result = self.write_config("settings", ["--proto", "shop"], "none", '{"model": "opus"}')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertFalse((self.home / "settings.json").exists())
+
+    def test_config_needs_a_level_and_what_to_write(self):
+        for args in (("config", "show"), ("config", "write", "settings", "--expect=none"),
+                     ("config", "write", "--global", "--expect=none"),
+                     ("config", "write", "settings", "--global")):
+            with self.subTest(args=args):
+                self.assertEqual(self.nebula(*args).returncode, 2)
 
     # --- configuration --------------------------------------------------------
 

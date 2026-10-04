@@ -38,3 +38,8 @@ nebula_cli_guests_sync_unit: nebula-guests-sync
 # commit and the digest of its folder. Backed up (backup role), like ~/.claude: Ansible never installs
 # a Skill.
 nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
+
+# The configuration of Claude (ADR 0021): nebula config writes the CLAUDE.md and the settings.json of
+# dev, global or of a Proto, for the Observatory. It never changes what the claude role enforces in
+# ~/.claude/settings.json (claude_settings), and merges it into each write.
+nebula_cli_managed_settings: "{{ claude_settings }}"
