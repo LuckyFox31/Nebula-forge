@@ -21,6 +21,10 @@ vault_cloudflare_tunnel_secret: "REPLACE_WITH_THE_CLOUDFLARE_TUNNEL_SECRET="
 # Cloudflare DNS token of Traefik (see its permission in main.yml). It goes to the server.
 vault_cloudflare_dns_token: "REPLACE_WITH_THE_CLOUDFLARE_DNS_TOKEN"
 
+# Cloudflare Access token of the Observatory (see its permissions in main.yml), not the administrator
+# one. It goes to the server. scripts/wizard-cloudflare.sh walks you through creating it.
+vault_cloudflare_access_token: "REPLACE_WITH_THE_CLOUDFLARE_ACCESS_TOKEN"
+
 # Password of code-server, 12 characters or more. scripts/wizard-code-server.sh can generate one.
 vault_code_server_password: "REPLACE_WITH_THE_CODE_SERVER_PASSWORD"
 

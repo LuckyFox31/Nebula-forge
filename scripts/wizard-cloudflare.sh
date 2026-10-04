@@ -185,8 +185,8 @@ finish() {
 # ──────────────────────────────────────────────────────────────────────────
 
 
-# Human steps of the Cloudflare setup: Zero Trust, administrator token and tunnel secret in the
-# Vault, Cloudflare configuration, tunnel on the server, first login to a Preview, verification.
+# Human steps of the Cloudflare setup: Zero Trust, administrator token, Access token of the
+# Observatory and tunnel secret in the Vault, Cloudflare configuration, tunnel on the server, first login to a Preview, verification.
 # Run it from the Mac, connected to the WireGuard VPN, at any time: it keeps what is already done.
 #
 #   scripts/wizard-cloudflare.sh
@@ -212,6 +212,13 @@ vault_has() {
 import os, re, sys, yaml
 value = str((yaml.safe_load(sys.stdin) or {}).get(os.environ["KEY"], ""))
 sys.exit(0 if re.match(os.environ["RE"], value) and "REPLACE_WITH" not in value else 1)'
+}
+
+# vault_is KEY: does the Vault hold KEY with the value of $SECRET_VALUE? Never shows either.
+vault_is() {
+  ansible-vault view "$VAULT" 2>/dev/null | KEY="$1" python3 -c '
+import os, sys, yaml
+sys.exit(0 if str((yaml.safe_load(sys.stdin) or {}).get(os.environ["KEY"], "")) == os.environ["SECRET_VALUE"] else 1)'
 }
 
 # vault_set KEY: writes the value of $SECRET_VALUE as KEY in the Vault (replaced, or added at the
@@ -247,7 +254,7 @@ DOMAIN=$(inv nebula_domain)
 EMAIL=$(inv nebula_email)
 TEST_HOST="$TEST_NAME.$DOMAIN"
 
-TOTAL_STAGES=10
+TOTAL_STAGES=11
 
 banner "Nebula · Cloudflare, tunnel and Access"
 
@@ -260,9 +267,11 @@ step "${BOLD}Traefik${RESET} on the server: it sends each subdomain to the right
 step "${BOLD}Cloudflare Access${RESET} in front of every subdomain: a code sent to $EMAIL,"
 say "    then a second factor (authenticator app, passkey or security key)."
 say ""
-say "Two secrets go in the Vault, and neither travels in clear:"
+say "Three secrets go in the Vault, and none travels in clear:"
 step "an ${BOLD}administrator token${RESET}: it lets Ansible configure Cloudflare from this Mac."
 say "    It never goes to the server."
+step "an ${BOLD}Access token${RESET}: it lets the Observatory invite Guests on your Previews."
+say "    It goes to the server, readable by dev only."
 step "a ${BOLD}tunnel secret${RESET}, generated here: the server builds its tunnel token from it."
 say ""
 note "Keep the WireGuard tunnel active on the Mac: the last stages go through it."
@@ -313,6 +322,51 @@ fi
 main_reference cloudflare_admin_token
 pause "Press Enter to continue"
 
+# ── Access token of the Observatory ──────────────────────────────────────
+stage "Access token of the Observatory, in the Vault"
+say "The Observatory invites ${BOLD}Guests${RESET} on your Previews, from the phone: it creates and"
+say "changes Access applications and policies itself, with a token of its own on the server."
+warn "Cloudflare gives these permissions on the whole account, never on one application:"
+say "    whoever gets the server can change every Access application of the account, and the"
+say "    login settings of Zero Trust. The verification checks that the settings of Nebula are"
+say "    intact, and cloudflare.yml puts them back, but nothing protects the rest of the account."
+note "Recommended: a Cloudflare account dedicated to Nebula, with nothing else in Zero Trust."
+say ""
+if vault_has vault_cloudflare_access_token '^[A-Za-z0-9_-]{20,}$'; then
+  printf '  %s✓%s The Vault already holds an Access token: it is kept.\n' "$GREEN" "$RESET"
+  note "(to replace it, set vault_cloudflare_access_token with ansible-vault edit)"
+else
+  step "Open the API tokens of your profile (opening it now)."
+  open_url "https://dash.cloudflare.com/profile/api-tokens"
+  step "\"Create Token\" → \"Custom token\" → \"Get started\". Name: Nebula Observatory."
+  step "Permissions, one line each (\"+ Add more\"):"
+  say "      Account │ Access: Apps and Policies                            │ Edit"
+  say "      Account │ Access: Audit Logs                                   │ Read"
+  say "      Account │ Access: Organizations, Identity Providers, and Groups │ Edit"
+  step "Account Resources: Include → your account. No zone: it needs none."
+  step "\"Continue to summary\" → \"Create Token\", then copy the token."
+  note "Not the administrator token: this one goes to the server, the other one never does."
+  say ""
+  SECRET_VALUE=""
+  while true; do
+    ask_secret SECRET_VALUE "Paste the Access token (hidden):"
+    SECRET_VALUE="${SECRET_VALUE//[[:space:]]/}"
+    if [[ ! "$SECRET_VALUE" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+      warn "This does not look like a Cloudflare token. Try again."
+    elif SECRET_VALUE="$SECRET_VALUE" vault_is vault_cloudflare_admin_token; then
+      warn "This is the administrator token: create a token of its own for the Observatory."
+    else
+      break
+    fi
+  done
+  export SECRET_VALUE
+  vault_set vault_cloudflare_access_token
+  unset SECRET_VALUE
+fi
+main_reference cloudflare_access_token
+note "It reaches the server with the Observatory, a few stages from now if it is installed."
+pause "Press Enter to continue"
+
 # ── Tunnel secret ────────────────────────────────────────────────────────
 stage "Tunnel secret, in the Vault"
 if vault_has vault_cloudflare_tunnel_secret '^[A-Za-z0-9+/]{43}=$'; then
@@ -339,7 +393,8 @@ say "playbooks/cloudflare.yml talks to the Cloudflare API with the administrator
 step "it allows independent MFA in Zero Trust and adds the one-time PIN login;"
 step "it creates the policy \"Nebula owner\" (only $EMAIL, with MFA) and the"
 say "    application \"Nebula Previews\" that protects *.$DOMAIN;"
-step "it turns on the App Launcher, where you enroll your second factor (email code only);"
+step "it turns on the App Launcher, where you enroll your second factor (email code only),"
+say "    and gives it a policy for the Guests the Observatory asks for MFA;"
 step "it creates the tunnel \"nebula\", sends *.$DOMAIN to Traefik, and points the"
 say "    DNS of *.$DOMAIN to the tunnel;"
 step "it writes the identifiers of the tunnel in $GENERATED."
@@ -365,7 +420,7 @@ note "vault.yml stays encrypted: git never sees its content."
 note "cloudflare.yml holds identifiers, not secrets: it belongs in the repository."
 if confirm "Commit in the configuration repository (no push)?"; then
   git -C "$CONFIG" add "$MAIN" "$VAULT" "$GENERATED"
-  git -C "$CONFIG" commit -q -m "🔧 Configure Cloudflare : token administrateur, secret et identifiants du tunnel" \
+  git -C "$CONFIG" commit -q -m "🔧 Configure Cloudflare : tokens administrateur et Access, secret et identifiants du tunnel" \
     && printf '  %s✓ committed%s in %s\n' "$GREEN" "$RESET" "$CONFIG" \
     || note "nothing to commit"
 fi
@@ -373,15 +428,24 @@ pause "Press Enter to continue"
 
 # ── Server ───────────────────────────────────────────────────────────────
 stage "Start Traefik and the tunnel on the server (Ansible)"
-say "The main playbook, limited to two roles, goes through WireGuard:"
+# Once the Observatory is installed (its password is in the Vault), its role brings the Access
+# token to the server. Before that, scripts/wizard-observatory.sh does it.
+TAGS="traefik,cloudflared"
+if vault_has vault_observatory_password '^.{12,}$'; then TAGS="$TAGS,observatory"; fi
+say "The main playbook, limited to a few roles, goes through WireGuard:"
 step "traefik: the reverse proxy, on the proxy network, with no published port;"
-step "cloudflared: the tunnel connector, with the token built from the Vault."
+step "cloudflared: the tunnel connector, with the token built from the Vault;"
+if [[ "$TAGS" == *observatory ]]; then
+  step "observatory: its configuration, with the Access token, readable by dev only."
+else
+  note "The Access token reaches the server later, with the Observatory (scripts/wizard-observatory.sh)."
+fi
 note "Neither the administrator token nor the API is used here."
 say ""
-if ! confirm "Run ansible-playbook site.yml --tags traefik,cloudflared now?"; then
+if ! confirm "Run ansible-playbook site.yml --tags $TAGS now?"; then
   warn "Run the wizard again when ready."; exit 1
 fi
-if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags traefik,cloudflared; then
+if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags "$TAGS"; then
   warn "The playbook failed: is the WireGuard tunnel active? Read the error above."
   exit 1
 fi
@@ -436,6 +500,7 @@ say "The verification playbook checks what was promised, among the rest:"
 step "Traefik and the tunnel run, and Cloudflare sees the tunnel healthy;"
 step "a test Preview is routed by Traefik and, without login, sends to Access;"
 step "the administrator token is nowhere on the server;"
+step "Access is as cloudflare.yml set it: wildcard, owner policy, App Launcher, MFA, code;"
 step "no TCP port answers on the public IP (about a minute of scanning)."
 note "Keep the WireGuard tunnel active on the Mac during this test."
 say ""

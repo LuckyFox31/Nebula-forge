@@ -22,11 +22,20 @@ cloudflare_wireguard_address: 10.8.0.1
 
 # Access: one application protects the whole wildcard, one policy lets the owner in with MFA.
 # A second policy, with the email code only, opens the App Launcher where the second factor is
-# enrolled. Nothing on the server holds a token able to change them.
+# enrolled; a third one opens it to the Guests of the Protos that require MFA. The Access token
+# of the server can change them all (ADR 0020): playbooks/verify.yml checks that they are as set
+# below, and this role puts them back.
 cloudflare_access_app_name: Nebula Previews
 cloudflare_access_policy_name: Nebula owner
 cloudflare_access_enrollment_policy_name: Nebula owner, MFA enrollment
+cloudflare_access_guests_enrollment_policy_name: Nebula guests, MFA enrollment
 cloudflare_access_session_duration: 24h
+# The Observatory adds one application and one policy per shared Proto: lists of Access are read
+# in pages this large (100 by default for the policies), so that one page holds them all.
+cloudflare_access_page_size: 1000
+# A policy must let someone in: the Guests enrollment policy starts with an address that receives
+# no email (.invalid is reserved, RFC 2606). The Observatory then writes the emails of the Guests.
+cloudflare_access_guests_placeholder: nobody@nebula.invalid
 
 # Independent MFA of Access, asked after the one-time PIN sent by email. The first login
 # enrolls an authenticator (app, passkey or security key).
@@ -35,6 +44,72 @@ cloudflare_mfa_authenticators:
   - biometrics
   - security_key
 cloudflare_mfa_session_duration: 24h
+
+# The wanted settings of Access, compared with what the API returns. The applications get their
+# policies and login method from the identifiers found at run time.
+cloudflare_access_organization:
+  mfa_config:
+    allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
+    session_duration: "{{ cloudflare_mfa_session_duration }}"
+cloudflare_access_owner_policy:
+  name: "{{ cloudflare_access_policy_name }}"
+  decision: allow
+  include:
+    - email:
+        email: "{{ nebula_email }}"
+  exclude: []
+  require: []
+  session_duration: "{{ cloudflare_access_session_duration }}"
+  mfa_config:
+    mfa_disabled: false
+    allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
+    session_duration: "{{ cloudflare_mfa_session_duration }}"
+cloudflare_access_enrollment_policy:
+  name: "{{ cloudflare_access_enrollment_policy_name }}"
+  decision: allow
+  include:
+    - email:
+        email: "{{ nebula_email }}"
+  exclude: []
+  require: []
+  session_duration: "{{ cloudflare_access_session_duration }}"
+  mfa_config:
+    mfa_disabled: true
+# Its emails belong to the Observatory: this role never rewrites them, as long as they are emails.
+cloudflare_access_guests_enrollment_policy:
+  name: "{{ cloudflare_access_guests_enrollment_policy_name }}"
+  decision: allow
+  include:
+    - email:
+        email: "{{ cloudflare_access_guests_placeholder }}"
+  exclude: []
+  require: []
+  session_duration: "{{ cloudflare_access_session_duration }}"
+  mfa_config:
+    mfa_disabled: true
+cloudflare_access_wildcard_app:
+  name: "{{ cloudflare_access_app_name }}"
+  type: self_hosted
+  domain: "{{ cloudflare_wildcard }}"
+  session_duration: "{{ cloudflare_access_session_duration }}"
+  auto_redirect_to_identity: true
+  app_launcher_visible: false
+# One App Launcher per organization, whatever its name: found by its type. Its address is
+# the team domain, set by Cloudflare.
+cloudflare_access_app_launcher:
+  name: App Launcher
+  type: app_launcher
+  session_duration: "{{ cloudflare_access_session_duration }}"
+  auto_redirect_to_identity: true
+# Everything playbooks/verify.yml compares with Access (filter cloudflare_access_drift).
+cloudflare_access_wanted:
+  domain: "{{ cloudflare_wildcard }}"
+  organization: "{{ cloudflare_access_organization }}"
+  owner_policy: "{{ cloudflare_access_owner_policy }}"
+  enrollment_policy: "{{ cloudflare_access_enrollment_policy }}"
+  guests_enrollment_policy: "{{ cloudflare_access_guests_enrollment_policy }}"
+  wildcard_app: "{{ cloudflare_access_wildcard_app }}"
+  app_launcher: "{{ cloudflare_access_app_launcher }}"
 
 # Identifiers of the tunnel, written next to the inventory for the cloudflared role.
 cloudflare_generated_vars: "{{ inventory_dir }}/group_vars/nebula/cloudflare.yml"

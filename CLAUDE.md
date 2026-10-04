@@ -57,7 +57,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 3. **Pare-feu en « deny incoming »** (UFW, backend iptables-nft). Jamais de règles `nft` directes : Docker ne les supporte pas.
 4. **Aucun secret en clair dans un dépôt.** Les secrets sont dans Ansible Vault, dans le dépôt de configuration privé, jamais dans `nebula-forge`.
 5. **Aucune clé personnelle sur le serveur.** L'accès GitHub du serveur passe par `gh auth` avec un token fine-grained limité à l'organisation GitHub dédiée aux Protos.
-6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, GitHub des Protos : ADR 0011, sujet ntfy.sh des alertes : ADR 0013, mot de passe restic et clés du bucket des sauvegardes : ADR 0014). Tout nouveau secret sur le serveur exige un ADR.
+6. **Aucun secret de production sur le serveur.** Les seuls secrets présents sont des tokens limités (tunnel Cloudflare, DNS pour Traefik : ADR 0004, GitHub des Protos : ADR 0011, sujet ntfy.sh des alertes : ADR 0013, mot de passe restic et clés du bucket des sauvegardes : ADR 0014, Access de Cloudflare pour les Guests, valable sur tout le compte : ADR 0020). Tout nouveau secret sur le serveur exige un ADR.
 7. **Tout ce qui passe par Cloudflare est protégé par Access** (wildcard). Aucune exception sans validation explicite.
 8. **Les clés privées WireGuard des Devices ne quittent jamais les Devices** : seules les clés publiques entrent dans l'inventaire. La clé privée du serveur est dans Vault.
 9. **Le Vault ne s'ouvre jamais depuis le serveur** : Ansible tourne uniquement depuis le Mac.

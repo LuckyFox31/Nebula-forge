@@ -22,10 +22,6 @@
 # inactivity rule when it is off (read back with null values it rejects).
 - name: Allow independent MFA in the organization
   vars:
-    cloudflare_mfa:
-      mfa_config:
-        allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
-        session_duration: "{{ cloudflare_mfa_session_duration }}"
     cloudflare_organization_computed:
       - created_at
       - updated_at
@@ -40,9 +36,9 @@
     body: >-
       {{ cloudflare_organization.json.result | dict2items
          | rejectattr('key', 'in', cloudflare_organization_computed) | items2dict
-         | combine(cloudflare_mfa) }}
+         | combine(cloudflare_access_organization) }}
   changed_when: true
-  when: not cloudflare_organization.json.result | cloudflare_has_settings(cloudflare_mfa)
+  when: not cloudflare_organization.json.result | cloudflare_has_settings(cloudflare_access_organization)
 
 - name: List the login methods of Access
   ansible.builtin.uri:
@@ -81,19 +77,8 @@
     cloudflare_upsert:
       label: Access policy
       collection: "{{ cloudflare_account_api }}/access/policies"
-      body:
-        name: "{{ cloudflare_access_policy_name }}"
-        decision: allow
-        include:
-          - email:
-              email: "{{ nebula_email }}"
-        exclude: []
-        require: []
-        session_duration: "{{ cloudflare_access_session_duration }}"
-        mfa_config:
-          mfa_disabled: false
-          allowed_authenticators: "{{ cloudflare_mfa_authenticators }}"
-          session_duration: "{{ cloudflare_mfa_session_duration }}"
+      query: "?per_page={{ cloudflare_access_page_size }}"
+      body: "{{ cloudflare_access_owner_policy }}"
 
 - name: Note the policy
   ansible.builtin.set_fact:
@@ -108,42 +93,53 @@
     cloudflare_upsert:
       label: Access policy for the MFA enrollment
       collection: "{{ cloudflare_account_api }}/access/policies"
-      body:
-        name: "{{ cloudflare_access_enrollment_policy_name }}"
-        decision: allow
-        include:
-          - email:
-              email: "{{ nebula_email }}"
-        exclude: []
-        require: []
-        session_duration: "{{ cloudflare_access_session_duration }}"
-        mfa_config:
-          mfa_disabled: true
+      query: "?per_page={{ cloudflare_access_page_size }}"
+      body: "{{ cloudflare_access_enrollment_policy }}"
 
 - name: Note the enrollment policy
   ansible.builtin.set_fact:
     cloudflare_enrollment_policy_id: "{{ cloudflare_resource.id | default('') }}"
 
-# One App Launcher per organization, whatever its name: found by its type. Its address is
-# the team domain, set by Cloudflare.
+# The Guests of a Proto that requires MFA enroll it in the App Launcher too (ADR 0020). The
+# Observatory writes their emails in this policy: they are kept, the rest is put back.
+- name: List the Access policies
+  ansible.builtin.uri:
+    url: "{{ cloudflare_account_api }}/access/policies?per_page={{ cloudflare_access_page_size }}"
+    headers: "{{ cloudflare_headers }}"
+  check_mode: false
+  register: cloudflare_policies
+
+- name: Let the Guests enroll a second factor, with the email code only
+  ansible.builtin.include_tasks: upsert.yml
+  vars:
+    cloudflare_upsert:
+      label: Access policy for the MFA enrollment of the Guests
+      collection: "{{ cloudflare_account_api }}/access/policies"
+      query: "?per_page={{ cloudflare_access_page_size }}"
+      body: >-
+        {{ cloudflare_policies.json.result
+           | cloudflare_guests_enrollment_policy(cloudflare_access_guests_enrollment_policy) }}
+
+- name: Note the enrollment policy of the Guests
+  ansible.builtin.set_fact:
+    cloudflare_guests_enrollment_policy_id: "{{ cloudflare_resource.id | default('') }}"
+
 - name: Turn on the App Launcher, where the second factor is enrolled
   ansible.builtin.include_tasks: upsert.yml
-  when: cloudflare_enrollment_policy_id | length > 0
+  when:
+    - cloudflare_enrollment_policy_id | length > 0
+    - cloudflare_guests_enrollment_policy_id | length > 0
   vars:
     cloudflare_upsert:
       label: App Launcher
       collection: "{{ cloudflare_account_api }}/access/apps"
       find_by: type
-      body:
-        name: App Launcher
-        type: app_launcher
-        session_duration: "{{ cloudflare_access_session_duration }}"
-        policies:
-          - id: "{{ cloudflare_enrollment_policy_id }}"
-            precedence: 1
-        allowed_idps:
-          - "{{ cloudflare_otp_id }}"
-        auto_redirect_to_identity: true
+      body: >-
+        {{ cloudflare_access_app_launcher | combine({
+             'policies': [
+               {'id': cloudflare_enrollment_policy_id, 'precedence': 1},
+               {'id': cloudflare_guests_enrollment_policy_id, 'precedence': 2}],
+             'allowed_idps': [cloudflare_otp_id]}) }}
 
 # In --check mode on a fresh account, the policy does not exist yet: nothing to compare.
 - name: Put the whole wildcard behind Access
@@ -153,15 +149,7 @@
     cloudflare_upsert:
       label: Access application
       collection: "{{ cloudflare_account_api }}/access/apps"
-      body:
-        name: "{{ cloudflare_access_app_name }}"
-        type: self_hosted
-        domain: "{{ cloudflare_wildcard }}"
-        session_duration: "{{ cloudflare_access_session_duration }}"
-        policies:
-          - id: "{{ cloudflare_policy_id }}"
-            precedence: 1
-        allowed_idps:
-          - "{{ cloudflare_otp_id }}"
-        auto_redirect_to_identity: true
-        app_launcher_visible: false
+      body: >-
+        {{ cloudflare_access_wildcard_app | combine({
+             'policies': [{'id': cloudflare_policy_id, 'precedence': 1}],
+             'allowed_idps': [cloudflare_otp_id]}) }}
