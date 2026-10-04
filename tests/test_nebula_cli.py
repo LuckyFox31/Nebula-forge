@@ -3812,6 +3812,43 @@ class NebulaCliTest(unittest.TestCase):
         found = self.inspect("https://github.com/mattpocock/skills/tree/main/skills")
         self.assertEqual([skill["name"] for skill in found["skills"]], ["diagnose", "tdd"])
 
+    def test_inspect_reads_a_folder_at_a_commit_as_github_links_it(self):
+        first = self.add_matt_skills()
+        self.add_skill_source("mattpocock/skills", {"skills/tdd/SKILL.md": self.skill_file("tdd", "Changed since.")})
+        for ref in (first, first[:7]):
+            with self.subTest(ref=ref):
+                found = self.inspect(f"https://github.com/mattpocock/skills/tree/{ref}/skills/tdd")
+                self.assertEqual(found["commit"], first)
+                self.assertEqual(found["skills"][0]["description"], "Test-driven development, red-green-refactor.")
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/0123456789abcdef/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no commit, branch or tag 0123456789abcdef", result.stderr)
+
+    def test_inspect_explains_a_branch_whose_name_holds_a_slash(self):
+        self.add_matt_skills()
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/release/1.0/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a branch whose name holds a slash", result.stderr)
+
+    def test_inspect_refuses_a_folder_reached_through_a_symbolic_link(self):
+        self.add_skill_source("someone/tools", {"real/tdd/SKILL.md": self.skill_file("tdd", "One.")})
+        work = self.root / "sources/someone/tools"
+        (work / "link").symlink_to(self.home)
+        subprocess.run(["git", "-C", str(work), "add", "--all"], check=True)
+        subprocess.run(["git", "-C", str(work), "commit", "--quiet", "-m", "Link"], check=True,
+                       env={**os.environ, **GIT_IDENTITY})
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", str(self.root / "remotes/someone/tools"), "main"],
+                       check=True)
+        (self.home / "secret/SKILL.md").parent.mkdir(parents=True)
+        (self.home / "secret/SKILL.md").write_text(self.skill_file("secret", "Out of the clone."))
+        for address in ("https://github.com/someone/tools/tree/main/link/secret", "https://github.com/someone/tools/tree/main/link"):
+            with self.subTest(address=address):
+                result = self.nebula("skill", "inspect", address)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.add_skills("https://github.com/someone/tools/tree/main/link/secret", "secret").returncode, 1)
+        self.assertFalse((self.skills / "secret").exists())
+
     def test_inspect_reads_the_names_and_descriptions_as_yaml_writes_them(self):
         self.add_skill_source("someone/tools", {
             "quoted/SKILL.md": "---\nname: \"quoted\"\ndescription: 'It''s quoted: with a colon.'\n---\nBody\n",

@@ -2355,6 +2355,8 @@ ADDRESS_HELP = (
     "owner/repository, https://github.com/owner/repository, or the address of a folder of it, "
     "https://github.com/owner/repository/tree/<branch>/<folder>"
 )
+# A commit in an address, as GitHub links a folder at it: git clone --branch takes none.
+COMMIT_REF = re.compile(r"[0-9a-f]{7,40}")
 # What Claude Code accepts as the name of a Skill, and the name of its folder.
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILL_NAME_LENGTH = 64
@@ -2363,7 +2365,7 @@ FRONTMATTER_FIELD = re.compile(r"([A-Za-z0-9_-]+):(?:\s+(.*))?")
 # The Skills of a level: global, in ~/.claude/skills, for every session of dev; or of a Proto, in its
 # .claude/skills, versioned in its repository.
 GLOBAL = "global"
-PROTO_SKILLS = ".claude/skills"
+SKILLS_FOLDER = ".claude/skills"
 
 
 class SkillSource(typing.NamedTuple):
@@ -2397,24 +2399,41 @@ def parse_address(address):
 
 
 def global_skills_dir():
-    return pathlib.Path.home() / PROTO_SKILLS
+    return pathlib.Path.home() / SKILLS_FOLDER
 
 
 def clone_source(source, folder, config):
     """A shallow clone of the source, through gh, as dev is logged in: public repositories, and the
-    private ones of the organization of the Protos (ADR 0011). Returns its commit."""
-    command = ["gh", "repo", "clone", source.repository, str(folder), "--", "--quiet", "--depth", "1"]
-    if source.ref:
-        command += ["--branch", source.ref]
+    private ones of the organization of the Protos (ADR 0011). Returns its commit.
+
+    At a commit, the whole history is cloned, then the commit checked out: a shallow clone takes only a
+    branch or a tag."""
+    at_commit = source.ref is not None and COMMIT_REF.fullmatch(source.ref) is not None
+    command = ["gh", "repo", "clone", source.repository, str(folder), "--", "--quiet"]
+    if at_commit:
+        command.append("--no-checkout")
+    else:
+        command += ["--depth", "1"] + (["--branch", source.ref] if source.ref else [])
     # Never a prompt for a password: dev has no terminal behind the Observatory.
     environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
     result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    if result.returncode != 0 and source.ref and "not found in upstream" in result.stderr:
+        raise NebulaError(
+            f"cannot read {source.repository}: it has no branch or tag {source.ref}"
+            + (". GitHub writes the rest of a branch whose name holds a slash as if it were a folder, which "
+               "nebula cannot tell apart: give the address of the folder at a commit instead, "
+               f"https://github.com/{source.repository}/tree/<commit>/<folder>" if source.path else "")
+        )
     if result.returncode != 0:
         raise NebulaError(
             f"cannot read {source}: {result.stderr.strip()}\n"
             f"It does not exist, or the server cannot read it: nebula reads the public repositories of "
             f"GitHub and those of {config['github_org']} only (ADR 0011)"
         )
+    if at_commit:
+        checkout = run("git", "-C", str(folder), "checkout", "--quiet", "--detach", source.ref)
+        if checkout.returncode != 0:
+            raise NebulaError(f"cannot read {source.repository}: it has no commit, branch or tag {source.ref}")
     commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
     if commit.returncode != 0:
         raise NebulaError(f"cannot read the commit of {source}: {commit.stderr.strip()}")
@@ -2486,7 +2505,10 @@ def find_skills(clone, source):
     """The Skills of the clone, or of its folder: each folder that holds a SKILL.md, in the order of
     their paths. Their own subfolders are theirs: never searched."""
     start = clone / source.path if source.path else clone
-    if not start.is_dir() or start.is_symlink():
+    # A folder of the address reached through a link may lead out of the clone: never read.
+    if start.is_symlink() or not start.resolve().is_relative_to(clone.resolve()):
+        raise NebulaError(f"{source.path} of {source} is reached through a symbolic link: nebula reads only real folders")
+    if not start.is_dir():
         raise NebulaError(f"no folder {source.path} in {source}")
     folders = []
     for directory, subdirectories, files in os.walk(start):
@@ -2609,7 +2631,7 @@ def check_skill_free(name, entries, config):
         )
     protos = {entry["proto"] for entry in entries if not is_global(entry) and entry["name"] == name}
     protos.update(folder.name for folder in proto_folders(config["protos_dir"])
-                  if os.path.lexists(folder / PROTO_SKILLS / name))
+                  if os.path.lexists(folder / SKILLS_FOLDER / name))
     if protos:
         proto = sorted(protos)[0]
         raise NebulaError(
@@ -3044,7 +3066,8 @@ def parse_arguments():
     skill_level(skill_list_parser)
     skill_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
     skill_remove_parser = skill_actions.add_parser(
-        "remove", help="remove a Skill: its folder and what nebula knows of it",
+        "remove", help="remove a Skill: its folder and what nebula knows of it, an unmanaged one included; "
+                       "only the link of a Skill linked from elsewhere",
     )
     skill_remove_parser.add_argument("name")
     skill_level(skill_remove_parser)
