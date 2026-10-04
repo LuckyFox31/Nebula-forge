@@ -97,6 +97,11 @@
     verify_pulsar_pr_name: verify-pr
     verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
     verify_pulsar_pr_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_pr_proto }}.{{ verify_pulsar_pr_name }}.pull-request.service"
+    # A repository of GitHub made by hand with a Skill, installed globally by nebula skill, then the
+    # Skill removed and the repository deleted (ADR 0021).
+    verify_skill_repository: "{{ nebula_github_org }}/nebula-verify-skills"
+    verify_skill_name: nebula-verify-skill
+    verify_skill_dir: "{{ claude_home }}/.claude/skills/{{ verify_skill_name }}"
     # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
     # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
     verify_guests_proto: nebula-verify-guests
@@ -4462,6 +4467,172 @@
             state: absent
           become: true
           become_user: root
+
+    # --- Skills (ADR 0021) ----------------------------------------------------
+
+    # A test repository of the organization of the Protos holds a Skill: nebula skill reads it through
+    # gh, copies it into the global Skills of dev, frozen at its commit, then removes it.
+    - name: Read whether a global Skill has the name of the test Skill
+      ansible.builtin.stat:
+        path: "{{ verify_skill_dir }}"
+        follow: false
+      become: true
+      register: verify_skill_existing
+
+    - name: As dev, read whether the test repository of the Skills exists
+      ansible.builtin.command: "gh repo view {{ verify_skill_repository }} --json name"
+      become: true
+      become_user: "{{ claude_user }}"
+      register: verify_skill_repository_existing
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that neither the test Skill nor its repository exists
+      ansible.builtin.assert:
+        that:
+          - not verify_skill_existing.stat.exists
+          - verify_skill_repository_existing.rc != 0
+        fail_msg: >-
+          {{ verify_skill_dir }} or the repository {{ verify_skill_repository }} exists: remove them
+          before running the verification
+        quiet: true
+
+    - name: Check that nebula skill installs a global Skill from GitHub, then removes it
+      become: true
+      become_user: "{{ claude_user }}"
+      block:
+        - name: As dev, create the test repository of the Skills
+          ansible.builtin.command: >-
+            gh repo create {{ verify_skill_repository }} --private
+            --description 'Created then deleted by the verification of Nebula'
+          register: verify_skill_repository_create
+          changed_when: true
+
+        - name: As dev, push a Skill to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ verify_skill_repository }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            mkdir -p skills/{{ verify_skill_name }}
+            printf -- '---\nname: {{ verify_skill_name }}\ndescription: Test Skill of the verification of Nebula.\n---\n\nSay NEBULA-SKILL-OK.\n' \
+              > skills/{{ verify_skill_name }}/SKILL.md
+            echo 'Read me too.' > skills/{{ verify_skill_name }}/notes.md
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test Skill'
+            git push --quiet origin main
+            git rev-parse HEAD
+          args:
+            executable: /bin/bash
+          register: verify_skill_push
+          changed_when: true
+
+        - name: As dev, read the Skills of the test repository
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, inspect, --json, --, "{{ verify_skill_repository }}"]
+          register: verify_skill_inspect
+          changed_when: false
+
+        - name: Assert that nebula skill inspect lists the test Skill at the commit pushed
+          vars:
+            verify_skill_source: "{{ verify_skill_inspect.stdout | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_skill_source.commit == verify_skill_push.stdout_lines[-1]
+              - verify_skill_source.skills | map(attribute='name') | list == [verify_skill_name]
+              - verify_skill_source.skills[0].path == 'skills/' ~ verify_skill_name
+              - verify_skill_source.skills[0].error is none
+            fail_msg: "nebula skill inspect read: {{ verify_skill_inspect.stdout }}"
+            quiet: true
+
+        - name: As dev, install the test Skill globally
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - skill
+              - add
+              - --global
+              - "--skill={{ verify_skill_name }}"
+              - --
+              - "{{ verify_skill_repository }}"
+          register: verify_skill_add
+          changed_when: true
+
+        - name: Read the files of the test Skill
+          ansible.builtin.stat:
+            path: "{{ verify_skill_dir }}{{ '/' ~ item if item else '' }}"
+            follow: false
+          loop: ["", SKILL.md, notes.md]
+          register: verify_skill_files
+
+        - name: As dev, list the global Skills
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, --global, --json]
+          register: verify_skill_list
+          changed_when: false
+
+        - name: Assert that the test Skill is copied, never linked, and tracked at its commit
+          vars:
+            verify_skill_listed: >-
+              {{ (verify_skill_list.stdout | from_json).skills | selectattr('name', 'equalto', verify_skill_name) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_skill_files.results[0].stat.isdir | default(false)
+              - verify_skill_files.results | map(attribute='stat.islnk', default=false) | select | list == []
+              - verify_skill_files.results[1].stat.isreg | default(false)
+              - verify_skill_files.results[2].stat.isreg | default(false)
+              - verify_skill_listed | length == 1
+              - verify_skill_listed[0].status == 'tracked'
+              - verify_skill_listed[0].source == verify_skill_repository
+              - verify_skill_listed[0].commit == verify_skill_push.stdout_lines[-1]
+            fail_msg: "The test Skill is not installed as it should: {{ verify_skill_list.stdout }}"
+            quiet: true
+
+        - name: As dev, remove the test Skill
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, remove, --global, --, "{{ verify_skill_name }}"]
+          register: verify_skill_remove
+          changed_when: true
+
+        - name: As dev, list the global Skills again
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, list, --global, --json]
+          register: verify_skill_list_after
+          changed_when: false
+
+        - name: Read the folder of the test Skill again
+          ansible.builtin.stat:
+            path: "{{ verify_skill_dir }}"
+            follow: false
+          register: verify_skill_after
+
+        - name: Assert that the test Skill is gone, with what Nebula knew of it
+          ansible.builtin.assert:
+            that:
+              - not verify_skill_after.stat.exists
+              - verify_skill_name not in ((verify_skill_list_after.stdout | from_json).skills | map(attribute='name'))
+            fail_msg: "The test Skill is still there: {{ verify_skill_list_after.stdout }}"
+            quiet: true
+
+      always:
+        - name: As dev, remove the test Skill, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", skill, remove, --global, --, "{{ verify_skill_name }}"]
+          register: verify_skill_cleanup
+          changed_when: verify_skill_cleanup.rc == 0
+          # Already removed above when the check went to its end: then it refuses, and changes nothing.
+          failed_when: false
+          when: verify_skill_add is defined
+
+        - name: As dev, delete the test repository of the Skills
+          ansible.builtin.command: "gh repo delete {{ verify_skill_repository }} --yes"
+          register: verify_skill_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_skill_repository_delete.rc != 0
+            and verify_skill_repository_create.rc | default(1) == 0
 
     # --- Guests (ADR 0020) ---------------------------------------------------
 
