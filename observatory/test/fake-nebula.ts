@@ -3,6 +3,7 @@ import { delimiter, join } from "node:path";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
+import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
@@ -12,7 +13,8 @@ import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
 // its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; prints the JSON of
-// FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect; a line for any other command.
+// FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect, that of FAKE_NEBULA_CONFIG for
+// config show; writes its input in FAKE_NEBULA_CONFIG_WRITTEN for config write, whatever it expects; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -55,6 +57,11 @@ elif [ "$1 $2" = "skill list" ]; then
   cat "$FAKE_NEBULA_SKILLS"
 elif [ "$1 $2" = "skill inspect" ]; then
   cat "$FAKE_NEBULA_SKILL_SOURCE"
+elif [ "$1 $2" = "config show" ]; then
+  cat "$FAKE_NEBULA_CONFIG"
+elif [ "$1 $2" = "config write" ]; then
+  cat > "$FAKE_NEBULA_CONFIG_WRITTEN"
+  echo "Wrote"
 elif [ "$1 $2" = "guests write" ]; then
   mkdir -p "$(dirname "$FAKE_NEBULA_GUESTS")"
   cat > "$FAKE_NEBULA_GUESTS"
@@ -72,6 +79,7 @@ export function proto(fields: Partial<CliProto> = {}): CliProto {
     error: null,
     previews: [{ service: "web", url: "https://shop.example.com", port: 80 }],
     session: "active",
+    session_started: "2026-10-04T08:00:00.000000Z",
     github: "https://github.com/my-protos/shop",
     ...fields,
   };
@@ -175,6 +183,24 @@ export function installedSkill(fields: Partial<InstalledSkill> = {}): InstalledS
   };
 }
 
+/** The configuration of Claude of a level, as nebula config show gives it: global by default. */
+export function claudeConfig(fields: Partial<ClaudeConfig> = {}): ClaudeConfig {
+  return {
+    level: "global",
+    proto: null,
+    claude_md: { path: "/home/dev/.claude/CLAUDE.md", sha256: "none", text: "", committed: null },
+    settings: {
+      path: "/home/dev/.claude/settings.json",
+      sha256: "1f3c9b2a8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a",
+      text: '{\n  "permissions": {\n    "defaultMode": "auto"\n  }\n}\n',
+      error: null,
+      committed: null,
+    },
+    managed: { "permissions.defaultMode": "auto" },
+    ...fields,
+  };
+}
+
 /** A source as nebula skill inspect --json gives it. */
 export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
   return {
@@ -210,6 +236,8 @@ export function installFakeNebula(directory: string) {
     report: join(directory, "report.json"),
     skills: join(directory, "skills.json"),
     skillSource: join(directory, "skill-source.json"),
+    config: join(directory, "config.json"),
+    configWritten: join(directory, "config-written"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -230,6 +258,8 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_REPORT = files.report;
   process.env.FAKE_NEBULA_SKILLS = files.skills;
   process.env.FAKE_NEBULA_SKILL_SOURCE = files.skillSource;
+  process.env.FAKE_NEBULA_CONFIG = files.config;
+  process.env.FAKE_NEBULA_CONFIG_WRITTEN = files.configWritten;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -239,7 +269,10 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_LOGS_END = files.logsEnd;
 
   let protos = [proto()];
-  let nursery: { session: string } | undefined = { session: "active" };
+  let nursery: { session: string; session_started?: string | null } | undefined = {
+    session: "active",
+    session_started: "2026-10-04T08:00:00.000000Z",
+  };
   const writeProtos = () => writeFileSync(files.protos, JSON.stringify({ protos, nursery }));
 
   const fake = {
@@ -248,8 +281,8 @@ export function installFakeNebula(directory: string) {
       writeProtos();
     },
     /** The state of the session of the Nursery; undefined for a CLI older than it, which omits it. */
-    setNursery(session: string | undefined) {
-      nursery = session === undefined ? undefined : { session };
+    setNursery(session: string | undefined, started: string | null = null) {
+      nursery = session === undefined ? undefined : { session, session_started: started };
       writeProtos();
     },
     setProposal(proposal: PreviewProposal) {
@@ -281,6 +314,18 @@ export function installFakeNebula(directory: string) {
     /** What skill inspect --json prints. */
     setSkillSource(source: SkillSource) {
       writeFileSync(files.skillSource, JSON.stringify(source));
+    },
+    /** What config show prints. */
+    setConfig(config: ClaudeConfig) {
+      writeFileSync(files.config, JSON.stringify(config));
+    },
+    /** What the last config write read on its input; null before any. */
+    configWritten(): string | null {
+      try {
+        return readFileSync(files.configWritten, "utf8");
+      } catch {
+        return null;
+      }
     },
     /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
     setFailure(message: string, status = 1) {
@@ -323,5 +368,6 @@ export function installFakeNebula(directory: string) {
   fake.setFailure("");
   fake.setSkills([installedSkill()]);
   fake.setSkillSource(skillSource());
+  fake.setConfig(claudeConfig());
   return fake;
 }

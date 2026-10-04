@@ -1,22 +1,40 @@
-import type { CliProto, Nursery, ProtosState } from "../shared/protos.ts";
+import type { CliNursery, CliProto, ProtosState } from "../shared/protos.ts";
 import { NebulaError, runNebula } from "./nebula.ts";
+import type { ConfigChanges } from "./store.ts";
 
 /**
  * Reads the state of every Proto and of the Nursery from nebula proto list --json, with the links of
- * the interface.
+ * the interface, and whether each session must restart to read the last changes of the configuration
+ * of Claude: the global ones for every session, those of a Proto for its own.
  */
-export async function readProtos(cli: string, codeServerUrl: string): Promise<ProtosState> {
+export async function readProtos(cli: string, codeServerUrl: string, changes: () => ConfigChanges): Promise<ProtosState> {
   const output = await runNebula(cli, ["proto", "list", "--json"]);
-  let state: { protos: CliProto[]; nursery?: Nursery };
+  let state: { protos: CliProto[]; nursery?: CliNursery };
   try {
     state = JSON.parse(output) as typeof state;
   } catch {
     throw new NebulaError("nebula proto list --json did not print JSON: is the nebula CLI up to date?");
   }
+  const { global, protos } = changes();
+  const nursery = state.nursery ?? { session: "unknown" };
   return {
-    protos: state.protos.map((proto) => ({ ...proto, codeServerUrl: codeServerLink(codeServerUrl, proto.path) })),
-    nursery: state.nursery ?? { session: "unknown" },
+    protos: state.protos.map((proto) => ({
+      ...proto,
+      codeServerUrl: codeServerLink(codeServerUrl, proto.path),
+      restartNeeded: restartNeeded(proto, Math.max(global ?? 0, protos[proto.name] ?? 0)),
+    })),
+    nursery: { ...nursery, restartNeeded: restartNeeded(nursery, global ?? 0) },
   };
+}
+
+/**
+ * Whether an active session started before the change (0 for none): a session whose start is unknown
+ * is never flagged, rather than flagged for ever.
+ */
+function restartNeeded(session: Pick<CliNursery, "session" | "session_started">, changedAt: number): boolean {
+  if (session.session !== "active" || !session.session_started || changedAt === 0) return false;
+  const started = Date.parse(session.session_started);
+  return !Number.isNaN(started) && started < changedAt;
 }
 
 /** code-server opened on a folder: its folder parameter. */

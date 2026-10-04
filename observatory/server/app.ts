@@ -10,6 +10,8 @@ import {
   type ActionTarget,
   actionKey,
   DOCKER_DISK,
+  type ConfigAction,
+  GLOBAL_CONFIG,
   GLOBAL_SKILLS,
   PROTO_ACTIONS,
   PULSAR_ACTIONS,
@@ -23,6 +25,7 @@ import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
+import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -107,7 +110,7 @@ export function createApp({
   guests,
 }: AppOptions) {
   const app = new Hono<Env>();
-  const protos = () => readProtos(cli, codeServerUrl);
+  const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
   const protoFeed = createProtoFeed(protos, protosIntervalMs);
   // The Protos an action runs on: a second one waits for it to end (spec #42, no double launch).
   const busy = new Set<string>();
@@ -558,6 +561,45 @@ export function createApp({
     });
   }
 
+  // The configuration of Claude (ADR 0021), global or of a Proto: its CLAUDE.md and its settings.json, as
+  // the CLI reads them, each with its SHA-256. Reading is no action. With "=", a Proto that starts with a
+  // dash stays a value, which the CLI refuses as a name.
+  api.get("/configurations/global/claude", async (c) => c.json({ config: await readJson<ClaudeConfig>(["config", "show", "--global"]) }));
+
+  api.get("/configurations/protos/:name/claude", async (c) =>
+    c.json({ config: await readJson<ClaudeConfig>(["config", "show", `--proto=${c.req.param("name")}`]) }),
+  );
+
+  // Replaces a file of the configuration with the text of the editor, only if it is still the one read
+  // (expect, its SHA-256): the CLI refuses it otherwise (changed in the answer), as when Claude or a
+  // hand changed it meanwhile. The CLI checks the settings, and never changes what Ansible enforces.
+  // Each session it concerns reads it once restarted: noted, never restarted from here.
+  for (const level of ["/configurations/global/claude", "/configurations/protos/:name/claude"]) {
+    for (const file of CONFIG_FILES) {
+      api.post(`${level}/${file}`, async (c) => {
+        const body = (await c.req.json().catch(() => null)) as { text?: unknown; expect?: unknown } | null;
+        if (typeof body?.text !== "string" || typeof body.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+          return c.json({ error: "Give the text of the file and the SHA-256 of the file it replaces." }, 400);
+        }
+        const proto = c.req.param("name") ?? null;
+        const action: ConfigAction = file === "settings" ? "config-settings" : "config-claude-md";
+        const args = ["config", "write", file, proto === null ? "--global" : `--proto=${proto}`, `--expect=${body.expect}`];
+        const text = body.text;
+        return perform(
+          c,
+          { action, proto, service: null },
+          async () => {
+            await runNebula(cli, args, text);
+            store.noteConfigChange(proto, now());
+            return {};
+          },
+          (error) =>
+            error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null,
+        );
+      });
+    }
+  }
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
 
   /** The flag of nebula skill list that checks the newer commits of the sources, when asked. */
@@ -690,6 +732,8 @@ export function createApp({
               ? "the Guests"
               : key === GLOBAL_SKILLS
                 ? "the global Skills"
+                : key === GLOBAL_CONFIG
+                ? "the global configuration of Claude"
                 : what.pulsar !== undefined
                 ? `the Pulsar ${what.pulsar} of ${what.proto}`
                 : key;

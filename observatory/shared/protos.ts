@@ -30,20 +30,35 @@ export interface CliProto {
   previews: ProtoPreview[];
   /** The state of its Claude session (claude-rc@<name>), from systemctl is-active. */
   session: string;
+  /** When its active session started, in UTC; null otherwise, absent from an older CLI. */
+  session_started?: string | null;
   /** Its repository on GitHub; null without a remote there. */
   github: string | null;
 }
 
-/** A Proto as the API serves it: with its link to code-server, opened on its folder. */
-export interface Proto extends CliProto {
+/**
+ * Whether an active Claude session started before a change of the configuration it reads: it reads
+ * the change once restarted. Never restarted by Nebula itself.
+ */
+export interface RestartNeeded {
+  restartNeeded: boolean;
+}
+
+/** A Proto as the API serves it: with its link to code-server, opened on its folder, and whether its session must restart. */
+export interface Proto extends CliProto, RestartNeeded {
   codeServerUrl: string;
 }
 
 /** The Nursery, as nebula proto list --json gives it. */
-export interface Nursery {
+export interface CliNursery {
   /** The state of its Claude session (claude-rc@nursery), from systemctl is-active; unknown from an older CLI. */
   session: string;
+  /** When its active session started, in UTC; null otherwise, absent from an older CLI. */
+  session_started?: string | null;
 }
+
+/** The Nursery as the API serves it. */
+export interface Nursery extends CliNursery, RestartNeeded {}
 
 /** What the API serves of the Protos, and sends live: them, and the Nursery. */
 export interface ProtosState {

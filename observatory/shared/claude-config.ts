@@ -1,0 +1,107 @@
+// Shared by the server and the interface: the configuration of Claude of a level (ADR 0021), its
+// CLAUDE.md and its settings.json, as nebula config show gives it (nebula config --help).
+
+/** A file of the configuration, as read by the CLI. */
+export interface ConfigFile {
+  path: string;
+  /** The SHA-256 of the file, which a write expects; "none" without a file. */
+  sha256: string;
+  /** Its text; "" without a file. */
+  text: string;
+  /**
+   * Of a Proto: whether it is committed as it is on disk, which its Pulsars need, once pushed (ADR
+   * 0018). null for a global one.
+   */
+  committed: boolean | null;
+}
+
+export interface SettingsFile extends ConfigFile {
+  /** Why its text is no JSON object; null otherwise. */
+  error: string | null;
+}
+
+/** What nebula config show prints of a level. */
+export interface ClaudeConfig {
+  level: "global" | "proto";
+  /** The Proto of the level; null when global. */
+  proto: string | null;
+  claude_md: ConfigFile;
+  settings: SettingsFile;
+  /** The settings Ansible enforces for every session, by their path (permissions.defaultMode): never changed by the CLI, nor set by a Proto. */
+  managed: Record<string, unknown>;
+}
+
+/** The files the Observatory writes, each with its route and its action in Activity. */
+export const CONFIG_FILES = ["settings", "claude-md"] as const;
+export type ConfigFileName = (typeof CONFIG_FILES)[number];
+
+/** The exit status of nebula config write when the file changed since it was read. */
+export const CONFIG_CHANGED_STATUS = 3;
+
+/** What --expect of nebula config write takes: a SHA-256, or none when there was no file. */
+export const EXPECTED_DIGEST = /^(?:[0-9a-f]{64}|none)$/;
+
+/** The models the form offers, as aliases of Claude Code; another value of the file is kept as is. */
+export const MODELS = ["opus", "sonnet", "haiku"] as const;
+
+/** The effort levels Claude Code takes in effortLevel. */
+export const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+
+export type Settings = Record<string, unknown>;
+
+/** The settings of a text, when it holds a JSON object; null otherwise. "" is no settings yet: {}. */
+export function parseSettings(text: string): Settings | null {
+  if (text.trim() === "") return {};
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Settings) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The value at a dotted path of the settings (permissions.defaultMode); undefined without one. */
+export function settingAt(settings: Settings, path: string): unknown {
+  let value: unknown = settings;
+  for (const key of path.split(".")) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    value = (value as Settings)[key];
+  }
+  return value;
+}
+
+/** A string setting of the form: its value, "" when absent; another type is kept out of the form. */
+export function stringSetting(settings: Settings, key: string): string {
+  const value = settings[key];
+  return typeof value === "string" ? value : "";
+}
+
+/** The settings with the choices of the form: "" removes the key, leaving Claude Code its default. */
+export function withChoices(settings: Settings, choices: Record<string, string>): Settings {
+  const result = { ...settings };
+  for (const [key, value] of Object.entries(choices)) {
+    if (value === "") delete result[key];
+    else result[key] = value;
+  }
+  return result;
+}
+
+/** The text of settings as written: indented, ending with a new line. */
+export function settingsText(settings: Settings): string {
+  return `${JSON.stringify(settings, null, 2)}\n`;
+}
+
+/**
+ * The managed settings a text changes, checked before it is saved, as the CLI checks it: globally,
+ * each has its value or none; on a Proto, none or the one its file already has.
+ */
+export function changedManaged(settings: Settings, current: Settings, config: Pick<ClaudeConfig, "level" | "managed">): string[] {
+  return Object.entries(config.managed)
+    .filter(([path, value]) => {
+      const given = settingAt(settings, path);
+      if (given === undefined) return false;
+      const allowed = config.level === "global" ? value : settingAt(current, path);
+      return JSON.stringify(given) !== JSON.stringify(allowed);
+    })
+    .map(([path]) => path);
+}
