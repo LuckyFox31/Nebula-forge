@@ -1,9 +1,10 @@
+import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
 // The sample data of the demo mode: every state the interface shows (Proto stopped, partial or that
 // Docker Compose cannot read, several Previews, Pulses failed or skipped, Pulsars paused, orphan
-// volume...), typed by the shared types, so that it cannot drift from what the real CLI gives.
+// volume, Guests expired or for good...), typed by the shared types, so that it cannot drift from what the real CLI gives.
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -231,5 +232,22 @@ export function seed(now: number): DemoState {
     pulsars: list,
     paused: false,
     pulses: pulses(now, list),
+  };
+}
+
+/** The email of the owner of the Nebula of the demo: never a Guest. */
+export const DEMO_OWNER = "you@example.com";
+
+/** The Guests the demo starts with, around a time: one on its way out, one expired, one for good. */
+export function seedGuests(now: number): GuestsState {
+  const at = (offset: number) => new Date(now + offset).toISOString();
+  return {
+    guests: [
+      { email: "alice@client.example", protos: ["shop"], expiresAt: at(6 * DAY) },
+      { email: "bob@studio.example", protos: ["atlas", "shop"], expiresAt: null },
+      { email: "carol@friends.example", protos: ["blog"], expiresAt: at(-2 * DAY) },
+      { email: "dan@agency.example", protos: ["first-light"], expiresAt: at(5 * HOUR) },
+    ],
+    protos: { shop: { requireMfa: true } },
   };
 }

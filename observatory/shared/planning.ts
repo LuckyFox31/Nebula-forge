@@ -85,7 +85,7 @@ const DAY = 24 * HOUR;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 /** The time of the wall clock of a time zone at an instant. */
-function wallClock(instant: number, timeZone: string): number {
+export function wallClock(instant: number, timeZone: string): number {
   let formatter = formatters.get(timeZone);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en-US", {
@@ -108,7 +108,7 @@ function wallClock(instant: number, timeZone: string): number {
  * The instants a time of the wall clock happens at, in order: none when the clocks skip it, two when
  * they go back over it. Assumes at most one change of the clocks within half a day of it.
  */
-function instantsOf(wall: number, timeZone: string): number[] {
+export function instantsOf(wall: number, timeZone: string): number[] {
   const offsets = new Set([wallClock(wall - 12 * HOUR, timeZone) - (wall - 12 * HOUR), wallClock(wall + 12 * HOUR, timeZone) - (wall + 12 * HOUR)]);
   return [...offsets].map((offset) => wall - offset).filter((instant) => wallClock(instant, timeZone) === wall).sort((a, b) => a - b);
 }

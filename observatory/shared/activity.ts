@@ -60,7 +60,13 @@ export function isPulsarsSwitch(action: ActivityAction): action is PulsarsSwitch
  */
 export const GUESTS_SYNC_ACTIONS = ["guest-expire", "guests-sync"] as const;
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker and those on the Pulsars; and what the sync of the Guests writes. */
+/** The actions on a single Guest: each one has a route on its email, except its invitation. */
+export const GUEST_ACTIONS = ["guest-invite", "guest-extend", "guest-protos", "guest-remove"] as const;
+
+/** The setting "Require MFA of the Guests" of a Proto, turned on or off: a route on the Proto. */
+export const SHARING_ACTIONS = ["sharing-mfa-on", "sharing-mfa-off"] as const;
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker and those on the Pulsars; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
   ...PREVIEW_ACTIONS,
@@ -69,6 +75,8 @@ export const ACTIVITY_ACTIONS = [
   ...DISK_ACTIONS,
   ...SINGLE_PULSAR_ACTIONS,
   ...PULSARS_SWITCH_ACTIONS,
+  ...GUEST_ACTIONS,
+  ...SHARING_ACTIONS,
   ...GUESTS_SYNC_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
@@ -84,8 +92,10 @@ export interface ActionTarget {
   volumes?: string[];
   /** The Pulsar it acts on, for the actions on a single Pulsar; absent otherwise. */
   pulsar?: string;
-  /** The email of the Guest it is about, for guest-expire; absent otherwise. */
+  /** The email of the Guest it is about, for the actions on a single Guest and guest-expire; absent otherwise. */
   guest?: string;
+  /** The Protos it gives a Guest, for guest-invite and guest-protos; absent otherwise. */
+  protos?: string[];
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
@@ -97,9 +107,11 @@ export const ALL_PULSARS = ":pulsars";
 /** The key of what touches the Guests, on no Proto. */
 export const ALL_GUESTS = ":guests";
 
-/** Whether the action is about the Guests, rather than a Proto. */
+const ALL_GUESTS_ACTIONS: readonly string[] = [...GUEST_ACTIONS, ...SHARING_ACTIONS, ...GUESTS_SYNC_ACTIONS];
+
+/** Whether the action is about the Guests, their state file, rather than a Proto: the setting of a Proto included. */
 export function isGuestsAction(action: ActivityAction): boolean {
-  return (GUESTS_SYNC_ACTIONS as readonly string[]).includes(action);
+  return ALL_GUESTS_ACTIONS.includes(action);
 }
 
 /** The key of the actions on a Pulsar: <proto>.<pulsar> as the CLI names it, never that of a Proto, which has no dot. */
@@ -109,12 +121,13 @@ export function pulsarKey(proto: string, pulsar: string): string {
 
 /**
  * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
- * of its Proto; the disk of Docker; all the Pulsars; or the Guests.
+ * of its Proto; the disk of Docker; all the Pulsars; or the Guests, the setting of a Proto included,
+ * since they share one state file.
  */
 export function actionKey(target: ActionTarget): string {
+  if (isGuestsAction(target.action)) return ALL_GUESTS;
   if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);
   if (target.proto !== null) return target.proto;
-  if (isGuestsAction(target.action)) return ALL_GUESTS;
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;
 }
 

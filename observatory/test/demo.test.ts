@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,8 @@ import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { writeDemoState } from "../demo/state.ts";
-import { seed } from "../demo/data.ts";
+import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
+import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
@@ -35,6 +36,8 @@ beforeEach(async () => {
   // Quick actions: the demo CLI otherwise takes a moment, to show actions running.
   process.env.NEBULA_DEMO_DELAY_MS = "0";
   writeDemoState(process.env.NEBULA_DEMO_STATE, seed(Date.now()));
+  process.env.NEBULA_DEMO_GUESTS = join(directory, "guests.json");
+  writeFileSync(process.env.NEBULA_DEMO_GUESTS, JSON.stringify(seedGuests(Date.now())));
   store = openStore(join(directory, "observatory.db"));
   app = createApp({
     store,
@@ -44,6 +47,7 @@ beforeEach(async () => {
     cli: DEMO_CLI,
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
+    guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -165,6 +169,25 @@ describe("demo nebula CLI", () => {
     expect((await json<ProtosState>("/api/protos")).protos.some((proto) => proto.name === "shop")).toBe(false);
     const { volumes } = await json<{ volumes: Volume[] }>("/api/volumes");
     expect(volumes.some((volume) => volume.proto === "shop")).toBe(false);
+  });
+
+  it("gives Guests, one expired and one for good, and invites one more", async () => {
+    const { guests, protos, ownerEmail } = await json<GuestsView>("/api/guests");
+    expect(ownerEmail).toBe(DEMO_OWNER);
+    expect(guests.some((guest) => guest.expiresAt === null)).toBe(true);
+    expect(guests.some((guest) => guest.expiresAt !== null && Date.parse(guest.expiresAt) < Date.now())).toBe(true);
+    expect(protos.shop?.requireMfa).toBe(true);
+    const invited = await request("/api/guests", { method: "POST", body: { email: "erin@example.org", protos: ["notes"], length: { duration: "1w" } } });
+    expect(invited.status, await invited.clone().text()).toBe(200);
+    expect((await json<GuestsView>("/api/guests")).guests).toHaveLength(guests.length + 1);
+  });
+
+  it("takes a deleted Proto out of the Guests, who stay", async () => {
+    expect((await request("/api/protos/shop/delete", { method: "POST", body: { confirm: "shop", volumes: false } })).status).toBe(200);
+    const { guests, protos } = await json<GuestsView>("/api/guests");
+    expect(guests.find((guest) => guest.email === "alice@client.example")?.protos).toEqual([]);
+    expect(guests.find((guest) => guest.email === "bob@studio.example")?.protos).toEqual(["atlas"]);
+    expect(protos.shop).toBeUndefined();
   });
 
   it("pauses all the Pulsars", async () => {

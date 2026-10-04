@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { GuestsState } from "../shared/guests.ts";
 import type { CliProto } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
 
@@ -32,6 +34,40 @@ export const DEMO_TIMEZONE = "Europe/Paris";
 
 /** The domain the Previews of the demo are served on. */
 export const DEMO_DOMAIN = "example.com";
+
+/**
+ * Writes the state file of the Guests of the demo (NEBULA_DEMO_GUESTS) as nebula guests write does:
+ * only over the file of that SHA-256 ("none": no file yet); false when it changed since it was read.
+ */
+export function writeDemoGuests(expected: string, text: string): boolean {
+  const path = guestsPath();
+  let current = "none";
+  try {
+    current = createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    // No file yet.
+  }
+  if (current !== expected) return false;
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
+  return true;
+}
+
+/** Takes a deleted Proto out of the Guests of the demo, as the real CLI does: they stay, without it. */
+export function unshareDemoProto(name: string) {
+  const path = guestsPath();
+  const text = readFileSync(path, "utf8");
+  const state = JSON.parse(text) as GuestsState;
+  for (const guest of state.guests) guest.protos = guest.protos.filter((proto) => proto !== name);
+  delete state.protos[name];
+  writeDemoGuests(createHash("sha256").update(text).digest("hex"), JSON.stringify(state, null, 2));
+}
+
+function guestsPath(): string {
+  const path = process.env.NEBULA_DEMO_GUESTS;
+  if (!path) throw new Error("NEBULA_DEMO_GUESTS is not set: the demo CLI runs in the demo mode only");
+  return path;
+}
 
 export function readDemoState(path: string): DemoState {
   return JSON.parse(readFileSync(path, "utf8")) as DemoState;

@@ -35,7 +35,7 @@ export const useActionsStore = defineStore("actions", () => {
   // The last creation or deletion of a Proto: shown on the overview, where a deleted Proto has no card.
   const lifecycle = ref<ActionState | null>(null);
 
-  /** Whether an action runs on the key of actionKey: a Proto, a Pulsar, the disk of Docker (DOCKER_DISK), all the Pulsars. */
+  /** Whether an action runs on the key of actionKey: a Proto, a Pulsar, the disk of Docker (DOCKER_DISK), all the Pulsars, the Guests (ALL_GUESTS). */
   function running(key: string): boolean {
     return states.value[key]?.status === "running";
   }
@@ -66,6 +66,14 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ action, proto: null, service: null });
   }
 
+  /**
+   * Runs an action on the Guests, on one of them (guest) or the setting of a Proto (proto), with the
+   * body of its form; one at a time, on all the Guests. Tells whether it succeeded.
+   */
+  function runOnGuests(target: Omit<ActionTarget, "service">, body?: unknown): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -86,12 +94,15 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest }: ActionTarget): string {
+  if (action === "guest-invite") return "/guests";
+  if (guest !== undefined) return `/guests/${encodeURIComponent(guest)}/${action.slice("guest-".length)}`;
+  if (action === "sharing-mfa-on" || action === "sharing-mfa-off") return `/protos/${encodeURIComponent(proto!)}/sharing`;
   if (isPulsarsSwitch(action)) return `/pulsars/${action.slice("pulsars-".length)}`;
   if (action === "pulsar-create") return `/protos/${encodeURIComponent(proto!)}/pulsars`;
   if (pulsar !== undefined) {

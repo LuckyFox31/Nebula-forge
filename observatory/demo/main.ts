@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { createServer as createVite } from "vite";
 import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
-import { seed } from "./data.ts";
+import { DEMO_OWNER, seed, seedGuests } from "./data.ts";
 import { createDemoMetrics } from "./metrics.ts";
 import { readDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
 
@@ -30,6 +30,10 @@ const directory = mkdtempSync(join(tmpdir(), "nebula-demo-"));
 const statePath = join(directory, "state.json");
 process.env.NEBULA_DEMO_STATE = statePath;
 writeDemoState(statePath, seed(Date.now()));
+// The Guests: the server writes their state file as on Nebula; the demo CLI takes a deleted Proto out of it.
+const guestsPath = join(directory, "guests.json");
+process.env.NEBULA_DEMO_GUESTS = guestsPath;
+writeFileSync(guestsPath, JSON.stringify(seedGuests(Date.now()), null, 2));
 
 /** The digest of the password, in the format of the role (ADR 0017), with a lighter scrypt. */
 function digest(password: string): string {
@@ -47,12 +51,20 @@ const past = [
   { at: now - 20 * HOUR, action: "expose", proto: "shop", service: "api", result: "succeeded", error: null },
   { at: now - 7 * HOUR, action: "pulsar-create", proto: "shop", service: null, pulsar: "deps-update", result: "succeeded", error: null },
   { at: now - 5 * HOUR, action: "volume-delete", proto: null, service: null, volumes: ["atlas_pgdata"], result: "failed", error: "atlas_pgdata is used by the running container atlas-db-1: stop its Proto, then delete it" },
+  { at: now - 4 * HOUR, action: "guest-invite", proto: null, service: null, guest: "alice@client.example", protos: ["shop"], result: "succeeded", error: null },
   { at: now - 3 * HOUR, action: "stop", proto: "blog", service: null, result: "succeeded", error: null },
+  { at: now - 150 * MINUTE, action: "sharing-mfa-on", proto: "shop", service: null, result: "succeeded", error: null },
   { at: now - 2 * HOUR, action: "restart", proto: "atlas", service: "tiles", result: "failed", error: "could not restart atlas: service \"tiles\" exited with code 137" },
   { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
   { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
 ] as const;
-for (const entry of past) activity.record({ ...entry, volumes: "volumes" in entry ? [...entry.volumes] : undefined });
+for (const entry of past) {
+  activity.record({
+    ...entry,
+    volumes: "volumes" in entry ? [...entry.volumes] : undefined,
+    protos: "protos" in entry ? [...entry.protos] : undefined,
+  });
+}
 
 const metrics = createDemoMetrics(() =>
   readDemoState(statePath).protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name),
@@ -67,6 +79,8 @@ const app = createApp({
   metrics,
   protosIntervalMs: 2000,
   timezone: DEMO_TIMEZONE,
+  // No Cloudflare in the demo: the sync has nothing to start.
+  guests: { file: guestsPath, ownerEmail: DEMO_OWNER, startSync: async () => {} },
 });
 
 // The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:

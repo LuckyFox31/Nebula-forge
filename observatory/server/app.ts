@@ -5,6 +5,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import {
+  ALL_GUESTS,
   ALL_PULSARS,
   type ActionTarget,
   actionKey,
@@ -19,7 +20,26 @@ import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
+import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
+import {
+  checkEmail,
+  checkProtos,
+  distinct,
+  expiryOf,
+  extend,
+  GUESTS_CHANGED_STATUS,
+  GuestRefusal,
+  type GuestsChange,
+  type GuestsOptions,
+  invite,
+  readGuests,
+  remove,
+  requireMfa,
+  setProtos,
+  updateGuests,
+} from "./guests.ts";
+import { isRecord } from "./guests-state.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
@@ -62,6 +82,8 @@ export interface AppOptions {
    * server by default (base role, nebula_timezone).
    */
   timezone?: string;
+  /** The Guests (ADR 0020): their state file, and the sync that applies it in Cloudflare Access. */
+  guests?: GuestsOptions;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
@@ -79,6 +101,7 @@ export function createApp({
   protosIntervalMs = 5000,
   heartbeatMs = 25000,
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+  guests,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl);
@@ -380,7 +403,118 @@ export function createApp({
     );
   }
 
+  // The Guests (ADR 0020), as their state file holds them. Each action below writes that file, then
+  // starts the sync, which alone talks to Cloudflare Access: none of them waits for Cloudflare.
+  for (const path of ["/guests", "/guests/*", "/protos/:name/sharing"]) {
+    api.use(path, async (c, next) => {
+      if (!guests) return c.json({ error: "The Guests are not set up on this Nebula." }, 404);
+      await next();
+    });
+  }
+
+  api.get("/guests", (c) => c.json(guestsView()));
+
+  // Invites an email on some Protos, for a length counted from now.
+  api.post("/guests", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { email?: unknown; protos?: unknown; length?: unknown } | null;
+    if (typeof body?.email !== "string" || !isNames(body.protos) || !isRecord(body.length)) {
+      return c.json({ error: "Give the email of the Guest, its Protos and the length of its access." }, 400);
+    }
+    const { email, length } = body as { email: string; length: unknown };
+    const chosen = distinct(body.protos);
+    const guest = normalizeEmail(email);
+    return actOnGuests(c, { action: "guest-invite", proto: null, service: null, guest, protos: chosen }, async () => {
+      const valid = checkEmail(email, guests!.ownerEmail);
+      const expiresAt = expiryOf(length, now(), timezone);
+      return invite(valid, checkProtos(chosen, await protoNames(), true), expiresAt);
+    });
+  });
+
+  // Extends the access of a Guest, expired or not: the length counts from now.
+  api.post("/guests/:email/extend", async (c) => {
+    const guest = normalizeEmail(c.req.param("email"));
+    const body = (await c.req.json().catch(() => null)) as { length?: unknown } | null;
+    if (!isRecord(body?.length)) return c.json({ error: "Give the length of the access." }, 400);
+    return actOnGuests(c, { action: "guest-extend", proto: null, service: null, guest }, async () =>
+      extend(guest, expiryOf(body.length, now(), timezone)),
+    );
+  });
+
+  // Gives a Guest exactly these Protos, none included: it loses the others at the next sync.
+  api.post("/guests/:email/protos", async (c) => {
+    const guest = normalizeEmail(c.req.param("email"));
+    const body = (await c.req.json().catch(() => null)) as { protos?: unknown } | null;
+    if (!isNames(body?.protos)) return c.json({ error: "Give the Protos of the Guest." }, 400);
+    const chosen = distinct(body.protos);
+    return actOnGuests(c, { action: "guest-protos", proto: null, service: null, guest, protos: chosen }, async () =>
+      setProtos(guest, checkProtos(chosen, await protoNames(), false)),
+    );
+  });
+
+  // Removes a Guest: the sync takes it out of Access, ends its sessions and frees its seat.
+  api.post("/guests/:email/remove", (c) => {
+    const guest = normalizeEmail(c.req.param("email"));
+    return actOnGuests(c, { action: "guest-remove", proto: null, service: null, guest }, async () => remove(guest));
+  });
+
+  // The setting "Require MFA of the Guests" of a Proto: its Guests then pass the second factor too.
+  api.post("/protos/:name/sharing", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { requireMfa?: unknown } | null;
+    if (typeof body?.requireMfa !== "boolean") return c.json({ error: "Say whether the Guests of the Proto need MFA." }, 400);
+    const required = body.requireMfa;
+    return actOnGuests(c, { action: required ? "sharing-mfa-on" : "sharing-mfa-off", proto, service: null }, async () => {
+      checkProtos([proto], await protoNames(), true);
+      return requireMfa(proto, required);
+    });
+  });
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+
+  /** The names of the Protos that exist, as the CLI lists them. */
+  async function protoNames(): Promise<string[]> {
+    return (await protos()).protos.map((proto) => proto.name);
+  }
+
+  /** Writes the state file of the Guests through the CLI; false when it changed since it was read. */
+  async function writeGuests(text: string, expected: string): Promise<boolean> {
+    try {
+      await runNebula(cli, ["guests", "write", `--expect=${expected}`], text);
+      return true;
+    } catch (error) {
+      if (error instanceof NebulaError && error.status === GUESTS_CHANGED_STATUS) return false;
+      throw error;
+    }
+  }
+
+  function guestsView(): GuestsView {
+    return { ...readGuests(guests!.file), ownerEmail: guests!.ownerEmail };
+  }
+
+  /**
+   * Changes the Guests as act runs an action of the CLI: plan checks every value, then gives the change
+   * of the state file; once written, the sync starts. A refusal comes back on the field of the form it
+   * is about. A sync that cannot start fails nothing: its timer runs it within minutes.
+   */
+  function actOnGuests(c: Context<Env>, what: ActionTarget, plan: () => Promise<GuestsChange>) {
+    return perform(
+      c,
+      what,
+      async () => {
+        await updateGuests(guests!.file, await plan(), writeGuests);
+        guests!.startSync().catch((error: unknown) => {
+          console.error(`Could not start the sync of the Guests: ${error instanceof Error ? error.message : String(error)}; its timer runs it within minutes.`);
+        });
+        return { guests: guestsView() };
+      },
+      (error) =>
+        error instanceof GuestRefusal
+          ? { status: 400, body: { field: error.field } }
+          : error instanceof NebulaError
+            ? { status: 502, body: {} }
+            : null,
+    );
+  }
 
   /** What a reading command of the CLI prints in JSON. */
   async function readJson<T>(args: string[]): Promise<T> {
@@ -393,16 +527,33 @@ export function createApp({
   }
 
   /**
-   * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
-   * procedure of every action of the Observatory. A failure gives the message of the CLI as is, and
-   * for a form, the field it is about (fieldOf). One action at a time on the same Proto, Pulsar, the
-   * disk of Docker (DOCKER_DISK) or all the Pulsars (ALL_PULSARS).
+   * Runs an action through the nebula CLI (perform). A failure gives the message of the CLI as is,
+   * and for a form, the field it is about (fieldOf).
    */
-  async function act(
+  function act(c: Context<Env>, what: ActionTarget, args: string[], fieldOf?: (message: string) => PulsarField | null) {
+    return perform(
+      c,
+      what,
+      async () => {
+        await runNebula(cli, args);
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: fieldOf ? { field: fieldOf(error.message) } : {} } : null),
+    );
+  }
+
+  /**
+   * The procedure of every action of the Observatory: one at a time on the same Proto, Pulsar, the
+   * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
+   * in Activity, succeeded or failed. step does it, and gives what the answer adds to its entry;
+   * failure tells how a failure it knows is answered, its message as is, and null for any other,
+   * which is no failure of the action but an internal error.
+   */
+  async function perform(
     c: Context<Env>,
     what: ActionTarget,
-    args: string[],
-    fieldOf?: (message: string) => PulsarField | null,
+    step: () => Promise<Record<string, unknown>>,
+    failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
   ) {
     const key = actionKey(what);
     if (busy.has(key)) {
@@ -411,20 +562,24 @@ export function createApp({
           ? "the disk of Docker"
           : key === ALL_PULSARS
             ? "all the Pulsars"
-            : what.pulsar !== undefined
-              ? `the Pulsar ${what.pulsar} of ${what.proto}`
-              : key;
+            : key === ALL_GUESTS
+              ? "the Guests"
+              : what.pulsar !== undefined
+                ? `the Pulsar ${what.pulsar} of ${what.proto}`
+                : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
     busy.add(key);
     const at = now();
     try {
-      await runNebula(cli, args);
-      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }) });
+      const answer = await step();
+      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
     } catch (error) {
-      if (!(error instanceof NebulaError)) throw error;
-      const entry = activity.record({ at, ...what, result: "failed", error: error.message });
-      return c.json({ error: error.message, ...(fieldOf ? { field: fieldOf(error.message) } : {}), entry }, 502);
+      const known = failure(error);
+      if (known === null) throw error;
+      const message = (error as Error).message;
+      const entry = activity.record({ at, ...what, result: "failed", error: message });
+      return c.json({ error: message, ...known.body, entry }, known.status);
     } finally {
       busy.delete(key);
     }
@@ -496,6 +651,11 @@ export function createApp({
     app.get("*", ...page);
   }
   return app;
+}
+
+/** A list of names, each a string that is not empty. */
+function isNames(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((name) => typeof name === "string" && name !== "");
 }
 
 /** Clears the cookie of a session that was just ended, and keeps the sliding refresh from setting it again. */

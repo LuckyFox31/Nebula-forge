@@ -9,8 +9,8 @@ import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts"
 // real one, or with the error output of FAKE_NEBULA_RAW_FAILS as is, like argparse; or prints the
 // JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
-// list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show, a line
-// for any other command.
+// list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
+// its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -49,6 +49,9 @@ elif [ "$1 $2" = "pulse list" ]; then
   cat "$FAKE_NEBULA_PULSES"
 elif [ "$1 $2" = "pulse show" ]; then
   cat "$FAKE_NEBULA_REPORT"
+elif [ "$1 $2" = "guests write" ]; then
+  mkdir -p "$(dirname "$FAKE_NEBULA_GUESTS")"
+  cat > "$FAKE_NEBULA_GUESTS"
 else
   echo "Done"
 fi

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,13 @@ interface Config {
   codeServerUrl: string;
   /** The folder of the Protos: the metrics count the containers of its folders. */
   protosDir: string;
+  guests: {
+    /** The state file of the Guests, backed up by restic. */
+    file: string;
+    /** The user unit that syncs them with Cloudflare Access, started after each change. */
+    syncUnit: string;
+    access: { ownerEmail: string };
+  };
 }
 
 function required(name: string): string {
@@ -48,7 +56,22 @@ const app = createApp({
   codeServerUrl: config.codeServerUrl,
   metrics: sampler,
   publicDir: fileURLToPath(new URL("./public", import.meta.url)),
+  guests: {
+    file: config.guests.file,
+    ownerEmail: config.guests.access.ownerEmail,
+    startSync: () => startUserUnit(config.guests.syncUnit),
+  },
 });
+
+/** Starts a user unit of dev, without waiting for it. */
+function startUserUnit(unit: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile("systemctl", ["--user", "start", "--no-block", unit], (error, _stdout, stderr) => {
+      if (error) reject(new Error(stderr.trim() || error.message));
+      else resolve();
+    });
+  });
+}
 
 const server = serve({ fetch: app.fetch, hostname: config.listen.host, port: config.listen.port }, (address) => {
   console.log(`Observatory listening on ${address.address}:${address.port}`);

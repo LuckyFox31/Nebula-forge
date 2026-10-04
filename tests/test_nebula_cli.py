@@ -9,6 +9,7 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -3648,6 +3649,64 @@ class NebulaCliTest(unittest.TestCase):
         # Checked before anything goes: the Proto stays whole.
         self.assertTrue(folder.exists())
         self.assertFalse([call for call in self.calls() if call.startswith("systemctl")])
+
+    def write_guests_through_cli(self, state, expect):
+        return subprocess.run(
+            [sys.executable, CLI, "guests", "write", f"--expect={expect}"],
+            capture_output=True, text=True, cwd=self.root, env=self.env, input=json.dumps(state),
+        )
+
+    def test_writes_the_guests_the_observatory_gives_readable_by_dev_only(self):
+        state = {"guests": [{"email": "a@b.example", "protos": ["shop"], "expiresAt": None}], "protos": {}}
+        result = self.write_guests_through_cli(state, "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.guests.read_text()), state)
+        self.assertEqual(self.guests.stat().st_mode & 0o777, 0o600)
+        # It only writes the file: the Observatory starts the sync itself.
+        self.assertEqual(self.calls(), [])
+
+    def test_writes_the_guests_only_over_the_file_that_was_read(self):
+        self.write_guests({"guests": [], "protos": {}})
+        read = hashlib.sha256(self.guests.read_bytes()).hexdigest()
+        # Changed meanwhile, as by a deletion of a Proto: the Observatory reads it again.
+        self.write_guests({"guests": [{"email": "a@b.example", "protos": [], "expiresAt": None}], "protos": {}})
+        changed = self.guests.read_text()
+        result = self.write_guests_through_cli({"guests": [], "protos": {"shop": {"requireMfa": True}}}, read)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("changed since", result.stderr)
+        self.assertEqual(self.guests.read_text(), changed)
+        result = self.write_guests_through_cli({"guests": [], "protos": {}}, "none")
+        self.assertEqual(result.returncode, 3)
+
+    def test_refuses_to_write_guests_it_could_not_read_back(self):
+        for text in ("not json", json.dumps({"guests": "nope"}), json.dumps([1])):
+            with self.subTest(text=text):
+                result = subprocess.run(
+                    [sys.executable, CLI, "guests", "write", "--expect=none"],
+                    capture_output=True, text=True, cwd=self.root, env=self.env, input=text,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(self.guests.exists())
+
+    def test_takes_a_deleted_proto_out_of_the_guests_under_the_lock_of_their_file(self):
+        self.add_proto("shop")
+        self.write_guests({"guests": [{"email": "a@b.example", "protos": ["shop"], "expiresAt": None}], "protos": {}})
+        lock = open(f"{self.guests}.lock", "w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        deletion = subprocess.Popen(
+            [sys.executable, CLI, "proto", "delete", "shop"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.root, env=self.env,
+        )
+        self.addCleanup(deletion.kill)
+        # Waits for the lock, as the Observatory writing them would make it.
+        with self.assertRaises(subprocess.TimeoutExpired):
+            deletion.wait(timeout=1.5)
+        self.assertEqual(json.loads(self.guests.read_text())["guests"][0]["protos"], ["shop"])
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        _, stderr = deletion.communicate(timeout=10)
+        self.assertEqual(deletion.returncode, 0, stderr)
+        self.assertEqual(json.loads(self.guests.read_text())["guests"][0]["protos"], [])
 
     # --- configuration --------------------------------------------------------
 

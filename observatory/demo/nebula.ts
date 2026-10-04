@@ -5,7 +5,7 @@
 // (NEBULA_DEMO_DELAY_MS, 800 ms by default), to show them running.
 import { setTimeout as sleep } from "node:timers/promises";
 import { DemoError, readsOnly, runDemoCommand } from "./cli.ts";
-import { readDemoState, updateDemoState } from "./state.ts";
+import { readDemoState, unshareDemoProto, updateDemoState, writeDemoGuests } from "./state.ts";
 
 const args = process.argv.slice(2);
 const statePath = process.env.NEBULA_DEMO_STATE;
@@ -16,17 +16,29 @@ if (!statePath) {
 
 try {
   if (args[0] === "proto" && args[1] === "logs") await followLogs(args.slice(args.indexOf("--") + 1));
+  else if (args[0] === "guests" && args[1] === "write") await writeGuests(args.find((arg) => arg.startsWith("--expect="))!.slice("--expect=".length));
   else {
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
       ? runDemoCommand(readDemoState(statePath), args, Date.now())
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now()));
     process.stdout.write(output);
+    if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
   }
 } catch (error) {
   if (!(error instanceof DemoError)) throw error;
   console.error(`nebula: error: ${error.message}`);
   process.exit(1);
+}
+
+/** nebula guests write: the Observatory writes the Guests through it, as on Nebula; status 3 when they changed meanwhile. */
+async function writeGuests(expected: string) {
+  let text = "";
+  for await (const chunk of process.stdin) text += chunk;
+  if (!writeDemoGuests(expected, text)) {
+    console.error(`nebula: error: ${process.env.NEBULA_DEMO_GUESTS} changed since it was read: read it again`);
+    process.exit(3);
+  }
 }
 
 /** The last lines of a service, made up, then a new one every two seconds while it runs, as docker compose logs --follow. */

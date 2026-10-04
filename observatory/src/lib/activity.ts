@@ -20,7 +20,12 @@ type Verb =
   | "resume"
   | "run"
   | "expire"
-  | "sync";
+  | "sync"
+  | "invite"
+  | "extend"
+  | "remove"
+  | "enable"
+  | "disable";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -45,6 +50,12 @@ const VERBS: Record<ActivityAction, Verb> = {
   "pulsar-run": "run",
   "pulsars-pause-all": "pause",
   "pulsars-resume-all": "resume",
+  "guest-invite": "invite",
+  "guest-extend": "extend",
+  "guest-protos": "edit",
+  "guest-remove": "remove",
+  "sharing-mfa-on": "enable",
+  "sharing-mfa-off": "disable",
   "guest-expire": "expire",
   "guests-sync": "sync",
 };
@@ -55,11 +66,18 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
 /**
  * What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop",
  * "the Nursery", "Docker", "the volume shop_db", "the orphan volumes old_db, scratch", "the Pulsar
- * nightly of shop", "all the Pulsars", "the access of the Guest alice@example.com", "the Guests with
- * Cloudflare Access".
+ * nightly of shop", "all the Pulsars", "the Guest alice@example.com on shop, blog", "the Protos of the
+ * Guest alice@example.com: shop", "the access of the Guest alice@example.com", "the MFA of the Guests
+ * of shop", "the Guests with Cloudflare Access".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest }: ActionTarget): string {
-  if (action === "guest-expire") return t("activity.subjects.guestAccess", { guest });
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [] }: ActionTarget): string {
+  if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
+  if (action === "guest-protos") {
+    return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });
+  }
+  if (action === "guest-remove") return t("activity.subjects.guest", { guest });
+  if (action === "guest-extend" || action === "guest-expire") return t("activity.subjects.guestAccess", { guest });
+  if (action === "sharing-mfa-on" || action === "sharing-mfa-off") return t("activity.subjects.guestsMfa", { proto });
   if (action === "guests-sync") return t("activity.subjects.guests");
   if (pulsar !== undefined) return t("activity.subjects.pulsar", { pulsar, proto });
   if (isPulsarsSwitch(action)) return t("activity.subjects.allPulsars");
