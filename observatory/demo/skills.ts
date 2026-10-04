@@ -43,19 +43,56 @@ const ADDRESS =
 const ADDRESS_HELP =
   "owner/repository, https://github.com/owner/repository, or the address of a folder of it, https://github.com/owner/repository/tree/<branch>/<folder>";
 
-/** The installed Skills of the demo, a tracked, a modified in place and an unmanaged one among them. */
+/**
+ * The installed Skills of the demo: global ones, a tracked, a modified in place and an unmanaged one
+ * among them; and two on shop, one committed and one not.
+ */
 export function seedSkills(now: number): InstalledSkill[] {
   const installed = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
-  const matt = DEMO_SOURCES["mattpocock/skills"]!;
-  const tracked = (path: string, status: InstalledSkill["status"]): InstalledSkill => {
-    const found = matt.skills.find((candidate) => candidate.path === path)!;
-    return { level: "global", proto: null, name: found.name, description: found.description, status, source: "mattpocock/skills", ref: null, path, commit: matt.commit, installed };
+  const tracked = (repository: string, path: string, status: InstalledSkill["status"], proto: string | null = null, committed = false): InstalledSkill => {
+    const source = DEMO_SOURCES[repository]!;
+    const found = source.skills.find((candidate) => candidate.path === path)!;
+    return {
+      level: proto === null ? "global" : "proto", proto, name: found.name, description: found.description, status,
+      source: repository, ref: null, path, commit: source.commit, installed, committed: proto === null ? null : committed,
+    };
   };
   return [
-    tracked("skills/grilling", "tracked"),
-    tracked("skills/tdd", "modified"),
-    { level: "global", proto: null, name: "nebula-notes", description: "Notes Claude wrote on how this Nebula is set up.", status: "unmanaged", source: null, ref: null, path: null, commit: null, installed: null },
+    tracked("mattpocock/skills", "skills/grilling", "tracked"),
+    tracked("mattpocock/skills", "skills/tdd", "modified"),
+    { level: "global", proto: null, name: "nebula-notes", description: "Notes Claude wrote on how this Nebula is set up.", status: "unmanaged", source: null, ref: null, path: null, commit: null, installed: null, committed: null },
+    tracked("nebula-protos/house-skills", "deploy-stellar", "tracked", "shop", false),
+    tracked("nebula-protos/house-skills", "review-checklist", "tracked", "shop", true),
   ];
+}
+
+/** Whether the Skill is of the level: global with no Proto, else of that Proto. */
+function atLevel(skill: InstalledSkill, proto: string | null): boolean {
+  return skill.proto === proto;
+}
+
+/** nebula skill list --global, or --proto: the Skills of a level. */
+export function listSkills(state: DemoState, proto: string | null): InstalledSkill[] {
+  return state.skills.filter((skill) => atLevel(skill, proto));
+}
+
+/** Why a name cannot be installed at the level, as the real CLI words it; null when it can. */
+function refusal(state: DemoState, name: string, proto: string | null): string | null {
+  const present = state.skills.filter((skill) => skill.name === name && skill.status !== "missing");
+  if (present.some((skill) => atLevel(skill, proto))) {
+    return proto === null
+      ? `a global Skill named ${name} is already installed: remove it first (nebula skill remove --global ${name})`
+      : `${proto} already has a Skill named ${name}: remove it first (nebula skill remove --proto ${proto} ${name})`;
+  }
+  if (proto !== null) {
+    return present.some((skill) => skill.proto === null)
+      ? `a global Skill named ${name} is installed: Claude Code would prefer it, and the one of ${proto} would never be used. Use the global one, or remove it first (nebula skill remove --global ${name})`
+      : null;
+  }
+  const protos = [...new Set(present.map((skill) => skill.proto!))].sort();
+  if (protos.length === 0) return null;
+  const names = protos.length === 1 ? protos[0]! : `${protos.slice(0, -1).join(", ")} and ${protos.at(-1)}`;
+  return `${names} ${protos.length === 1 ? "has" : "have"} a Skill named ${name}: Claude Code would prefer the global one, and ${protos.length === 1 ? `the one of ${names}` : "theirs"} would never be used. Remove it from ${names} first, or keep it there`;
 }
 
 /** nebula skill inspect --json: the Skills of a source of the demo, or of a folder of it. */
@@ -82,32 +119,42 @@ export function inspectSkills(address: string): SkillSource {
   return { source: repository, ref, path: path || null, commit: source.commit, skills };
 }
 
-/** nebula skill add --global: copies the chosen Skills of a source, each refused as the real CLI does. */
-export function addSkills(state: DemoState, address: string, names: string[], now: number): string {
+/** nebula skill add --global, or --proto: copies the chosen Skills of a source, each refused as the real CLI does. */
+export function addSkills(state: DemoState, address: string, names: string[], proto: string | null, now: number): string {
   const found = inspectSkills(address);
   const chosen = [...new Set(names)].map((name) => {
     const candidate = found.skills.find((skill) => skill.name === name);
     if (!candidate) throw new DemoError(`no Skill named ${name} in ${found.source}: see nebula skill inspect ${address}`);
     if (candidate.error) throw new DemoError(`cannot install ${candidate.path} of ${found.source}: ${candidate.error}`);
-    if (state.skills.some((skill) => skill.name === name && skill.status !== "missing")) {
-      throw new DemoError(`a global Skill named ${name} is already installed: remove it first (nebula skill remove --global ${name})`);
-    }
+    const refused = refusal(state, name, proto);
+    if (refused) throw new DemoError(refused);
     return candidate;
   });
   const installed = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
   for (const candidate of chosen) {
+    // Never committed: Nebula leaves that to the owner of the Proto.
     state.skills.push({
-      level: "global", proto: null, name: candidate.name, description: candidate.description, status: "tracked",
-      source: found.source, ref: found.ref, path: candidate.path, commit: found.commit, installed,
+      level: proto === null ? "global" : "proto", proto, name: candidate.name, description: candidate.description, status: "tracked",
+      source: found.source, ref: found.ref, path: candidate.path, commit: found.commit, installed, committed: proto === null ? null : false,
     });
   }
   state.skills.sort((a, b) => a.name.localeCompare(b.name));
-  return chosen.map((candidate) => `Installed the Skill ${candidate.name} for every session, from ${found.source} (${found.commit.slice(0, 12)})\n`).join("");
+  const where = proto === null ? "for every session" : `on ${proto}`;
+  return (
+    chosen.map((candidate) => `Installed the Skill ${candidate.name} ${where}, from ${found.source} (${found.commit.slice(0, 12)})\n`).join("") +
+    (proto === null ? "" : `They are not committed: the Pulsars of ${proto} see them once committed and pushed, which nebula never does\n`)
+  );
 }
 
-/** nebula skill remove --global. */
-export function removeSkill(state: DemoState, name: string): string {
-  if (!state.skills.some((skill) => skill.name === name)) throw new DemoError(`no global Skill named '${name}': see nebula skill list --global`);
-  state.skills = state.skills.filter((skill) => skill.name !== name);
-  return `Removed the global Skill ${name}\n`;
+/** nebula skill remove --global, or --proto. */
+export function removeSkill(state: DemoState, name: string, proto: string | null): string {
+  if (!state.skills.some((skill) => skill.name === name && atLevel(skill, proto))) {
+    throw new DemoError(
+      proto === null
+        ? `no global Skill named '${name}': see nebula skill list --global`
+        : `no Skill named '${name}' on ${proto}: see nebula skill list --proto ${proto}`,
+    );
+  }
+  state.skills = state.skills.filter((skill) => !(skill.name === name && atLevel(skill, proto)));
+  return proto === null ? `Removed the global Skill ${name}\n` : `Removed the Skill ${name} of ${proto}\n`;
 }

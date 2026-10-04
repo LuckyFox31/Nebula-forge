@@ -4143,6 +4143,236 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(adding.returncode, 0, stderr)
         self.assertTrue((self.skills / "tdd" / "SKILL.md").is_file())
 
+    # --- skill add, list, remove: on a Proto ------------------------------------
+
+    def add_repository_proto(self, name):
+        """A Proto whose folder is a repository of git, with a first commit."""
+        folder = self.protos / name
+        folder.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+        (folder / "README.md").write_text(f"{name}\n")
+        self.commit_proto(folder, "First commit")
+        return folder
+
+    @staticmethod
+    def commit_proto(folder, message):
+        subprocess.run(["git", "-C", str(folder), "add", "--all"], check=True)
+        subprocess.run(["git", "-C", str(folder), "commit", "--quiet", "--message", message], check=True,
+                       env={**os.environ, **GIT_IDENTITY})
+
+    @staticmethod
+    def proto_commits(folder):
+        return subprocess.run(["git", "-C", str(folder), "rev-list", "--all"], capture_output=True, text=True,
+                              check=True).stdout.split()
+
+    def add_proto_skills(self, proto, address, *names):
+        return self.nebula("skill", "add", "--proto", proto, *[f"--skill={name}" for name in names], "--", address)
+
+    def list_proto_skills(self, proto):
+        result = self.nebula("skill", "list", "--proto", proto, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {skill["name"]: skill for skill in json.loads(result.stdout)["skills"]}
+
+    def test_add_on_a_proto_copies_into_its_repository_without_committing(self):
+        commit = self.add_matt_skills()
+        folder = self.add_repository_proto("shop")
+        before = self.proto_commits(folder)
+        result = self.add_proto_skills("shop", "mattpocock/skills", "tdd", "grill")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shop", result.stdout)
+        self.assertIn("not committed", result.stdout)
+
+        tdd = folder / ".claude/skills/tdd"
+        self.assertFalse(tdd.is_symlink())
+        self.assertEqual(sorted(str(path.relative_to(tdd)) for path in tdd.rglob("*")),
+                         ["SKILL.md", "examples", "examples/one.md", "tests.md"])
+        self.assertTrue((folder / ".claude/skills/grill/SKILL.md").is_file())
+        # Nothing global, nothing committed, nothing left in the Proto but the Skills.
+        self.assertFalse(self.skills.exists())
+        self.assertEqual(self.proto_commits(folder), before)
+        self.assertEqual(sorted(path.name for path in (folder / ".claude").iterdir()), ["skills"])
+        self.assertEqual(sorted(path.name for path in (folder / ".claude/skills").iterdir()), ["grill", "tdd"])
+
+        state = {skill["name"]: skill for skill in self.skill_state()}
+        self.assertEqual({key: state["tdd"][key] for key in ("level", "proto", "name", "source", "ref", "path", "commit")}, {
+            "level": "proto", "proto": "shop", "name": "tdd", "source": "mattpocock/skills", "ref": None,
+            "path": "skills/tdd", "commit": commit,
+        })
+        self.assertRegex(state["tdd"]["digest"], r"^[0-9a-f]{64}$")
+
+    def test_list_on_a_proto_tells_whether_each_skill_is_committed(self):
+        commit = self.add_matt_skills()
+        folder = self.add_repository_proto("shop")
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "tdd", "grill").returncode, 0)
+        listed = self.list_proto_skills("shop")
+        self.assertEqual(sorted(listed), ["grill", "tdd"])
+        self.assertEqual({key: listed["tdd"][key] for key in ("level", "proto", "status", "source", "commit", "committed")}, {
+            "level": "proto", "proto": "shop", "status": "tracked", "source": "mattpocock/skills", "commit": commit,
+            "committed": False,
+        })
+
+        self.commit_proto(folder, "Skills")
+        listed = self.list_proto_skills("shop")
+        self.assertEqual({name: skill["committed"] for name, skill in listed.items()}, {"tdd": True, "grill": True})
+        # Changed in place since its commit: what the Pulsars see is no longer it.
+        (folder / ".claude/skills/tdd/tests.md").write_text("Changed\n")
+        listed = self.list_proto_skills("shop")
+        self.assertEqual({name: (skill["status"], skill["committed"]) for name, skill in listed.items()}, {
+            "tdd": ("modified", False), "grill": ("tracked", True),
+        })
+
+        result = self.nebula("skill", "list", "--proto", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+
+    def test_list_on_a_proto_shows_its_own_skills_only(self):
+        self.add_matt_skills()
+        shop = self.add_repository_proto("shop")
+        self.add_repository_proto("blog")
+        self.assertEqual(self.add_skills("mattpocock/skills", "grill").returncode, 0)
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "tdd").returncode, 0)
+        # Written by Claude in the Proto, and missing since installed: both listed, as the global ones.
+        (shop / ".claude/skills/mine").mkdir()
+        (shop / ".claude/skills/mine/SKILL.md").write_text(self.skill_file("mine", "Of the shop."))
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "diagnose").returncode, 0)
+        shutil.rmtree(shop / ".claude/skills/diagnose")
+
+        self.assertEqual({name: skill["status"] for name, skill in self.list_proto_skills("shop").items()}, {
+            "tdd": "tracked", "mine": "unmanaged", "diagnose": "missing",
+        })
+        self.assertEqual(self.list_proto_skills("blog"), {})
+        self.assertEqual(sorted(self.list_skills()), ["grill"])
+        self.assertIsNone(self.list_skills()["grill"]["committed"])
+
+    def test_list_on_a_proto_without_skills(self):
+        self.add_repository_proto("shop")
+        result = self.nebula("skill", "list", "--proto", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No Skills on shop", result.stdout)
+
+    def test_the_same_skill_may_go_on_several_protos(self):
+        self.add_matt_skills()
+        for name in ("shop", "blog"):
+            self.add_repository_proto(name)
+            self.assertEqual(self.add_proto_skills(name, "mattpocock/skills", "tdd").returncode, 0)
+        self.assertEqual(sorted((skill["proto"], skill["name"]) for skill in self.skill_state()),
+                         [("blog", "tdd"), ("shop", "tdd")])
+        result = self.nebula("skill", "remove", "--proto", "shop", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.protos / "shop/.claude/skills/tdd").exists())
+        self.assertTrue((self.protos / "blog/.claude/skills/tdd/SKILL.md").is_file())
+        self.assertEqual([(skill["proto"], skill["name"]) for skill in self.skill_state()], [("blog", "tdd")])
+
+    def test_add_on_a_proto_refuses_the_name_of_a_global_skill(self):
+        # Claude Code prefers the global Skill: the one of the Proto would never be used.
+        self.add_matt_skills()
+        folder = self.add_repository_proto("shop")
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        result = self.add_proto_skills("shop", "mattpocock/skills", "grill", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a global Skill named tdd", result.stderr)
+        self.assertIn("would never be used", result.stderr)
+        self.assertFalse((folder / ".claude").exists())
+        self.assertEqual([skill["level"] for skill in self.skill_state()], ["global"])
+
+    def test_add_globally_names_every_proto_holding_the_name(self):
+        self.add_matt_skills()
+        for name in ("shop", "blog", "wiki"):
+            self.add_repository_proto(name)
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "tdd").returncode, 0)
+        # Written in the blog by hand: refused all the same.
+        (self.protos / "blog/.claude/skills/tdd").mkdir(parents=True)
+        (self.protos / "blog/.claude/skills/tdd/SKILL.md").write_text("Of the blog\n")
+        result = self.add_skills("mattpocock/skills", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("blog and shop have a Skill named tdd", result.stderr)
+        self.assertNotIn("wiki", result.stderr)
+        self.assertFalse((self.skills / "tdd").exists())
+
+    def test_add_on_a_proto_refuses_a_skill_it_already_has(self):
+        self.add_matt_skills()
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude/skills/tdd").mkdir(parents=True)
+        (folder / ".claude/skills/tdd/SKILL.md").write_text("Mine\n")
+        result = self.add_proto_skills("shop", "mattpocock/skills", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop already has a Skill named tdd", result.stderr)
+        self.assertEqual((folder / ".claude/skills/tdd/SKILL.md").read_text(), "Mine\n")
+
+    def test_add_on_a_proto_refuses_an_unknown_proto(self):
+        self.add_matt_skills()
+        for name in ("nope", "../home", "nursery"):
+            with self.subTest(name=name):
+                result = self.add_proto_skills(name, "mattpocock/skills", "tdd")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no Proto named '{name}'", result.stderr)
+        self.assertFalse(self.skills_state.exists())
+        # Refused before the source is cloned.
+        self.assertNotIn("gh repo clone", "\n".join(self.calls()))
+
+    def test_add_on_a_proto_refuses_a_folder_of_skills_reached_through_a_link(self):
+        # A link would lead the Skills of the Proto elsewhere: into the global Skills, for one.
+        self.add_matt_skills()
+        for link in (".claude", ".claude/skills"):
+            with self.subTest(link=link):
+                folder = self.add_repository_proto("shop")
+                self.skills.mkdir(parents=True, exist_ok=True)
+                (folder / link).parent.mkdir(parents=True, exist_ok=True)
+                (folder / link).symlink_to(self.skills if link.endswith("skills") else self.home / ".claude")
+                result = self.add_proto_skills("shop", "mattpocock/skills", "tdd")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("symbolic link", result.stderr)
+                self.assertEqual(list(self.skills.iterdir()), [])
+                self.assertEqual(self.nebula("skill", "remove", "--proto", "shop", "tdd").returncode, 1)
+                shutil.rmtree(folder)
+
+    def test_remove_on_a_proto_deletes_a_skill_installed_elsewhere(self):
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude/skills/mine").mkdir(parents=True)
+        (folder / ".claude/skills/mine/SKILL.md").write_text("Mine\n")
+        result = self.nebula("skill", "remove", "--proto", "shop", "mine")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Removed the Skill mine of shop", result.stdout)
+        self.assertFalse((folder / ".claude/skills/mine").exists())
+        result = self.nebula("skill", "remove", "--proto", "shop", "mine")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Skill named 'mine' on shop", result.stderr)
+
+    def test_a_level_is_global_or_a_proto(self):
+        self.add_matt_skills()
+        self.add_repository_proto("shop")
+        result = self.nebula("skill", "add", "--global", "--proto", "shop", "--skill=tdd", "mattpocock/skills")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(self.nebula("skill", "list", "--json").returncode, 0)
+        self.assertFalse(self.skills_state.exists())
+
+    def test_deleting_a_proto_forgets_its_skills(self):
+        self.add_matt_skills()
+        self.add_repository_proto("shop")
+        self.add_repository_proto("blog")
+        self.assertEqual(self.add_skills("mattpocock/skills", "grill").returncode, 0)
+        for name in ("shop", "blog"):
+            self.assertEqual(self.add_proto_skills(name, "mattpocock/skills", "tdd").returncode, 0)
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted((skill["level"], skill["proto"], skill["name"]) for skill in self.skill_state()),
+                         [("global", None, "grill"), ("proto", "blog", "tdd")])
+        self.assertEqual(self.skills_state.stat().st_mode & 0o777, 0o600)
+
+    def test_deleting_a_proto_without_skills_does_not_write_their_file(self):
+        self.add_repository_proto("shop")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertFalse(self.skills_state.exists())
+
+    def test_refuses_to_delete_a_proto_when_the_skills_cannot_be_read(self):
+        folder = self.add_repository_proto("shop")
+        self.skills_state.parent.mkdir(parents=True, exist_ok=True)
+        self.skills_state.write_text("{nope")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read the Skills", result.stderr)
+        self.assertTrue(folder.is_dir())
+
     # --- configuration --------------------------------------------------------
 
     def test_fails_clearly_without_its_configuration(self):

@@ -4,7 +4,7 @@ import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsa
 import { pulseReport } from "./data.ts";
 import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
-import { addSkills, inspectSkills, removeSkill } from "./skills.ts";
+import { addSkills, inspectSkills, listSkills, removeSkill } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -95,15 +95,15 @@ export function runDemoCommand(state: DemoState, args: string[], now: number): s
       return json(pulse);
     }
     case "skill list":
-      return json({ skills: state.skills });
+      return json({ skills: listSkills(state, skillLevel(state, option("proto"))) });
     case "skill inspect":
       return json(inspectSkills(names[0]!));
     case "skill add": {
       const skills = flags.filter((flag) => flag.startsWith("--skill=")).map((flag) => flag.slice("--skill=".length));
-      return addSkills(state, names[0]!, skills, now);
+      return addSkills(state, names[0]!, skills, skillLevel(state, option("proto")), now);
     }
     case "skill remove":
-      return removeSkill(state, names[0]!);
+      return removeSkill(state, names[0]!, skillLevel(state, option("proto")));
     default:
       throw new DemoError(`the demo CLI does not know nebula ${args.join(" ")}`);
   }
@@ -167,9 +167,15 @@ function createProto(state: DemoState, name: string): string {
   return `Created the Proto ${name}: its Claude session is ready.\n`;
 }
 
+/** The level of --proto: null for --global, else a Proto that exists. */
+function skillLevel(state: DemoState, proto: string | undefined): string | null {
+  return proto === undefined ? null : findProto(state, proto).name;
+}
+
 function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   findProto(state, name);
   state.protos = state.protos.filter((proto) => proto.name !== name);
+  state.skills = state.skills.filter((skill) => skill.proto !== name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

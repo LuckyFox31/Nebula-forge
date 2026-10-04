@@ -234,6 +234,38 @@ describe("demo nebula CLI", () => {
     expect(((await flagged.json()) as { error: string }).error).toMatch(/lowercase letters/);
   });
 
+  it("gives the Skills of a Proto, one not committed, and installs and removes them there alone", async () => {
+    let { skills } = await json<SkillList>("/api/configurations/protos/shop/skills");
+    expect(new Set(skills.map((skill) => skill.committed))).toEqual(new Set([true, false]));
+    expect(skills.every((skill) => skill.level === "proto" && skill.proto === "shop")).toBe(true);
+    const added = await request("/api/configurations/protos/shop/skills", { method: "POST", body: { address: "mattpocock/skills", skills: ["prototype"] } });
+    expect(added.status).toBe(200);
+    ({ skills } = await json<SkillList>("/api/configurations/protos/shop/skills"));
+    expect(skills.find((skill) => skill.name === "prototype")).toMatchObject({ status: "tracked", committed: false });
+    expect((await json<SkillList>("/api/configurations/protos/blog/skills")).skills).toEqual([]);
+    expect((await json<SkillList>("/api/configurations/global/skills")).skills.some((skill) => skill.name === "prototype")).toBe(false);
+    expect((await request("/api/configurations/protos/shop/skills/prototype/remove", { method: "POST" })).status).toBe(200);
+    ({ skills } = await json<SkillList>("/api/configurations/protos/shop/skills"));
+    expect(skills.some((skill) => skill.name === "prototype")).toBe(false);
+  });
+
+  it("refuses the same name globally and on a Proto, both ways", async () => {
+    const onProto = await request("/api/configurations/protos/shop/skills", { method: "POST", body: { address: "mattpocock/skills", skills: ["grilling"] } });
+    expect(onProto.status).toBe(502);
+    expect(((await onProto.json()) as { error: string }).error).toMatch(/a global Skill named grilling is installed/);
+    const global = await request("/api/configurations/global/skills", { method: "POST", body: { address: "nebula-protos/house-skills", skills: ["deploy-stellar"] } });
+    expect(global.status).toBe(502);
+    expect(((await global.json()) as { error: string }).error).toMatch(/shop has a Skill named deploy-stellar/);
+    const unknown = await request("/api/configurations/protos/nope/skills");
+    expect(((await unknown.json()) as { error: string }).error).toMatch(/no Proto named 'nope'/);
+  });
+
+  it("forgets the Skills of a deleted Proto", async () => {
+    expect((await request("/api/protos/shop/delete", { method: "POST", body: { confirm: "shop", volumes: false } })).status).toBe(200);
+    const global = await request("/api/configurations/global/skills", { method: "POST", body: { address: "nebula-protos/house-skills", skills: ["deploy-stellar"] } });
+    expect(global.status).toBe(200);
+  });
+
   it("pauses all the Pulsars", async () => {
     expect((await request("/api/pulsars/pause-all", { method: "POST" })).status).toBe(200);
     const { pulsars, paused } = await json<PulsarsState>("/api/protos/shop/pulsars");

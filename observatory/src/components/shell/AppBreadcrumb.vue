@@ -44,6 +44,13 @@ const crumbs = computed<Crumb[]>(() => {
       return [protos, proto!, { label: t("proto.tabs.volumes") }];
     case "proto-sharing":
       return [protos, proto!, { label: t("proto.tabs.sharing") }];
+    case "proto-configurations-skills":
+      return [
+        protos,
+        proto!,
+        { label: t("proto.tabs.configurations"), to: { name: "proto-configurations", params: { name } } },
+        { label: t("configurations.tabs.skills") },
+      ];
     case "configurations-skills":
       return [{ label: t("nav.configurations"), to: { name: "configurations" } }, { label: t("configurations.tabs.skills") }];
     case "guests":
