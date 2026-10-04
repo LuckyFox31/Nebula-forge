@@ -2422,8 +2422,9 @@ def skills_dir(proto, config):
     return folder / SKILLS_FOLDER
 
 
-def level_name(proto):
-    return "global" if proto is None else f"on {proto}"
+def level_flag(proto):
+    """The option of nebula skill that names the level."""
+    return "--global" if proto is None else f"--proto {proto}"
 
 
 def clone_source(source, folder, config):
@@ -2670,7 +2671,7 @@ def check_skill_free(name, proto, entries, config):
         raise NebulaError(
             (f"a global Skill named {name} is already installed" if proto is None else
              f"{proto} already has a Skill named {name}")
-            + f": remove it first (nebula skill remove {'--global' if proto is None else f'--proto {proto}'} {name})"
+            + f": remove it first (nebula skill remove {level_flag(proto)} {name})"
         )
     if proto is not None:
         if os.path.lexists(global_skills_dir() / name):
@@ -2788,7 +2789,7 @@ def level_skills(proto, config):
             "level": GLOBAL if proto is None else PROTO, "proto": proto, "name": name, "description": description,
             "status": skill_status(folder / name, entry) if entry else "unmanaged",
             **{key: entry.get(key) for key in ("source", "ref", "path", "commit", "installed")},
-            "committed": None if proto is None else is_committed(folder.parent.parent, folder / name),
+            "committed": None if proto is None else is_committed(config["protos_dir"] / proto, folder / name),
         })
     return skills
 
@@ -2835,10 +2836,9 @@ def list_skills(proto, as_json, config):
     if as_json:
         print(json.dumps({"skills": skills}, indent=2))
         return
-    level = "--global" if proto is None else f"--proto {proto}"
     if not skills:
         print(("No global Skills" if proto is None else f"No Skills on {proto}")
-              + f" yet: install some with nebula skill add {level} --skill <name> <address>")
+              + f" yet: install some with nebula skill add {level_flag(proto)} --skill <name> <address>")
         return
     rows = [("SKILL", "STATUS", "SOURCE", "COMMIT") + (() if proto is None else ("REPOSITORY",))]
     rows += [
@@ -2860,10 +2860,9 @@ def remove_skill(name, proto, config):
         noted = any(at_level(entry, proto) and entry["name"] == name for entry in entries)
         # A folder that is no Skill, nebula never installed it: it is not one to remove.
         if not noted and not is_skill_folder(folder):
-            level = "--global" if proto is None else f"--proto {proto}"
             raise NebulaError(
                 ("no global Skill named" if proto is None else "no Skill named")
-                + f" '{name}'" + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level}"
+                + f" '{name}'" + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level_flag(proto)}"
             )
         if folder.is_symlink() or folder.is_file():
             folder.unlink()
