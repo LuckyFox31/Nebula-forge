@@ -56,6 +56,10 @@ _À éviter_ : cron, schedule, horaire, récurrence
 Une exécution d'un Pulsar, avec son statut et son rapport.
 _À éviter_ : run, exécution, lancement
 
+**Skill** :
+Un skill de Claude Code (un dossier d'instructions que Claude suit à la demande), installé sur Nebula soit **global**, visible de tous les Protos, y compris ceux créés plus tard, de la Nursery et des Pulsars, soit sur **un Proto**, versionné dans son dépôt. Il reste figé sur la version installée jusqu'à une mise à jour explicite. Terme de Claude Code, gardé tel quel et jamais traduit.
+_À éviter_ : compétence, extension, plugin (un plugin est autre chose dans Claude Code)
+
 **First Light** (`first-light`) :
 Le Proto d'exemple créé une seule fois à l'installation de Nebula, pour montrer et vérifier la chaîne complète ; supprimable.
 _À éviter_ : Proto de test, demo, hello-world
