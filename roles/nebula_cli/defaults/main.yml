@@ -32,3 +32,9 @@ nebula_cli_pulse_unit: nebula-pulse
 # (observatory role): it never reaches Cloudflare itself.
 nebula_cli_guests_file: /home/dev/.config/nebula/guests.json
 nebula_cli_guests_sync_unit: nebula-guests-sync
+
+# The Skills of Claude Code (ADR 0021): nebula skill copies them from GitHub, into ~/.claude/skills for
+# the global ones, and notes in this state file, readable by dev alone, where each came from, its
+# commit and the digest of its folder. Backed up (backup role), like ~/.claude: Ansible never installs
+# a Skill.
+nebula_cli_skills_file: /home/dev/.config/nebula/skills.json

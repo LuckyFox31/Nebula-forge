@@ -23,6 +23,14 @@ export const router = createRouter({
       ],
     },
     { path: "/guests", name: "guests", component: () => import("@/pages/GuestsPage.vue") },
+    {
+      path: "/configurations",
+      component: () => import("@/pages/ConfigurationsPage.vue"),
+      children: [
+        { path: "", name: "configurations", redirect: { name: "configurations-skills" } },
+        { path: "skills", name: "configurations-skills", component: () => import("@/pages/configurations/SkillsTab.vue") },
+      ],
+    },
     { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
     { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },

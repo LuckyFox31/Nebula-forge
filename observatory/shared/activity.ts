@@ -66,7 +66,15 @@ export const GUEST_ACTIONS = ["guest-invite", "guest-extend", "guest-protos", "g
 /** The setting "Require MFA of the Guests" of a Proto, turned on or off: a route on the Proto. */
 export const SHARING_ACTIONS = ["sharing-mfa-on", "sharing-mfa-off"] as const;
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker and those on the Pulsars; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
+/** The actions on the Skills (ADR 0021): global with no Proto, or of a Proto. */
+export const SKILL_ACTIONS = ["skill-add", "skill-remove"] as const;
+
+/** Whether the action is on Skills. */
+export function isSkillAction(action: ActivityAction): boolean {
+  return (SKILL_ACTIONS as readonly string[]).includes(action);
+}
+
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars and on the Skills; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
   ...PREVIEW_ACTIONS,
@@ -78,6 +86,7 @@ export const ACTIVITY_ACTIONS = [
   ...GUEST_ACTIONS,
   ...SHARING_ACTIONS,
   ...GUESTS_SYNC_ACTIONS,
+  ...SKILL_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -96,6 +105,10 @@ export interface ActionTarget {
   guest?: string;
   /** The Protos it gives a Guest, for guest-invite and guest-protos; absent otherwise. */
   protos?: string[];
+  /** The Skills it installs or removes, for the actions on Skills; absent otherwise. */
+  skills?: string[];
+  /** The address of the source it installs Skills from, as given, for skill-add; absent otherwise. */
+  source?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
@@ -106,6 +119,9 @@ export const ALL_PULSARS = ":pulsars";
 
 /** The key of what touches the Guests, on no Proto. */
 export const ALL_GUESTS = ":guests";
+
+/** The key of the actions on the global Skills, on no Proto. */
+export const GLOBAL_SKILLS = ":skills";
 
 const ALL_GUESTS_ACTIONS: readonly string[] = [...GUEST_ACTIONS, ...SHARING_ACTIONS, ...GUESTS_SYNC_ACTIONS];
 
@@ -121,11 +137,12 @@ export function pulsarKey(proto: string, pulsar: string): string {
 
 /**
  * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
- * of its Proto; the disk of Docker; all the Pulsars; or the Guests, the setting of a Proto included,
- * since they share one state file.
+ * of its Proto; the disk of Docker; all the Pulsars; the Guests, the setting of a Proto included,
+ * since they share one state file; or the global Skills.
  */
 export function actionKey(target: ActionTarget): string {
   if (isGuestsAction(target.action)) return ALL_GUESTS;
+  if (isSkillAction(target.action) && target.proto === null) return GLOBAL_SKILLS;
   if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);
   if (target.proto !== null) return target.proto;
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;

@@ -12,6 +12,7 @@ import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { SkillList, SkillSource } from "../shared/skills.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -188,6 +189,49 @@ describe("demo nebula CLI", () => {
     expect(guests.find((guest) => guest.email === "alice@client.example")?.protos).toEqual([]);
     expect(guests.find((guest) => guest.email === "bob@studio.example")?.protos).toEqual(["atlas"]);
     expect(protos.shop).toBeUndefined();
+  });
+
+  it("gives global Skills, one modified in place and one installed outside of Nebula", async () => {
+    const { skills } = await json<SkillList>("/api/configurations/global/skills");
+    expect(new Set(skills.map((skill) => skill.status))).toEqual(new Set(["tracked", "modified", "unmanaged"]));
+    expect(skills.find((skill) => skill.status === "unmanaged")).toMatchObject({ source: null, commit: null });
+  });
+
+  it("reads a source without the network, then installs and removes its Skills", async () => {
+    const { source } = await json<{ source: SkillSource }>(`/api/configurations/skills/inspect?address=${encodeURIComponent("https://github.com/mattpocock/skills")}`);
+    expect(source.source).toBe("mattpocock/skills");
+    expect(source.skills.map((skill) => skill.name)).toContain("diagnosing-bugs");
+    const folder = await json<{ source: SkillSource }>(
+      `/api/configurations/skills/inspect?address=${encodeURIComponent("https://github.com/mattpocock/skills/tree/main/skills/prototype")}`,
+    );
+    expect(folder.source.skills.map((skill) => skill.name)).toEqual(["prototype"]);
+    // As the Skills page links a Skill: at its commit.
+    const linked = await json<{ source: SkillSource }>(
+      `/api/configurations/skills/inspect?address=${encodeURIComponent(`https://github.com/mattpocock/skills/tree/${source.commit.slice(0, 7)}/skills/tdd`)}`,
+    );
+    expect(linked.source.skills.map((skill) => skill.name)).toEqual(["tdd"]);
+
+    const added = await request("/api/configurations/global/skills", { method: "POST", body: { address: "mattpocock/skills", skills: ["diagnosing-bugs", "prototype"] } });
+    expect(added.status, await added.clone().text()).toBe(200);
+    let { skills } = await json<SkillList>("/api/configurations/global/skills");
+    expect(skills.find((skill) => skill.name === "prototype")).toMatchObject({ status: "tracked", source: "mattpocock/skills", commit: source.commit });
+
+    expect((await request("/api/configurations/global/skills/prototype/remove", { method: "POST" })).status).toBe(200);
+    ({ skills } = await json<SkillList>("/api/configurations/global/skills"));
+    expect(skills.some((skill) => skill.name === "prototype")).toBe(false);
+  });
+
+  it("refuses the Skills the real CLI refuses", async () => {
+    const unknown = await request(`/api/configurations/skills/inspect?address=someone/private`);
+    expect(unknown.status).toBe(502);
+    expect(((await unknown.json()) as { error: string }).error).toMatch(/cannot read someone\/private/);
+    const invalid = await request(`/api/configurations/skills/inspect?address=not-an-address`);
+    expect(((await invalid.json()) as { error: string }).error).toMatch(/not an address of GitHub/);
+    const twice = await request("/api/configurations/global/skills", { method: "POST", body: { address: "mattpocock/skills", skills: ["tdd"] } });
+    expect(twice.status).toBe(502);
+    expect(((await twice.json()) as { error: string }).error).toMatch(/already installed/);
+    const flagged = await request("/api/configurations/global/skills", { method: "POST", body: { address: "nebula-protos/house-skills", skills: ["Release_Notes"] } });
+    expect(((await flagged.json()) as { error: string }).error).toMatch(/lowercase letters/);
   });
 
   it("pauses all the Pulsars", async () => {

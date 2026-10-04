@@ -113,7 +113,7 @@ watch(
           </Collapsible>
 
           <SidebarMenuItem v-for="section in others" :key="section.route">
-            <SidebarMenuButton as-child :is-active="route.name === section.route" :tooltip="t(section.label)">
+            <SidebarMenuButton as-child :is-active="route.name === section.route || String(route.name).startsWith(`${section.route}-`)" :tooltip="t(section.label)">
               <RouterLink :to="{ name: section.route }">
                 <component :is="section.icon" />
                 <span>{{ t(section.label) }}</span>

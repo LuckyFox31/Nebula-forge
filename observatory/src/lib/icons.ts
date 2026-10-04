@@ -1,6 +1,7 @@
 import {
   Activity,
   Baby,
+  BookMarked,
   Box,
   Cpu,
   Database,
@@ -14,6 +15,7 @@ import {
   Radio,
   ScrollText,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Sunrise,
   UsersRound,
@@ -41,4 +43,6 @@ export const ICONS = {
   pulsars: Orbit,
   guest: UsersRound,
   sharing: Share2,
+  configurations: SlidersHorizontal,
+  skill: BookMarked,
 } as const;

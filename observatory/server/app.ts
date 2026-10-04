@@ -10,6 +10,7 @@ import {
   type ActionTarget,
   actionKey,
   DOCKER_DISK,
+  GLOBAL_SKILLS,
   PROTO_ACTIONS,
   PULSAR_ACTIONS,
   PULSARS_SWITCH,
@@ -20,6 +21,7 @@ import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { SkillList, SkillSource } from "../shared/skills.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -469,6 +471,45 @@ export function createApp({
     });
   });
 
+  // The Configurations (ADR 0021): the Skills of Claude Code, global for now. The CLI alone clones the
+  // sources, copies the Skills and keeps what Nebula knows of them; reading them is no action.
+  api.get("/configurations/global/skills", async (c) =>
+    c.json({ skills: (await readJson<SkillList>(["skill", "list", "--global", "--json"])).skills }),
+  );
+
+  // The Skills of a repository of GitHub, or of a folder of it, read at its current commit: the list
+  // to tick before installing. Nothing is installed.
+  api.get("/configurations/skills/inspect", async (c) => {
+    const address = c.req.query("address")?.trim();
+    if (!address) return c.json({ error: "Give the address of a repository of GitHub." }, 400);
+    return c.json({ source: await readJson<SkillSource>(["skill", "inspect", "--json", "--", address]) });
+  });
+
+  // Copies the ticked Skills of a source into the global Skills, frozen at its current commit: every
+  // session sees them at once, the Nursery and the Pulsars included.
+  api.post("/configurations/global/skills", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { address?: unknown; skills?: unknown } | null;
+    if (typeof body?.address !== "string" || body.address.trim() === "" || !isNames(body.skills) || body.skills.length === 0) {
+      return c.json({ error: "Give the address of the source and the Skills to install." }, 400);
+    }
+    const address = body.address.trim();
+    const skills = [...new Set(body.skills)];
+    // With "=", a name that starts with a dash stays a value, which the CLI refuses as a name.
+    return act(c, { action: "skill-add", proto: null, service: null, skills, source: address }, [
+      "skill",
+      "add",
+      "--global",
+      ...skills.map((skill) => `--skill=${skill}`),
+      "--",
+      address,
+    ]);
+  });
+
+  api.post("/configurations/global/skills/:name/remove", (c) => {
+    const skill = c.req.param("name");
+    return act(c, { action: "skill-remove", proto: null, service: null, skills: [skill] }, ["skill", "remove", "--global", "--", skill]);
+  });
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
 
   /** The names of the Protos that exist, as the CLI lists them. */
@@ -564,7 +605,9 @@ export function createApp({
             ? "all the Pulsars"
             : key === ALL_GUESTS
               ? "the Guests"
-              : what.pulsar !== undefined
+              : key === GLOBAL_SKILLS
+                ? "the global Skills"
+                : what.pulsar !== undefined
                 ? `the Pulsar ${what.pulsar} of ${what.proto}`
                 : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);

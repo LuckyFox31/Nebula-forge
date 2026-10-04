@@ -26,8 +26,10 @@ ORG = "my-protos"
 DOMAIN = "example.com"
 
 # gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" clones the bare
-# repository <owner>/<name> of FAKE_GH_REMOTES, or else creates the folder, like a clone of an empty
-# repository; "repo create" fails when FAKE_GH_CREATE_FAILS is set.
+# repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
+# creates the folder, like a clone of an empty repository; with flags of git, as nebula skill clones,
+# a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
+# exist or that the token cannot read; "repo create" fails when FAKE_GH_CREATE_FAILS is set.
 FAKE_GH = """\
 #!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
@@ -45,10 +47,17 @@ case "$1 $2" in
     fi
     echo "https://github.com/$3" ;;
   "repo clone")
-    if [ -d "$FAKE_GH_REMOTES/$3" ]; then
-      exec git clone --quiet "$FAKE_GH_REMOTES/$3" "$4"
+    repo="$3" folder="$4"
+    shift 4
+    [ "$1" = "--" ] && shift
+    if [ -d "$FAKE_GH_REMOTES/$repo" ]; then
+      exec git clone --quiet "$@" "$FAKE_GH_REMOTES/$repo" "$folder"
     fi
-    mkdir -p "$4/.git" ;;
+    if [ $# -gt 0 ]; then
+      echo "GraphQL: Could not resolve to a Repository with the name '$repo'. (repository)" >&2
+      exit 1
+    fi
+    mkdir -p "$folder/.git" ;;
   "pr "*)
     exec "$(dirname "$0")/fake-gh-pr" "$@" ;;
 esac
@@ -372,17 +381,21 @@ class NebulaCliTest(unittest.TestCase):
         self.claude.write_text(FAKE_CLAUDE.replace("PYTHON", sys.executable))
         self.claude.chmod(0o755)
         self.claude_calls = self.root / "claude-calls.jsonl"
+        (self.root / "tmp").mkdir()
         self.log = self.root / "calls.log"
         self.log.touch()
         self.pulsars = self.home / ".config/nebula/pulsars"
         self.pulses = self.home / ".local/state/nebula/pulses"
         self.guests = self.home / ".config/nebula/guests.json"
+        self.skills_state = self.home / ".config/nebula/skills.json"
+        self.skills = self.home / ".claude/skills"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\nproxy_network = proxy\n"
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
+            f"skills_file = {self.skills_state}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -393,6 +406,8 @@ class NebulaCliTest(unittest.TestCase):
             "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
             "FAKE_GH_PRS": str(self.prs),
+            # The temporary clones of nebula skill: none is left behind.
+            "TMPDIR": str(self.root / "tmp"),
             **GIT_IDENTITY,
         }
 
@@ -3707,6 +3722,426 @@ class NebulaCliTest(unittest.TestCase):
         _, stderr = deletion.communicate(timeout=10)
         self.assertEqual(deletion.returncode, 0, stderr)
         self.assertEqual(json.loads(self.guests.read_text())["guests"][0]["protos"], [])
+
+    # --- skill: sources -------------------------------------------------------
+
+    def add_skill_source(self, repository, files, branch="main"):
+        """A bare repository <owner>/<name> of FAKE_GH_REMOTES holding these files, {path: text}, on
+        branch; the commit of that branch."""
+        work = self.root / "sources" / repository
+        if not work.exists():
+            work.mkdir(parents=True)
+            subprocess.run(["git", "init", "--quiet", "--initial-branch", branch, str(work)], check=True)
+        else:
+            subprocess.run(["git", "-C", str(work), "checkout", "--quiet", "-B", branch], check=True)
+        for path, text in files.items():
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text(text)
+        env = {**os.environ, **GIT_IDENTITY}
+        subprocess.run(["git", "-C", str(work), "add", "--all"], check=True)
+        subprocess.run(["git", "-C", str(work), "commit", "--quiet", "--message", "Skills"], check=True, env=env)
+        remote = self.root / "remotes" / repository
+        if not remote.exists():
+            subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", "--force", str(remote), f"{branch}:{branch}"], check=True)
+        subprocess.run(["git", "-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+        return subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    @staticmethod
+    def skill_file(name, description, body="Follow these steps.\n"):
+        return f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{body}"
+
+    def add_matt_skills(self):
+        return self.add_skill_source("mattpocock/skills", {
+            "README.md": "Skills\n",
+            "skills/tdd/SKILL.md": self.skill_file("tdd", "Test-driven development, red-green-refactor."),
+            "skills/tdd/tests.md": "Write the test first.\n",
+            "skills/tdd/examples/one.md": "An example.\n",
+            "skills/diagnose/SKILL.md": self.skill_file("diagnose", "Diagnose hard bugs."),
+            "misc/grill/SKILL.md": self.skill_file("grill", "Grill the user about a plan."),
+        })
+
+    def inspect(self, address, *flags):
+        result = self.nebula("skill", "inspect", "--json", *flags, "--", address)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_inspect_lists_the_skills_of_a_repository_without_installing_them(self):
+        commit = self.add_matt_skills()
+        found = self.inspect("mattpocock/skills")
+        self.assertEqual(found["source"], "mattpocock/skills")
+        self.assertIsNone(found["ref"])
+        self.assertIsNone(found["path"])
+        self.assertEqual(found["commit"], commit)
+        self.assertEqual(found["skills"], [
+            {"name": "grill", "description": "Grill the user about a plan.", "path": "misc/grill", "error": None},
+            {"name": "diagnose", "description": "Diagnose hard bugs.", "path": "skills/diagnose", "error": None},
+            {"name": "tdd", "description": "Test-driven development, red-green-refactor.", "path": "skills/tdd",
+             "error": None},
+        ])
+        self.assertFalse(self.skills.exists())
+        self.assertFalse(self.skills_state.exists())
+        # A shallow clone, through gh: public repositories and those of the organization of the Protos.
+        self.assertIn(f"gh repo clone mattpocock/skills", "\n".join(self.calls()))
+        self.assertIn("--depth 1", "\n".join(self.calls()))
+        # Its temporary clone is gone.
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_inspect_accepts_the_addresses_of_github(self):
+        self.add_matt_skills()
+        for address in ("https://github.com/mattpocock/skills", "https://github.com/mattpocock/skills.git",
+                        "https://github.com/mattpocock/skills/", "github.com/mattpocock/skills",
+                        "https://www.github.com/mattpocock/skills"):
+            with self.subTest(address=address):
+                found = self.inspect(address)
+                self.assertEqual(found["source"], "mattpocock/skills")
+                self.assertEqual(len(found["skills"]), 3)
+
+    def test_inspect_lists_the_skills_of_a_folder_of_a_repository(self):
+        self.add_matt_skills()
+        commit = self.add_skill_source("mattpocock/skills", {
+            "skills/tdd/SKILL.md": self.skill_file("tdd", "TDD, on its branch."),
+        }, branch="next")
+        found = self.inspect("https://github.com/mattpocock/skills/tree/next/skills/tdd")
+        self.assertEqual((found["ref"], found["path"], found["commit"]), ("next", "skills/tdd", commit))
+        self.assertEqual(found["skills"], [{"name": "tdd", "description": "TDD, on its branch.", "path": "skills/tdd",
+                                            "error": None}])
+        self.assertIn("--branch next", "\n".join(self.calls()))
+
+        found = self.inspect("https://github.com/mattpocock/skills/tree/main/skills")
+        self.assertEqual([skill["name"] for skill in found["skills"]], ["diagnose", "tdd"])
+
+    def test_inspect_reads_a_folder_at_a_commit_as_github_links_it(self):
+        first = self.add_matt_skills()
+        self.add_skill_source("mattpocock/skills", {"skills/tdd/SKILL.md": self.skill_file("tdd", "Changed since.")})
+        for ref in (first, first[:7]):
+            with self.subTest(ref=ref):
+                found = self.inspect(f"https://github.com/mattpocock/skills/tree/{ref}/skills/tdd")
+                self.assertEqual(found["commit"], first)
+                self.assertEqual(found["skills"][0]["description"], "Test-driven development, red-green-refactor.")
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/0123456789abcdef/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no commit, branch or tag 0123456789abcdef", result.stderr)
+
+    def test_inspect_explains_a_branch_whose_name_holds_a_slash(self):
+        self.add_matt_skills()
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/release/1.0/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a branch whose name holds a slash", result.stderr)
+
+    def test_inspect_refuses_a_folder_reached_through_a_symbolic_link(self):
+        self.add_skill_source("someone/tools", {"real/tdd/SKILL.md": self.skill_file("tdd", "One.")})
+        work = self.root / "sources/someone/tools"
+        (work / "link").symlink_to(self.home)
+        subprocess.run(["git", "-C", str(work), "add", "--all"], check=True)
+        subprocess.run(["git", "-C", str(work), "commit", "--quiet", "-m", "Link"], check=True,
+                       env={**os.environ, **GIT_IDENTITY})
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", str(self.root / "remotes/someone/tools"), "main"],
+                       check=True)
+        (self.home / "secret/SKILL.md").parent.mkdir(parents=True)
+        (self.home / "secret/SKILL.md").write_text(self.skill_file("secret", "Out of the clone."))
+        for address in ("https://github.com/someone/tools/tree/main/link/secret", "https://github.com/someone/tools/tree/main/link"):
+            with self.subTest(address=address):
+                result = self.nebula("skill", "inspect", address)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.add_skills("https://github.com/someone/tools/tree/main/link/secret", "secret").returncode, 1)
+        self.assertFalse((self.skills / "secret").exists())
+
+    def test_inspect_reads_the_names_and_descriptions_as_yaml_writes_them(self):
+        self.add_skill_source("someone/tools", {
+            "quoted/SKILL.md": "---\nname: \"quoted\"\ndescription: 'It''s quoted: with a colon.'\n---\nBody\n",
+            "folded/SKILL.md": "---\nname: folded\ndescription: >\n  Folded over\n  two lines.\nlicense: MIT\n---\n",
+            "literal/SKILL.md": "---\ndescription: |\n  Kept as is.\n---\n",
+            "Bad_Name/SKILL.md": "---\nname: Bad_Name\ndescription: Not a name.\n---\n",
+            "plain/SKILL.md": "No header at all.\n",
+        })
+        skills = {skill["path"]: skill for skill in self.inspect("someone/tools")["skills"]}
+        self.assertEqual(skills["quoted"]["description"], "It's quoted: with a colon.")
+        self.assertEqual(skills["folded"]["description"], "Folded over two lines.")
+        # Without a name, the name of its folder.
+        self.assertEqual((skills["literal"]["name"], skills["literal"]["description"]), ("literal", "Kept as is."))
+        self.assertEqual((skills["plain"]["name"], skills["plain"]["description"]), ("plain", ""))
+        self.assertIsNone(skills["plain"]["error"])
+        self.assertIn("lowercase letters, digits and dashes", skills["Bad_Name"]["error"])
+
+    def test_inspect_flags_two_skills_of_the_same_name(self):
+        self.add_skill_source("someone/tools", {
+            "a/tdd/SKILL.md": self.skill_file("tdd", "One."),
+            "b/tdd/SKILL.md": self.skill_file("tdd", "Two."),
+        })
+        skills = self.inspect("someone/tools")["skills"]
+        self.assertEqual(len(skills), 2)
+        for skill in skills:
+            self.assertIn("two Skills are named tdd", skill["error"])
+
+    def test_inspect_prints_the_skills_for_a_terminal(self):
+        self.add_matt_skills()
+        result = self.nebula("skill", "inspect", "mattpocock/skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tdd", result.stdout)
+        self.assertIn("Diagnose hard bugs.", result.stdout)
+
+    def test_inspect_refuses_an_invalid_address_without_reaching_github(self):
+        for address in ("skills", "a/b/c", "https://gitlab.com/a/b", "owner/..", "-owner/repo",
+                        "https://github.com/a/b/tree/main/../secrets", "https://github.com/a/b/blob/main/SKILL.md",
+                        "https://github.com/a/b/tree/", "git@github.com:a/b.git", ""):
+            with self.subTest(address=address):
+                result = self.nebula("skill", "inspect", "--", address)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("not an address of GitHub", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_inspect_explains_a_repository_it_cannot_read(self):
+        result = self.nebula("skill", "inspect", "someone/private")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read someone/private", result.stderr)
+        self.assertIn("does not exist, or the server cannot read it", result.stderr)
+        self.assertIn(ORG, result.stderr)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_inspect_explains_a_branch_that_does_not_exist(self):
+        self.add_matt_skills()
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/nope/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read mattpocock/skills", result.stderr)
+        self.assertIn("nope", result.stderr)
+
+    def test_inspect_explains_a_repository_without_skills(self):
+        self.add_skill_source("someone/empty", {"README.md": "Nothing here\n"})
+        result = self.nebula("skill", "inspect", "someone/empty")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no SKILL.md in someone/empty", result.stderr)
+
+    def test_inspect_explains_a_folder_that_does_not_exist(self):
+        self.add_matt_skills()
+        result = self.nebula("skill", "inspect", "https://github.com/mattpocock/skills/tree/main/nope")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no folder nope in mattpocock/skills", result.stderr)
+
+    # --- skill add, list, remove: global ----------------------------------------
+
+    def skill_state(self):
+        return json.loads(self.skills_state.read_text())["skills"]
+
+    def list_skills(self):
+        result = self.nebula("skill", "list", "--global", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {skill["name"]: skill for skill in json.loads(result.stdout)["skills"]}
+
+    def add_skills(self, address, *names):
+        return self.nebula("skill", "add", "--global", *[f"--skill={name}" for name in names], "--", address)
+
+    def test_add_copies_the_chosen_skills_and_writes_what_nebula_knows_of_them(self):
+        commit = self.add_matt_skills()
+        result = self.add_skills("mattpocock/skills", "tdd", "grill")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tdd", result.stdout)
+
+        tdd = self.skills / "tdd"
+        self.assertFalse(tdd.is_symlink())
+        self.assertEqual(sorted(str(path.relative_to(tdd)) for path in tdd.rglob("*")),
+                         ["SKILL.md", "examples", "examples/one.md", "tests.md"])
+        self.assertIn("Test-driven development", (tdd / "SKILL.md").read_text())
+        self.assertTrue((self.skills / "grill" / "SKILL.md").is_file())
+        self.assertFalse((self.skills / "diagnose").exists())
+        # Nothing of the clone comes along.
+        self.assertFalse((tdd / ".git").exists())
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+        state = {skill["name"]: skill for skill in self.skill_state()}
+        self.assertEqual(sorted(state), ["grill", "tdd"])
+        entry = state["tdd"]
+        self.assertEqual({key: entry[key] for key in ("level", "proto", "name", "source", "ref", "path", "commit")}, {
+            "level": "global", "proto": None, "name": "tdd", "source": "mattpocock/skills", "ref": None,
+            "path": "skills/tdd", "commit": commit,
+        })
+        self.assertRegex(entry["digest"], r"^[0-9a-f]{64}$")
+        self.assertRegex(entry["installed"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(self.skills_state.stat().st_mode & 0o777, 0o600)
+
+    def test_add_keeps_the_ref_of_a_folder_address(self):
+        self.add_matt_skills()
+        result = self.add_skills("https://github.com/mattpocock/skills/tree/main/skills/tdd", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.skill_state()[0]["ref"], "main")
+        self.assertEqual(self.skill_state()[0]["path"], "skills/tdd")
+
+    def test_add_refuses_a_skill_the_source_does_not_hold_and_installs_nothing(self):
+        self.add_matt_skills()
+        result = self.add_skills("mattpocock/skills", "tdd", "nope")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Skill named nope in mattpocock/skills", result.stderr)
+        self.assertFalse((self.skills / "tdd").exists())
+        self.assertFalse(self.skills_state.exists())
+
+    def test_add_refuses_a_skill_whose_name_is_flagged(self):
+        self.add_skill_source("someone/tools", {"Bad_Name/SKILL.md": "---\nname: Bad_Name\n---\n"})
+        result = self.add_skills("someone/tools", "Bad_Name")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("lowercase letters, digits and dashes", result.stderr)
+        self.assertFalse(self.skills.exists() and any(self.skills.iterdir()))
+
+    def test_add_refuses_a_skill_already_installed_and_keeps_it(self):
+        self.add_matt_skills()
+        (self.skills / "tdd").mkdir(parents=True)
+        (self.skills / "tdd" / "SKILL.md").write_text("Mine\n")
+        result = self.add_skills("mattpocock/skills", "grill", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a global Skill named tdd is already installed", result.stderr)
+        self.assertEqual((self.skills / "tdd" / "SKILL.md").read_text(), "Mine\n")
+        self.assertFalse((self.skills / "grill").exists())
+
+    def test_add_refuses_the_name_of_a_skill_of_a_proto(self):
+        # Claude Code prefers the global Skill: the one of the Proto would never be used.
+        self.add_matt_skills()
+        folder = self.add_proto("shop")
+        (folder / ".claude/skills/tdd").mkdir(parents=True)
+        (folder / ".claude/skills/tdd/SKILL.md").write_text("Of the Proto\n")
+        result = self.add_skills("mattpocock/skills", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has a Skill named tdd", result.stderr)
+        self.assertFalse((self.skills / "tdd").exists())
+
+    def test_add_refuses_a_skill_holding_a_symbolic_link(self):
+        self.add_matt_skills()
+        work = self.root / "sources/mattpocock/skills"
+        (work / "skills/tdd/secrets").symlink_to("/etc")
+        subprocess.run(["git", "-C", str(work), "add", "--all"], check=True)
+        subprocess.run(["git", "-C", str(work), "commit", "--quiet", "-m", "Link"], check=True,
+                       env={**os.environ, **GIT_IDENTITY})
+        subprocess.run(["git", "-C", str(work), "push", "--quiet", str(self.root / "remotes/mattpocock/skills"), "main"],
+                       check=True)
+        result = self.add_skills("mattpocock/skills", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertFalse((self.skills / "tdd").exists())
+
+    def test_add_needs_a_skill_and_a_level(self):
+        self.add_matt_skills()
+        self.assertNotEqual(self.nebula("skill", "add", "--global", "mattpocock/skills").returncode, 0)
+        self.assertNotEqual(self.nebula("skill", "add", "--skill=tdd", "mattpocock/skills").returncode, 0)
+        self.assertFalse(self.skills.exists())
+
+    def test_list_shows_the_global_skills_with_their_source_and_commit(self):
+        commit = self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "diagnose").returncode, 0)
+        listed = self.list_skills()
+        self.assertEqual(sorted(listed), ["diagnose", "tdd"])
+        tdd = listed["tdd"]
+        self.assertEqual({key: tdd[key] for key in ("level", "proto", "status", "source", "path", "commit", "description")}, {
+            "level": "global", "proto": None, "status": "tracked", "source": "mattpocock/skills",
+            "path": "skills/tdd", "commit": commit, "description": "Test-driven development, red-green-refactor.",
+        })
+        self.assertIsNotNone(tdd["installed"])
+
+        result = self.nebula("skill", "list", "--global")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("mattpocock/skills", result.stdout)
+        self.assertIn(commit[:12], result.stdout)
+
+    def test_list_tells_a_skill_modified_installed_elsewhere_or_missing(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "diagnose", "grill").returncode, 0)
+        (self.skills / "tdd" / "tests.md").write_text("Changed in place\n")
+        shutil.rmtree(self.skills / "grill")
+        (self.skills / "mine").mkdir()
+        (self.skills / "mine" / "SKILL.md").write_text(self.skill_file("mine", "Written by Claude."))
+        # As npx skills installs them: a link to its own folder.
+        elsewhere = self.home / ".agents/skills/linked"
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "SKILL.md").write_text(self.skill_file("linked", "Linked."))
+        (self.skills / "linked").symlink_to(elsewhere)
+
+        listed = self.list_skills()
+        self.assertEqual({name: skill["status"] for name, skill in listed.items()}, {
+            "tdd": "modified", "diagnose": "tracked", "grill": "missing", "mine": "unmanaged", "linked": "unmanaged",
+        })
+        self.assertEqual(listed["mine"]["description"], "Written by Claude.")
+        self.assertIsNone(listed["mine"]["source"])
+        self.assertIsNone(listed["mine"]["commit"])
+
+    def test_list_and_remove_leave_the_folders_that_are_no_skill(self):
+        # Claude Code keeps there the Skills it syncs from the claude.ai account: a folder without a
+        # SKILL.md of its own, never a Skill.
+        synced = self.skills / "synced/account-id"
+        (synced / "xlsx").mkdir(parents=True)
+        (synced / "xlsx/SKILL.md").write_text(self.skill_file("xlsx", "Spreadsheets."))
+        (synced / "manifest.json").write_text("{}")
+        self.assertEqual(self.list_skills(), {})
+        result = self.nebula("skill", "remove", "--global", "synced")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no global Skill named 'synced'", result.stderr)
+        self.assertTrue((synced / "xlsx/SKILL.md").is_file())
+
+    def test_list_with_no_skills(self):
+        self.assertEqual(self.list_skills(), {})
+        result = self.nebula("skill", "list", "--global")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No global Skills", result.stdout)
+
+    def test_remove_deletes_the_folder_and_the_entry(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        result = self.nebula("skill", "remove", "--global", "--", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.skills / "tdd").exists())
+        self.assertTrue((self.skills / "grill").is_dir())
+        self.assertEqual([skill["name"] for skill in self.skill_state()], ["grill"])
+
+    def test_remove_deletes_a_skill_installed_elsewhere_and_only_the_link_of_a_linked_one(self):
+        (self.skills / "mine").mkdir(parents=True)
+        (self.skills / "mine" / "SKILL.md").write_text("Mine\n")
+        elsewhere = self.home / ".agents/skills/linked"
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "SKILL.md").write_text("Linked\n")
+        (self.skills / "linked").symlink_to(elsewhere)
+        for name in ("mine", "linked"):
+            result = self.nebula("skill", "remove", "--global", name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.skills.iterdir()), [])
+        self.assertTrue((elsewhere / "SKILL.md").is_file())
+
+    def test_remove_forgets_the_missing_skills(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        shutil.rmtree(self.skills / "grill")
+        self.assertEqual(self.nebula("skill", "remove", "--global", "tdd").returncode, 0)
+        self.assertEqual(self.skill_state(), [])
+        # A missing one is removed like any other: its entry goes.
+        self.assertEqual(self.add_skills("mattpocock/skills", "grill").returncode, 0)
+        shutil.rmtree(self.skills / "grill")
+        self.assertEqual(self.nebula("skill", "remove", "--global", "grill").returncode, 0)
+        self.assertEqual(self.skill_state(), [])
+
+    def test_remove_refuses_an_unknown_or_invalid_name(self):
+        for name in ("nope", "../protos", "Bad_Name"):
+            with self.subTest(name=name):
+                result = self.nebula("skill", "remove", "--global", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"'{name}'", result.stderr)
+        self.assertTrue(self.protos.is_dir())
+
+    def test_add_waits_for_another_change_of_the_skills(self):
+        self.add_matt_skills()
+        self.skills_state.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(f"{self.skills_state}.lock", "w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        adding = subprocess.Popen(
+            [sys.executable, CLI, "skill", "add", "--global", "--skill=tdd", "mattpocock/skills"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.root, env=self.env,
+        )
+        self.addCleanup(adding.kill)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            adding.wait(timeout=1.5)
+        self.assertFalse((self.skills / "tdd").exists())
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        _, stderr = adding.communicate(timeout=10)
+        self.assertEqual(adding.returncode, 0, stderr)
+        self.assertTrue((self.skills / "tdd" / "SKILL.md").is_file())
 
     # --- configuration --------------------------------------------------------
 

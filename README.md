@@ -208,6 +208,13 @@ becomes your Nebula again.
                                                   # or updates its draft pull request
   nebula pulse list [<proto> [<pulsar>]] [--json] # the Pulses, newest first, with their status
   nebula pulse show <id> [--json]                 # the report of a Pulse, the end of its output included
+  nebula skill inspect <address> [--json]         # the Skills of a GitHub repository (owner/repo, its URL,
+                                                  # or .../tree/<branch>/<folder>), installing nothing
+  nebula skill add <address> --skill <name>... --global
+                                                  # copy them into the global Skills of every session,
+                                                  # frozen at the commit of the source (ADR 0021)
+  nebula skill list --global [--json]             # the global Skills, their source, commit and status
+  nebula skill remove <name> --global             # a global Skill, and what Nebula knows of it
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

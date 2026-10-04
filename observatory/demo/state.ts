@@ -4,6 +4,7 @@ import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { CliProto } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
+import type { InstalledSkill } from "../shared/skills.ts";
 
 // The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
 // (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
@@ -27,6 +28,8 @@ export interface DemoState {
   paused: boolean;
   /** Every Pulse, with its output, in any order. */
   pulses: PulseReport[];
+  /** The global Skills, as nebula skill list --global gives them. */
+  skills: InstalledSkill[];
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

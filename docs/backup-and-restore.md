@@ -11,7 +11,8 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The Protos | `/home/dev/protos` |
 | The Pulsars of the Protos (their reports are not backed up) | `/home/dev/.config/nebula/pulsars` |
 | The Guests, their Protos and the end of their access; restored, the sync recreates them in Cloudflare Access within minutes | `/home/dev/.config/nebula/guests.json` |
-| The configuration of Claude (settings, memory, sessions) | `/home/dev/.claude`, `/home/dev/.claude.json` |
+| The configuration of Claude (settings, memory, sessions) and the global Skills | `/home/dev/.claude`, `/home/dev/.claude.json` |
+| What Nebula knows of the Skills it installed: their source, commit and digest | `/home/dev/.config/nebula/skills.json` |
 | The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
 | The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
