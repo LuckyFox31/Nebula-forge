@@ -7,7 +7,7 @@ import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
-// real one, or with the error output of FAKE_NEBULA_RAW_FAILS as is, like argparse; or prints the
+// real one, with the exit status of FAKE_NEBULA_FAILS_STATUS (1 when empty), or with the error output of FAKE_NEBULA_RAW_FAILS as is, like argparse; or prints the
 // JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
@@ -24,7 +24,7 @@ if [ -s "$FAKE_NEBULA_DELAY" ]; then
 fi
 if [ -s "$FAKE_NEBULA_FAILS" ]; then
   echo "nebula: error: $(cat "$FAKE_NEBULA_FAILS")" >&2
-  exit 1
+  exit "$(cat "$FAKE_NEBULA_FAILS_STATUS")"
 fi
 if [ -s "$FAKE_NEBULA_RAW_FAILS" ]; then
   cat "$FAKE_NEBULA_RAW_FAILS" >&2
@@ -169,6 +169,8 @@ export function installedSkill(fields: Partial<InstalledSkill> = {}): InstalledS
     commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
     installed: "2026-10-04T08:00:00Z",
     committed: null,
+    latest: null,
+    latest_error: null,
     ...fields,
   };
 }
@@ -209,6 +211,7 @@ export function installFakeNebula(directory: string) {
     skills: join(directory, "skills.json"),
     skillSource: join(directory, "skill-source.json"),
     fails: join(directory, "fails"),
+    failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
     delay: join(directory, "delay"),
     logs: join(directory, "logs"),
@@ -228,6 +231,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_SKILLS = files.skills;
   process.env.FAKE_NEBULA_SKILL_SOURCE = files.skillSource;
   process.env.FAKE_NEBULA_FAILS = files.fails;
+  process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
   process.env.FAKE_NEBULA_LOGS = files.logs;
@@ -278,9 +282,10 @@ export function installFakeNebula(directory: string) {
     setSkillSource(source: SkillSource) {
       writeFileSync(files.skillSource, JSON.stringify(source));
     },
-    /** The message the CLI fails with from now on; "" to make it answer again. */
-    setFailure(message: string) {
+    /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
+    setFailure(message: string, status = 1) {
       writeFileSync(files.fails, message);
+      writeFileSync(files.failsStatus, String(status));
     },
     /** What the CLI writes on its error output as it fails from now on, as is; "" to make it answer again. */
     setRawFailure(stderr: string) {
@@ -315,6 +320,7 @@ export function installFakeNebula(directory: string) {
   fake.setPulsars([pulsar()]);
   fake.setPulses([pulse()]);
   fake.setReport(report());
+  fake.setFailure("");
   fake.setSkills([installedSkill()]);
   fake.setSkillSource(skillSource());
   return fake;

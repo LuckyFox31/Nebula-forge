@@ -59,10 +59,25 @@ export interface InstalledSkill {
    * 0018). null for a global one.
    */
   committed: boolean | null;
+  /**
+   * When checked (nebula skill list --check): the current commit of its source, at its ref; newer
+   * when it differs from commit. null when not checked, unmanaged, missing, or its source unreadable.
+   */
+  latest: string | null;
+  /** When checked: why its source cannot be read; null otherwise. */
+  latest_error: string | null;
 }
 
 export interface SkillList {
   skills: InstalledSkill[];
+}
+
+/** The exit status of nebula skill update when a Skill was modified in place since installed. */
+export const SKILL_MODIFIED_STATUS = 4;
+
+/** Whether the check found a newer commit of the source of the Skill. */
+export function hasNewer(skill: Pick<InstalledSkill, "commit" | "latest">): boolean {
+  return skill.latest !== null && skill.commit !== null && skill.latest !== skill.commit;
 }
 
 /** The page of the Skill on GitHub, at the commit it is frozen at; null when unmanaged. */

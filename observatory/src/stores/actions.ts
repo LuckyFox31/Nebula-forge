@@ -9,6 +9,7 @@ import {
   isDeletion,
   isPulsarsSwitch,
   isSkillAction,
+  isSkillUpdate,
   LIFECYCLE_ACTIONS,
   type PulsarAction,
   type PulsarsSwitchAction,
@@ -27,6 +28,8 @@ export interface ActionState {
   message: string;
   /** The field of the form a failure is about, when the API tells it (the form of a Pulsar); null otherwise. */
   field: string | null;
+  /** Whether the failure is the refusal of a Skill modified in place since installed. */
+  modified: boolean;
 }
 
 // The actions on the Protos, one at a time per Proto: kept here, and not in a page, so that the
@@ -76,8 +79,9 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
-   * Installs or removes Skills, global (no Proto) or of a Proto, with the body of the form of an
-   * installation; one at a time, on all the global Skills, or with the other actions on the Proto.
+   * Installs, updates or removes Skills, global (no Proto) or of a Proto, with the body of the form of
+   * an installation or an update; one at a time, on all the global Skills, or with the other actions
+   * on the Proto.
    * Tells whether it succeeded.
    */
   function runOnSkills(target: Omit<ActionTarget, "service">, body?: unknown): Promise<boolean> {
@@ -93,14 +97,14 @@ export const useActionsStore = defineStore("actions", () => {
       toast.success(actionDone(target));
       return true;
     } catch (error) {
-      set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null);
+      set(target, "failed", errorMessage(error), error instanceof ApiError ? error.field : null, error instanceof ApiError && error.modified);
       toast.error(actionLabel(target), { description: errorMessage(error) });
       return false;
     }
   }
 
-  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null) {
-    states.value[actionKey(target)] = { target, status, message, field };
+  function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null, modified = false) {
+    states.value[actionKey(target)] = { target, status, message, field, modified };
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
@@ -112,7 +116,10 @@ export const useActionsStore = defineStore("actions", () => {
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
   if (isSkillAction(action)) {
     const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;
-    return action === "skill-add" ? level : `${level}/${encodeURIComponent(skills[0]!)}/remove`;
+    if (action === "skill-add") return level;
+    // An update of every Skill of the level from a source names no Skill.
+    if (isSkillUpdate(action)) return skills.length ? `${level}/${encodeURIComponent(skills[0]!)}/update` : `${level}/update`;
+    return `${level}/${encodeURIComponent(skills[0]!)}/remove`;
   }
   if (action === "guest-invite") return "/guests";
   if (guest !== undefined) return `/guests/${encodeURIComponent(guest)}/${action.slice("guest-".length)}`;

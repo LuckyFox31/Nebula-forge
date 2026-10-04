@@ -58,6 +58,7 @@ const past = [
   { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
   { at: now - 30 * MINUTE, action: "skill-add", proto: null, service: null, skills: ["grilling", "tdd"], source: "mattpocock/skills", result: "succeeded", error: null },
   { at: now - 20 * MINUTE, action: "skill-add", proto: "shop", service: null, skills: ["deploy-stellar"], source: "nebula-protos/house-skills", result: "succeeded", error: null },
+  { at: now - 15 * MINUTE, action: "skill-update", proto: "shop", service: null, skills: ["review-checklist"], result: "succeeded", error: null },
   { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
 ] as const;
 for (const entry of past) {

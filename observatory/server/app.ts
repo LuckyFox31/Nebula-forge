@@ -15,13 +15,14 @@ import {
   PULSAR_ACTIONS,
   PULSARS_SWITCH,
   SESSION_ACTIONS,
+  skillUpdateAction,
 } from "../shared/activity.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
-import type { SkillList, SkillSource } from "../shared/skills.ts";
+import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -473,8 +474,10 @@ export function createApp({
 
   // The Configurations (ADR 0021): the Skills of Claude Code, global or of a Proto. The CLI alone clones the
   // sources, copies the Skills and keeps what Nebula knows of them; reading them is no action.
+  // With ?check=1, the CLI reads the current commit of each source on GitHub: on demand only, never
+  // by a timer, to tell the Skills that have a newer one.
   api.get("/configurations/global/skills", async (c) =>
-    c.json({ skills: (await readJson<SkillList>(["skill", "list", "--global", "--json"])).skills }),
+    c.json({ skills: (await readJson<SkillList>(["skill", "list", "--global", ...checkFlag(c), "--json"])).skills }),
   );
 
   // The Skills of a repository of GitHub, or of a folder of it, read at its current commit: the list
@@ -511,7 +514,7 @@ export function createApp({
   // With "=", a Proto that starts with a dash stays a value, which the CLI refuses as a name. Their
   // actions run one at a time with the others on the Proto.
   api.get("/configurations/protos/:name/skills", async (c) =>
-    c.json({ skills: (await readJson<SkillList>(["skill", "list", `--proto=${c.req.param("name")}`, "--json"])).skills }),
+    c.json({ skills: (await readJson<SkillList>(["skill", "list", `--proto=${c.req.param("name")}`, ...checkFlag(c), "--json"])).skills }),
   );
 
   api.post("/configurations/protos/:name/skills", async (c) => {
@@ -534,7 +537,54 @@ export function createApp({
     return act(c, { action: "skill-remove", proto, service: null, skills: [skill] }, ["skill", "remove", `--proto=${proto}`, "--", skill]);
   });
 
+  // Updates a Skill, global or of a Proto, at the current commit of its source, or every Skill of the
+  // level from a source. The CLI refuses a Skill modified in place since installed (modified in the
+  // answer), unless the owner confirmed to overwrite it (force: skill-overwrite in Activity).
+  for (const level of ["/configurations/global/skills", "/configurations/protos/:name/skills"]) {
+    api.post(`${level}/update`, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as { source?: unknown; force?: unknown } | null;
+      if (typeof body?.source !== "string" || body.source.trim() === "" || !isForceValue(body.force)) {
+        return c.json({ error: "Give the source of the Skills to update." }, 400);
+      }
+      const source = body.source.trim();
+      return updateSkills(c, { source }, body.force === true, [`--source=${source}`]);
+    });
+
+    api.post(`${level}/:skill/update`, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as { force?: unknown } | null;
+      if (!isForceValue(body?.force)) return c.json({ error: "Say whether to overwrite the changes made in place." }, 400);
+      const skill = c.req.param("skill");
+      return updateSkills(c, { skills: [skill] }, body?.force === true, ["--", skill]);
+    });
+  }
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+
+  /** The flag of nebula skill list that checks the newer commits of the sources, when asked. */
+  function checkFlag(c: Context<Env>): string[] {
+    return c.req.query("check") === "1" ? ["--check"] : [];
+  }
+
+  /** Whether force is absent, or a boolean. */
+  function isForceValue(value: unknown): boolean {
+    return value === undefined || typeof value === "boolean";
+  }
+
+  /** Runs nebula skill update at the level of the route, on what (a Skill, or a source). */
+  function updateSkills(c: Context<Env>, what: { skills: string[] } | { source: string }, force: boolean, args: string[]) {
+    const proto = c.req.param("name") ?? null;
+    const level = proto === null ? "--global" : `--proto=${proto}`;
+    return perform(
+      c,
+      { action: skillUpdateAction(force), proto, service: null, ...what },
+      async () => {
+        await runNebula(cli, ["skill", "update", level, ...(force ? ["--force"] : []), ...args]);
+        return {};
+      },
+      (error) =>
+        error instanceof NebulaError ? { status: 502, body: error.status === SKILL_MODIFIED_STATUS ? { modified: true } : {} } : null,
+    );
+  }
 
   /** The source and the Skills of the form of an installation, each once; else the answer that refuses it. */
   async function skillsToInstall(c: Context<Env>) {

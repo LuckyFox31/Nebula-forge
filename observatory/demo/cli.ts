@@ -4,7 +4,7 @@ import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsa
 import { pulseReport } from "./data.ts";
 import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
-import { addSkills, inspectSkills, listSkills, removeSkill } from "./skills.ts";
+import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -95,12 +95,17 @@ export function runDemoCommand(state: DemoState, args: string[], now: number): s
       return json(pulse);
     }
     case "skill list":
-      return json({ skills: listSkills(state, skillLevel(state, option("proto"))) });
+      return json({ skills: listSkills(state, skillLevel(state, option("proto")), flags.includes("--check")) });
     case "skill inspect":
       return json(inspectSkills(names[0]!));
     case "skill add": {
       const skills = flags.filter((flag) => flag.startsWith("--skill=")).map((flag) => flag.slice("--skill=".length));
       return addSkills(state, names[0]!, skills, skillLevel(state, option("proto")), now);
+    }
+    case "skill update": {
+      const source = option("source");
+      const what = source === undefined ? { name: names[0]! } : { address: source };
+      return updateSkills(state, skillLevel(state, option("proto")), what, flags.includes("--force"), now);
     }
     case "skill remove":
       return removeSkill(state, names[0]!, skillLevel(state, option("proto")));

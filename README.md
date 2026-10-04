@@ -217,9 +217,14 @@ becomes your Nebula again.
                                                   # the same into the repository of a Proto alone, never
                                                   # committed: its Pulsars see them once pushed. A name
                                                   # is global or of Protos, never both
-  nebula skill list --global|--proto <proto> [--json]
+  nebula skill list --global|--proto <proto> [--check] [--json]
                                                   # the Skills of a level, their source, commit and status,
-                                                  # and whether those of a Proto are committed
+                                                  # and whether those of a Proto are committed; with
+                                                  # --check, whether their source has a newer commit
+  nebula skill update <name>... --global|--proto <proto> [--force]
+  nebula skill update --source <address> --global|--proto <proto> [--force]
+                                                  # copy them again at the current commit of their source;
+                                                  # never one modified in place, unless --force overwrites it
   nebula skill remove <name> --global|--proto <proto>
                                                   # a Skill, and what Nebula knows of it
   ```

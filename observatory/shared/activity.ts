@@ -66,8 +66,21 @@ export const GUEST_ACTIONS = ["guest-invite", "guest-extend", "guest-protos", "g
 /** The setting "Require MFA of the Guests" of a Proto, turned on or off: a route on the Proto. */
 export const SHARING_ACTIONS = ["sharing-mfa-on", "sharing-mfa-off"] as const;
 
-/** The actions on the Skills (ADR 0021): global with no Proto, or of a Proto. */
-export const SKILL_ACTIONS = ["skill-add", "skill-remove"] as const;
+/**
+ * The actions on the Skills (ADR 0021): global with no Proto, or of a Proto. skill-overwrite is an
+ * update that overwrites the changes made in place since installed.
+ */
+export const SKILL_ACTIONS = ["skill-add", "skill-update", "skill-overwrite", "skill-remove"] as const;
+
+/** The update of Skills: skill-overwrite when it overwrites the changes made in place. */
+export function skillUpdateAction(force: boolean): "skill-update" | "skill-overwrite" {
+  return force ? "skill-overwrite" : "skill-update";
+}
+
+/** The updates of Skills: of a Skill (skills), or of every Skill of the level from a source (source). */
+export function isSkillUpdate(action: ActivityAction): boolean {
+  return action === "skill-update" || action === "skill-overwrite";
+}
 
 /** Whether the action is on Skills. */
 export function isSkillAction(action: ActivityAction): boolean {
@@ -105,9 +118,9 @@ export interface ActionTarget {
   guest?: string;
   /** The Protos it gives a Guest, for guest-invite and guest-protos; absent otherwise. */
   protos?: string[];
-  /** The Skills it installs or removes, for the actions on Skills; absent otherwise. */
+  /** The Skills it installs, updates or removes, for the actions on Skills; absent for an update of a source, and otherwise. */
   skills?: string[];
-  /** The address of the source it installs Skills from, as given, for skill-add; absent otherwise. */
+  /** The address of the source it installs Skills from, or updates them from, as given; absent otherwise. */
   source?: string;
 }
 
