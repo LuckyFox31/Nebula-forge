@@ -60,7 +60,7 @@ export function isPulsarsSwitch(action: ActivityAction): action is PulsarsSwitch
  */
 export const GUESTS_SYNC_ACTIONS = ["guest-expire", "guests-sync"] as const;
 
-/** The actions on a single Guest: each one has a route on its email, but its invitation. */
+/** The actions on a single Guest: each one has a route on its email, except its invitation. */
 export const GUEST_ACTIONS = ["guest-invite", "guest-extend", "guest-protos", "guest-remove"] as const;
 
 /** The setting "Require MFA of the Guests" of a Proto, turned on or off: a route on the Proto. */

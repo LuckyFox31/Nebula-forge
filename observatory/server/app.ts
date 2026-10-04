@@ -25,6 +25,7 @@ import type { ActivityStore } from "./activity.ts";
 import {
   checkEmail,
   checkProtos,
+  distinct,
   expiryOf,
   extend,
   GuestRefusal,
@@ -37,6 +38,7 @@ import {
   setProtos,
   updateGuests,
 } from "./guests.ts";
+import { isRecord } from "./guests-state.ts";
 import { followLogs } from "./logs.ts";
 import type { Metrics } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
@@ -417,9 +419,10 @@ export function createApp({
     if (typeof body?.email !== "string" || !isNames(body.protos) || !isRecord(body.length)) {
       return c.json({ error: "Give the email of the Guest, its Protos and the length of its access." }, 400);
     }
-    const { email, protos: chosen, length } = body as { email: string; protos: string[]; length: unknown };
+    const { email, length } = body as { email: string; length: unknown };
+    const chosen = distinct(body.protos);
     const guest = normalizeEmail(email);
-    return actOnGuests(c, { action: "guest-invite", proto: null, service: null, guest, protos: [...new Set(chosen)].sort() }, async () => {
+    return actOnGuests(c, { action: "guest-invite", proto: null, service: null, guest, protos: chosen }, async () => {
       const valid = checkEmail(email, guests!.ownerEmail);
       const expiresAt = expiryOf(length, now(), timezone);
       return invite(valid, checkProtos(chosen, await protoNames(), true), expiresAt);
@@ -441,8 +444,8 @@ export function createApp({
     const guest = normalizeEmail(c.req.param("email"));
     const body = (await c.req.json().catch(() => null)) as { protos?: unknown } | null;
     if (!isNames(body?.protos)) return c.json({ error: "Give the Protos of the Guest." }, 400);
-    const chosen = body.protos;
-    return actOnGuests(c, { action: "guest-protos", proto: null, service: null, guest, protos: [...new Set(chosen)].sort() }, async () =>
+    const chosen = distinct(body.protos);
+    return actOnGuests(c, { action: "guest-protos", proto: null, service: null, guest, protos: chosen }, async () =>
       setProtos(guest, checkProtos(chosen, await protoNames(), false)),
     );
   });
@@ -477,31 +480,28 @@ export function createApp({
   }
 
   /**
-   * Changes the Guests as act does an action of the CLI: one at a time (ALL_GUESTS), written in
-   * Activity, succeeded or refused. plan checks every value, then gives the change of the state file;
-   * once written, the sync starts. A sync that cannot start fails nothing: its timer runs it within
-   * minutes.
+   * Changes the Guests as act runs an action of the CLI: plan checks every value, then gives the change
+   * of the state file; once written, the sync starts. A refusal comes back on the field of the form it
+   * is about. A sync that cannot start fails nothing: its timer runs it within minutes.
    */
-  async function actOnGuests(c: Context<Env>, what: ActionTarget, plan: () => Promise<GuestsChange>) {
-    if (busy.has(ALL_GUESTS)) return c.json({ error: "An action is already running on the Guests: wait for it to end." }, 409);
-    busy.add(ALL_GUESTS);
-    const at = now();
-    try {
-      updateGuests(guests!.file, await plan());
-      const entry = activity.record({ at, ...what, result: "succeeded", error: null });
-      guests!.startSync().catch((error: unknown) => {
-        console.error(`Could not start the sync of the Guests: ${error instanceof Error ? error.message : String(error)}; its timer runs it within minutes.`);
-      });
-      return c.json({ entry, guests: guestsView() });
-    } catch (error) {
-      if (!(error instanceof GuestRefusal) && !(error instanceof NebulaError)) throw error;
-      const entry = activity.record({ at, ...what, result: "failed", error: error.message });
-      return error instanceof GuestRefusal
-        ? c.json({ error: error.message, field: error.field, entry }, 400)
-        : c.json({ error: error.message, entry }, 502);
-    } finally {
-      busy.delete(ALL_GUESTS);
-    }
+  function actOnGuests(c: Context<Env>, what: ActionTarget, plan: () => Promise<GuestsChange>) {
+    return perform(
+      c,
+      what,
+      async () => {
+        updateGuests(guests!.file, await plan());
+        guests!.startSync().catch((error: unknown) => {
+          console.error(`Could not start the sync of the Guests: ${error instanceof Error ? error.message : String(error)}; its timer runs it within minutes.`);
+        });
+        return { guests: guestsView() };
+      },
+      (error) =>
+        error instanceof GuestRefusal
+          ? { status: 400, body: { field: error.field } }
+          : error instanceof NebulaError
+            ? { status: 502, body: {} }
+            : null,
+    );
   }
 
   /** What a reading command of the CLI prints in JSON. */
@@ -515,16 +515,33 @@ export function createApp({
   }
 
   /**
-   * Runs an action through the nebula CLI and writes it in Activity, succeeded or failed: the
-   * procedure of every action of the Observatory. A failure gives the message of the CLI as is, and
-   * for a form, the field it is about (fieldOf). One action at a time on the same Proto, Pulsar, the
-   * disk of Docker (DOCKER_DISK) or all the Pulsars (ALL_PULSARS).
+   * Runs an action through the nebula CLI (perform). A failure gives the message of the CLI as is,
+   * and for a form, the field it is about (fieldOf).
    */
-  async function act(
+  function act(c: Context<Env>, what: ActionTarget, args: string[], fieldOf?: (message: string) => PulsarField | null) {
+    return perform(
+      c,
+      what,
+      async () => {
+        await runNebula(cli, args);
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: fieldOf ? { field: fieldOf(error.message) } : {} } : null),
+    );
+  }
+
+  /**
+   * The procedure of every action of the Observatory: one at a time on the same Proto, Pulsar, the
+   * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
+   * in Activity, succeeded or failed. step does it, and gives what the answer adds to its entry;
+   * failure tells how a failure it knows is answered, its message as is, and null for any other,
+   * which is no failure of the action but an internal error.
+   */
+  async function perform(
     c: Context<Env>,
     what: ActionTarget,
-    args: string[],
-    fieldOf?: (message: string) => PulsarField | null,
+    step: () => Promise<Record<string, unknown>>,
+    failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
   ) {
     const key = actionKey(what);
     if (busy.has(key)) {
@@ -533,20 +550,24 @@ export function createApp({
           ? "the disk of Docker"
           : key === ALL_PULSARS
             ? "all the Pulsars"
-            : what.pulsar !== undefined
-              ? `the Pulsar ${what.pulsar} of ${what.proto}`
-              : key;
+            : key === ALL_GUESTS
+              ? "the Guests"
+              : what.pulsar !== undefined
+                ? `the Pulsar ${what.pulsar} of ${what.proto}`
+                : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
     busy.add(key);
     const at = now();
     try {
-      await runNebula(cli, args);
-      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }) });
+      const answer = await step();
+      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
     } catch (error) {
-      if (!(error instanceof NebulaError)) throw error;
-      const entry = activity.record({ at, ...what, result: "failed", error: error.message });
-      return c.json({ error: error.message, ...(fieldOf ? { field: fieldOf(error.message) } : {}), entry }, 502);
+      const known = failure(error);
+      if (known === null) throw error;
+      const message = (error as Error).message;
+      const entry = activity.record({ at, ...what, result: "failed", error: message });
+      return c.json({ error: message, ...known.body, entry }, known.status);
     } finally {
       busy.delete(key);
     }
@@ -618,10 +639,6 @@ export function createApp({
     app.get("*", ...page);
   }
   return app;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** A list of names, each a string that is not empty. */

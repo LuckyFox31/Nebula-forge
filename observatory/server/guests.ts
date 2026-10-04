@@ -79,13 +79,17 @@ export function checkEmail(email: string, ownerEmail: string): string {
   return normalized;
 }
 
-/** The Protos given to a Guest, each once: every one must exist. */
+/** Names each once, in order: the Protos of a Guest as the state file and Activity keep them. */
+export function distinct(names: string[]): string[] {
+  return [...new Set(names)].sort();
+}
+
+/** The Protos given to a Guest (distinct): every one must exist. */
 export function checkProtos(protos: string[], existing: string[], atLeastOne: boolean): string[] {
-  const unique = [...new Set(protos)];
-  const unknown = unique.filter((proto) => !existing.includes(proto));
+  const unknown = protos.filter((proto) => !existing.includes(proto));
   if (unknown.length > 0) throw new GuestRefusal(`No Proto named ${unknown.join(", ")}: see the list of the Protos.`, "protos");
-  if (atLeastOne && unique.length === 0) throw new GuestRefusal("Pick at least one Proto.", "protos");
-  return unique.sort();
+  if (atLeastOne && protos.length === 0) throw new GuestRefusal("Pick at least one Proto.", "protos");
+  return protos;
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -135,16 +139,21 @@ function addMonths(now: number, months: number, timeZone: string): number {
   return instantsOf(target, timeZone)[0] ?? target - (wall.getTime() - now);
 }
 
+/** Where the Guest of that email is in the state; -1 when there is none. */
+function indexOf(state: GuestsState, email: string): number {
+  return state.guests.findIndex((guest) => normalizeEmail(guest.email) === normalizeEmail(email));
+}
+
 /** The Guest of that email; refused when there is none. */
 export function guestOf(state: GuestsState, email: string): Guest {
-  const guest = state.guests.find((candidate) => normalizeEmail(candidate.email) === normalizeEmail(email));
+  const guest = state.guests[indexOf(state, email)];
   if (!guest) throw new GuestRefusal(`${email} is not a Guest: it may have been removed.`);
   return guest;
 }
 
 export function invite(email: string, protos: string[], expiresAt: string | null): GuestsChange {
   return (state) => {
-    if (state.guests.some((guest) => normalizeEmail(guest.email) === email)) {
+    if (indexOf(state, email) >= 0) {
       throw new GuestRefusal(`${email} is a Guest already: extend its access or change its Protos.`, "email");
     }
     state.guests.push({ email, protos, expiresAt });
@@ -165,14 +174,13 @@ export function setProtos(email: string, protos: string[]): GuestsChange {
 
 export function remove(email: string): GuestsChange {
   return (state) => {
-    guestOf(state, email);
-    state.guests = state.guests.filter((guest) => normalizeEmail(guest.email) !== normalizeEmail(email));
+    state.guests.splice(state.guests.indexOf(guestOf(state, email)), 1);
   };
 }
 
 /** Whether the Guests of a Proto pass the second factor of Access too, as the owner does. */
 export function requireMfa(proto: string, required: boolean): GuestsChange {
   return (state) => {
-    state.protos[proto] = { requireMfa: required };
+    state.protos[proto] = { ...state.protos[proto], requireMfa: required };
   };
 }
