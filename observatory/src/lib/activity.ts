@@ -5,7 +5,22 @@ import { i18n } from "@/i18n";
 // "Restart web of shop…" while it runs, "Restart web of shop: done" once it succeeded. Each language
 // orders the verb and the subject itself (activity.label).
 
-type Verb = "start" | "stop" | "restart" | "expose" | "unexpose" | "create" | "delete" | "clean" | "purge" | "edit" | "pause" | "resume" | "run";
+type Verb =
+  | "start"
+  | "stop"
+  | "restart"
+  | "expose"
+  | "unexpose"
+  | "create"
+  | "delete"
+  | "clean"
+  | "purge"
+  | "edit"
+  | "pause"
+  | "resume"
+  | "run"
+  | "expire"
+  | "sync";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -30,6 +45,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "pulsar-run": "run",
   "pulsars-pause-all": "pause",
   "pulsars-resume-all": "resume",
+  "guest-expire": "expire",
+  "guests-sync": "sync",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
@@ -38,9 +55,12 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
 /**
  * What the action is on: "web of shop", "shop", "shop and its volumes", "the Claude session of shop",
  * "the Nursery", "Docker", "the volume shop_db", "the orphan volumes old_db, scratch", "the Pulsar
- * nightly of shop", "all the Pulsars".
+ * nightly of shop", "all the Pulsars", "the access of the Guest alice@example.com", "the Guests with
+ * Cloudflare Access".
  */
-function subject({ action, proto, service, volumes = [], pulsar }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest }: ActionTarget): string {
+  if (action === "guest-expire") return t("activity.subjects.guestAccess", { guest });
+  if (action === "guests-sync") return t("activity.subjects.guests");
   if (pulsar !== undefined) return t("activity.subjects.pulsar", { pulsar, proto });
   if (isPulsarsSwitch(action)) return t("activity.subjects.allPulsars");
   if (action === "docker-clean") return t("activity.subjects.docker");
