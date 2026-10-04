@@ -227,6 +227,12 @@ becomes your Nebula again.
                                                   # never one modified in place, unless --force overwrites it
   nebula skill remove <name> --global|--proto <proto>
                                                   # a Skill, and what Nebula knows of it
+  nebula config show --global|--proto <proto>     # the CLAUDE.md and settings.json of Claude of a level,
+                                                  # in JSON, each with its SHA-256
+  nebula config write settings|claude-md --global|--proto <proto> --expect <sha256|none>
+                                                  # replace one with stdin, only if unchanged since read;
+                                                  # never changes permissions.defaultMode, which Ansible
+                                                  # enforces; those of a Proto are never committed
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.
