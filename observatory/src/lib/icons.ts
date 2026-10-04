@@ -13,6 +13,7 @@ import {
   Network,
   Orbit,
   Radio,
+  Server,
   ScrollText,
   Share2,
   SlidersHorizontal,
@@ -45,4 +46,5 @@ export const ICONS = {
   sharing: Share2,
   configurations: SlidersHorizontal,
   skill: BookMarked,
+  mcp: Server,
 } as const;

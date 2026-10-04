@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isConfigAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -28,7 +28,8 @@ type Verb =
   | "disable"
   | "install"
   | "update"
-  | "overwrite";
+  | "overwrite"
+  | "add";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -67,6 +68,9 @@ const VERBS: Record<ActivityAction, Verb> = {
   "skill-remove": "remove",
   "config-settings": "edit",
   "config-claude-md": "edit",
+  "config-mcp-add": "add",
+  "config-mcp-edit": "edit",
+  "config-mcp-remove": "remove",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
@@ -80,9 +84,10 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * of shop", "the Guests with Cloudflare Access", "the global Skills tdd, grilling from mattpocock/skills",
  * "the global Skill tdd", "the Skill tdd of shop from mattpocock/skills", "the Skill tdd of shop",
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
- * settings of Claude", "the CLAUDE.md of shop".
+ * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
+ * shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp }: ActionTarget): string {
   if (action === "skill-add") {
     const values = { skills: skills.join(", "), source, proto };
     return t(proto === null ? "activity.subjects.globalSkillsFrom" : "activity.subjects.protoSkillsFrom", values, skills.length);
@@ -91,6 +96,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
     return t(proto === null ? "activity.subjects.globalSkillsOfSource" : "activity.subjects.protoSkillsOfSource", { source, proto });
   }
   if (action === "skill-remove" || isSkillUpdate(action)) return t(proto === null ? "activity.subjects.globalSkill" : "activity.subjects.protoSkill", { skills: skills.join(", "), proto });
+  if (isMcpAction(action)) return t(proto === null ? "activity.subjects.globalMcp" : "activity.subjects.protoMcp", { mcp, proto });
   if (isConfigAction(action)) {
     const file = action === "config-settings" ? "Settings" : "ClaudeMd";
     return t(proto === null ? `activity.subjects.global${file}` : `activity.subjects.proto${file}`, { proto });

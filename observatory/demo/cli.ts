@@ -5,6 +5,7 @@ import { pulseReport } from "./data.ts";
 import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
+import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
@@ -20,8 +21,10 @@ const GITHUB = "https://github.com/nebula-protos";
 
 /** Whether a command only reads: it answers at once, where an action takes a moment. */
 export function readsOnly(args: string[]): boolean {
-  const command = args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ");
+  const words = args.filter((arg) => !arg.startsWith("-"));
+  const command = words.slice(0, 2).join(" ");
   return (
+    words.slice(0, 3).join(" ") === "config mcp show" ||
     ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
@@ -110,6 +113,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     }
     case "skill remove":
       return removeSkill(state, names[0]!, skillLevel(state, option("proto")));
+    case "config mcp show":
+      return json(showMcp(state, option("proto") ?? null));
+    case "config mcp set":
+    case "config mcp remove":
+      return changeMcp(state, option("proto") ?? null, names[0]!, option("expect")!, words[2] === "set" ? input : null);
     case "config show":
       return json(showConfig(state, option("proto") ?? null));
     case "config write settings":
@@ -187,6 +195,7 @@ function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   findProto(state, name);
   state.protos = state.protos.filter((proto) => proto.name !== name);
   state.skills = state.skills.filter((skill) => skill.proto !== name);
+  forgetProtoMcp(state, name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

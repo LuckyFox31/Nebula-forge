@@ -14,6 +14,7 @@ import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
+import type { McpConfig } from "../shared/mcp.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -217,6 +218,38 @@ describe("demo nebula CLI", () => {
     const shop = (await json<{ config: ClaudeConfig }>("/api/configurations/protos/shop/claude")).config;
     expect(shop.claude_md.committed).toBe(false);
     expect((await request("/api/configurations/protos/shop/claude/claude-md", { method: "POST", body: { text: "# Shop\n", expect: shop.claude_md.sha256 } })).status).toBe(200);
+  });
+
+  it("adds, edits and removes MCP servers, never giving a token back, and tells a missing one", async () => {
+    let { mcp } = await json<{ mcp: McpConfig }>("/api/configurations/global/mcp");
+    expect(mcp.servers.some((server) => server.missing)).toBe(true);
+    const server = { type: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_TOKEN: "${NEBULA_MCP_GITHUB}" } };
+    const added = await request("/api/configurations/global/mcp", {
+      method: "POST",
+      body: { name: "github-demo", server, tokens: { NEBULA_MCP_GITHUB: "ghp_demo_secret" }, expect: mcp.sha256 },
+    });
+    expect(added.status).toBe(200);
+    expect(await added.text()).not.toContain("ghp_demo_secret");
+    const stale = await request("/api/configurations/global/mcp/github-demo/remove", { method: "POST", body: { expect: mcp.sha256 } });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    const read = await request("/api/configurations/global/mcp");
+    const text = await read.text();
+    expect(text).not.toContain("ghp_demo_secret");
+    mcp = (JSON.parse(text) as { mcp: McpConfig }).mcp;
+    expect(mcp.servers.find((entry) => entry.name === "github-demo")).toMatchObject({ missing: false, variables: [{ name: "NEBULA_MCP_GITHUB", token: true, present: true }] });
+    const refused = await request("/api/configurations/global/mcp/github-demo", {
+      method: "POST",
+      body: { server, tokens: { GITHUB_TOKEN: "x" }, expect: mcp.sha256 },
+    });
+    expect(refused.status).toBe(502);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/NEBULA_MCP_/);
+    expect((await request("/api/configurations/global/mcp/github-demo/remove", { method: "POST", body: { expect: mcp.sha256 } })).status).toBe(200);
+    expect((await json<{ mcp: McpConfig }>("/api/configurations/global/mcp")).mcp.servers.some((entry) => entry.name === "github-demo")).toBe(false);
+    expect((await json<ProtosState>("/api/protos")).nursery.restartNeeded).toBe(true);
+
+    const shop = (await json<{ mcp: McpConfig }>("/api/configurations/protos/shop/mcp")).mcp;
+    expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
   });
 
   it("gives global Skills, one modified in place and one installed outside of Nebula", async () => {
