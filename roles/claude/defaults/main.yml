@@ -24,3 +24,8 @@ claude_rc_unit_dir: /etc/systemd/user
 claude_nursery_instance: nursery
 claude_nursery_service: "claude-rc@{{ claude_nursery_instance }}.service"
 claude_nursery_name: Nursery
+
+# The tokens of the MCP servers (ADR 0022): written by nebula config mcp, readable by dev alone, never
+# backed up. Each session loads it as its environment, when it exists: a server refers to a token by
+# ${NEBULA_MCP_...}, never by its value.
+claude_mcp_tokens_file: "{{ claude_home }}/.config/nebula/mcp.env"

@@ -107,6 +107,14 @@
                                  yet; exit status 3 when it changed). settings.json is a JSON object,
                                  merged with what Ansible enforces, which it never changes; those of a
                                  Proto are in its repository, never committed
+    nebula config mcp show --global|--proto <proto>
+                                 print in JSON the MCP servers of a level, the variables they reference and
+                                 whether a token is missing, never a token: see nebula config mcp --help
+    nebula config mcp set <name> --global|--proto <proto> --expect <sha256|none>
+                                 add or replace an MCP server with the JSON read on stdin, its tokens apart
+                                 in the tokens file (ADR 0022); exit status 3 when the servers changed
+    nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
+                                 remove an MCP server, and the tokens no server references any more
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -311,6 +319,7 @@ def load_config():
             "guests_file": pathlib.Path(section["guests_file"]),
             "guests_sync_unit": section["guests_sync_unit"],
             "skills_file": pathlib.Path(section["skills_file"]),
+            "mcp_tokens_file": pathlib.Path(section["mcp_tokens_file"]),
             "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
@@ -1103,6 +1112,7 @@ def delete(name, volumes, config):
     with previews_lock(config), skills_lock(config):
         erase_folder(folder)
         forget_proto_skills(name, config)
+    forget_proto_tokens(config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -3352,6 +3362,289 @@ def write_config(what, proto, expect, text, config):
               "committed and pushed")
 
 
+# The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
+# every session of dev, the Nursery and the Pulsars included; or of a Proto, in the .mcp.json of its
+# repository, never committed by nebula. Their tokens are never in them: only ${NEBULA_MCP_...}, whose
+# values are in the tokens file of Nebula, an environment file of systemd that the Claude sessions and
+# the Pulses load, readable by dev alone and never backed up.
+MCP_KEY = "mcpServers"
+MCP_PROJECT_FILE = ".mcp.json"
+MCP_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MCP_TYPES = ("stdio", "http", "sse")
+# A token of Nebula: a name of its own, so that it never replaces a variable of the sessions (PATH,
+# GH_TOKEN, the credentials of Claude) nor of the MCP settings of Claude Code (MCP_TIMEOUT).
+MCP_TOKEN_PREFIX = "NEBULA_MCP_"
+MCP_TOKEN_NAME = re.compile(MCP_TOKEN_PREFIX + r"[A-Z0-9_]+")
+# ${VAR} or ${VAR:-default}, as Claude Code expands them; one with a default is never missing.
+MCP_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}")
+MCP_JSON_FORMAT = """\
+nebula config mcp show prints one JSON object, for the Observatory. Fields may be added, never renamed
+nor removed:
+
+  {"level": "proto",                   global, or proto
+   "proto": "shop",                    the Proto of the level; null when global
+   "path": "/home/dev/protos/shop/.mcp.json",
+                                       ~/.claude.json (its key mcpServers only), or .mcp.json of the Proto
+   "sha256": "9f2c...",                the --expect of a change: of the .mcp.json of a Proto, or of the
+                                       servers of ~/.claude.json alone, which Claude changes all the time
+                                       otherwise; none without them
+   "error": null,                      why the servers cannot be read; else null
+   "committed": false,                 of a Proto: whether .mcp.json is committed as it is on disk, which
+                                       its Pulsars need, once pushed; null when global
+   "servers": [{
+     "name": "linear",
+     "config": {"type": "http",        the server as written: never a token, only ${NEBULA_MCP_...}
+                "url": "https://mcp.linear.app/mcp",
+                "headers": {"Authorization": "Bearer ${NEBULA_MCP_LINEAR}"}},
+     "variables": [{                   each ${VAR} it references without a default
+       "name": "NEBULA_MCP_LINEAR",
+       "token": true,                  whether it is a token of Nebula, in the tokens file
+       "present": false}],             whether it has a value: in the tokens file, or else in the environment
+     "missing": true}],                whether a variable has no value: token missing
+   "tokens_file": "/home/dev/.config/nebula/mcp.env"}
+                                       where the tokens are; never printed
+"""
+
+
+def mcp_path(proto, config):
+    """Where the MCP servers of a level are: ~/.claude.json, or the .mcp.json of the Proto. A link would
+    lead nebula to read or replace a file elsewhere: refused."""
+    folder = config_dir(proto, config)
+    path = folder / (MCP_PROJECT_FILE if proto is not None else ".claude.json")
+    for part in ([folder] if proto is not None else []) + [path]:
+        if part.is_symlink():
+            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
+    return path
+
+
+def read_mcp(path, proto):
+    """The whole file of a level as an object, its MCP servers, and their SHA-256: of the .mcp.json of a
+    Proto, or of the servers alone of ~/.claude.json. NebulaError when the file is no JSON object."""
+    data, digest = read_config_file(path)
+    if not data:
+        return {}, {}, digest if proto is not None else "none"
+    document = settings_object(data.decode(errors="replace"), path)
+    servers = document.get(MCP_KEY, {})
+    if not isinstance(servers, dict):
+        raise NebulaError(f"{MCP_KEY} of {path} is no JSON object")
+    if proto is None:
+        digest = "none" if MCP_KEY not in document else hashlib.sha256(
+            json.dumps(servers, sort_keys=True).encode()).hexdigest()
+    return document, servers, digest
+
+
+def mcp_variables(value):
+    """The names of the ${VAR} without a default a value of a server references, in order, each once."""
+    names = []
+    if isinstance(value, str):
+        names = [match.group(1) for match in MCP_VARIABLE.finditer(value) if match.group(2) is None]
+    elif isinstance(value, list):
+        names = [name for item in value for name in mcp_variables(item)]
+    elif isinstance(value, dict):
+        names = [name for item in value.values() for name in mcp_variables(item)]
+    return list(dict.fromkeys(names))
+
+
+def check_mcp_server(name, server):
+    """Refuses a server Claude Code could not start: a command and its arguments and environment, or the
+    URL of a remote one and its headers. Other keys are kept as given."""
+    if not MCP_NAME.fullmatch(name):
+        raise NebulaError(f"invalid name of MCP server '{name}': use letters, digits, - and _, up to 64")
+    if not isinstance(server, dict):
+        raise NebulaError(f"the MCP server {name} is no JSON object")
+    kind = server.get("type", "stdio" if "command" in server else None)
+    if kind not in MCP_TYPES:
+        raise NebulaError(f"the type of the MCP server {name} must be one of {', '.join(MCP_TYPES)}")
+
+    def strings(key, shape):
+        value = server.get(key, shape())
+        values = value.values() if isinstance(value, dict) else value
+        if not isinstance(value, shape) or not all(isinstance(item, str) for item in values):
+            raise NebulaError(f"{key} of the MCP server {name} must be a JSON "
+                              f"{'object of strings' if shape is dict else 'array of strings'}")
+
+    if kind == "stdio":
+        if not isinstance(server.get("command"), str) or not server["command"].strip():
+            raise NebulaError(f"the MCP server {name} needs a command")
+        strings("args", list)
+        strings("env", dict)
+    else:
+        url = server.get("url")
+        if not isinstance(url, str) or not re.match(r"https?://.", url):
+            raise NebulaError(f"the MCP server {name} needs the url of the server, https://…")
+        strings("headers", dict)
+
+
+def read_tokens(config):
+    """The tokens of Nebula by name, from its tokens file: {} without one. Only nebula writes it."""
+    path = config["mcp_tokens_file"]
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise NebulaError(f"cannot read {path}: {error}; run nebula as dev") from None
+    tokens = {}
+    for line in lines:
+        name, _, value = line.partition("=")
+        if MCP_TOKEN_NAME.fullmatch(name) and len(value) >= 2 and value[0] == value[-1] == '"':
+            tokens[name] = re.sub(r'\\(["\\`$])', r"\1", value[1:-1])
+    return tokens
+
+
+def quote_environment(value):
+    """A value between double quotes of an environment file of systemd: its \\, ", ` and $ escaped."""
+    return "".join("\\" + character if character in '\\"`$' else character for character in value)
+
+
+def write_tokens(tokens, config):
+    """Writes the tokens file, readable by dev alone: an environment file of systemd, each value in double
+    quotes, where \\, ", ` and $ are escaped, so that systemd gives it back as it was given."""
+    path = config["mcp_tokens_file"]
+    lines = ["# Managed by nebula config mcp (ADR 0022) — do not edit by hand, never back up"]
+    lines += [f'{name}="{quote_environment(value)}"' for name, value in sorted(tokens.items())]
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomically(path, "\n".join(lines) + "\n", 0o600)
+    except OSError as error:
+        raise NebulaError(f"cannot write {path}: {error}; run nebula as dev") from None
+
+
+def check_tokens(name, server, tokens):
+    """Refuses tokens nebula cannot keep apart: of another name than NEBULA_MCP_..., not referenced by the
+    server, or that an environment file cannot hold. null removes one. Never prints a value."""
+    if not isinstance(tokens, dict):
+        raise NebulaError("tokens must be a JSON object, a value or null by name")
+    referenced = mcp_variables(server)
+    for token, value in tokens.items():
+        if not MCP_TOKEN_NAME.fullmatch(token):
+            raise NebulaError(f"invalid token name '{token}': a token of Nebula is named {MCP_TOKEN_PREFIX}…, "
+                              "in capitals, digits and _")
+        if token not in referenced:
+            raise NebulaError(f"the token {token} is not referenced by the MCP server {name}: write ${{{token}}} where it goes")
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise NebulaError(f"the value of the token {token} must be a string")
+        if value == "":
+            raise NebulaError(f"the value of the token {token} is empty: remove it with null instead")
+        if any(character in value for character in "\n\r\0"):
+            raise NebulaError(f"the value of the token {token} holds a new line or a NUL: an environment file cannot hold it")
+
+
+def referenced_tokens(config):
+    """The tokens of Nebula some MCP server still references: global, local to a folder in ~/.claude.json,
+    or in the .mcp.json of a Proto. A file that cannot be read keeps every token, rather than losing one."""
+    documents = [pathlib.Path.home() / ".claude.json"] + [
+        folder / MCP_PROJECT_FILE for folder in proto_folders(config["protos_dir"])]
+    names = set()
+    for path in documents:
+        try:
+            document = json.loads(path.read_text()) if path.is_file() else {}
+        except (OSError, ValueError):
+            return None
+        if not isinstance(document, dict):
+            return None
+        groups = [document.get(MCP_KEY, {})]
+        projects = document.get("projects", {})
+        if isinstance(projects, dict):
+            groups += [project.get(MCP_KEY, {}) for project in projects.values() if isinstance(project, dict)]
+        names.update(name for group in groups for name in mcp_variables(group) if MCP_TOKEN_NAME.fullmatch(name))
+    return names
+
+
+def forget_tokens(tokens, config):
+    """The tokens with those no MCP server references any more taken out."""
+    referenced = referenced_tokens(config)
+    return tokens if referenced is None else {name: value for name, value in tokens.items() if name in referenced}
+
+
+def show_mcp(proto, config):
+    path = mcp_path(proto, config)
+    shown = {"level": GLOBAL if proto is None else PROTO, "proto": proto, "path": str(path), "sha256": "none",
+             "error": None, "committed": None if proto is None else is_committed(config_dir(proto, config), path),
+             "servers": [], "tokens_file": str(config["mcp_tokens_file"])}
+    try:
+        _, servers, shown["sha256"] = read_mcp(path, proto)
+    except NebulaError as error:
+        shown["error"] = str(error)
+        shown["sha256"] = read_config_file(path)[1] if proto is not None else "none"
+        servers = {}
+    tokens = read_tokens(config)
+    for name, server in servers.items():
+        variables = [{"name": variable, "token": bool(MCP_TOKEN_NAME.fullmatch(variable)),
+                      "present": variable in tokens if MCP_TOKEN_NAME.fullmatch(variable) else variable in os.environ}
+                     for variable in mcp_variables(server)]
+        shown["servers"].append({"name": name, "config": server, "variables": variables,
+                                 "missing": not all(variable["present"] for variable in variables)})
+    print(json.dumps(shown, indent=2))
+
+
+def change_mcp(name, proto, expect, server, tokens, config):
+    """Sets (server) or removes (None) an MCP server of a level, only if the servers are still those read
+    (expect): their tokens first, given apart, then the servers, then the tokens nothing references any
+    more. Of ~/.claude.json, only the key of the servers changes, replaced in one step."""
+    path = mcp_path(proto, config)
+    if server is not None:
+        check_mcp_server(name, server)
+        check_tokens(name, server, tokens)
+    with config_lock(config):
+        document, servers, digest = read_mcp(path, proto)
+        if digest != expect:
+            raise ConfigChanged(f"the MCP servers of {path} changed since they were read: read them again")
+        if server is None and name not in servers:
+            raise NebulaError(f"no MCP server named '{name}' in {path}")
+        current = read_tokens(config)
+        changed = {token: value for token, value in current.items() if tokens.get(token, value) is not None}
+        changed.update({token: value for token, value in tokens.items() if value is not None})
+        if changed != current:
+            write_tokens(changed, config)
+        servers = dict(servers)
+        if server is None:
+            del servers[name]
+        else:
+            servers[name] = server
+        document = {**document, MCP_KEY: servers}
+        global_level = proto is None
+        try:
+            mode = path.stat().st_mode & 0o777 if path.exists() else (0o600 if global_level else 0o644)
+            write_atomically(path, json.dumps(document, indent=2) + "\n", mode)
+        except OSError as error:
+            raise NebulaError(f"cannot write {path}: {error}") from None
+        kept = forget_tokens(changed, config)
+        if kept != changed:
+            write_tokens(kept, config)
+    done = f"Wrote the MCP server {name} in {path}" if server is not None else f"Removed the MCP server {name} from {path}"
+    if global_level:
+        print(f"{done}: every Claude session reads it once restarted, the Nursery and the Pulsars included")
+    else:
+        print(f"{done}, not committed: the session of {proto} reads it once restarted, its Pulsars once committed "
+              "and pushed")
+
+
+def set_mcp(name, proto, expect, text, config):
+    """nebula config mcp set: the server and its tokens, as one JSON object read on stdin."""
+    try:
+        given = json.loads(text)
+    except ValueError as error:
+        raise NebulaError(f"what was read on stdin is no JSON: {error}") from None
+    if not isinstance(given, dict) or "server" not in given:
+        raise NebulaError('give on stdin {"server": {...}, "tokens": {"NEBULA_MCP_...": "value" or null}}')
+    change_mcp(name, proto, expect, given["server"], given.get("tokens", {}), config)
+
+
+def forget_proto_tokens(config):
+    """After the deletion of a Proto: the tokens only its .mcp.json referenced go. Never fails the deletion."""
+    try:
+        with config_lock(config):
+            tokens = read_tokens(config)
+            kept = forget_tokens(tokens, config)
+            if kept != tokens:
+                write_tokens(kept, config)
+    except NebulaError as error:
+        print(f"Could not forget the tokens of its MCP servers: {error}", file=sys.stderr)
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -3696,6 +3989,38 @@ def parse_arguments():
     config_write_parser.add_argument(
         "--expect", required=True, help="the SHA-256 of the file as it was read, or none when there was none",
     )
+    config_mcp_parser = config_actions.add_parser(
+        "mcp", help="read and change the MCP servers of Claude of a level, their tokens apart (ADR 0022)",
+        epilog=MCP_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    mcp_actions = config_mcp_parser.add_subparsers(dest="mcp_action", required=True)
+
+    def mcp_level(action_parser):
+        level = action_parser.add_mutually_exclusive_group(required=True)
+        level.add_argument("--global", dest="global_level", action="store_true",
+                           help="the servers of the user in ~/.claude.json: for every session, the Pulsars included")
+        level.add_argument("--proto", metavar="PROTO",
+                           help="the .mcp.json of the repository of a Proto, never committed by nebula")
+
+    mcp_show_parser = mcp_actions.add_parser(
+        "show", help="print in JSON the MCP servers of a level, their variables and whether a token is missing",
+        epilog=MCP_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    mcp_level(mcp_show_parser)
+    mcp_set_parser = mcp_actions.add_parser(
+        "set", help='add or replace an MCP server with what is read on stdin: {"server": {...}, "tokens": '
+                    '{"NEBULA_MCP_...": "value" or null}}; a token goes to the tokens file, never elsewhere',
+    )
+    mcp_remove_parser = mcp_actions.add_parser(
+        "remove", help="remove an MCP server, and the tokens no server references any more",
+    )
+    for action_parser in (mcp_set_parser, mcp_remove_parser):
+        mcp_level(action_parser)
+        action_parser.add_argument(
+            "--expect", required=True,
+            help="the sha256 nebula config mcp show gave, or none when there were no servers",
+        )
+        action_parser.add_argument("name")
     arguments = parser.parse_args()
     # <proto>.<pulsar>, as the units of a Pulsar give them.
     for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
@@ -3759,6 +4084,12 @@ def main():
             remove_skill(arguments.name, arguments.proto, config)
         elif arguments.command == "config" and arguments.action == "show":
             show_config(arguments.proto, config)
+        elif arguments.command == "config" and arguments.action == "mcp" and arguments.mcp_action == "show":
+            show_mcp(arguments.proto, config)
+        elif arguments.command == "config" and arguments.action == "mcp" and arguments.mcp_action == "set":
+            set_mcp(arguments.name, arguments.proto, arguments.expect, sys.stdin.read(), config)
+        elif arguments.command == "config" and arguments.action == "mcp":
+            change_mcp(arguments.name, arguments.proto, arguments.expect, None, {}, config)
         elif arguments.command == "config":
             write_config(arguments.file, arguments.proto, arguments.expect, sys.stdin.read(), config)
         elif arguments.command == "session":
