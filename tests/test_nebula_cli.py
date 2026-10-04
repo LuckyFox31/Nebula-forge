@@ -29,7 +29,9 @@ DOMAIN = "example.com"
 # repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
 # creates the folder, like a clone of an empty repository; with flags of git, as nebula skill clones,
 # a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
-# exist or that the token cannot read; "repo create" fails when FAKE_GH_CREATE_FAILS is set.
+# exist or that the token cannot read; "repo create" fails when FAKE_GH_CREATE_FAILS is set. "api
+# repos/<owner>/<name>/commits/<ref>" prints the commit of ref (HEAD: the default branch) on that bare
+# repository, or fails as GitHub does when it has none.
 FAKE_GH = """\
 #!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
@@ -60,6 +62,14 @@ case "$1 $2" in
     mkdir -p "$folder/.git" ;;
   "pr "*)
     exec "$(dirname "$0")/fake-gh-pr" "$@" ;;
+  "api "*)
+    path="${2#repos/}" ref="${2##*/commits/}"
+    repo="${path%/commits/*}"
+    if [ -d "$FAKE_GH_REMOTES/$repo" ] && git -C "$FAKE_GH_REMOTES/$repo" rev-parse --verify --quiet "$ref^{commit}"; then
+      exit 0
+    fi
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1 ;;
 esac
 """
 
@@ -4372,6 +4382,238 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("cannot read the Skills", result.stderr)
         self.assertTrue(folder.is_dir())
+
+    # --- skill update, and the check of newer commits -------------------------
+
+    def update_skills(self, *args):
+        return self.nebula("skill", "update", *args)
+
+    def change_matt_skills(self):
+        """A new commit of the source: tdd changes, grill does not."""
+        return self.add_skill_source("mattpocock/skills", {
+            "skills/tdd/SKILL.md": self.skill_file("tdd", "Test-driven development, newer."),
+            "skills/tdd/new.md": "A new page.\n",
+        })
+
+    def test_update_moves_a_skill_to_the_current_commit_of_its_source(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        before = {skill["name"]: skill for skill in self.skill_state()}
+        newer = self.change_matt_skills()
+
+        result = self.update_skills("--global", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Updated the Skill tdd", result.stdout)
+        self.assertIn(newer[:12], result.stdout)
+        tdd = self.skills / "tdd"
+        self.assertIn("newer", (tdd / "SKILL.md").read_text())
+        self.assertEqual((tdd / "new.md").read_text(), "A new page.\n")
+        self.assertTrue((tdd / "examples/one.md").is_file())
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        # Nothing of the old copy is left beside the Skills.
+        self.assertEqual(sorted(path.name for path in self.skills.parent.iterdir()), ["skills"])
+        self.assertEqual(sorted(path.name for path in self.skills.iterdir()), ["grill", "tdd"])
+
+        after = {skill["name"]: skill for skill in self.skill_state()}
+        self.assertEqual(after["tdd"]["commit"], newer)
+        self.assertNotEqual(after["tdd"]["digest"], before["tdd"]["digest"])
+        self.assertEqual(after["grill"], before["grill"])
+        self.assertEqual(self.list_skills()["tdd"]["status"], "tracked")
+
+    def test_update_does_nothing_when_already_up_to_date(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        state = self.skills_state.read_text()
+        result = self.update_skills("--global", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tdd is already up to date", result.stdout)
+        self.assertEqual(self.skills_state.read_text(), state)
+
+    def test_update_refuses_a_skill_modified_in_place_unless_forced(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        newer = self.change_matt_skills()
+        (self.skills / "tdd/tests.md").write_text("Changed in place\n")
+
+        result = self.update_skills("--global", "tdd")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("tdd was modified in place since it was installed", result.stderr)
+        self.assertIn("--force", result.stderr)
+        self.assertEqual((self.skills / "tdd/tests.md").read_text(), "Changed in place\n")
+        self.assertNotEqual(self.skill_state()[0]["commit"], newer)
+
+        result = self.update_skills("--global", "--force", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.skills / "tdd/tests.md").read_text(), "Write the test first.\n")
+        self.assertEqual(self.skill_state()[0]["commit"], newer)
+        self.assertEqual(self.list_skills()["tdd"]["status"], "tracked")
+
+    def test_update_forced_restores_a_skill_modified_at_the_same_commit(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        (self.skills / "tdd/tests.md").write_text("Changed in place\n")
+        self.assertEqual(self.update_skills("--global", "tdd").returncode, 4)
+        result = self.update_skills("--global", "--force", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.skills / "tdd/tests.md").read_text(), "Write the test first.\n")
+        self.assertEqual(self.list_skills()["tdd"]["status"], "tracked")
+
+    def test_update_of_a_source_moves_each_of_its_skills_at_the_level(self):
+        self.add_matt_skills()
+        self.add_skill_source("someone/tools", {"lint/SKILL.md": self.skill_file("lint", "Lint.")})
+        self.add_repository_proto("shop")
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        self.assertEqual(self.add_skills("someone/tools", "lint").returncode, 0)
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "diagnose").returncode, 0)
+        newer = self.change_matt_skills()
+        self.add_skill_source("someone/tools", {"lint/SKILL.md": self.skill_file("lint", "Lint, newer.")})
+
+        result = self.update_skills("--global", "--source", "https://github.com/mattpocock/skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = {(skill["proto"], skill["name"]): skill["commit"] for skill in self.skill_state()}
+        self.assertEqual(state[(None, "tdd")], newer)
+        self.assertEqual(state[(None, "grill")], newer)
+        self.assertNotEqual(state[(None, "lint")], newer)
+        self.assertNotEqual(state[("shop", "diagnose")], newer)
+        self.assertNotIn("newer", (self.skills / "lint/SKILL.md").read_text())
+        # One clone for the whole source.
+        self.assertEqual(len([call for call in self.calls() if call.startswith("gh repo clone mattpocock/skills")]), 3)
+
+    def test_update_of_a_source_refuses_all_when_one_was_modified_in_place(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        newer = self.change_matt_skills()
+        (self.skills / "grill/SKILL.md").write_text("Mine now\n")
+        result = self.update_skills("--global", "--source", "mattpocock/skills")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("grill was modified in place", result.stderr)
+        self.assertNotIn(newer, [skill["commit"] for skill in self.skill_state()])
+        self.assertNotIn("newer", (self.skills / "tdd/SKILL.md").read_text())
+
+    def test_update_of_a_source_without_skills_at_the_level(self):
+        self.add_matt_skills()
+        result = self.update_skills("--global", "--source", "mattpocock/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no global Skill installed from mattpocock/skills", result.stderr)
+
+    def test_update_refuses_a_skill_installed_outside_of_nebula(self):
+        (self.skills / "mine").mkdir(parents=True)
+        (self.skills / "mine/SKILL.md").write_text(self.skill_file("mine", "Written by Claude."))
+        result = self.update_skills("--global", "mine")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("mine was installed outside of nebula", result.stderr)
+        self.assertNotIn("gh ", "\n".join(self.calls()))
+
+    def test_update_refuses_an_unknown_or_missing_skill_and_forgets_the_missing_one(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        result = self.update_skills("--global", "nope")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no global Skill named 'nope'", result.stderr)
+        shutil.rmtree(self.skills / "grill")
+        result = self.update_skills("--global", "grill")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the folder of grill is gone", result.stderr)
+        self.assertEqual([skill["name"] for skill in self.skill_state()], ["tdd"])
+
+    def test_update_refuses_a_skill_its_source_no_longer_holds(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        work = self.root / "sources/mattpocock/skills"
+        subprocess.run(["git", "-C", str(work), "rm", "--quiet", "-r", "skills/tdd"], check=True)
+        self.add_skill_source("mattpocock/skills", {})
+        result = self.update_skills("--global", "tdd")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("mattpocock/skills no longer holds tdd in skills/tdd", result.stderr)
+        self.assertTrue((self.skills / "tdd/SKILL.md").is_file())
+
+    def test_update_keeps_the_ref_it_was_installed_from(self):
+        self.add_matt_skills()
+        self.add_skill_source("mattpocock/skills", {"skills/tdd/SKILL.md": self.skill_file("tdd", "Of v1.")}, branch="v1")
+        self.assertEqual(self.add_skills("https://github.com/mattpocock/skills/tree/v1/skills/tdd", "tdd").returncode, 0)
+        self.add_skill_source("mattpocock/skills", {"skills/tdd/SKILL.md": self.skill_file("tdd", "Of v1, newer.")},
+                              branch="v1")
+        self.change_matt_skills()
+        result = self.update_skills("--global", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Of v1, newer.", (self.skills / "tdd/SKILL.md").read_text())
+
+    def test_update_on_a_proto_writes_into_its_repository_without_committing(self):
+        self.add_matt_skills()
+        folder = self.add_repository_proto("shop")
+        self.assertEqual(self.add_proto_skills("shop", "mattpocock/skills", "tdd").returncode, 0)
+        self.commit_proto(folder, "Skills")
+        before = self.proto_commits(folder)
+        newer = self.change_matt_skills()
+        result = self.update_skills("--proto", "shop", "tdd")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        self.assertIn("newer", (folder / ".claude/skills/tdd/SKILL.md").read_text())
+        self.assertEqual(self.proto_commits(folder), before)
+        listed = self.list_proto_skills("shop")["tdd"]
+        self.assertEqual((listed["status"], listed["commit"], listed["committed"]), ("tracked", newer, False))
+        # A global update leaves the Proto alone.
+        self.assertEqual(self.update_skills("--global", "tdd").returncode, 1)
+
+    def test_update_needs_a_skill_or_a_source_and_a_level(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        self.assertNotEqual(self.update_skills("--global").returncode, 0)
+        self.assertNotEqual(self.update_skills("tdd").returncode, 0)
+        self.assertNotEqual(self.update_skills("--global", "--source", "mattpocock/skills", "tdd").returncode, 0)
+
+    def test_list_checks_the_newer_commits_only_on_demand(self):
+        commit = self.add_matt_skills()
+        self.add_skill_source("someone/tools", {"lint/SKILL.md": self.skill_file("lint", "Lint.")})
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        self.assertEqual(self.add_skills("someone/tools", "lint").returncode, 0)
+        (self.skills / "mine").mkdir()
+        (self.skills / "mine/SKILL.md").write_text(self.skill_file("mine", "Mine."))
+        newer = self.change_matt_skills()
+
+        self.assertEqual({skill["latest"] for skill in self.list_skills().values()}, {None})
+        self.assertNotIn("gh api", "\n".join(self.calls()))
+
+        result = self.nebula("skill", "list", "--global", "--check", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = {skill["name"]: skill for skill in json.loads(result.stdout)["skills"]}
+        self.assertEqual(listed["tdd"]["latest"], newer)
+        self.assertEqual(listed["grill"]["latest"], newer)
+        self.assertEqual(listed["tdd"]["commit"], commit)
+        self.assertEqual(listed["lint"]["latest"], listed["lint"]["commit"])
+        self.assertIsNone(listed["mine"]["latest"])
+        self.assertIsNone(listed["tdd"]["latest_error"])
+        # Once per source, through the API of GitHub: nothing is cloned.
+        api_calls = [call for call in self.calls() if call.startswith("gh api")]
+        self.assertEqual(len(api_calls), 2)
+        self.assertIn("repos/mattpocock/skills/commits/HEAD", api_calls[0] + api_calls[1])
+
+        result = self.nebula("skill", "list", "--global", "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("newer", result.stdout)
+
+    def test_list_check_tells_a_source_it_cannot_read(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd").returncode, 0)
+        shutil.rmtree(self.root / "remotes/mattpocock/skills")
+        result = self.nebula("skill", "list", "--global", "--check", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tdd = json.loads(result.stdout)["skills"][0]
+        self.assertIsNone(tdd["latest"])
+        self.assertIn("Not Found", tdd["latest_error"])
+
+    def test_list_check_on_a_proto_reads_the_ref_of_each_skill(self):
+        self.add_matt_skills()
+        self.add_skill_source("mattpocock/skills", {"skills/tdd/SKILL.md": self.skill_file("tdd", "Of v1.")}, branch="v1")
+        self.add_repository_proto("shop")
+        self.assertEqual(self.add_proto_skills("shop", "https://github.com/mattpocock/skills/tree/v1/skills/tdd",
+                                               "tdd").returncode, 0)
+        self.change_matt_skills()
+        result = self.nebula("skill", "list", "--proto", "shop", "--check", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tdd = json.loads(result.stdout)["skills"][0]
+        self.assertEqual(tdd["latest"], tdd["commit"])
+        self.assertIn("repos/mattpocock/skills/commits/v1", "\n".join(self.calls()))
 
     # --- configuration --------------------------------------------------------
 
