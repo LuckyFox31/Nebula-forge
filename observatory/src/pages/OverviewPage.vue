@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Sparkles } from "@lucide/vue";
 import FadeScroll from "@/components/FadeScroll.vue";
 import NebulaLogo from "@/components/NebulaLogo.vue";
+import AlertsCard from "@/components/overview/AlertsCard.vue";
 import KpiTile from "@/components/overview/KpiTile.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
 import NurseryCard from "@/components/overview/NurseryCard.vue";
@@ -18,8 +19,8 @@ import { usePulsarsSummary } from "@/lib/pulsars-summary";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
-// The state of Nebula on one screen of a computer: the key figures, the charts of the server, the
-// Protos, the Nursery and the last actions.
+// The state of Nebula on one screen of a computer: the key figures, the alerts if any, the charts of
+// the server, the Protos, the Nursery and the last actions.
 const { t } = useI18n();
 const protos = useProtosStore();
 const metrics = useMetricsStore();
@@ -113,6 +114,7 @@ onUnmounted(() => {
     <p v-if="metrics.latest?.error" class="text-sm text-destructive" role="alert">
       {{ t("overview.dockerError", { error: metrics.latest.error }) }}
     </p>
+    <AlertsCard />
 
     <div class="grid gap-4 xl:grid-cols-12">
       <ServerHistory class="xl:col-span-7" />

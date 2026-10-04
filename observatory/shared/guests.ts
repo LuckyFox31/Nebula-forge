@@ -57,3 +57,8 @@ export interface GuestsView extends GuestsState {
 export function isEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@.]+$/.test(email) && email.length <= 254;
 }
+
+/** An expired Guest that still has Protos: it opens none of them until its access is extended. */
+export function hasLostAccess(guest: Guest, now: number): boolean {
+  return !isActive(guest, now) && guest.protos.length > 0;
+}

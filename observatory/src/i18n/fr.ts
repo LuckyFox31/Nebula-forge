@@ -471,6 +471,7 @@ const fr: Messages = {
     expired: "Expiré",
     endsIn: "se termine {time}",
     endedAgo: "terminé {time}",
+    lostAccess: "{ended} : n'ouvre plus les Previews de {protos}.",
     extend: "Prolonger",
     extendTitle: "Prolonger l'accès de {email}",
     extendDescription: "La nouvelle durée compte à partir de maintenant.",
@@ -488,6 +489,11 @@ const fr: Messages = {
     filter: "Filtrer les Invités",
     noMatch: "Aucun Invité ne correspond.",
   },
+  alerts: {
+    title: "Alertes",
+    lostAccess: "Ces Invités n'ouvrent plus les Previews partagées avec eux : prolongez leur accès, ou retirez-les.",
+    seeGuests: "Voir les Invités",
+  },
   sharing: {
     guestsTitle: "Invités de {proto}",
     guestsDescription: "Qui ouvre ses Previews, et jusqu'à quand.",
@@ -496,6 +502,7 @@ const fr: Messages = {
     addTitle: "Partager avec un Invité",
     existing: "Un Invité existant",
     pickGuest: "Choisir un Invité",
+    expiredOption: "{email} (expiré)",
     add: "Ajouter",
     noOtherGuest: "Tous les Invités l'ont déjà.",
     inviteNew: "Inviter un nouvel email",

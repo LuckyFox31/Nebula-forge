@@ -4,9 +4,11 @@ import { useI18n } from "vue-i18n";
 import { Copy, LoaderCircle, Plus, UserRoundPlus, X } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { ALL_GUESTS } from "../../../shared/activity";
-import type { Guest } from "../../../shared/guests";
+import { type Guest, hasLostAccess } from "../../../shared/guests";
 import type { Proto } from "../../../shared/protos";
+import ExtendGuestDialog from "@/components/guests/ExtendGuestDialog.vue";
 import InviteGuestDialog from "@/components/guests/InviteGuestDialog.vue";
+import LostAccessAlert from "@/components/guests/LostAccessAlert.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,6 +36,10 @@ const ticker = setInterval(() => (now.value = Date.now()), 60_000);
 const all = computed(() => guests.view?.guests ?? []);
 const own = computed(() => all.value.filter((guest) => guest.protos.includes(props.proto.name)));
 const others = computed(() => all.value.filter((guest) => !guest.protos.includes(props.proto.name)));
+// Its Guests whose access ended: they open none of its Previews until extended.
+const lost = computed(() => own.value.filter((guest) => hasLostAccess(guest, now.value)));
+const extending = ref(false);
+const chosen = ref<Guest | null>(null);
 const requireMfa = computed(() => guests.view?.protos[props.proto.name]?.requireMfa === true);
 const urls = computed(() => props.proto.previews.map((preview) => preview.url));
 
@@ -49,6 +55,11 @@ async function add() {
 
 function takeOff(guest: Guest) {
   void withProtos(guest, guest.protos.filter((name) => name !== props.proto.name));
+}
+
+function extend(guest: Guest) {
+  chosen.value = guest;
+  extending.value = true;
 }
 
 function setMfa(on: boolean) {
@@ -73,6 +84,9 @@ const selectClass =
 
 <template>
   <div class="grid gap-4 lg:grid-cols-[1fr_24rem]">
+    <div v-if="lost.length > 0" class="grid gap-2 lg:col-span-2">
+      <LostAccessAlert v-for="guest in lost" :key="guest.email" :guest="guest" :now="now" @extend="extend(guest)" />
+    </div>
     <div class="grid content-start gap-4">
       <Card class="gap-2 py-4 card-elevated">
         <CardHeader>
@@ -147,7 +161,9 @@ const selectClass =
             <div v-else class="flex gap-2">
               <select id="sharing-guest" v-model="adding" :class="selectClass" :disabled="guests.view === null">
                 <option value="" disabled>{{ t("sharing.pickGuest") }}</option>
-                <option v-for="guest in others" :key="guest.email" :value="guest.email">{{ guest.email }}</option>
+                <option v-for="guest in others" :key="guest.email" :value="guest.email">
+                  {{ guestStatus(guest, now) === "expired" ? t("sharing.expiredOption", { email: guest.email }) : guest.email }}
+                </option>
               </select>
               <Button type="submit" variant="outline" :disabled="busy || adding === ''">
                 <LoaderCircle v-if="busy" class="animate-spin" />
@@ -176,5 +192,6 @@ const selectClass =
     </div>
 
     <InviteGuestDialog v-model:open="inviting" :protos="[proto.name]" />
+    <ExtendGuestDialog v-model:open="extending" :guest="chosen" />
   </div>
 </template>

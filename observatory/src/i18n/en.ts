@@ -473,6 +473,7 @@ const en = {
     expired: "Expired",
     endsIn: "ends {time}",
     endedAgo: "ended {time}",
+    lostAccess: "{ended}: no longer opens the Previews of {protos}.",
     extend: "Extend",
     extendTitle: "Extend the access of {email}",
     extendDescription: "The new length counts from now.",
@@ -490,6 +491,11 @@ const en = {
     filter: "Filter the Guests",
     noMatch: "No Guest matches.",
   },
+  alerts: {
+    title: "Alerts",
+    lostAccess: "These Guests no longer open the Previews shared with them: extend their access, or remove them.",
+    seeGuests: "See the Guests",
+  },
   sharing: {
     guestsTitle: "Guests of {proto}",
     guestsDescription: "Who opens its Previews, and until when.",
@@ -498,6 +504,7 @@ const en = {
     addTitle: "Share with a Guest",
     existing: "An existing Guest",
     pickGuest: "Choose a Guest",
+    expiredOption: "{email} (expired)",
     add: "Add",
     noOtherGuest: "Every Guest has it already.",
     inviteNew: "Invite a new email",
