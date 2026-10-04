@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
-import { expiryOf } from "../server/guests.ts";
+import { digestOf, expiryOf, updateGuests } from "../server/guests.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { ActivityEntry } from "../shared/activity.ts";
 import type { GuestsState, GuestsView } from "../shared/guests.ts";
@@ -37,13 +38,15 @@ let savedEnv: NodeJS.ProcessEnv;
 let syncs: number;
 let syncFails: boolean;
 let session: { cookie: string; csrf: string };
+let fake: ReturnType<typeof installFakeNebula>;
 
 const guestsFile = () => join(directory, "config", "guests.json");
 
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "observatory-guests-api-"));
   savedEnv = { ...process.env };
-  const fake = installFakeNebula(directory);
+  fake = installFakeNebula(directory);
+  process.env.FAKE_NEBULA_GUESTS = guestsFile();
   fake.setProtos([proto(), proto({ name: "blog", previews: [] }), proto({ name: "atlas" })]);
   store = openStore(join(directory, "observatory.db"));
   activity = openActivityStore(join(directory, "activity.db"));
@@ -130,14 +133,15 @@ describe("the list of the Guests", () => {
 });
 
 describe("inviting a Guest", () => {
-  it("writes it in the state file, readable by dev only, starts the sync and writes it in Activity", async () => {
+  it("writes it in the state file through the CLI, starts the sync and writes it in Activity", async () => {
     const response = await invite({ email: "  Alice@Client.Example ", protos: ["shop", "blog", "shop"], length: { duration: "24h" } });
     expect(response.status).toBe(200);
     expect(state()).toEqual({
       guests: [{ email: ALICE, protos: ["blog", "shop"], expiresAt: new Date(NOW + DAY).toISOString() }],
       protos: {},
     });
-    expect(statSync(guestsFile()).mode & 0o777).toBe(0o600);
+    // nebula guests write, over no file yet: the CLI writes it under its lock, readable by dev only.
+    expect(fake.calls()).toContain("guests write --expect=none");
     expect(syncs).toBe(1);
     const body = (await response.json()) as { entry: ActivityEntry; guests: GuestsView };
     expect(body.guests.guests).toHaveLength(1);
@@ -169,7 +173,9 @@ describe("inviting a Guest", () => {
 
   it("keeps the other Guests and the settings of the Protos", async () => {
     writeState({ guests: [{ email: BOB, protos: ["blog"], expiresAt: null }], protos: { shop: { requireMfa: true } } });
+    const digest = createHash("sha256").update(readFileSync(guestsFile())).digest("hex");
     await inviteAlice();
+    expect(fake.calls()).toContain(`guests write --expect=${digest}`);
     expect(state().guests.map((guest) => guest.email)).toEqual([BOB, ALICE]);
     expect(state().protos).toEqual({ shop: { requireMfa: true } });
   });
@@ -297,6 +303,37 @@ describe("the setting Require MFA of the Guests of a Proto", () => {
     const response = await post("/api/protos/ghost/sharing", { requireMfa: true });
     expect(response.status).toBe(400);
     expect(entries()[0]).toMatchObject({ action: "sharing-mfa-on", proto: "ghost", result: "failed" });
+  });
+});
+
+describe("writing the state file", () => {
+  it("changes again a file the CLI changed since it was read, from what the CLI wrote", async () => {
+    writeState({ guests: [{ email: BOB, protos: ["shop"], expiresAt: null }], protos: {} });
+    let attempts = 0;
+    const state = await updateGuests(
+      guestsFile(),
+      (current) => void current.guests.push({ email: ALICE, protos: ["blog"], expiresAt: null }),
+      async (text, expected) => {
+        attempts++;
+        if (attempts === 1) {
+          // Meanwhile, a deletion of shop took it out of the Guests.
+          writeState({ guests: [{ email: BOB, protos: [], expiresAt: null }], protos: {} });
+          return false;
+        }
+        expect(expected).toBe(digestOf(readFileSync(guestsFile(), "utf8")));
+        writeFileSync(guestsFile(), text);
+        return true;
+      },
+    );
+    expect(attempts).toBe(2);
+    expect(state.guests).toEqual([
+      { email: BOB, protos: [], expiresAt: null },
+      { email: ALICE, protos: ["blog"], expiresAt: null },
+    ]);
+  });
+
+  it("gives up on a file that keeps changing", async () => {
+    await expect(updateGuests(guestsFile(), () => {}, async () => false)).rejects.toThrow(/keeps changing/);
   });
 });
 

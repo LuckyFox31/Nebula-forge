@@ -28,6 +28,7 @@ import {
   distinct,
   expiryOf,
   extend,
+  GUESTS_CHANGED_STATUS,
   GuestRefusal,
   type GuestsChange,
   type GuestsOptions,
@@ -475,6 +476,17 @@ export function createApp({
     return (await protos()).protos.map((proto) => proto.name);
   }
 
+  /** Writes the state file of the Guests through the CLI; false when it changed since it was read. */
+  async function writeGuests(text: string, expected: string): Promise<boolean> {
+    try {
+      await runNebula(cli, ["guests", "write", `--expect=${expected}`], text);
+      return true;
+    } catch (error) {
+      if (error instanceof NebulaError && error.status === GUESTS_CHANGED_STATUS) return false;
+      throw error;
+    }
+  }
+
   function guestsView(): GuestsView {
     return { ...readGuests(guests!.file), ownerEmail: guests!.ownerEmail };
   }
@@ -489,7 +501,7 @@ export function createApp({
       c,
       what,
       async () => {
-        updateGuests(guests!.file, await plan());
+        await updateGuests(guests!.file, await plan(), writeGuests);
         guests!.startSync().catch((error: unknown) => {
           console.error(`Could not start the sync of the Guests: ${error instanceof Error ? error.message : String(error)}; its timer runs it within minutes.`);
         });

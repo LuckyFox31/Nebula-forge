@@ -3,24 +3,33 @@ import { execFile } from "node:child_process";
 // The nebula CLI is the only door of the actions (spec #42): the Observatory reads the state of the
 // Protos through it, and acts through it. It runs as dev, like the Observatory.
 
-/** A failure of the CLI, with its own message in English, to show as is. */
-export class NebulaError extends Error {}
+/** A failure of the CLI, with its own message in English, to show as is, and its exit status. */
+export class NebulaError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null = null) {
+    super(message);
+    this.status = status;
+  }
+}
 
 const ERROR_PREFIX = "nebula: error: ";
 // argparse refuses the arguments itself: its usage, then "nebula <command>: error: argument --x: <message>".
 const ARGUMENT_ERROR = /^usage: [\s\S]*^nebula[a-z -]*: error: (?:argument [^:]+: )?/m;
 
-export function runNebula(command: string, args: string[]): Promise<string> {
+/** Runs the CLI, with input on its standard input if given, and gives what it printed. */
+export function runNebula(command: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
-      reject(cliFailure(command, args, stderr, error.message));
+      reject(cliFailure(command, args, stderr, error.message, typeof error.code === "number" ? error.code : null));
     });
+    if (input !== undefined) child.stdin?.end(input);
   });
 }
 
 /** The failure of a call of the CLI: what it wrote on its error output, else why it failed. */
-export function cliFailure(command: string, args: string[], stderr: string, reason: string): NebulaError {
+export function cliFailure(command: string, args: string[], stderr: string, reason: string, status: number | null = null): NebulaError {
   const message = stderr.trim().replace(ARGUMENT_ERROR, "").replace(ERROR_PREFIX, "");
-  return new NebulaError(message || `${command} ${args.join(" ")} failed: ${reason}`);
+  return new NebulaError(message || `${command} ${args.join(" ")} failed: ${reason}`, status);
 }

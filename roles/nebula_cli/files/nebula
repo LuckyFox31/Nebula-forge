@@ -72,6 +72,10 @@
                                  list the Pulses, newest first: see nebula pulse list --help
     nebula pulse show <id> [--json]
                                  print the report of a Pulse, the end of its output included
+    nebula guests write --expect <sha256|none>
+                                 replace the state file of the Guests with the JSON read on stdin,
+                                 only if it is still the file of that SHA-256 (none: no file yet);
+                                 the Observatory writes it so, exit status 3 when it changed
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -87,6 +91,7 @@ import configparser
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -209,6 +214,14 @@ PULL_REQUEST_BODY_LIMIT = 60_000
 
 class NebulaError(Exception):
     """An error explained to the user, without a traceback."""
+
+
+class GuestsChanged(NebulaError):
+    """The state file of the Guests changed since it was read: read it again, then write."""
+
+
+# The exit status of nebula guests write when the file changed since it was read.
+GUESTS_CHANGED_STATUS = 3
 
 
 class CloneBase(typing.NamedTuple):
@@ -703,6 +716,26 @@ def start_guests_sync(config):
               file=sys.stderr)
 
 
+@contextlib.contextmanager
+def guests_lock(config):
+    """One change of the state file of the Guests at a time: the Observatory writes it, and the
+    deletion of a Proto takes that Proto out of it."""
+    path = config["guests_file"]
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def check_guests(state, source):
+    """The state of the Guests as nebula reads it: a refusal names where it comes from."""
+    if (not isinstance(state, dict) or not isinstance(state.get("guests"), list)
+            or not all(isinstance(guest, dict) and isinstance(guest.get("protos"), list) for guest in state["guests"])
+            or not isinstance(state.get("protos", {}), dict)):
+        raise NebulaError(f"cannot read the Guests in {source}: guests must be a list, each with its protos")
+    return state
+
+
 def read_guests(config):
     """The state file of the Guests (the Observatory writes it), as JSON; None without one."""
     path = config["guests_file"]
@@ -712,26 +745,41 @@ def read_guests(config):
         return None
     except (OSError, ValueError) as error:
         raise NebulaError(f"cannot read the Guests in {path}: {error}") from None
-    if (not isinstance(state, dict) or not isinstance(state.get("guests"), list)
-            or not all(isinstance(guest, dict) and isinstance(guest.get("protos"), list) for guest in state["guests"])
-            or not isinstance(state.get("protos", {}), dict)):
-        raise NebulaError(f"cannot read the Guests in {path}: guests must be a list, each with its protos")
-    return state
+    return check_guests(state, path)
+
+
+def write_guests(expect, text, config):
+    """Replaces the state file of the Guests with text, the Observatory's, only if the file is still
+    the one it read: its SHA-256, or none when there was none. Never half written, readable by dev only."""
+    try:
+        check_guests(json.loads(text), "what the Observatory gave")
+    except ValueError as error:
+        raise NebulaError(f"cannot read the Guests the Observatory gave: {error}") from None
+    path = config["guests_file"]
+    with guests_lock(config):
+        try:
+            current = hashlib.sha256(path.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            current = "none"
+        if current != expect:
+            raise GuestsChanged(f"{path} changed since it was read: read it again")
+        write_atomically(path, text, 0o600)
 
 
 def unshare_proto(name, config):
     """Takes a deleted Proto out of the Guests and of the settings of the Protos: they stay, without it.
-    Everything else of the file is kept, as written by the Observatory."""
-    state = read_guests(config)
-    if state is None:
-        return
-    shared = any(name in guest["protos"] for guest in state["guests"]) or name in state.get("protos", {})
-    if not shared:
-        return
-    for guest in state["guests"]:
-        guest["protos"] = [proto for proto in guest["protos"] if proto != name]
-    state.get("protos", {}).pop(name, None)
-    write_atomically(config["guests_file"], json.dumps(state, indent=2) + "\n", 0o600)
+    Everything else of the file is kept, as written by the Observatory, which waits for the lock."""
+    with guests_lock(config):
+        state = read_guests(config)
+        if state is None:
+            return
+        shared = any(name in guest["protos"] for guest in state["guests"]) or name in state.get("protos", {})
+        if not shared:
+            return
+        for guest in state["guests"]:
+            guest["protos"] = [proto for proto in guest["protos"] if proto != name]
+        state.get("protos", {}).pop(name, None)
+        write_atomically(config["guests_file"], json.dumps(state, indent=2) + "\n", 0o600)
     print(f"{name} is no longer shared with its Guests")
 
 
@@ -2310,7 +2358,7 @@ def turn_count(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -2522,6 +2570,14 @@ def parse_arguments():
     )
     pulse_show_parser.add_argument("id", help="as nebula pulse list gives it")
     pulse_show_parser.add_argument("--json", action="store_true", help="print it in JSON: format below")
+    guests = commands.add_parser("guests", help="write the state file of the Guests, for the Observatory")
+    guests_actions = guests.add_subparsers(dest="action", required=True)
+    guests_write_parser = guests_actions.add_parser(
+        "write", help="replace the state file of the Guests with the JSON read on stdin, if unchanged since read",
+    )
+    guests_write_parser.add_argument(
+        "--expect", required=True, help="the SHA-256 of the file as it was read, or none when there was none",
+    )
     arguments = parser.parse_args()
     # <proto>.<pulsar>, as the units of a Pulsar give them.
     for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
@@ -2569,6 +2625,8 @@ def main():
             list_pulses(arguments.proto, arguments.pulsar, arguments.json, config)
         elif arguments.command == "pulse":
             show_pulse(arguments.id, arguments.json, config)
+        elif arguments.command == "guests":
+            write_guests(arguments.expect, sys.stdin.read(), config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":
@@ -2604,7 +2662,7 @@ def main():
             list_protos(config)
     except NebulaError as error:
         print(f"nebula: error: {error}", file=sys.stderr)
-        return 1
+        return GUESTS_CHANGED_STATUS if isinstance(error, GuestsChanged) else 1
     return 0
 
 

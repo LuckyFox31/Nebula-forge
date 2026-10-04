@@ -22,10 +22,13 @@ and `Nebula Proto guests: …`, and the emails of the policy `Nebula guests, MFA
 removed or cut at the end of its access leaves the policies, then its sessions end, then it leaves the
 Zero Trust organization.
 
-The Observatory writes that file: its page Guests invites a Guest, extends its access, changes its
+The Observatory changes that file: its page Guests invites a Guest, extends its access, changes its
 Protos or removes it, and the tab Sharing of a Proto adds or takes off its Guests and sets "Require
 MFA of the Guests". Each action is checked by the server (never the email of the owner, nor what is no
-email; only Protos that exist), written in Activity, then starts the sync.
+email; only Protos that exist), written in Activity, then starts the sync. It writes the file through
+`nebula guests write`, only over the file it read, under the lock `nebula proto delete` takes to take
+a deleted Proto out of the Guests: a change made meanwhile is read again, never lost. The overview
+alerts on the Guests whose access ended while they still have Protos.
 
 The sync runs as the user unit `nebula-guests-sync.service`: every 5 minutes on its timer, after each
 action of the Observatory on the Guests, and after `nebula proto expose`, `unexpose` and `delete`,

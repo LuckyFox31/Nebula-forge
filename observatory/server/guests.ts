@@ -1,5 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
 import {
   ACCESS_DURATIONS,
   type AccessDuration,
@@ -11,8 +10,8 @@ import {
 import { instantsOf, wallClock } from "../shared/planning.ts";
 import { parseGuestsState, readGuestsText } from "./guests-state.ts";
 
-// What the Observatory changes of the Guests (ADR 0020): it writes their state file, then starts the
-// sync, which alone talks to Cloudflare Access. Each change is checked here, and refused with a
+// What the Observatory changes of the Guests (ADR 0020): it writes their state file through the nebula
+// CLI, then starts the sync, which alone talks to Cloudflare Access. Each change is checked here, and refused with a
 // GuestRefusal that names the field of the form it is about.
 
 /** The field of a form of the Guests a refusal is about. */
@@ -48,25 +47,32 @@ export function readGuests(file: string): GuestsState {
 }
 
 /**
- * Changes the state file: read, changed, then replaced in one step, readable by dev only. The nebula
- * CLI rewrites it too, when it deletes a Proto: a file it changed meanwhile is changed again from
- * what it wrote, rather than overwritten with what it read before.
+ * Replaces the state file with text, only if it is still the file read, of that SHA-256 ("none":
+ * there was none); false when it changed meanwhile. The nebula CLI does it (nebula guests write),
+ * under the lock it takes too to take a deleted Proto out of the Guests.
  */
-export function updateGuests(file: string, change: GuestsChange): GuestsState {
-  for (let attempt = 1; ; attempt++) {
+export type GuestsWriter = (text: string, expected: string) => Promise<boolean>;
+
+/** The exit status of nebula guests write when the file changed since it was read. */
+export const GUESTS_CHANGED_STATUS = 3;
+
+/** The SHA-256 of a state file as read, as nebula guests write expects it. */
+export function digestOf(text: string | null): string {
+  return text === null ? "none" : createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Changes the state file: read, changed, then written by the CLI if no one changed it meanwhile, or
+ * changed again from what the CLI wrote, when it took a deleted Proto out of the Guests.
+ */
+export async function updateGuests(file: string, change: GuestsChange, write: GuestsWriter): Promise<GuestsState> {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const text = readGuestsText(file);
     const state = structuredClone(parseGuestsState(text, file));
     change(state);
-    if (readGuestsText(file) !== text) {
-      if (attempt < MAX_ATTEMPTS) continue;
-      throw new Error(`${file} keeps changing: try again.`);
-    }
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const temporary = `${file}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, file);
-    return state;
+    if (await write(`${JSON.stringify(state, null, 2)}\n`, digestOf(text))) return state;
   }
+  throw new Error(`${file} keeps changing: try again.`);
 }
 
 /** The email of a new Guest, as Access compares it: refused when it is no email, or that of the owner. */
