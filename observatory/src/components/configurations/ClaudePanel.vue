@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { FileText, Info, LoaderCircle, Lock, RefreshCw, Save, Settings2, TriangleAlert } from "@lucide/vue";
-import { type ConfigAction, GLOBAL_CONFIG } from "../../../shared/activity";
+import { type ConfigAction, actionKey } from "../../../shared/activity";
 import {
   changedManaged,
   EFFORTS,
@@ -39,7 +39,7 @@ const id = useId();
 const store = useClaudeConfigStore();
 const actions = useActionsStore();
 const config = computed(() => store.config(props.proto));
-const busy = computed(() => actions.running(props.proto ?? GLOBAL_CONFIG));
+const busy = computed(() => actions.running(actionKey({ action: "config-settings", proto: props.proto, service: null })));
 
 // The default of Claude Code: the key left out of the file. A Select item cannot take "" as its value.
 const DEFAULT = "default";

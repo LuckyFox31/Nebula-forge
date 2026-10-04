@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type ClaudeConfig, type ConfigFileName, changedManaged, parseSettings, settingsText } from "../shared/claude-config.ts";
+import { type ClaudeConfig, type ConfigFileName, changedManaged, parseSettings, settingsText, withManaged } from "../shared/claude-config.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
@@ -66,13 +66,14 @@ export function writeConfig(state: DemoState, file: ConfigFileName, proto: strin
     const level = proto === null ? "global" : "proto";
     const [changed] = changedManaged(settings, current, { level, managed: MANAGED });
     if (changed !== undefined) {
+      const value = JSON.stringify(MANAGED[changed as keyof typeof MANAGED]);
       throw new DemoError(
         proto === null
-          ? `${changed} is managed by Ansible ("auto"): nebula never changes it`
-          : `${changed} is managed by Ansible ("auto") for every session: a Proto never sets it, since it would win over the global one`,
+          ? `${changed} is managed by Ansible (${value}): nebula never changes it`
+          : `${changed} is managed by Ansible (${value}) for every session: a Proto never sets it, since it would win over the global one`,
       );
     }
-    files.settings = settingsText(proto === null ? { ...settings, permissions: { ...(settings.permissions as object), defaultMode: "auto" } } : settings);
+    files.settings = settingsText(proto === null ? withManaged(settings, MANAGED) : settings);
   } else {
     files.claude_md = text;
   }

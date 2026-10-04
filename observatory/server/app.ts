@@ -10,7 +10,6 @@ import {
   type ActionTarget,
   actionKey,
   DOCKER_DISK,
-  type ConfigAction,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
   PROTO_ACTIONS,
@@ -25,7 +24,7 @@ import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
-import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, EXPECTED_DIGEST } from "../shared/claude-config.ts";
+import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -582,7 +581,7 @@ export function createApp({
           return c.json({ error: "Give the text of the file and the SHA-256 of the file it replaces." }, 400);
         }
         const proto = c.req.param("name") ?? null;
-        const action: ConfigAction = file === "settings" ? "config-settings" : "config-claude-md";
+        const action = configAction(file);
         const args = ["config", "write", file, proto === null ? "--global" : `--proto=${proto}`, `--expect=${body.expect}`];
         const text = body.text;
         return perform(

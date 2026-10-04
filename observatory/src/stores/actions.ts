@@ -16,6 +16,7 @@ import {
   type PulsarsSwitchAction,
   sessionAction,
 } from "../../shared/activity";
+import { configFile, configPath } from "../../shared/claude-config";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
@@ -127,10 +128,7 @@ export const useActionsStore = defineStore("actions", () => {
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
-  if (isConfigAction(action)) {
-    const level = proto === null ? "/configurations/global/claude" : `/configurations/protos/${encodeURIComponent(proto)}/claude`;
-    return `${level}/${action === "config-settings" ? "settings" : "claude-md"}`;
-  }
+  if (isConfigAction(action)) return `${configPath(proto)}/${configFile(action)}`;
   if (isSkillAction(action)) {
     const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;
     if (action === "skill-add") return level;

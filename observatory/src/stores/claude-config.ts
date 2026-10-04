@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { ClaudeConfig } from "../../shared/claude-config";
+import { type ClaudeConfig, configPath } from "../../shared/claude-config";
 import { type ConfigAction, actionKey } from "../../shared/activity";
 import { api, errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
@@ -13,17 +13,12 @@ function levelKey(proto: string | null): string {
   return proto ?? "";
 }
 
-function levelPath(proto: string | null): string {
-  return proto === null ? "/configurations/global/claude" : `/configurations/protos/${encodeURIComponent(proto)}/claude`;
-}
-
 // The configuration of Claude of each level, global (no Proto) or of a Proto, as the nebula CLI reads it:
 // read when its tab opens, and again after each save, which expects the file as it was read.
 export const useClaudeConfigStore = defineStore("claude-config", () => {
   // Absent until first read.
   const configs = ref<Record<string, ClaudeConfig>>({});
   const errors = ref<Record<string, string>>({});
-  const loadings = ref<Record<string, boolean>>({});
   const actions = useActionsStore();
 
   /** The configuration of a level; null until first read. */
@@ -35,20 +30,14 @@ export const useClaudeConfigStore = defineStore("claude-config", () => {
     return errors.value[levelKey(proto)] ?? "";
   }
 
-  function loading(proto: string | null): boolean {
-    return loadings.value[levelKey(proto)] ?? false;
-  }
-
   async function load(proto: string | null) {
     const key = levelKey(proto);
-    loadings.value[key] = true;
     try {
-      configs.value[key] = (await api<{ config: ClaudeConfig }>(levelPath(proto))).config;
+      configs.value[key] = (await api<{ config: ClaudeConfig }>(configPath(proto))).config;
       errors.value[key] = "";
     } catch (caught) {
       errors.value[key] = errorMessage(caught);
     }
-    loadings.value[key] = false;
   }
 
   /**
@@ -67,5 +56,5 @@ export const useClaudeConfigStore = defineStore("claude-config", () => {
     return actions.states[actionKey({ action, proto, service: null })]?.changed ? "changed" : "failed";
   }
 
-  return { config, error, loading, load, save };
+  return { config, error, load, save };
 });

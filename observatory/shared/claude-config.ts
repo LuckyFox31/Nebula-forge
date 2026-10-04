@@ -1,6 +1,8 @@
 // Shared by the server and the interface: the configuration of Claude of a level (ADR 0021), its
 // CLAUDE.md and its settings.json, as nebula config show gives it (nebula config --help).
 
+import type { ConfigAction } from "./activity.ts";
+
 /** A file of the configuration, as read by the CLI. */
 export interface ConfigFile {
   path: string;
@@ -31,9 +33,26 @@ export interface ClaudeConfig {
   managed: Record<string, unknown>;
 }
 
-/** The files the Observatory writes, each with its route and its action in Activity. */
+/** The files the Observatory writes, each with its route (and its name for nebula config write) and its action in Activity. */
 export const CONFIG_FILES = ["settings", "claude-md"] as const;
 export type ConfigFileName = (typeof CONFIG_FILES)[number];
+
+const ACTIONS: Record<ConfigFileName, ConfigAction> = { settings: "config-settings", "claude-md": "config-claude-md" };
+
+/** The action in Activity of a write of a file. */
+export function configAction(file: ConfigFileName): ConfigAction {
+  return ACTIONS[file];
+}
+
+/** The file an action writes. */
+export function configFile(action: ConfigAction): ConfigFileName {
+  return action === "config-settings" ? "settings" : "claude-md";
+}
+
+/** The route of the configuration of a level in the API: global with no Proto. */
+export function configPath(proto: string | null): string {
+  return proto === null ? "/configurations/global/claude" : `/configurations/protos/${encodeURIComponent(proto)}/claude`;
+}
 
 /** The exit status of nebula config write when the file changed since it was read. */
 export const CONFIG_CHANGED_STATUS = 3;
@@ -60,14 +79,33 @@ export function parseSettings(text: string): Settings | null {
   }
 }
 
-/** The value at a dotted path of the settings (permissions.defaultMode); undefined without one. */
-export function settingAt(settings: Settings, path: string): unknown {
+/** A step of a path that holds no object: the value at the path cannot be read, and no value equals it. */
+const BLOCKED = Symbol("blocked");
+
+/** The value at a dotted path of the settings (permissions.defaultMode); undefined without one, BLOCKED when a step holds no object. */
+function settingAt(settings: Settings, path: string): unknown {
   let value: unknown = settings;
   for (const key of path.split(".")) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    if (value === undefined) return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return BLOCKED;
     value = (value as Settings)[key];
   }
   return value;
+}
+
+/** The settings with what Ansible enforces merged in, as the claude role merges it: by dotted path. */
+export function withManaged(settings: Settings, managed: Record<string, unknown>): Settings {
+  const result = structuredClone(settings);
+  for (const [path, value] of Object.entries(managed)) {
+    const keys = path.split(".");
+    let parent = result;
+    for (const key of keys.slice(0, -1)) {
+      const next = parent[key];
+      parent = parent[key] = typeof next === "object" && next !== null && !Array.isArray(next) ? (next as Settings) : {};
+    }
+    parent[keys[keys.length - 1]!] = value;
+  }
+  return result;
 }
 
 /** A string setting of the form: its value, "" when absent; another type is kept out of the form. */
@@ -100,6 +138,7 @@ export function changedManaged(settings: Settings, current: Settings, config: Pi
     .filter(([path, value]) => {
       const given = settingAt(settings, path);
       if (given === undefined) return false;
+      if (given === BLOCKED) return true;
       const allowed = config.level === "global" ? value : settingAt(current, path);
       return JSON.stringify(given) !== JSON.stringify(allowed);
     })

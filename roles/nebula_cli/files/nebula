@@ -369,6 +369,7 @@ def session_started(name, state):
 
 
 def session_fields(name):
+    """The state of a Claude session and when it started, as nebula proto list --json gives them."""
     state = session_state(name)
     return {"session": state, "session_started": session_started(name, state)}
 
