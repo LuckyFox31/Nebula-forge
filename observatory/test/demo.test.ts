@@ -221,6 +221,35 @@ describe("demo nebula CLI", () => {
     expect(skills.some((skill) => skill.name === "prototype")).toBe(false);
   });
 
+  it("checks the newer commits of the sources on demand, then updates the Skills, asking before overwriting", async () => {
+    let { skills } = await json<SkillList>("/api/configurations/global/skills");
+    expect(skills.every((skill) => skill.latest === null)).toBe(true);
+    ({ skills } = await json<SkillList>("/api/configurations/global/skills?check=1"));
+    const grilling = skills.find((skill) => skill.name === "grilling")!;
+    expect(grilling.latest).not.toBeNull();
+    expect(grilling.latest).not.toBe(grilling.commit);
+    expect(skills.find((skill) => skill.status === "unmanaged")?.latest).toBeNull();
+
+    expect((await request("/api/configurations/global/skills/grilling/update", { method: "POST", body: {} })).status).toBe(200);
+    const modified = await request("/api/configurations/global/skills/update", { method: "POST", body: { source: "mattpocock/skills" } });
+    expect(modified.status).toBe(502);
+    expect(((await modified.json()) as { error: string }).error).toMatch(/tdd was modified in place/);
+    expect((await request("/api/configurations/global/skills/update", { method: "POST", body: { source: "mattpocock/skills", force: true } })).status).toBe(200);
+    ({ skills } = await json<SkillList>("/api/configurations/global/skills?check=1"));
+    for (const name of ["grilling", "tdd"]) {
+      expect(skills.find((skill) => skill.name === name)).toMatchObject({ status: "tracked", commit: grilling.latest, latest: grilling.latest });
+    }
+    const unmanaged = await request("/api/configurations/global/skills/nebula-notes/update", { method: "POST", body: {} });
+    expect(((await unmanaged.json()) as { error: string }).error).toMatch(/installed outside of nebula/);
+    const { entries } = await json<{ entries: { action: string; result: string }[] }>("/api/activity");
+    expect(entries.slice(0, 4).map((entry) => `${entry.action} ${entry.result}`)).toEqual([
+      "skill-update failed",
+      "skill-overwrite succeeded",
+      "skill-update failed",
+      "skill-update succeeded",
+    ]);
+  });
+
   it("refuses the Skills the real CLI refuses", async () => {
     const unknown = await request(`/api/configurations/skills/inspect?address=someone/private`);
     expect(unknown.status).toBe(502);

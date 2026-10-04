@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isPulsarsSwitch, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -26,7 +26,9 @@ type Verb =
   | "remove"
   | "enable"
   | "disable"
-  | "install";
+  | "install"
+  | "update"
+  | "overwrite";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -60,6 +62,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "guest-expire": "expire",
   "guests-sync": "sync",
   "skill-add": "install",
+  "skill-update": "update",
+  "skill-overwrite": "overwrite",
   "skill-remove": "remove",
 };
 
@@ -72,14 +76,18 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * nightly of shop", "all the Pulsars", "the Guest alice@example.com on shop, blog", "the Protos of the
  * Guest alice@example.com: shop", "the access of the Guest alice@example.com", "the MFA of the Guests
  * of shop", "the Guests with Cloudflare Access", "the global Skills tdd, grilling from mattpocock/skills",
- * "the global Skill tdd", "the Skill tdd of shop from mattpocock/skills", "the Skill tdd of shop".
+ * "the global Skill tdd", "the Skill tdd of shop from mattpocock/skills", "the Skill tdd of shop",
+ * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills".
  */
 function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source }: ActionTarget): string {
   if (action === "skill-add") {
     const values = { skills: skills.join(", "), source, proto };
     return t(proto === null ? "activity.subjects.globalSkillsFrom" : "activity.subjects.protoSkillsFrom", values, skills.length);
   }
-  if (action === "skill-remove") return t(proto === null ? "activity.subjects.globalSkill" : "activity.subjects.protoSkill", { skills: skills.join(", "), proto });
+  if (isSkillUpdate(action) && source !== undefined) {
+    return t(proto === null ? "activity.subjects.globalSkillsOfSource" : "activity.subjects.protoSkillsOfSource", { source, proto });
+  }
+  if (action === "skill-remove" || isSkillUpdate(action)) return t(proto === null ? "activity.subjects.globalSkill" : "activity.subjects.protoSkill", { skills: skills.join(", "), proto });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });

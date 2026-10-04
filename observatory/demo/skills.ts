@@ -11,6 +11,9 @@ interface DemoSource {
   skills: SourceSkill[];
 }
 
+/** The commit the Skills of mattpocock/skills of the demo were installed at: their source has a newer one since. */
+const OLDER_COMMIT = "5d02c7a9e1f3b4c6d8e0a2b4c6d8e0f1a3b5c7d9";
+
 function skill(path: string, description: string, error: string | null = null): SourceSkill {
   return { name: path.split("/").pop()!, description, path, error };
 }
@@ -45,7 +48,8 @@ const ADDRESS_HELP =
 
 /**
  * The installed Skills of the demo: global ones, a tracked, a modified in place and an unmanaged one
- * among them; and two on shop, one committed and one not.
+ * among them, those of mattpocock/skills at an older commit than their source's; and two on shop, one
+ * committed and one not.
  */
 export function seedSkills(now: number): InstalledSkill[] {
   const installed = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
@@ -54,13 +58,14 @@ export function seedSkills(now: number): InstalledSkill[] {
     const found = source.skills.find((candidate) => candidate.path === path)!;
     return {
       level: proto === null ? "global" : "proto", proto, name: found.name, description: found.description, status,
-      source: repository, ref: null, path, commit: source.commit, installed, committed: proto === null ? null : committed,
+      source: repository, ref: null, path, commit: repository === "mattpocock/skills" ? OLDER_COMMIT : source.commit, installed,
+      committed: proto === null ? null : committed, latest: null, latest_error: null,
     };
   };
   return [
     tracked("mattpocock/skills", "skills/grilling", "tracked"),
     tracked("mattpocock/skills", "skills/tdd", "modified"),
-    { level: "global", proto: null, name: "nebula-notes", description: "Notes Claude wrote on how this Nebula is set up.", status: "unmanaged", source: null, ref: null, path: null, commit: null, installed: null, committed: null },
+    { level: "global", proto: null, name: "nebula-notes", description: "Notes Claude wrote on how this Nebula is set up.", status: "unmanaged", source: null, ref: null, path: null, commit: null, installed: null, committed: null, latest: null, latest_error: null },
     tracked("nebula-protos/house-skills", "deploy-stellar", "tracked", "shop", false),
     tracked("nebula-protos/house-skills", "review-checklist", "tracked", "shop", true),
   ];
@@ -71,9 +76,11 @@ function atLevel(skill: InstalledSkill, proto: string | null): boolean {
   return skill.proto === proto;
 }
 
-/** nebula skill list --global, or --proto: the Skills of a level. */
-export function listSkills(state: DemoState, proto: string | null): InstalledSkill[] {
-  return state.skills.filter((skill) => atLevel(skill, proto));
+/** nebula skill list --global, or --proto: the Skills of a level; with --check, the current commit of their sources. */
+export function listSkills(state: DemoState, proto: string | null, check = false): InstalledSkill[] {
+  return state.skills
+    .filter((skill) => atLevel(skill, proto))
+    .map((skill) => ({ ...skill, latest: check && skill.source && skill.status !== "missing" ? DEMO_SOURCES[skill.source]!.commit : null }));
 }
 
 /** Why a name cannot be installed at the level, as the real CLI words it; null when it can. */
@@ -136,6 +143,7 @@ export function addSkills(state: DemoState, address: string, names: string[], pr
     state.skills.push({
       level: proto === null ? "global" : "proto", proto, name: candidate.name, description: candidate.description, status: "tracked",
       source: found.source, ref: found.ref, path: candidate.path, commit: found.commit, installed, committed: proto === null ? null : false,
+      latest: null, latest_error: null,
     });
   }
   state.skills.sort((a, b) => a.name.localeCompare(b.name));
@@ -144,6 +152,55 @@ export function addSkills(state: DemoState, address: string, names: string[], pr
     chosen.map((candidate) => `Installed the Skill ${candidate.name} ${where}, from ${found.source} (${found.commit.slice(0, 12)})\n`).join("") +
     (proto === null ? "" : `They are not committed: the Pulsars of ${proto} see them once committed and pushed, which nebula never does\n`)
   );
+}
+
+/**
+ * nebula skill update --global, or --proto: a Skill (name), or every Skill of the level from a source,
+ * at the current commit of its source; refused, all of them, when one was modified in place, unless
+ * force overwrites it.
+ */
+export function updateSkills(state: DemoState, proto: string | null, what: { name: string } | { address: string }, force: boolean, now: number): string {
+  const level = proto === null ? "--global" : `--proto ${proto}`;
+  const ofLevel = state.skills.filter((skill) => atLevel(skill, proto));
+  let chosen: InstalledSkill[];
+  if ("address" in what) {
+    const match = ADDRESS.exec(what.address.trim());
+    if (!match) throw new DemoError(`'${what.address}' is not an address of GitHub: give ${ADDRESS_HELP}`);
+    const repository = `${match[1]}/${match[2]}`;
+    chosen = ofLevel.filter((skill) => skill.source?.toLowerCase() === repository.toLowerCase() && skill.status !== "missing");
+    if (!chosen.length) {
+      throw new DemoError(`${proto === null ? "no global Skill" : "no Skill"} installed from ${repository}${proto === null ? "" : ` on ${proto}`}: see nebula skill list ${level}`);
+    }
+  } else {
+    const skill = ofLevel.find((candidate) => candidate.name === what.name);
+    if (!skill) {
+      throw new DemoError(`${proto === null ? "no global Skill named" : "no Skill named"} '${what.name}'${proto === null ? "" : ` on ${proto}`}: see nebula skill list ${level}`);
+    }
+    if (skill.status === "unmanaged") {
+      throw new DemoError(`${skill.name} was installed outside of nebula: it has no source to update from. Remove it, then install it with nebula skill add ${level}`);
+    }
+    chosen = [skill];
+  }
+  const modified = chosen.filter((skill) => skill.status === "modified").map((skill) => skill.name).sort();
+  if (modified.length && !force) {
+    const names = modified.length === 1 ? modified[0]! : `${modified.slice(0, -1).join(", ")} and ${modified.at(-1)}`;
+    throw new DemoError(
+      `${names} ${modified.length === 1 ? "was" : "were"} modified in place since ${modified.length === 1 ? "it was" : "they were"} installed: updating would lose those changes. Overwrite them with nebula skill update ${level} --force`,
+    );
+  }
+  const installed = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
+  let output = "";
+  for (const skill of chosen) {
+    const commit = DEMO_SOURCES[skill.source!]!.commit;
+    if (commit === skill.commit && skill.status === "tracked") {
+      output += `${skill.name} is already up to date (${commit.slice(0, 12)})\n`;
+      continue;
+    }
+    output += `Updated the Skill ${skill.name} ${proto === null ? "" : `of ${proto} `}from ${skill.commit!.slice(0, 12)} to ${commit.slice(0, 12)}\n`;
+    // Copied again: as installed, and no longer committed as it is on disk.
+    Object.assign(skill, { commit, status: "tracked", installed, committed: proto === null ? null : false });
+  }
+  return output;
 }
 
 /** nebula skill remove --global, or --proto. */

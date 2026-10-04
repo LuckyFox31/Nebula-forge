@@ -9,6 +9,7 @@ import {
   isDeletion,
   isPulsarsSwitch,
   isSkillAction,
+  isSkillUpdate,
   LIFECYCLE_ACTIONS,
   type PulsarAction,
   type PulsarsSwitchAction,
@@ -76,8 +77,9 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
-   * Installs or removes Skills, global (no Proto) or of a Proto, with the body of the form of an
-   * installation; one at a time, on all the global Skills, or with the other actions on the Proto.
+   * Installs, updates or removes Skills, global (no Proto) or of a Proto, with the body of the form of
+   * an installation or an update; one at a time, on all the global Skills, or with the other actions
+   * on the Proto.
    * Tells whether it succeeded.
    */
   function runOnSkills(target: Omit<ActionTarget, "service">, body?: unknown): Promise<boolean> {
@@ -112,7 +114,10 @@ export const useActionsStore = defineStore("actions", () => {
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
   if (isSkillAction(action)) {
     const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;
-    return action === "skill-add" ? level : `${level}/${encodeURIComponent(skills[0]!)}/remove`;
+    if (action === "skill-add") return level;
+    // An update of every Skill of the level from a source names no Skill.
+    if (isSkillUpdate(action)) return skills.length ? `${level}/${encodeURIComponent(skills[0]!)}/update` : `${level}/update`;
+    return `${level}/${encodeURIComponent(skills[0]!)}/remove`;
   }
   if (action === "guest-invite") return "/guests";
   if (guest !== undefined) return `/guests/${encodeURIComponent(guest)}/${action.slice("guest-".length)}`;

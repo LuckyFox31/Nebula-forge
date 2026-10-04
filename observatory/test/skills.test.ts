@@ -108,6 +108,91 @@ describe("the global Skills", () => {
   });
 });
 
+describe("checking the newer commits of the sources", () => {
+  it("happens on demand only, through the CLI, and is no action", async () => {
+    const session = await signIn();
+    const newer = installedSkill({ latest: "9b1c0d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c", latest_error: null });
+    fake.setSkills([newer]);
+    const response = await get("/configurations/global/skills?check=1", session);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ skills: [newer] });
+    expect(await get("/configurations/protos/shop/skills?check=1", session)).toHaveProperty("status", 200);
+    expect(fake.calls()).toEqual(["skill list --global --check --json", "skill list --proto=shop --check --json"]);
+    expect(entries()).toEqual([]);
+  });
+});
+
+describe("updating Skills", () => {
+  it("updates a global Skill through the CLI, and writes it in Activity", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/global/skills/tdd/update", session, {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entry: { action: "skill-update", proto: null, skills: ["tdd"], result: "succeeded" } });
+    expect(fake.calls()).toEqual(["skill update --global -- tdd"]);
+  });
+
+  it("overwrites a Skill modified in place only when forced, written apart in Activity", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/global/skills/tdd/update", session, { force: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entry: { action: "skill-overwrite", proto: null, skills: ["tdd"], result: "succeeded" } });
+    expect(fake.calls()).toEqual(["skill update --global --force -- tdd"]);
+  });
+
+  it("gives the message of the CLI when it refuses a Skill modified in place, and writes the failure in Activity", async () => {
+    const session = await signIn();
+    const message = "tdd was modified in place since it was installed: updating would lose those changes. Overwrite them with nebula skill update --global --force";
+    fake.setFailure(message, 4);
+    const response = await post("/configurations/global/skills/tdd/update", session);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: message, modified: true, entry: { action: "skill-update", result: "failed", error: message } });
+  });
+
+  it("updates every Skill of a source at the level, the source never read as an option", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/global/skills/update", session, { source: "mattpocock/skills" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entry: { action: "skill-update", proto: null, source: "mattpocock/skills", result: "succeeded" } });
+    expect(await post("/configurations/protos/shop/skills/update", session, { source: "--help", force: true })).toHaveProperty("status", 200);
+    expect(fake.calls()).toEqual(["skill update --global --source=mattpocock/skills", "skill update --proto=shop --force --source=--help"]);
+    expect(entries()).toMatchObject([{ action: "skill-overwrite", proto: "shop", source: "--help" }, { action: "skill-update", proto: null }]);
+  });
+
+  it("refuses a body without a source, or with a force that is no boolean", async () => {
+    const session = await signIn();
+    for (const body of [undefined, {}, { source: "" }, { source: 3 }, { source: "a/b", force: "yes" }]) {
+      const response = await post("/configurations/global/skills/update", session, body);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "Give the source of the Skills to update." });
+    }
+    const response = await post("/configurations/global/skills/tdd/update", session, { force: 1 });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Say whether to overwrite the changes made in place." });
+    expect(fake.calls()).toEqual([]);
+    expect(entries()).toEqual([]);
+  });
+
+  it("updates a Skill of a Proto through the CLI, one at a time with the other actions on the Proto", async () => {
+    const session = await signIn();
+    fake.setDelay(1);
+    const first = post("/configurations/protos/shop/skills/tdd/update", session);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await post("/protos/shop/restart", session)).status).toBe(409);
+    expect(await (await first).json()).toMatchObject({ entry: { action: "skill-update", proto: "shop", skills: ["tdd"], result: "succeeded" } });
+    expect(fake.calls()).toEqual(["skill update --proto=shop -- tdd"]);
+  });
+
+  it("need a session and its CSRF token", async () => {
+    const session = await signIn();
+    for (const path of ["/configurations/global/skills/tdd/update", "/configurations/global/skills/update", "/configurations/protos/shop/skills/tdd/update", "/configurations/protos/shop/skills/update"]) {
+      const body = { source: "a/b" };
+      expect((await post(path, {}, body)).status).toBe(401);
+      expect((await post(path, { cookie: session.cookie }, body)).status).toBe(403);
+    }
+    expect(fake.calls()).toEqual([]);
+  });
+});
+
 describe("inspecting a source", () => {
   it("lists its Skills through the CLI, the address never read as an option", async () => {
     const session = await signIn();

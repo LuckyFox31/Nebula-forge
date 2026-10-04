@@ -15,12 +15,14 @@ function levelPath(proto: string | null): string {
 
 // The Skills of each level, global (no Proto) or of a Proto, as the nebula CLI lists them: read when
 // their tab opens, and again after each of their actions. A source is read on demand, to tick the
-// Skills to install.
+// Skills to install. The newer commits of the sources are checked on demand too, never by a timer:
+// once asked for a level, each reading of it checks them again.
 export const useSkillsStore = defineStore("skills", () => {
   // Absent until first read.
   const lists = ref<Record<string, InstalledSkill[]>>({});
   const errors = ref<Record<string, string>>({});
   const loadings = ref<Record<string, boolean>>({});
+  const checked = ref<Record<string, boolean>>({});
   const actions = useActionsStore();
 
   /** The Skills of a level; null until first read. */
@@ -36,11 +38,16 @@ export const useSkillsStore = defineStore("skills", () => {
     return loadings.value[levelKey(proto)] ?? false;
   }
 
+  /** Whether the newer commits of the sources of the level were asked for. */
+  function checking(proto: string | null): boolean {
+    return checked.value[levelKey(proto)] ?? false;
+  }
+
   async function load(proto: string | null) {
     const key = levelKey(proto);
     loadings.value[key] = true;
     try {
-      lists.value[key] = (await api<SkillList>(levelPath(proto))).skills;
+      lists.value[key] = (await api<SkillList>(`${levelPath(proto)}${checking(proto) ? "?check=1" : ""}`)).skills;
       errors.value[key] = "";
     } catch (caught) {
       errors.value[key] = errorMessage(caught);
@@ -60,11 +67,31 @@ export const useSkillsStore = defineStore("skills", () => {
     return succeeded;
   }
 
+  /** Reads the Skills of the level with the current commit of each source, on GitHub. */
+  async function check(proto: string | null) {
+    checked.value[levelKey(proto)] = true;
+    await load(proto);
+  }
+
+  /** Updates a Skill at the current commit of its source; force overwrites the changes made in place. */
+  async function update(proto: string | null, name: string, force: boolean): Promise<boolean> {
+    const succeeded = await actions.runOnSkills({ action: force ? "skill-overwrite" : "skill-update", proto, skills: [name] }, { force });
+    await load(proto);
+    return succeeded;
+  }
+
+  /** Updates every Skill of the level from a source, as update does. */
+  async function updateSource(proto: string | null, source: string, force: boolean): Promise<boolean> {
+    const succeeded = await actions.runOnSkills({ action: force ? "skill-overwrite" : "skill-update", proto, source }, { source, force });
+    await load(proto);
+    return succeeded;
+  }
+
   async function remove(proto: string | null, name: string): Promise<boolean> {
     const succeeded = await actions.runOnSkills({ action: "skill-remove", proto, skills: [name] });
     await load(proto);
     return succeeded;
   }
 
-  return { skills, error, loading, load, inspect, install, remove };
+  return { skills, error, loading, checking, load, inspect, install, check, update, updateSource, remove };
 });
