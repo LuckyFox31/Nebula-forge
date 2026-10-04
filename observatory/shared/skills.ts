@@ -35,8 +35,11 @@ export type SkillStatus = (typeof SKILL_STATUSES)[number];
 
 /** An installed Skill, as nebula skill list --json gives it. */
 export interface InstalledSkill {
-  /** global: for every session of dev, the Nursery and the Pulsars included. */
-  level: "global";
+  /**
+   * global: for every session of dev, the Nursery and the Pulsars included; proto: of a Proto, in its
+   * repository, never committed by Nebula.
+   */
+  level: "global" | "proto";
   /** The Proto of a Skill of a Proto; null for a global one. */
   proto: string | null;
   name: string;
@@ -51,6 +54,11 @@ export interface InstalledSkill {
   commit: string | null;
   /** When it was installed, in UTC; null when unmanaged. */
   installed: string | null;
+  /**
+   * Of a Proto: whether it is committed as it is on disk, which its Pulsars need, once pushed (ADR
+   * 0018). null for a global one.
+   */
+  committed: boolean | null;
 }
 
 export interface SkillList {

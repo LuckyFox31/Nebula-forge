@@ -28,7 +28,7 @@ export interface DemoState {
   paused: boolean;
   /** Every Pulse, with its output, in any order. */
   pulses: PulseReport[];
-  /** The global Skills, as nebula skill list --global gives them. */
+  /** The Skills, global and of the Protos, as nebula skill list gives them. */
   skills: InstalledSkill[];
 }
 

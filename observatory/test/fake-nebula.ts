@@ -168,6 +168,7 @@ export function installedSkill(fields: Partial<InstalledSkill> = {}): InstalledS
     path: "skills/tdd",
     commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
     installed: "2026-10-04T08:00:00Z",
+    committed: null,
     ...fields,
   };
 }

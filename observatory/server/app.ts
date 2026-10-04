@@ -471,7 +471,7 @@ export function createApp({
     });
   });
 
-  // The Configurations (ADR 0021): the Skills of Claude Code, global for now. The CLI alone clones the
+  // The Configurations (ADR 0021): the Skills of Claude Code, global or of a Proto. The CLI alone clones the
   // sources, copies the Skills and keeps what Nebula knows of them; reading them is no action.
   api.get("/configurations/global/skills", async (c) =>
     c.json({ skills: (await readJson<SkillList>(["skill", "list", "--global", "--json"])).skills }),
@@ -488,12 +488,9 @@ export function createApp({
   // Copies the ticked Skills of a source into the global Skills, frozen at its current commit: every
   // session sees them at once, the Nursery and the Pulsars included.
   api.post("/configurations/global/skills", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { address?: unknown; skills?: unknown } | null;
-    if (typeof body?.address !== "string" || body.address.trim() === "" || !isNames(body.skills) || body.skills.length === 0) {
-      return c.json({ error: "Give the address of the source and the Skills to install." }, 400);
-    }
-    const address = body.address.trim();
-    const skills = [...new Set(body.skills)];
+    const install = await skillsToInstall(c);
+    if (!("address" in install)) return install;
+    const { address, skills } = install;
     // With "=", a name that starts with a dash stays a value, which the CLI refuses as a name.
     return act(c, { action: "skill-add", proto: null, service: null, skills, source: address }, [
       "skill",
@@ -510,7 +507,43 @@ export function createApp({
     return act(c, { action: "skill-remove", proto: null, service: null, skills: [skill] }, ["skill", "remove", "--global", "--", skill]);
   });
 
+  // The Skills of a Proto: in its repository, never committed by the CLI, which tells whether each is.
+  // With "=", a Proto that starts with a dash stays a value, which the CLI refuses as a name. Their
+  // actions run one at a time with the others on the Proto.
+  api.get("/configurations/protos/:name/skills", async (c) =>
+    c.json({ skills: (await readJson<SkillList>(["skill", "list", `--proto=${c.req.param("name")}`, "--json"])).skills }),
+  );
+
+  api.post("/configurations/protos/:name/skills", async (c) => {
+    const proto = c.req.param("name");
+    const install = await skillsToInstall(c);
+    if (!("address" in install)) return install;
+    const { address, skills } = install;
+    return act(c, { action: "skill-add", proto, service: null, skills, source: address }, [
+      "skill",
+      "add",
+      `--proto=${proto}`,
+      ...skills.map((skill) => `--skill=${skill}`),
+      "--",
+      address,
+    ]);
+  });
+
+  api.post("/configurations/protos/:name/skills/:skill/remove", (c) => {
+    const { name: proto, skill } = c.req.param();
+    return act(c, { action: "skill-remove", proto, service: null, skills: [skill] }, ["skill", "remove", `--proto=${proto}`, "--", skill]);
+  });
+
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+
+  /** The source and the Skills of the form of an installation, each once; else the answer that refuses it. */
+  async function skillsToInstall(c: Context<Env>) {
+    const body = (await c.req.json().catch(() => null)) as { address?: unknown; skills?: unknown } | null;
+    if (typeof body?.address !== "string" || body.address.trim() === "" || !isNames(body.skills) || body.skills.length === 0) {
+      return c.json({ error: "Give the address of the source and the Skills to install." }, 400);
+    }
+    return { address: body.address.trim(), skills: [...new Set(body.skills)] };
+  }
 
   /** The names of the Protos that exist, as the CLI lists them. */
   async function protoNames(): Promise<string[]> {

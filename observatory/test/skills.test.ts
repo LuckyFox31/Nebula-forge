@@ -213,3 +213,76 @@ describe("removing a global Skill", () => {
     expect(await response.json()).toMatchObject({ error: "no global Skill named 'tdd': see nebula skill list --global", entry: { result: "failed" } });
   });
 });
+
+describe("the Skills of a Proto", () => {
+  const ofShop = (fields: Parameters<typeof installedSkill>[0] = {}) => installedSkill({ level: "proto", proto: "shop", committed: false, ...fields });
+
+  it("are listed as the CLI gives them, the Proto never read as an option", async () => {
+    const session = await signIn();
+    fake.setSkills([ofShop(), ofShop({ name: "mine", status: "unmanaged", source: null, commit: null, committed: true })]);
+    const response = await get("/configurations/protos/shop/skills", session);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ skills: [ofShop(), ofShop({ name: "mine", status: "unmanaged", source: null, commit: null, committed: true })] });
+    expect(await get("/configurations/protos/--help/skills", session)).toHaveProperty("status", 200);
+    expect(fake.calls()).toEqual(["skill list --proto=shop --json", "skill list --proto=--help --json"]);
+    expect(entries()).toEqual([]);
+  });
+
+  it("are installed through the CLI on that Proto alone, and written in Activity", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/protos/shop/skills", session, { address: "mattpocock/skills", skills: ["tdd", "grill"] });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      entry: { action: "skill-add", proto: "shop", service: null, skills: ["tdd", "grill"], source: "mattpocock/skills", result: "succeeded" },
+    });
+    expect(fake.calls()).toEqual(["skill add --proto=shop --skill=tdd --skill=grill -- mattpocock/skills"]);
+  });
+
+  it("refuses a body without an address or a Skill", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/protos/shop/skills", session, { address: "mattpocock/skills", skills: [] });
+    expect(response.status).toBe(400);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  it("gives the message of the CLI when a global Skill has the name, and writes the failure in Activity", async () => {
+    const session = await signIn();
+    const message = "a global Skill named tdd is installed: Claude Code would prefer it, and the one of shop would never be used. Use the global one, or remove it first (nebula skill remove --global tdd)";
+    fake.setFailure(message);
+    const response = await post("/configurations/protos/shop/skills", session, { address: "mattpocock/skills", skills: ["tdd"] });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: message, entry: { action: "skill-add", proto: "shop", result: "failed", error: message } });
+  });
+
+  it("are removed through the CLI, and written in Activity", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/protos/shop/skills/tdd/remove", session);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entry: { action: "skill-remove", proto: "shop", skills: ["tdd"], result: "succeeded" } });
+    expect(fake.calls()).toEqual(["skill remove --proto=shop -- tdd"]);
+  });
+
+  it("change one at a time with the other actions on the Proto, apart from the global Skills", async () => {
+    const session = await signIn();
+    fake.setDelay(1);
+    const first = post("/configurations/protos/shop/skills", session, { address: "mattpocock/skills", skills: ["tdd"] });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const second = await post("/protos/shop/restart", session);
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: "An action is already running on shop: wait for it to end." });
+    const global = post("/configurations/global/skills/grill/remove", session);
+    expect((await first).status).toBe(200);
+    expect((await global).status).toBe(200);
+  });
+
+  it("need a session and its CSRF token", async () => {
+    const session = await signIn();
+    expect((await get("/configurations/protos/shop/skills", {})).status).toBe(401);
+    for (const path of ["/configurations/protos/shop/skills", "/configurations/protos/shop/skills/tdd/remove"]) {
+      const body = { address: "a/b", skills: ["tdd"] };
+      expect((await post(path, {}, body)).status).toBe(401);
+      expect((await post(path, { cookie: session.cookie }, body)).status).toBe(403);
+    }
+    expect(fake.calls()).toEqual([]);
+  });
+});

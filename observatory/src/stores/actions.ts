@@ -76,11 +76,12 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
-   * Installs or removes global Skills, with the body of the form of an installation; one at a time,
-   * on all the global Skills. Tells whether it succeeded.
+   * Installs or removes Skills, global (no Proto) or of a Proto, with the body of the form of an
+   * installation; one at a time, on all the global Skills, or with the other actions on the Proto.
+   * Tells whether it succeeded.
    */
-  function runOnSkills(target: Omit<ActionTarget, "service" | "proto">, body?: unknown): Promise<boolean> {
-    return start({ ...target, proto: null, service: null }, body);
+  function runOnSkills(target: Omit<ActionTarget, "service">, body?: unknown): Promise<boolean> {
+    return start({ ...target, service: null }, body);
   }
 
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
@@ -109,8 +110,10 @@ export const useActionsStore = defineStore("actions", () => {
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
-  if (action === "skill-add") return "/configurations/global/skills";
-  if (isSkillAction(action)) return `/configurations/global/skills/${encodeURIComponent(skills[0]!)}/remove`;
+  if (isSkillAction(action)) {
+    const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;
+    return action === "skill-add" ? level : `${level}/${encodeURIComponent(skills[0]!)}/remove`;
+  }
   if (action === "guest-invite") return "/guests";
   if (guest !== undefined) return `/guests/${encodeURIComponent(guest)}/${action.slice("guest-".length)}`;
   if (action === "sharing-mfa-on" || action === "sharing-mfa-off") return `/protos/${encodeURIComponent(proto!)}/sharing`;

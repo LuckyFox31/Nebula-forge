@@ -14,12 +14,17 @@ import { errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
 import { useSkillsStore } from "@/stores/skills";
 
-// Installs global Skills from GitHub: paste the address of a repository or of a folder of it, read
-// its Skills at its current commit, tick some, install them in one action.
+// Installs Skills from GitHub, global or on a Proto: paste the address of a repository or of a folder
+// of it, read its Skills at its current commit, tick some, install them in one action.
+const props = defineProps<{
+  /** The Proto to install them on; null for the global Skills. */
+  proto: string | null;
+}>();
+
 const { t } = useI18n();
 const skills = useSkillsStore();
 const actions = useActionsStore();
-const busy = computed(() => actions.running(GLOBAL_SKILLS));
+const busy = computed(() => actions.running(props.proto ?? GLOBAL_SKILLS));
 const address = ref("");
 // The address the source was read at: an installation uses it, even if the field changed since.
 const readAddress = ref("");
@@ -27,12 +32,19 @@ const source = ref<SkillSource | null>(null);
 const reading = ref(false);
 const error = ref("");
 const picked = ref<string[]>([]);
-const installed = computed(() => new Set((skills.skills ?? []).filter((skill) => skill.status !== "missing").map((skill) => skill.name)));
+const present = (proto: string | null) => new Set((skills.skills(proto) ?? []).filter((skill) => skill.status !== "missing").map((skill) => skill.name));
+const installed = computed(() => present(props.proto));
+// On a Proto, the global Skills too: never the same name at both levels.
+const global = computed(() => (props.proto === null ? new Set<string>() : present(null)));
 
-/** Why a Skill of the source cannot be ticked: its own error, or a global Skill of that name. */
+/**
+ * Why a Skill of the source cannot be ticked: its own error, a Skill of that name at the level, or on
+ * a Proto a global one, which Claude Code would prefer. The CLI refuses a global one a Proto has.
+ */
 function refusal(skill: SourceSkill): string | null {
   if (skill.error) return skill.error;
-  return installed.value.has(skill.name) ? t("skills.alreadyInstalled") : null;
+  if (installed.value.has(skill.name)) return t(props.proto === null ? "skills.alreadyInstalled" : "skills.alreadyOnProto");
+  return global.value.has(skill.name) ? t("skills.globalHasIt") : null;
 }
 const pickable = computed(() => (source.value?.skills ?? []).filter((skill) => refusal(skill) === null));
 const all = computed(() => pickable.value.length > 0 && pickable.value.every((skill) => picked.value.includes(skill.name)));
@@ -66,7 +78,7 @@ function toggleAll(on: boolean | "indeterminate") {
 async function install() {
   // In the order of the source, as listed.
   const names = (source.value?.skills ?? []).map((skill) => skill.name).filter((name) => picked.value.includes(name));
-  if (names.length && (await skills.install(readAddress.value, names))) picked.value = [];
+  if (names.length && (await skills.install(props.proto, readAddress.value, names))) picked.value = [];
 }
 </script>
 
@@ -74,7 +86,7 @@ async function install() {
   <Card class="gap-4 card-elevated">
     <CardHeader>
       <CardTitle>{{ t("skills.installTitle") }}</CardTitle>
-      <CardDescription>{{ t("skills.installDescription") }}</CardDescription>
+      <CardDescription>{{ t(proto === null ? "skills.installDescription" : "skills.installProtoDescription") }}</CardDescription>
     </CardHeader>
     <CardContent class="grid gap-4">
       <form class="flex flex-col gap-2 sm:flex-row" @submit.prevent="read">
@@ -120,10 +132,11 @@ async function install() {
             <Label :for="`skill-${skill.path}`" class="grid min-w-0 flex-1 gap-0.5 font-normal" :class="{ 'opacity-60': refusal(skill) !== null }">
               <span class="flex flex-wrap items-center gap-2">
                 <span class="font-mono text-sm font-medium">{{ skill.name }}</span>
-                <Badge v-if="refusal(skill)" variant="outline" class="font-normal">{{ skill.error ? t("skills.cannotInstall") : t("skills.installed") }}</Badge>
+                <Badge v-if="refusal(skill)" variant="outline" class="font-normal">{{ skill.error || !installed.has(skill.name) ? t("skills.cannotInstall") : t("skills.installed") }}</Badge>
               </span>
               <span v-if="skill.description" class="text-xs text-muted-foreground">{{ skill.description }}</span>
               <span v-if="skill.error" class="text-xs text-destructive">{{ skill.error }}</span>
+              <span v-else-if="global.has(skill.name) && !installed.has(skill.name)" class="text-xs text-muted-foreground">{{ t("skills.globalHasIt") }}</span>
               <span class="font-mono text-[11px] text-muted-foreground/80 wrap-anywhere">{{ skill.path }}</span>
             </Label>
           </li>
