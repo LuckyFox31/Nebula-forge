@@ -18,17 +18,20 @@ try {
   if (args[0] === "proto" && args[1] === "logs") await followLogs(args.slice(args.indexOf("--") + 1));
   else if (args[0] === "guests" && args[1] === "write") await writeGuests(args.find((arg) => arg.startsWith("--expect="))!.slice("--expect=".length));
   else {
+    // nebula config write reads the file on its input, as on Nebula.
+    let input = "";
+    if (args[0] === "config" && args[1] === "write") for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
       ? runDemoCommand(readDemoState(statePath), args, Date.now())
-      : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now()));
+      : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
   }
 } catch (error) {
   if (!(error instanceof DemoError)) throw error;
   console.error(`nebula: error: ${error.message}`);
-  process.exit(1);
+  process.exit(error.status);
 }
 
 /** nebula guests write: the Observatory writes the Guests through it, as on Nebula; status 3 when they changed meanwhile. */

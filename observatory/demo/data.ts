@@ -1,5 +1,6 @@
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
+import { seedConfigs } from "./claude-config.ts";
 import { seedSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
@@ -15,7 +16,9 @@ function preview(service: string, subdomain: string, port: number) {
   return { service, url: `https://${subdomain}.${DEMO_DOMAIN}`, port };
 }
 
-function protos(): DemoProto[] {
+function protos(now: number): DemoProto[] {
+  // The active sessions started with the server, hours ago.
+  const started = new Date(now - 7 * HOUR).toISOString();
   return [
     {
       name: "first-light",
@@ -25,6 +28,7 @@ function protos(): DemoProto[] {
       error: null,
       previews: [preview("web", "first-light", 5173)],
       session: "active",
+      session_started: started,
       github: `${GITHUB}/first-light`,
       ports: { web: [5173] },
     },
@@ -41,6 +45,7 @@ function protos(): DemoProto[] {
       error: null,
       previews: [preview("web", "shop", 3000), preview("api", "shop-api", 8080)],
       session: "active",
+      session_started: started,
       github: `${GITHUB}/shop`,
       ports: { web: [3000], api: [8080, 9229], db: [5432], worker: [] },
     },
@@ -92,6 +97,7 @@ function protos(): DemoProto[] {
       error: "services.web.ports must be a list: compose.yml, line 7",
       previews: [],
       session: "active",
+      session_started: started,
       github: `${GITHUB}/sketch`,
       ports: {},
     },
@@ -213,8 +219,8 @@ export function pulseReport(pulsar: DemoPulsar, started: number, status: PulseSt
 export function seed(now: number): DemoState {
   const list = pulsars();
   return {
-    protos: protos(),
-    nursery: { session: "active" },
+    protos: protos(now),
+    nursery: { session: "active", session_started: new Date(now - 7 * HOUR).toISOString() },
     volumes: [
       { name: "shop_db", proto: "shop", size: 1_480_000_000, status: "used", containers: [{ name: "shop-db-1", state: "running" }] },
       { name: "shop_uploads", proto: "shop", size: 326_000_000, status: "used", containers: [{ name: "shop-web-1", state: "running" }] },
@@ -234,6 +240,7 @@ export function seed(now: number): DemoState {
     paused: false,
     pulses: pulses(now, list),
     skills: seedSkills(now),
+    configs: seedConfigs(),
   };
 }
 
