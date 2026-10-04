@@ -4673,11 +4673,17 @@
             fail_msg: "The test Skill is not updated: {{ verify_skill_update.stdout }} {{ verify_skill_list_updated.stdout }}"
             quiet: true
 
-        - name: As dev, modify the test Skill in place
+        # Written as root for dev, as the other files of the verification: becoming dev, Ansible would
+        # need chmod +a on its temporary files, which the chmod of Ubuntu 26.04 refuses.
+        - name: Modify the test Skill in place for dev
           ansible.builtin.copy:
             content: "Changed in place by the verification.\n"
             dest: "{{ verify_skill_dir }}/notes.md"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
             mode: "0644"
+          become: true
+          become_user: root
 
         - name: As dev, update the modified test Skill without --force
           ansible.builtin.command:
