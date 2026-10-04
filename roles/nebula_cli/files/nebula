@@ -110,8 +110,8 @@
     nebula config mcp show --global|--proto <proto>
                                  print in JSON the MCP servers of a level, the variables they reference and
                                  whether a token is missing, never a token: see nebula config mcp --help
-    nebula config mcp set <name> --global|--proto <proto> --expect <sha256|none>
-                                 add or replace an MCP server with the JSON read on stdin, its tokens apart
+    nebula config mcp set <name> --global|--proto <proto> --expect <sha256|none> [--new]
+                                 add (--new: never over one of that name) or replace an MCP server with the JSON read on stdin, its tokens apart
                                  in the tokens file (ADR 0022); exit status 3 when the servers changed
     nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
                                  remove an MCP server, and the tokens no server references any more
@@ -3580,10 +3580,29 @@ def show_mcp(proto, config):
     print(json.dumps(shown, indent=2))
 
 
-def change_mcp(name, proto, expect, server, tokens, config):
+def approve_project_server(folder, name, approved):
+    """Approves the server of the .mcp.json of a Proto in ~/.claude.json, or takes the approval back: Claude
+    Code loads such a server once approved, and its session, headless, cannot ask. As trust_folder, only this
+    key of the folder changes, and the file is replaced in one step."""
+    config_path = pathlib.Path.home() / ".claude.json"
+    try:
+        claude_config = json.loads(config_path.read_text())
+    except FileNotFoundError:
+        claude_config = {}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read {config_path}: {error}") from None
+    project = claude_config.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})
+    enabled = [server for server in project.get("enabledMcpjsonServers", []) if server != name]
+    project["enabledMcpjsonServers"] = enabled + [name] if approved else enabled
+    write_atomically(config_path, json.dumps(claude_config, indent=2) + "\n", 0o600)
+
+
+def change_mcp(name, proto, expect, server, tokens, config, new=False):
     """Sets (server) or removes (None) an MCP server of a level, only if the servers are still those read
-    (expect): their tokens first, given apart, then the servers, then the tokens nothing references any
-    more. Of ~/.claude.json, only the key of the servers changes, replaced in one step."""
+    (expect), and with new only if none has its name: the servers, then their tokens, given apart, then
+    the tokens nothing references any more. A token that cannot be written leaves the server showing it
+    missing, never a token nothing refers to. Of ~/.claude.json, only the key of the servers changes,
+    replaced in one step; the server of a Proto is approved there for its folder."""
     path = mcp_path(proto, config)
     if server is not None:
         check_mcp_server(name, server)
@@ -3594,11 +3613,11 @@ def change_mcp(name, proto, expect, server, tokens, config):
             raise ConfigChanged(f"the MCP servers of {path} changed since they were read: read them again")
         if server is None and name not in servers:
             raise NebulaError(f"no MCP server named '{name}' in {path}")
+        if new and name in servers:
+            raise NebulaError(f"an MCP server named '{name}' is already in {path}: edit it instead")
         current = read_tokens(config)
-        changed = {token: value for token, value in current.items() if tokens.get(token, value) is not None}
-        changed.update({token: value for token, value in tokens.items() if value is not None})
-        if changed != current:
-            write_tokens(changed, config)
+        next_tokens = {token: value for token, value in current.items() if tokens.get(token, value) is not None}
+        next_tokens.update({token: value for token, value in tokens.items() if value is not None})
         servers = dict(servers)
         if server is None:
             del servers[name]
@@ -3609,10 +3628,12 @@ def change_mcp(name, proto, expect, server, tokens, config):
         try:
             mode = path.stat().st_mode & 0o777 if path.exists() else (0o600 if global_level else 0o644)
             write_atomically(path, json.dumps(document, indent=2) + "\n", mode)
+            if not global_level:
+                approve_project_server(config_dir(proto, config), name, server is not None)
         except OSError as error:
             raise NebulaError(f"cannot write {path}: {error}") from None
-        kept = forget_tokens(changed, config)
-        if kept != changed:
+        kept = forget_tokens(next_tokens, config)
+        if kept != current:
             write_tokens(kept, config)
     done = f"Wrote the MCP server {name} in {path}" if server is not None else f"Removed the MCP server {name} from {path}"
     if global_level:
@@ -3622,7 +3643,7 @@ def change_mcp(name, proto, expect, server, tokens, config):
               "and pushed")
 
 
-def set_mcp(name, proto, expect, text, config):
+def set_mcp(name, proto, expect, text, config, new=False):
     """nebula config mcp set: the server and its tokens, as one JSON object read on stdin."""
     try:
         given = json.loads(text)
@@ -3630,7 +3651,7 @@ def set_mcp(name, proto, expect, text, config):
         raise NebulaError(f"what was read on stdin is no JSON: {error}") from None
     if not isinstance(given, dict) or "server" not in given:
         raise NebulaError('give on stdin {"server": {...}, "tokens": {"NEBULA_MCP_...": "value" or null}}')
-    change_mcp(name, proto, expect, given["server"], given.get("tokens", {}), config)
+    change_mcp(name, proto, expect, given["server"], given.get("tokens", {}), config, new)
 
 
 def forget_proto_tokens(config):
@@ -4014,6 +4035,7 @@ def parse_arguments():
     mcp_remove_parser = mcp_actions.add_parser(
         "remove", help="remove an MCP server, and the tokens no server references any more",
     )
+    mcp_set_parser.add_argument("--new", action="store_true", help="refuse a server whose name is already there")
     for action_parser in (mcp_set_parser, mcp_remove_parser):
         mcp_level(action_parser)
         action_parser.add_argument(
@@ -4087,7 +4109,7 @@ def main():
         elif arguments.command == "config" and arguments.action == "mcp" and arguments.mcp_action == "show":
             show_mcp(arguments.proto, config)
         elif arguments.command == "config" and arguments.action == "mcp" and arguments.mcp_action == "set":
-            set_mcp(arguments.name, arguments.proto, arguments.expect, sys.stdin.read(), config)
+            set_mcp(arguments.name, arguments.proto, arguments.expect, sys.stdin.read(), config, arguments.new)
         elif arguments.command == "config" and arguments.action == "mcp":
             change_mcp(arguments.name, arguments.proto, arguments.expect, None, {}, config)
         elif arguments.command == "config":

@@ -230,6 +230,11 @@ describe("demo nebula CLI", () => {
     });
     expect(added.status).toBe(200);
     expect(await added.text()).not.toContain("ghp_demo_secret");
+    const again = await request("/api/configurations/global/mcp", {
+      method: "POST",
+      body: { name: "github-demo", server, tokens: {}, expect: mcp.sha256 },
+    });
+    expect(again.status).toBe(502);
     const stale = await request("/api/configurations/global/mcp/github-demo/remove", { method: "POST", body: { expect: mcp.sha256 } });
     expect(stale.status).toBe(502);
     expect(await stale.json()).toMatchObject({ changed: true });

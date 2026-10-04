@@ -4902,10 +4902,10 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def set_mcp(self, name, level, expect, server, tokens=None):
+    def set_mcp(self, name, level, expect, server, tokens=None, new=False):
         payload = {"server": server, **({} if tokens is None else {"tokens": tokens})}
         return subprocess.run(
-            [sys.executable, CLI, "config", "mcp", "set", *level, f"--expect={expect}", "--", name],
+            [sys.executable, CLI, "config", "mcp", "set", *level, f"--expect={expect}", *(["--new"] if new else []), "--", name],
             capture_output=True, text=True, cwd=self.root, env=self.env, input=json.dumps(payload),
         )
 
@@ -5075,7 +5075,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn("secret", mcp.read_text())
         self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text())
         self.assertEqual(self.proto_commits(folder), before)
-        self.assertFalse((self.home / ".claude.json").exists())
+        # Only its approval for the folder goes into ~/.claude.json, never the server nor its token.
+        self.assertNotIn("mcpServers", self.claude_config())
+        self.assertNotIn("secret", (self.home / ".claude.json").read_text())
         shown = self.show_mcp("--proto", "shop")
         self.assertEqual(shown["sha256"], self.sha256(mcp))
         self.assertFalse(shown["committed"])
@@ -5087,6 +5089,29 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
         self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {}})
         self.assertIn("NEBULA_MCP_LINEAR", self.tokens_text())
+
+    def test_mcp_set_new_refuses_a_server_that_exists(self):
+        self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, new=True).returncode, 0)
+        result = self.set_mcp("github", ["--global"], self.show_mcp("--global")["sha256"], self.LINEAR,
+                              {"NEBULA_MCP_LINEAR": "x"}, new=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already", result.stderr)
+        self.assertEqual(self.claude_config()["mcpServers"], {"github": self.GITHUB})
+        self.assertFalse(self.mcp_tokens.exists())
+
+    def test_mcp_of_a_proto_is_approved_for_its_session_and_no_longer_once_removed(self):
+        folder = self.add_repository_proto("shop")
+        (self.home / ".claude.json").write_text(json.dumps({"projects": {os.path.realpath(folder): {
+            "hasTrustDialogAccepted": True, "enabledMcpjsonServers": ["other"]}}}))
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR).returncode, 0)
+        project = self.claude_config()["projects"][os.path.realpath(folder)]
+        # Claude Code loads a server of a .mcp.json once approved: its session, headless, cannot ask.
+        self.assertEqual(project, {"hasTrustDialogAccepted": True, "enabledMcpjsonServers": ["other", "linear"]})
+        mcp = folder / ".mcp.json"
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], self.sha256(mcp), self.LINEAR).returncode, 0)
+        self.assertEqual(self.claude_config()["projects"][os.path.realpath(folder)]["enabledMcpjsonServers"], ["other", "linear"])
+        self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
+        self.assertEqual(self.claude_config()["projects"][os.path.realpath(folder)]["enabledMcpjsonServers"], ["other"])
 
     def test_mcp_of_a_proto_keeps_the_rest_of_its_file_and_tells_one_unreadable(self):
         folder = self.add_repository_proto("shop")

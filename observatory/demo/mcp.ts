@@ -53,7 +53,7 @@ export function showMcp(state: DemoState, proto: string | null): McpConfig {
 }
 
 /** Sets (server) or removes (null) a server, as nebula config mcp set and remove do: status 3 when the servers changed since read. */
-export function changeMcp(state: DemoState, proto: string | null, name: string, expected: string, given: string | null): string {
+export function changeMcp(state: DemoState, proto: string | null, name: string, expected: string, given: string | null, isNew = false): string {
   checkProto(state, proto);
   const level = proto ?? "";
   const path = showMcp(state, proto).path;
@@ -71,6 +71,7 @@ export function changeMcp(state: DemoState, proto: string | null, name: string, 
   }
   if (digest(state.mcp[level]) !== expected) throw new DemoError(`the MCP servers of ${path} changed since they were read: read them again`, 3);
   const servers = { ...(state.mcp[level] ?? {}) };
+  if (isNew && name in servers) throw new DemoError(`an MCP server named '${name}' is already in ${path}: edit it instead`);
   if (server === null) {
     if (!(name in servers)) throw new DemoError(`no MCP server named '${name}' in ${path}`);
     delete servers[name];

@@ -117,7 +117,7 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return json(showMcp(state, option("proto") ?? null));
     case "config mcp set":
     case "config mcp remove":
-      return changeMcp(state, option("proto") ?? null, names[0]!, option("expect")!, words[2] === "set" ? input : null);
+      return changeMcp(state, option("proto") ?? null, names[0]!, option("expect")!, words[2] === "set" ? input : null, flags.includes("--new"));
     case "config show":
       return json(showConfig(state, option("proto") ?? null));
     case "config write settings":

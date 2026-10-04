@@ -608,7 +608,7 @@ export function createApp({
     c.json({ mcp: await readJson<McpConfig>(["config", "mcp", "show", `--proto=${c.req.param("name")}`]) }),
   );
 
-  // Adds (its name in the body), edits or removes a server, only if the servers are still those read
+  // Adds (its name in the body, never over a server of that name), edits or removes a server, only if the servers are still those read
   // (expect): the CLI refuses it otherwise (changed in the answer). Its tokens go to the CLI on its input,
   // never as arguments, and never come back: neither in the answer nor in Activity. Each session it
   // concerns reads it once restarted: noted, never restarted from here.
@@ -642,7 +642,7 @@ export function createApp({
       return c.json({ error: "Give the server, its tokens by name, and the SHA-256 of the servers it changes." }, 400);
     }
     const proto = c.req.param("name") ?? null;
-    const args = ["config", "mcp", removing ? "remove" : "set", proto === null ? "--global" : `--proto=${proto}`, `--expect=${body.expect}`, "--", name];
+    const args = ["config", "mcp", removing ? "remove" : "set", proto === null ? "--global" : `--proto=${proto}`, `--expect=${body.expect}`, ...(action === "config-mcp-add" ? ["--new"] : []), "--", name];
     const input = removing ? undefined : JSON.stringify({ server: body.server, tokens });
     return perform(
       c,

@@ -145,7 +145,7 @@ describe("changing the MCP servers", () => {
     const text = await response.text();
     expect(text).not.toContain(SECRET);
     expect(JSON.parse(text)).toMatchObject({ entry: { action: "config-mcp-add", proto: null, mcp: "github", result: "succeeded" } });
-    expect(fake.calls()).toEqual(["config mcp set --global --expect=none -- github"]);
+    expect(fake.calls()).toEqual(["config mcp set --global --expect=none --new -- github"]);
     expect(fake.calls().join("\n")).not.toContain(SECRET);
     expect(JSON.parse(fake.mcpWritten()!)).toEqual({ server: GITHUB, tokens: { NEBULA_MCP_GITHUB: SECRET } });
     expect(JSON.stringify(entries())).not.toContain(SECRET);
