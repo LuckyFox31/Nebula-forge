@@ -2,6 +2,7 @@ import type { CliProto, PreviewProposal, ProtoService } from "../shared/protos.t
 import { inUse } from "../shared/docker.ts";
 import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsars.ts";
 import { pulseReport } from "./data.ts";
+import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
 import { addSkills, inspectSkills, removeSkill } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
@@ -10,8 +11,7 @@ import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 // JSON as the real CLI (roles/nebula_cli/files/nebula) and its refusals, on the state of the demo,
 // which its actions change.
 
-/** A refusal, with the message the real CLI would give: printed after "nebula: error: ". */
-export class DemoError extends Error {}
+export { DemoError };
 
 const NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const RESERVED_NAMES = ["code", "nebula", "dash", "vpn", "admin", "nursery"];

@@ -205,6 +205,11 @@ describe("demo nebula CLI", () => {
       `/api/configurations/skills/inspect?address=${encodeURIComponent("https://github.com/mattpocock/skills/tree/main/skills/prototype")}`,
     );
     expect(folder.source.skills.map((skill) => skill.name)).toEqual(["prototype"]);
+    // As the Skills page links a Skill: at its commit.
+    const linked = await json<{ source: SkillSource }>(
+      `/api/configurations/skills/inspect?address=${encodeURIComponent(`https://github.com/mattpocock/skills/tree/${source.commit.slice(0, 7)}/skills/tdd`)}`,
+    );
+    expect(linked.source.skills.map((skill) => skill.name)).toEqual(["tdd"]);
 
     const added = await request("/api/configurations/global/skills", { method: "POST", body: { address: "mattpocock/skills", skills: ["diagnosing-bugs", "prototype"] } });
     expect(added.status, await added.clone().text()).toBe(200);

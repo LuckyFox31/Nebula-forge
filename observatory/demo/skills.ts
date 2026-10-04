@@ -1,5 +1,5 @@
 import type { InstalledSkill, SkillSource, SourceSkill } from "../shared/skills.ts";
-import { DemoError } from "./cli.ts";
+import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
 // The Skills of the demo mode: the sources the demo CLI pretends to clone, without the network, and
@@ -69,7 +69,8 @@ export function inspectSkills(address: string): SkillSource {
   const ref = match[3] ?? null;
   const where = repository + (ref ? ` at ${ref}` : "");
   const source = DEMO_SOURCES[repository];
-  if (!source || (ref !== null && ref !== "main")) {
+  // Its default branch, or its commit, as the Skills page links it.
+  if (!source || (ref !== null && ref !== "main" && !(ref.length >= 7 && source.commit.startsWith(ref)))) {
     throw new DemoError(
       `cannot read ${where}: GraphQL: Could not resolve to a Repository with the name '${repository}'. (repository)\nIt does not exist, or the server cannot read it: nebula reads the public repositories of GitHub and those of nebula-protos only (ADR 0011)`,
     );
