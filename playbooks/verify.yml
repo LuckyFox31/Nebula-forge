@@ -97,8 +97,8 @@
     verify_pulsar_pr_name: verify-pr
     verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
     verify_pulsar_pr_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_pr_proto }}.{{ verify_pulsar_pr_name }}.pull-request.service"
-    # A repository of GitHub made by hand with a Skill, installed globally by nebula skill, then the
-    # Skill removed and the repository deleted (ADR 0021).
+    # A test repository of GitHub with a Skill, created by the verification, installed globally by
+    # nebula skill, then the Skill removed and the repository deleted (ADR 0021).
     verify_skill_repository: "{{ nebula_github_org }}/nebula-verify-skills"
     verify_skill_name: nebula-verify-skill
     verify_skill_dir: "{{ claude_home }}/.claude/skills/{{ verify_skill_name }}"
