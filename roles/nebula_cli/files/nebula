@@ -253,6 +253,9 @@ class SkillModified(NebulaError):
 # The exit status of nebula skill update when a Skill was modified in place: --force overwrites it.
 SKILL_MODIFIED_STATUS = 4
 
+# The exit statuses of the refusals a caller tells apart; 1 for any other.
+ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS))
+
 
 class CloneBase(typing.NamedTuple):
     """A fresh clone, as the runner reads it before the Pulse runs in it."""
@@ -2442,6 +2445,11 @@ def level_flag(proto):
     return "--global" if proto is None else f"--proto {proto}"
 
 
+def gh_environment():
+    """Never a prompt for a password: dev has no terminal behind the Observatory."""
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+
+
 def clone_source(source, folder, config):
     """A shallow clone of the source, through gh, as dev is logged in: public repositories, and the
     private ones of the organization of the Protos (ADR 0011). Returns its commit.
@@ -2454,9 +2462,7 @@ def clone_source(source, folder, config):
         command.append("--no-checkout")
     else:
         command += ["--depth", "1"] + (["--branch", source.ref] if source.ref else [])
-    # Never a prompt for a password: dev has no terminal behind the Observatory.
-    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
-    result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    result = subprocess.run(command, capture_output=True, text=True, env=gh_environment())
     if result.returncode != 0 and source.ref and "not found in upstream" in result.stderr:
         raise NebulaError(
             f"cannot read {source.repository}: it has no branch or tag {source.ref}"
@@ -2813,9 +2819,9 @@ def level_skills(proto, config):
 def latest_commit(repository, ref):
     """The current commit of a branch or tag of a repository of GitHub (ref None: its default branch),
     read through its API as dev is logged in, nothing cloned; raises with what GitHub says."""
-    environment = {**os.environ, "GH_PROMPT_DISABLED": "1"}
     endpoint = f"repos/{repository}/commits/{urllib.parse.quote(ref or 'HEAD', safe='')}"
-    result = subprocess.run(["gh", "api", endpoint, "--jq", ".sha"], capture_output=True, text=True, env=environment)
+    result = subprocess.run(["gh", "api", endpoint, "--jq", ".sha"], capture_output=True, text=True,
+                            env=gh_environment())
     commit = result.stdout.strip()
     if result.returncode != 0 or not COMMIT_REF.fullmatch(commit):
         raise NebulaError(result.stderr.strip() or f"GitHub gave no commit for {repository}")
@@ -2919,23 +2925,30 @@ class SkillUpdate(typing.NamedTuple):
     commit: str
 
 
+def missing_skill(name, proto):
+    """The refusal of a Skill the level does not have."""
+    return NebulaError(
+        ("no global Skill named" if proto is None else "no Skill named") + f" '{name}'"
+        + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level_flag(proto)}"
+    )
+
+
 def skills_to_update(names, repository, proto, config):
-    """The entries of the level that the update names: each Skill named, or every one installed from
-    the repository. A Skill installed outside of nebula has no source to update from; one whose folder
-    is gone is forgotten."""
+    """The entries of the level that the update names, each Skill named or every one installed from the
+    repository, whose folder is there; and the names of those named whose folder is gone. A Skill
+    installed outside of nebula has no source to update from."""
     folder = skills_dir(proto, config)
     entries = [entry for entry in read_skill_state(config) if at_level(entry, proto)]
-    where = "" if proto is None else f" on {proto}"
     if repository is not None:
         chosen = [entry for entry in entries
-                  if entry.get("source", "").lower() == repository.lower() and os.path.lexists(folder / entry["name"])]
+                  if entry["source"].lower() == repository.lower() and os.path.lexists(folder / entry["name"])]
         if not chosen:
             raise NebulaError(
-                ("no global Skill" if proto is None else "no Skill") + f" installed from {repository}{where}: "
-                f"see nebula skill list {level_flag(proto)}"
+                ("no global Skill" if proto is None else "no Skill") + f" installed from {repository}"
+                + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level_flag(proto)}"
             )
-        return chosen
-    chosen = []
+        return chosen, []
+    chosen, gone = [], []
     for name in dict.fromkeys(names):
         if error := skill_name_error(name):
             raise NebulaError(error)
@@ -2946,21 +2959,14 @@ def skills_to_update(names, repository, proto, config):
                 f"install it with nebula skill add {level_flag(proto)}"
             )
         if entry is None:
-            raise NebulaError(
-                ("no global Skill named" if proto is None else "no Skill named") + f" '{name}'{where}: "
-                f"see nebula skill list {level_flag(proto)}"
-            )
-        if not os.path.lexists(folder / name):
-            with skills_lock(config):
-                write_skill_state(without_missing(read_skill_state(config), config), config)
-            raise NebulaError(f"the folder of {name} is gone: nebula forgot it. Install it again with "
-                              f"nebula skill add {level_flag(proto)}")
-        chosen.append(entry)
-    return chosen
+            raise missing_skill(name, proto)
+        (chosen if os.path.lexists(folder / name) else gone).append(entry)
+    return chosen, [entry["name"] for entry in gone]
 
 
 def check_unmodified(entries, proto, config):
-    """Refuses to update Skills modified in place since installed: those changes would be lost."""
+    """Refuses to update Skills modified in place since installed, at the same commit as their source
+    included: those changes would be lost."""
     modified = [entry["name"] for entry in entries
                 if skill_status(skills_dir(proto, config) / entry["name"], entry) == "modified"]
     if modified:
@@ -2971,66 +2977,106 @@ def check_unmodified(entries, proto, config):
         )
 
 
+def read_updates(chosen, temporary, config):
+    """Clones the source of each chosen Skill, once per source and ref, and finds each Skill there,
+    at the path it was installed from; refused, all of them, when a source no longer holds one."""
+    clones = {}
+    updates = []
+    for entry in chosen:
+        key = (entry["source"], entry.get("ref"))
+        if key not in clones:
+            clone = temporary / f"source-{len(clones)}"
+            clones[key] = (clone, clone_source(SkillSource(entry["source"], entry.get("ref"), None), clone, config))
+        clone, commit = clones[key]
+        folder = clone / entry["path"]
+        if (folder.is_symlink() or not folder.resolve().is_relative_to(clone.resolve())
+                or not is_skill_folder(folder) or describe_skill(folder)[0] not in (entry["name"], folder.name)):
+            raise NebulaError(
+                f"{entry['source']} no longer holds {entry['name']} in {entry['path']}: remove it, or install "
+                f"it again from where it is now (nebula skill inspect {entry['source']})"
+            )
+        check_copyable(folder, SourceSkill(entry["name"], "", entry["path"], None))
+        updates.append(SkillUpdate(entry, folder, commit))
+    return updates
+
+
+def swap_skills(names, staging, target):
+    """Puts each new copy of staging in the place of the old one of target, which goes into staging,
+    each in one step: Claude never sees half a Skill. When one cannot be swapped, those swapped already
+    are put back, and nothing is lost."""
+    swapped = []
+    try:
+        for name in names:
+            os.rename(target / name, staging / "old" / name)
+            try:
+                os.rename(staging / "new" / name, target / name)
+            except OSError:
+                os.rename(staging / "old" / name, target / name)
+                raise
+            swapped.append(name)
+    except OSError as error:
+        for name in reversed(swapped):
+            os.rename(target / name, staging / "new" / name)
+            os.rename(staging / "old" / name, target / name)
+        raise NebulaError(f"cannot put the new copy of {name} in place: {error}. No Skill was updated") from None
+
+
 def update_skills(names, address, proto, force, config):
     """Copies Skills again at the current commit of their source, at the ref they were installed from:
-    each named, or every one of the level installed from a source. All of them, or none, when one was
-    modified in place since installed (unless force) or its source no longer holds it. Never a commit
-    in the Proto."""
+    each named, or every one of the level installed from a source. All of them, or none: refused when
+    one was modified in place since installed (unless force), even at the commit of its source, or its
+    source no longer holds it; each is copied before any is swapped. The entries of the Skills whose
+    folder is gone are forgotten. Never a commit in the Proto."""
     repository = parse_address(address).repository if address is not None else None
-    chosen = skills_to_update(names, repository, proto, config)
+    chosen, gone = skills_to_update(names, repository, proto, config)
+    if gone:
+        with skills_lock(config):
+            write_skill_state(without_missing(read_skill_state(config), config), config)
+        raise NebulaError(f"the folder of {joined_names(gone)} is gone: nebula forgot it. Install it again with "
+                          f"nebula skill add {level_flag(proto)}")
     if not force:
         check_unmodified(chosen, proto, config)
-    updated = []
     with tempfile.TemporaryDirectory(prefix="nebula-skill-") as temporary:
-        clones = {}
-        updates = []
-        for entry in chosen:
-            key = (entry["source"], entry.get("ref"))
-            if key not in clones:
-                clone = pathlib.Path(temporary) / f"source-{len(clones)}"
-                clones[key] = (clone, clone_source(SkillSource(entry["source"], entry.get("ref"), None), clone, config))
-            clone, commit = clones[key]
-            folder = clone / entry["path"]
-            if (folder.is_symlink() or not folder.resolve().is_relative_to(clone.resolve())
-                    or not is_skill_folder(folder) or describe_skill(folder)[0] not in (entry["name"], folder.name)):
-                raise NebulaError(
-                    f"{entry['source']} no longer holds {entry['name']} in {entry['path']}: remove it, or install "
-                    f"it again from where it is now (nebula skill inspect {entry['source']})"
-                )
-            check_copyable(folder, SourceSkill(entry["name"], "", entry["path"], None))
-            updates.append(SkillUpdate(entry, folder, commit))
+        updates = read_updates(chosen, pathlib.Path(temporary), config)
         with skills_lock(config):
             target = skills_dir(proto, config)
-            entries = read_skill_state(config)
+            before = read_skill_state(config)
+            entries = list(before)
             for update in updates:
                 current = next((entry for entry in entries if at_level(entry, proto)
                                 and entry["name"] == update.entry["name"]), None)
-                if current != update.entry:
+                if current != update.entry or not os.path.lexists(target / current["name"]):
                     raise NebulaError(f"{update.entry['name']} changed meanwhile: list the Skills again, then update")
             if not force:
                 check_unmodified([update.entry for update in updates], proto, config)
+            changed = [update for update in updates if update.commit != update.entry["commit"]
+                       or skill_status(target / update.entry["name"], update.entry) != "tracked"]
             for update in updates:
-                entry = update.entry
-                name = entry["name"]
-                if update.commit == entry["commit"] and skill_status(target / name, entry) == "tracked":
-                    print(f"{name} is already up to date ({update.commit[:12]})")
-                    continue
-                # Copied beside, then swapped with the old copy: Claude never sees half a Skill.
-                staging = pathlib.Path(tempfile.mkdtemp(dir=target.parent, prefix=".nebula-skill-"))
-                try:
-                    shutil.copytree(update.folder, staging / name, symlinks=True)
-                    os.rename(target / name, staging / "old")
-                    os.rename(staging / name, target / name)
-                finally:
-                    shutil.rmtree(staging, ignore_errors=True)
-                index = entries.index(entry)
-                entries[index] = {**entry, "commit": update.commit, "digest": folder_digest(target / name),
-                                  "installed": utc_now()}
-                write_skill_state(entries, config)
-                updated.append(name)
-                print(f"Updated the Skill {name} " + ("" if proto is None else f"of {proto} ")
-                      + f"from {entry['commit'][:12]} to {update.commit[:12]}")
-    if updated and proto is not None:
+                if update not in changed:
+                    print(f"{update.entry['name']} is already up to date ({update.commit[:12]})")
+            # Beside the Skills, on their file system: each swap is a rename.
+            staging = pathlib.Path(tempfile.mkdtemp(dir=target.parent, prefix=".nebula-skill-"))
+            try:
+                (staging / "old").mkdir()
+                for update in changed:
+                    shutil.copytree(update.folder, staging / "new" / update.entry["name"], symlinks=True)
+                swap_skills([update.entry["name"] for update in changed], staging, target)
+            except OSError as error:
+                raise NebulaError(f"cannot copy the new version of the Skills: {error}. No Skill was updated") from None
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+            for update in changed:
+                name = update.entry["name"]
+                entries[entries.index(update.entry)] = {
+                    **update.entry, "commit": update.commit, "digest": folder_digest(target / name), "installed": utc_now(),
+                }
+            kept = without_missing(entries, config)
+            if kept != before:
+                write_skill_state(kept, config)
+            for update in changed:
+                print(f"Updated the Skill {update.entry['name']} " + ("" if proto is None else f"of {proto} ")
+                      + f"from {update.entry['commit'][:12]} to {update.commit[:12]}")
+    if changed and proto is not None:
         print(f"It is not committed: the Pulsars of {proto} see it once committed and pushed, which nebula never does")
 
 
@@ -3045,10 +3091,7 @@ def remove_skill(name, proto, config):
         noted = any(at_level(entry, proto) and entry["name"] == name for entry in entries)
         # A folder that is no Skill, nebula never installed it: it is not one to remove.
         if not noted and not is_skill_folder(folder):
-            raise NebulaError(
-                ("no global Skill named" if proto is None else "no Skill named")
-                + f" '{name}'" + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level_flag(proto)}"
-            )
+            raise missing_skill(name, proto)
         if folder.is_symlink() or folder.is_file():
             folder.unlink()
         elif folder.is_dir():
@@ -3474,9 +3517,7 @@ def main():
             list_protos(config)
     except NebulaError as error:
         print(f"nebula: error: {error}", file=sys.stderr)
-        if isinstance(error, GuestsChanged):
-            return GUESTS_CHANGED_STATUS
-        return SKILL_MODIFIED_STATUS if isinstance(error, SkillModified) else 1
+        return next((status for kind, status in ERROR_STATUSES if isinstance(error, kind)), 1)
     return 0
 
 

@@ -4496,6 +4496,58 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no global Skill installed from mattpocock/skills", result.stderr)
 
+    def test_update_forgets_the_skills_whose_folder_is_gone(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill", "diagnose").returncode, 0)
+        newer = self.change_matt_skills()
+        shutil.rmtree(self.skills / "grill")
+        result = self.update_skills("--global", "--source", "mattpocock/skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({skill["name"]: skill["commit"] for skill in self.skill_state()}, {"tdd": newer, "diagnose": newer})
+
+    def test_update_of_a_source_copies_all_or_none_when_a_source_no_longer_holds_one(self):
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        state = self.skills_state.read_text()
+        work = self.root / "sources/mattpocock/skills"
+        subprocess.run(["git", "-C", str(work), "rm", "--quiet", "-r", "misc/grill"], check=True)
+        self.change_matt_skills()
+        result = self.update_skills("--global", "--source", "mattpocock/skills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no longer holds grill", result.stderr)
+        self.assertNotIn("newer", (self.skills / "tdd/SKILL.md").read_text())
+        self.assertEqual(self.skills_state.read_text(), state)
+
+    def test_update_puts_the_old_copies_back_when_one_cannot_be_swapped(self):
+        # The second Skill cannot be moved: its folder is read-only, as a file system may refuse.
+        self.add_matt_skills()
+        self.assertEqual(self.add_skills("mattpocock/skills", "tdd", "grill").returncode, 0)
+        state = self.skills_state.read_text()
+        self.change_matt_skills()
+        self.add_skill_source("mattpocock/skills", {"misc/grill/SKILL.md": self.skill_file("grill", "Grill, newer.")})
+        swap = self.root / "swap.py"
+        swap.write_text(textwrap.dedent(f"""\
+            import os, runpy, sys
+            rename = os.rename
+            def failing(source, destination):
+                if str(source).endswith("/new/grill"):
+                    raise PermissionError(13, "Permission denied")
+                return rename(source, destination)
+            os.rename = failing
+            sys.argv = [{str(CLI)!r}] + sys.argv[1:]
+            runpy.run_path({str(CLI)!r}, run_name="__main__")
+        """))
+        result = subprocess.run([sys.executable, str(swap), "skill", "update", "--global", "--source", "mattpocock/skills"],
+                                capture_output=True, text=True, cwd=self.root, env=self.env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("No Skill was updated", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("newer", (self.skills / "tdd/SKILL.md").read_text())
+        self.assertNotIn("newer", (self.skills / "grill/SKILL.md").read_text())
+        self.assertEqual(self.skills_state.read_text(), state)
+        self.assertEqual(sorted(path.name for path in self.skills.parent.iterdir()), ["skills"])
+        self.assertEqual(self.list_skills()["grill"]["status"], "tracked")
+
     def test_update_refuses_a_skill_installed_outside_of_nebula(self):
         (self.skills / "mine").mkdir(parents=True)
         (self.skills / "mine/SKILL.md").write_text(self.skill_file("mine", "Written by Claude."))
