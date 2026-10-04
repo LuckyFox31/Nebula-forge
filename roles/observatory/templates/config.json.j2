@@ -1,11 +1,11 @@
 {{ {
   "_managed": "Managed by Ansible (nebula-forge) — do not edit by hand",
-  "_about": "Read by the Observatory (" ~ observatory_service ~ ") at start. It listens on the server side of the " ~ observatory_network ~ " network, behind Traefik on " ~ observatory_host ~ ". passwordDigest is the scrypt digest of the password of the Vault (ADR 0017). cloudflare.accessToken is the Cloudflare token of the Guests, valid on the whole account (ADR 0020); " ~ observatory_guests_sync_service ~ " syncs them with it.",
+  "_about": "Read by the Observatory (" ~ observatory_service ~ ") at start. It listens on the server side of the " ~ observatory_network ~ " network, behind Traefik on " ~ observatory_host ~ ". passwordDigest is the scrypt digest of the password of the Vault (ADR 0017). cloudflare.accessToken is the Cloudflare token of the Guests, valid on the whole account (ADR 0020); " ~ observatory_guests_sync_service ~ " syncs them with it. The Observatory writes guests.file, then starts guests.syncUnit.",
   "listen": {"host": observatory_address, "port": observatory_port | int},
   "passwordDigest": observatory_password_digest,
   "cli": observatory_cli,
   "codeServerUrl": observatory_code_server_url,
   "protosDir": observatory_protos_dir,
   "cloudflare": {"accountId": nebula_cloudflare_account_id, "accessToken": nebula_cloudflare_access_token},
-  "guests": {"file": observatory_guests_file, "alertUnit": observatory_guests_alert_unit, "access": observatory_access},
+  "guests": {"file": observatory_guests_file, "syncUnit": observatory_guests_sync_service, "alertUnit": observatory_guests_alert_unit, "access": observatory_access},
 } | to_nice_json(indent=2, ensure_ascii=False) }}

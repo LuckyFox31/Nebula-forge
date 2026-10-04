@@ -36,3 +36,24 @@ export function normalizeEmail(email: string): string {
 export function isActive(guest: Guest, now: number): boolean {
   return guest.expiresAt === null || Date.parse(guest.expiresAt) > now;
 }
+
+/** The lengths of an access the Observatory offers, from the invitation or, to extend it, from now. */
+export const ACCESS_DURATIONS = ["24h", "48h", "1w", "1m", "3m", "permanent"] as const;
+export type AccessDuration = (typeof ACCESS_DURATIONS)[number];
+export const DEFAULT_ACCESS_DURATION: AccessDuration = "1w";
+
+/**
+ * How long an access runs: one of ACCESS_DURATIONS, or until a time of the wall clock of Nebula,
+ * "2026-10-12T18:00", in its time zone.
+ */
+export type AccessLength = { duration: AccessDuration } | { until: string };
+
+/** What the Observatory shows of the Guests: the state file, and the email of the owner, never a Guest. */
+export interface GuestsView extends GuestsState {
+  ownerEmail: string;
+}
+
+/** Whether it reads as an email: one @, a domain with a dot, no space. Access judges the rest. */
+export function isEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@.]+$/.test(email) && email.length <= 254;
+}
