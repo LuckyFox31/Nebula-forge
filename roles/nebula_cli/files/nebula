@@ -3288,8 +3288,12 @@ def config_lock(config):
     """One change of the configuration of Claude at a time: the Observatory and a terminal may write it at
     once, and each checks the file it read before it replaces it. Next to the state file of the Skills."""
     folder = config["skills_file"].parent
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(folder / "config.lock", "w") as lock:
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(folder / "config.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the configuration of Claude: {error}; run nebula as dev") from None
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -3335,9 +3339,12 @@ def write_config(what, proto, expect, text, config):
             check_managed(settings, current, proto, managed)
             text = json.dumps(merged(settings, managed) if proto is None else settings, indent=2) + "\n"
         global_level = proto is None
-        path.parent.mkdir(mode=0o700 if global_level else 0o755, parents=True, exist_ok=True)
-        mode = 0o600 if global_level else (path.stat().st_mode & 0o777 if data else 0o644)
-        write_atomically(path, text, mode)
+        try:
+            path.parent.mkdir(mode=0o700 if global_level else 0o755, parents=True, exist_ok=True)
+            mode = 0o600 if global_level else (path.stat().st_mode & 0o777 if data else 0o644)
+            write_atomically(path, text, mode)
+        except OSError as error:
+            raise NebulaError(f"cannot write {path}: {error}") from None
     if global_level:
         print(f"Wrote {path}: every Claude session reads it once restarted, the Nursery and the Pulsars included")
     else:

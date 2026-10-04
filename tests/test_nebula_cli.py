@@ -4873,6 +4873,20 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("symbolic link", result.stderr)
         self.assertFalse((self.home / "settings.json").exists())
 
+    def test_config_write_refuses_clearly_a_folder_it_cannot_write(self):
+        # Run by another user than dev: neither the state folder of nebula nor ~/.claude can be written.
+        for folder in (self.home / ".config", self.home / ".claude"):
+            with self.subTest(folder=folder.name):
+                folder.mkdir(exist_ok=True)
+                folder.chmod(0o500)
+                self.addCleanup(folder.chmod, 0o700)
+                result = self.write_config("settings", ["--global"], "none", '{"model": "opus"}')
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("nebula: error: cannot write", result.stderr)
+                self.assertIn("Permission denied", result.stderr)
+                folder.chmod(0o700)
+
     def test_config_needs_a_level_and_what_to_write(self):
         for args in (("config", "show"), ("config", "write", "settings", "--expect=none"),
                      ("config", "write", "--global", "--expect=none"),
