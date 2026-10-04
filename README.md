@@ -213,8 +213,15 @@ becomes your Nebula again.
   nebula skill add <address> --skill <name>... --global
                                                   # copy them into the global Skills of every session,
                                                   # frozen at the commit of the source (ADR 0021)
-  nebula skill list --global [--json]             # the global Skills, their source, commit and status
-  nebula skill remove <name> --global             # a global Skill, and what Nebula knows of it
+  nebula skill add <address> --skill <name>... --proto <proto>
+                                                  # the same into the repository of a Proto alone, never
+                                                  # committed: its Pulsars see them once pushed. A name
+                                                  # is global or of Protos, never both
+  nebula skill list --global|--proto <proto> [--json]
+                                                  # the Skills of a level, their source, commit and status,
+                                                  # and whether those of a Proto are committed
+  nebula skill remove <name> --global|--proto <proto>
+                                                  # a Skill, and what Nebula knows of it
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

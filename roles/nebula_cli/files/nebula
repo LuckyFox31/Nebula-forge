@@ -21,8 +21,8 @@
                                  print the last lines of a service, then follow the new ones
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
-                                 Previews and its folder; its volumes only with --volumes; never its
-                                 repository
+                                 Previews, its folder and what nebula knows of its Skills; its volumes
+                                 only with --volumes; never its repository
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -82,11 +82,15 @@
     nebula skill add <address> --skill <name>... --global
                                  copy them into the global Skills of dev, frozen at the commit of the
                                  source: every session sees them, the Nursery and the Pulsars included
-    nebula skill list --global [--json]
-                                 list the global Skills, their source, commit and status: see
-                                 nebula skill --help
-    nebula skill remove <name> --global
-                                 remove a global Skill, and what nebula knows of it
+    nebula skill add <address> --skill <name>... --proto <proto>
+                                 the same into the repository of a Proto, never committed: its Pulsars
+                                 see them once committed and pushed. A name is global or of Protos,
+                                 never both
+    nebula skill list --global|--proto <proto> [--json]
+                                 list the Skills of a level, their source, commit and status, and
+                                 whether those of a Proto are committed: see nebula skill --help
+    nebula skill remove <name> --global|--proto <proto>
+                                 remove a Skill, and what nebula knows of it
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -995,8 +999,9 @@ def delete(name, volumes, config):
         raise NebulaError(f"{folder} is a symbolic link: nebula deletes only the folders of the Protos")
     repository = github_repository(folder)
     # Read before anything goes: a Proto deleted must leave its Guests, or a Proto of the same name
-    # created later would open to them.
+    # created later would open to them; and its Skills be forgotten.
     read_guests(config)
+    read_skill_state(config)
 
     # The session first: Claude may be writing in the folder. Disabled, it no longer starts with the server.
     result = run("systemctl", "--user", "disable", "--now", session_unit(name))
@@ -1021,9 +1026,11 @@ def delete(name, volumes, config):
     if volumes:
         remove_volumes(name)
 
-    # Under the lock of the Previews: an exposure elsewhere reads them while it checks a subdomain.
-    with previews_lock(config):
+    # Under the lock of the Previews: an exposure elsewhere reads them while it checks a subdomain; and
+    # of the Skills: none is installed in a folder being erased.
+    with previews_lock(config), skills_lock(config):
         erase_folder(folder)
+        forget_proto_skills(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -2365,6 +2372,7 @@ FRONTMATTER_FIELD = re.compile(r"([A-Za-z0-9_-]+):(?:\s+(.*))?")
 # The Skills of a level: global, in ~/.claude/skills, for every session of dev; or of a Proto, in its
 # .claude/skills, versioned in its repository.
 GLOBAL = "global"
+PROTO = "proto"
 SKILLS_FOLDER = ".claude/skills"
 
 
@@ -2400,6 +2408,22 @@ def parse_address(address):
 
 def global_skills_dir():
     return pathlib.Path.home() / SKILLS_FOLDER
+
+
+def skills_dir(proto, config):
+    """The folder of the Skills of a level: the global one, or that of the Proto, in its repository."""
+    if proto is None:
+        return global_skills_dir()
+    folder = existing_proto(proto, config)
+    # A link would lead the Skills of the Proto elsewhere: into the global ones, or out of the Proto.
+    for path in (folder, folder / ".claude", folder / SKILLS_FOLDER):
+        if path.is_symlink():
+            raise NebulaError(f"{path} is a symbolic link: nebula writes the Skills of a Proto only in its own folder")
+    return folder / SKILLS_FOLDER
+
+
+def level_name(proto):
+    return "global" if proto is None else f"on {proto}"
 
 
 def clone_source(source, folder, config):
@@ -2602,8 +2626,11 @@ def read_skill_state(config):
     except (OSError, ValueError) as error:
         raise NebulaError(f"cannot read the Skills in {path}: {error}") from None
     if not isinstance(state, dict) or not isinstance(state.get("skills"), list) or not all(
-            isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in state["skills"]):
-        raise NebulaError(f"cannot read the Skills in {path}: skills must be a list, each with its name")
+            isinstance(entry, dict) and isinstance(entry.get("name"), str)
+            and (is_global(entry) or NAME_PATTERN.fullmatch(str(entry.get("proto"))))
+            for entry in state["skills"]):
+        raise NebulaError(f"cannot read the Skills in {path}: skills must be a list, each with its name, "
+                          "global or with its Proto")
     return state["skills"]
 
 
@@ -2615,28 +2642,52 @@ def is_global(entry):
     return entry.get("level") == GLOBAL
 
 
-def without_missing(entries):
-    """The entries, but those of the global Skills whose folder is gone: forgotten at the next action."""
-    return [entry for entry in entries
-            if not is_global(entry) or os.path.lexists(global_skills_dir() / entry["name"])]
+def at_level(entry, proto):
+    """Whether the entry is of the level: global with no Proto, else of that Proto."""
+    return is_global(entry) if proto is None else not is_global(entry) and entry.get("proto") == proto
 
 
-def check_skill_free(name, entries, config):
-    """A global Skill takes a name that no Skill uses yet, global or of a Proto: Claude Code prefers
-    the global one, and the one of the Proto would never be used."""
-    if os.path.lexists(global_skills_dir() / name):
+def entry_folder(entry, config):
+    if is_global(entry):
+        return global_skills_dir() / entry["name"]
+    return config["protos_dir"] / entry["proto"] / SKILLS_FOLDER / entry["name"]
+
+
+def without_missing(entries, config):
+    """The entries, but those of the Skills whose folder is gone: forgotten at the next action."""
+    return [entry for entry in entries if os.path.lexists(entry_folder(entry, config))]
+
+
+def joined_names(names):
+    names = sorted(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def check_skill_free(name, proto, entries, config):
+    """A Skill takes a name its level does not use yet. Never the same name globally and on a Proto:
+    Claude Code prefers the global one, and the one of the Proto would never be used."""
+    if os.path.lexists(skills_dir(proto, config) / name):
         raise NebulaError(
-            f"a global Skill named {name} is already installed: remove it first "
-            f"(nebula skill remove --global {name})"
+            (f"a global Skill named {name} is already installed" if proto is None else
+             f"{proto} already has a Skill named {name}")
+            + f": remove it first (nebula skill remove {'--global' if proto is None else f'--proto {proto}'} {name})"
         )
+    if proto is not None:
+        if os.path.lexists(global_skills_dir() / name):
+            raise NebulaError(
+                f"a global Skill named {name} is installed: Claude Code would prefer it, and the one of {proto} "
+                f"would never be used. Use the global one, or remove it first (nebula skill remove --global {name})"
+            )
+        return
     protos = {entry["proto"] for entry in entries if not is_global(entry) and entry["name"] == name}
     protos.update(folder.name for folder in proto_folders(config["protos_dir"])
                   if os.path.lexists(folder / SKILLS_FOLDER / name))
     if protos:
-        proto = sorted(protos)[0]
+        names = joined_names(protos)
         raise NebulaError(
-            f"{proto} has a Skill named {name}: Claude Code would prefer the global one, and the one of "
-            f"{proto} would never be used. Remove it from {proto} first, or keep it there"
+            f"{names} {'has' if len(protos) == 1 else 'have'} a Skill named {name}: Claude Code would prefer the "
+            f"global one, and {'the one of ' + names if len(protos) == 1 else 'theirs'} would never be used. "
+            f"Remove it from {names} first, or keep it there"
         )
 
 
@@ -2644,14 +2695,16 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def add_skills(address, names, config):
-    """Copies the chosen Skills of a source into the global Skills, each frozen at the commit of the
-    source, and notes each in the state file as it is copied."""
+def add_skills(address, names, proto, config):
+    """Copies the chosen Skills of a source into the global Skills, or those of a Proto, each frozen at
+    the commit of the source, and notes each in the state file as it is copied. Never a commit in the
+    Proto: whether its Skills belong to its repository is for its owner to decide."""
     source = parse_address(address)
     for name in names:
         if error := skill_name_error(name):
             raise NebulaError(error)
-    target = global_skills_dir()
+    # The Proto is checked before the source is cloned, and again under the lock.
+    skills_dir(proto, config)
     with tempfile.TemporaryDirectory(prefix="nebula-skill-") as temporary:
         clone = pathlib.Path(temporary) / "source"
         commit = clone_source(source, clone, config)
@@ -2666,9 +2719,11 @@ def add_skills(address, names, config):
             check_copyable(clone / skill.path, skill)
             chosen.append(skill)
         with skills_lock(config):
-            entries = without_missing(read_skill_state(config))
+            # Under the lock: the deletion of a Proto erases its folder holding it.
+            target = skills_dir(proto, config)
+            entries = without_missing(read_skill_state(config), config)
             for skill in chosen:
-                check_skill_free(skill.name, entries, config)
+                check_skill_free(skill.name, proto, entries, config)
             target.mkdir(parents=True, exist_ok=True)
             for skill in chosen:
                 # Copied beside, then moved in one step: Claude never sees half a Skill.
@@ -2679,16 +2734,18 @@ def add_skills(address, names, config):
                 finally:
                     shutil.rmtree(staging, ignore_errors=True)
                 entries.append({
-                    "level": GLOBAL, "proto": None, "name": skill.name, "source": source.repository,
-                    "ref": source.ref, "path": skill.path, "commit": commit,
+                    "level": GLOBAL if proto is None else PROTO, "proto": proto, "name": skill.name,
+                    "source": source.repository, "ref": source.ref, "path": skill.path, "commit": commit,
                     "digest": folder_digest(target / skill.name), "installed": utc_now(),
                 })
                 write_skill_state(entries, config)
-                print(f"Installed the Skill {skill.name} for every session, from {source} ({commit[:12]})")
+                print(f"Installed the Skill {skill.name} "
+                      + ("for every session" if proto is None else f"on {proto}") + f", from {source} ({commit[:12]})")
+    if proto is not None:
+        print(f"They are not committed: the Pulsars of {proto} see them once committed and pushed, which nebula never does")
 
 
-def skill_status(entry):
-    folder = global_skills_dir() / entry["name"]
+def skill_status(folder, entry):
     if not os.path.lexists(folder):
         return "missing"
     if folder.is_symlink() or not folder.is_dir() or folder_digest(folder) != entry.get("digest"):
@@ -2702,11 +2759,24 @@ def is_skill_folder(path):
     return not path.name.startswith(".") and (path / SKILL_FILE).is_file()
 
 
-def global_skills(config):
-    """The global Skills, from the state file and the disk: tracked, modified in place since installed,
-    missing (an entry without its folder), or unmanaged (a Skill installed outside of nebula)."""
-    entries = {entry["name"]: entry for entry in read_skill_state(config) if is_global(entry)}
-    folder = global_skills_dir()
+def is_committed(repository, folder):
+    """Whether the folder is committed in the repository of its Proto as it is on disk: what the Pulsars
+    of the Proto see once pushed (ADR 0018)."""
+    if not os.path.lexists(folder):
+        return False
+    relative = folder.relative_to(repository).as_posix()
+    tracked = run("git", "-C", str(repository), "ls-files", "--", relative)
+    changed = run("git", "-C", str(repository), "status", "--porcelain", "--untracked-files=all", "--", relative)
+    return (tracked.returncode == 0 and changed.returncode == 0
+            and tracked.stdout.strip() != "" and changed.stdout.strip() == "")
+
+
+def level_skills(proto, config):
+    """The Skills of a level, from the state file and the disk: tracked, modified in place since installed,
+    missing (an entry without its folder), or unmanaged (a Skill installed outside of nebula). Those of a
+    Proto tell whether they are committed."""
+    folder = skills_dir(proto, config)
+    entries = {entry["name"]: entry for entry in read_skill_state(config) if at_level(entry, proto)}
     on_disk = sorted(path for path in folder.iterdir() if is_skill_folder(path)) if folder.is_dir() else []
     skills = []
     for name in sorted({path.name for path in on_disk} | set(entries)):
@@ -2715,9 +2785,10 @@ def global_skills(config):
         if (folder / name / SKILL_FILE).is_file():
             _, description, _ = describe_skill(folder / name)
         skills.append({
-            "level": GLOBAL, "proto": None, "name": name, "description": description,
-            "status": skill_status(entry) if entry else "unmanaged",
+            "level": GLOBAL if proto is None else PROTO, "proto": proto, "name": name, "description": description,
+            "status": skill_status(folder / name, entry) if entry else "unmanaged",
             **{key: entry.get(key) for key in ("source", "ref", "path", "commit", "installed")},
+            "committed": None if proto is None else is_committed(folder.parent.parent, folder / name),
         })
     return skills
 
@@ -2738,8 +2809,10 @@ never renamed nor removed:
       "error": null}]}                 why it cannot be installed (invalid or shared name...); else null
 
   nebula skill list --global --json
+  nebula skill list --proto <proto> --json
   {"skills": [                         in the order of their names
-    {"level": "global",                global: for every session of dev, in ~/.claude/skills
+    {"level": "global",                global: for every session of dev, in ~/.claude/skills; proto:
+                                       of a Proto, in .claude/skills of its repository
      "proto": null,                    the Proto of a Skill of a Proto; null for a global one
      "name": "tdd",
      "description": "Test-driven...",  from the header of its SKILL.md; "" without one
@@ -2750,42 +2823,66 @@ never renamed nor removed:
      "ref": null,                      the branch or tag it was installed from; null for the default
      "path": "skills/tdd",             its folder in the source; null when unmanaged
      "commit": "3f2a...",              the commit it is frozen at; null when unmanaged
-     "installed": "2026-10-04T08:00:00Z"}]}   when, in UTC; null when unmanaged
+     "installed": "2026-10-04T08:00:00Z",   when, in UTC; null when unmanaged
+     "committed": null}]}              of a Proto: whether it is committed as it is on disk, which
+                                       the Pulsars need, once pushed; nebula never commits. null
+                                       for a global one
 """
 
 
-def list_skills(as_json, config):
-    skills = global_skills(config)
+def list_skills(proto, as_json, config):
+    skills = level_skills(proto, config)
     if as_json:
         print(json.dumps({"skills": skills}, indent=2))
         return
+    level = "--global" if proto is None else f"--proto {proto}"
     if not skills:
-        print("No global Skills yet: install some with nebula skill add --global --skill <name> <address>")
+        print(("No global Skills" if proto is None else f"No Skills on {proto}")
+              + f" yet: install some with nebula skill add {level} --skill <name> <address>")
         return
-    rows = [("SKILL", "STATUS", "SOURCE", "COMMIT")]
-    rows += [(skill["name"], skill["status"], skill["source"] or "-", (skill["commit"] or "-")[:12]) for skill in skills]
+    rows = [("SKILL", "STATUS", "SOURCE", "COMMIT") + (() if proto is None else ("REPOSITORY",))]
+    rows += [
+        (skill["name"], skill["status"], skill["source"] or "-", (skill["commit"] or "-")[:12])
+        + (() if proto is None else ("committed" if skill["committed"] else "not committed",))
+        for skill in skills
+    ]
     print_table(rows)
 
 
-def remove_skill(name, config):
-    """Removes a global Skill: its folder, or only the link of a Skill linked from elsewhere, and its entry."""
+def remove_skill(name, proto, config):
+    """Removes a Skill, global or of a Proto: its folder, or only the link of a Skill linked from
+    elsewhere, and its entry. Never a commit in the Proto."""
     if error := skill_name_error(name):
         raise NebulaError(error)
-    folder = global_skills_dir() / name
     with skills_lock(config):
+        folder = skills_dir(proto, config) / name
         entries = read_skill_state(config)
-        noted = any(is_global(entry) and entry["name"] == name for entry in entries)
+        noted = any(at_level(entry, proto) and entry["name"] == name for entry in entries)
         # A folder that is no Skill, nebula never installed it: it is not one to remove.
         if not noted and not is_skill_folder(folder):
-            raise NebulaError(f"no global Skill named '{name}': see nebula skill list --global")
+            level = "--global" if proto is None else f"--proto {proto}"
+            raise NebulaError(
+                ("no global Skill named" if proto is None else "no Skill named")
+                + f" '{name}'" + ("" if proto is None else f" on {proto}") + f": see nebula skill list {level}"
+            )
         if folder.is_symlink() or folder.is_file():
             folder.unlink()
         elif folder.is_dir():
             shutil.rmtree(folder)
-        kept = without_missing([entry for entry in entries if not (is_global(entry) and entry["name"] == name)])
+        kept = without_missing([entry for entry in entries if not (at_level(entry, proto) and entry["name"] == name)],
+                               config)
         if kept != entries:
             write_skill_state(kept, config)
-    print(f"Removed the global Skill {name}")
+    print(f"Removed the global Skill {name}" if proto is None else f"Removed the Skill {name} of {proto}")
+
+
+def forget_proto_skills(name, config):
+    """What nebula knew of the Skills of a deleted Proto goes with it: a Proto of the same name created
+    later starts without them. The caller holds the lock of the Skills."""
+    entries = read_skill_state(config)
+    kept = [entry for entry in entries if is_global(entry) or entry.get("proto") != name]
+    if kept != entries:
+        write_skill_state(kept, config)
 
 
 def line_count(value):
@@ -3048,6 +3145,11 @@ def parse_arguments():
             "--global", dest="global_level", action="store_true",
             help="the global Skills, in ~/.claude/skills: for every session, the Nursery and the Pulsars included",
         )
+        level.add_argument(
+            "--proto", metavar="PROTO",
+            help="the Skills of a Proto, in .claude/skills of its repository, never committed by nebula: its "
+                 "Pulsars see them once committed and pushed. Never the name of a global Skill",
+        )
 
     skill_inspect_parser = skill_actions.add_parser(
         "inspect", help="list the Skills of a repository of GitHub, or of a folder of it, installing nothing",
@@ -3128,11 +3230,11 @@ def main():
         elif arguments.command == "skill" and arguments.action == "inspect":
             inspect_skills(arguments.address, arguments.json, config)
         elif arguments.command == "skill" and arguments.action == "add":
-            add_skills(arguments.address, arguments.skills, config)
+            add_skills(arguments.address, arguments.skills, arguments.proto, config)
         elif arguments.command == "skill" and arguments.action == "list":
-            list_skills(arguments.json, config)
+            list_skills(arguments.proto, arguments.json, config)
         elif arguments.command == "skill":
-            remove_skill(arguments.name, config)
+            remove_skill(arguments.name, arguments.proto, config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":
