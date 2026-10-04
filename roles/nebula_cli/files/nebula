@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nebula: manages the Protos of a Nebula server, their Pulsars, and the disk of its Docker, as dev.
+"""nebula: manages the Protos of a Nebula server, their Pulsars, the Skills of Claude and the disk of its Docker, as dev.
 
     nebula proto create <name>   create a Proto: its GitHub repository, its folder, its Claude session
     nebula proto create --local <name>
@@ -76,6 +76,17 @@
                                  replace the state file of the Guests with the JSON read on stdin,
                                  only if it is still the file of that SHA-256 (none: no file yet);
                                  the Observatory writes it so, exit status 3 when it changed
+    nebula skill inspect <address> [--json]
+                                 list the Skills of Claude Code of a repository of GitHub (owner/repo,
+                                 its address, or .../tree/<branch>/<folder>), installing nothing
+    nebula skill add <address> --skill <name>... --global
+                                 copy them into the global Skills of dev, frozen at the commit of the
+                                 source: every session sees them, the Nursery and the Pulsars included
+    nebula skill list --global [--json]
+                                 list the global Skills, their source, commit and status: see
+                                 nebula skill --help
+    nebula skill remove <name> --global
+                                 remove a global Skill, and what nebula knows of it
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -259,6 +270,7 @@ def load_config():
             "claude": section["claude"],
             "guests_file": pathlib.Path(section["guests_file"]),
             "guests_sync_unit": section["guests_sync_unit"],
+            "skills_file": pathlib.Path(section["skills_file"]),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
@@ -2330,6 +2342,425 @@ def show_pulse(pulse_id, as_json, config):
         print(report["output"], end="" if report["output"].endswith("\n") else "\n")
 
 
+# --- Skills (ADR 0021) ---------------------------------------------------------
+
+# The Skills of Claude Code come from GitHub: owner/repository, its address, or the address of a
+# folder of it on a branch or a tag (.../tree/<ref>/<folder>).
+GITHUB_ADDRESS = re.compile(
+    r"(?:(?:https://)?(?:www\.)?github\.com/)?"
+    r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]{0,38})/(?P<repository>[A-Za-z0-9._-]+?)(?:\.git)?"
+    r"(?:/tree/(?P<ref>[^/\s]+)(?:/(?P<path>\S*?))?)?/?"
+)
+ADDRESS_HELP = (
+    "owner/repository, https://github.com/owner/repository, or the address of a folder of it, "
+    "https://github.com/owner/repository/tree/<branch>/<folder>"
+)
+# What Claude Code accepts as the name of a Skill, and the name of its folder.
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+SKILL_NAME_LENGTH = 64
+SKILL_FILE = "SKILL.md"
+FRONTMATTER_FIELD = re.compile(r"([A-Za-z0-9_-]+):(?:\s+(.*))?")
+# The Skills of a level: global, in ~/.claude/skills, for every session of dev; or of a Proto, in its
+# .claude/skills, versioned in its repository.
+GLOBAL = "global"
+PROTO_SKILLS = ".claude/skills"
+
+
+class SkillSource(typing.NamedTuple):
+    """Where Skills come from: a repository of GitHub, at its default branch or at ref, maybe in a folder."""
+
+    repository: str
+    ref: typing.Optional[str]
+    path: typing.Optional[str]
+
+    def __str__(self):
+        return self.repository + (f" at {self.ref}" if self.ref else "")
+
+
+class SourceSkill(typing.NamedTuple):
+    """A Skill found in a source: its folder, relative to the repository, and why it cannot be installed."""
+
+    name: str
+    description: str
+    path: str
+    error: typing.Optional[str]
+
+
+def parse_address(address):
+    match = GITHUB_ADDRESS.fullmatch(address.strip())
+    path = (match.group("path") or "").strip("/") if match else ""
+    segments = path.split("/") if path else []
+    if (not match or match.group("repository") in (".", "..")
+            or any(segment in ("", ".", "..") for segment in segments)):
+        raise NebulaError(f"'{address}' is not an address of GitHub: give {ADDRESS_HELP}")
+    return SkillSource(f"{match.group('owner')}/{match.group('repository')}", match.group("ref"), path or None)
+
+
+def global_skills_dir():
+    return pathlib.Path.home() / PROTO_SKILLS
+
+
+def clone_source(source, folder, config):
+    """A shallow clone of the source, through gh, as dev is logged in: public repositories, and the
+    private ones of the organization of the Protos (ADR 0011). Returns its commit."""
+    command = ["gh", "repo", "clone", source.repository, str(folder), "--", "--quiet", "--depth", "1"]
+    if source.ref:
+        command += ["--branch", source.ref]
+    # Never a prompt for a password: dev has no terminal behind the Observatory.
+    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+    result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        raise NebulaError(
+            f"cannot read {source}: {result.stderr.strip()}\n"
+            f"It does not exist, or the server cannot read it: nebula reads the public repositories of "
+            f"GitHub and those of {config['github_org']} only (ADR 0011)"
+        )
+    commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
+    if commit.returncode != 0:
+        raise NebulaError(f"cannot read the commit of {source}: {commit.stderr.strip()}")
+    return commit.stdout.strip()
+
+
+def unquote(value):
+    """A scalar of YAML on one line: quoted as YAML quotes it, or plain, without its comment."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return re.sub(r"\s+#.*$", "", value).strip()
+
+
+def read_frontmatter(text):
+    """The fields of the header of a SKILL.md: the block of YAML between its first two lines of ---.
+    Only what a Skill writes there: scalars on a line, quoted or not, and folded (>) or literal (|) blocks."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields = {}
+    index = 1
+    while index < len(lines) and lines[index].strip() != "---":
+        match = FRONTMATTER_FIELD.fullmatch(lines[index])
+        index += 1
+        if not match:
+            continue
+        key, value = match.group(1), (match.group(2) or "").strip()
+        block = []
+        while index < len(lines) and lines[index].strip() != "---" and (
+                not lines[index].strip() or lines[index][0] in " \t"):
+            block.append(lines[index].strip())
+            index += 1
+        if value[:1] == "|":
+            fields[key] = "\n".join(block).strip()
+        elif value[:1] == ">":
+            fields[key] = " ".join(line for line in block if line)
+        else:
+            # A plain scalar may go on over the indented lines that follow it.
+            fields[key] = " ".join([unquote(value), *(line for line in block if line)]).strip()
+    return fields
+
+
+def skill_name_error(name):
+    if len(name) > SKILL_NAME_LENGTH or not SKILL_NAME.fullmatch(name):
+        return (f"invalid name '{name}': a Skill is named with 1 to {SKILL_NAME_LENGTH} lowercase letters, "
+                "digits and dashes, as Claude Code requires")
+    return None
+
+
+def describe_skill(folder):
+    """The name and the description of the Skill of the folder, from the header of its SKILL.md."""
+    skill_file = folder / SKILL_FILE
+    if skill_file.is_symlink():
+        return folder.name, "", f"its {SKILL_FILE} is a symbolic link: nebula copies only real files"
+    try:
+        fields = read_frontmatter(skill_file.read_text(errors="replace"))
+    except OSError as error:
+        return folder.name, "", f"cannot read its {SKILL_FILE}: {error}"
+    name = fields.get("name") or folder.name
+    return name, fields.get("description", ""), skill_name_error(name)
+
+
+def find_skills(clone, source):
+    """The Skills of the clone, or of its folder: each folder that holds a SKILL.md, in the order of
+    their paths. Their own subfolders are theirs: never searched."""
+    start = clone / source.path if source.path else clone
+    if not start.is_dir() or start.is_symlink():
+        raise NebulaError(f"no folder {source.path} in {source}")
+    folders = []
+    for directory, subdirectories, files in os.walk(start):
+        if SKILL_FILE in files:
+            folders.append(pathlib.Path(directory))
+            subdirectories.clear()
+        else:
+            subdirectories[:] = [name for name in subdirectories if name != ".git"]
+    if not folders:
+        raise NebulaError(f"no {SKILL_FILE} in {source}" + (f", in {source.path}" if source.path else "")
+                          + ": it holds no Skill")
+    skills = []
+    for folder in sorted(folders, key=lambda folder: folder.relative_to(clone).as_posix()):
+        path = folder.relative_to(clone).as_posix()
+        name, description, error = describe_skill(folder)
+        if folder == clone and name == folder.name:
+            name = source.repository.split("/")[1]
+            error = skill_name_error(name)
+        skills.append(SourceSkill(name, description, path, error))
+    names = [skill.name for skill in skills]
+    return [
+        skill._replace(error=f"two Skills are named {skill.name} in this source: rename one of them, or give "
+                             "the address of its folder")
+        if skill.error is None and names.count(skill.name) > 1 else skill
+        for skill in skills
+    ]
+
+
+def inspect_skills(address, as_json, config):
+    """Lists the Skills of a source, installing nothing: its clone is thrown away."""
+    source = parse_address(address)
+    with tempfile.TemporaryDirectory(prefix="nebula-skill-") as temporary:
+        clone = pathlib.Path(temporary) / "source"
+        commit = clone_source(source, clone, config)
+        skills = find_skills(clone, source)
+    if as_json:
+        print(json.dumps({
+            "source": source.repository, "ref": source.ref, "path": source.path, "commit": commit,
+            "skills": [skill._asdict() for skill in skills],
+        }, indent=2))
+        return
+    print(f"{len(skills)} Skill{'s' if len(skills) > 1 else ''} in {source} ({commit[:12]}):")
+    rows = [("SKILL", "PATH", "DESCRIPTION")]
+    rows += [(skill.name, skill.path, skill.error or skill.description or "-") for skill in skills]
+    print_table(rows)
+
+
+def folder_digest(folder):
+    """The SHA-256 of what the folder holds: the path, kind and content of each entry, the executable
+    bit of files included. A Skill modified in place no longer has the digest of its installation."""
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*"), key=lambda path: path.relative_to(folder).as_posix()):
+        relative = path.relative_to(folder).as_posix().encode()
+        if path.is_symlink():
+            digest.update(b"L\0" + relative + b"\0" + os.readlink(path).encode() + b"\0")
+        elif path.is_dir():
+            digest.update(b"D\0" + relative + b"\0")
+        else:
+            executable = b"x" if os.access(path, os.X_OK) else b"-"
+            digest.update(b"F\0" + relative + b"\0" + executable + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def check_copyable(folder, skill):
+    for path in [folder, *folder.rglob("*")]:
+        if path.is_symlink():
+            raise NebulaError(
+                f"cannot install {skill.name}: {path.relative_to(folder.parent)} is a symbolic link, and nebula "
+                "copies only real files"
+            )
+
+
+@contextlib.contextmanager
+def skills_lock(config):
+    """One change of the Skills at a time: the Observatory, a terminal and the deletion of a Proto may
+    change them at once, and each reads the state file before it writes it."""
+    path = config["skills_file"]
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_skill_state(config):
+    """What Nebula knows of the Skills it installed, global or of a Proto: written by nebula alone."""
+    path = config["skills_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read the Skills in {path}: {error}") from None
+    if not isinstance(state, dict) or not isinstance(state.get("skills"), list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in state["skills"]):
+        raise NebulaError(f"cannot read the Skills in {path}: skills must be a list, each with its name")
+    return state["skills"]
+
+
+def write_skill_state(entries, config):
+    write_atomically(config["skills_file"], json.dumps({"skills": entries}, indent=2) + "\n", 0o600)
+
+
+def is_global(entry):
+    return entry.get("level") == GLOBAL
+
+
+def without_missing(entries):
+    """The entries, but those of the global Skills whose folder is gone: forgotten at the next action."""
+    return [entry for entry in entries
+            if not is_global(entry) or os.path.lexists(global_skills_dir() / entry["name"])]
+
+
+def check_skill_free(name, entries, config):
+    """A global Skill takes a name that no Skill uses yet, global or of a Proto: Claude Code prefers
+    the global one, and the one of the Proto would never be used."""
+    if os.path.lexists(global_skills_dir() / name):
+        raise NebulaError(
+            f"a global Skill named {name} is already installed: remove it first "
+            f"(nebula skill remove --global {name})"
+        )
+    protos = {entry["proto"] for entry in entries if not is_global(entry) and entry["name"] == name}
+    protos.update(folder.name for folder in proto_folders(config["protos_dir"])
+                  if os.path.lexists(folder / PROTO_SKILLS / name))
+    if protos:
+        proto = sorted(protos)[0]
+        raise NebulaError(
+            f"{proto} has a Skill named {name}: Claude Code would prefer the global one, and the one of "
+            f"{proto} would never be used. Remove it from {proto} first, or keep it there"
+        )
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def add_skills(address, names, config):
+    """Copies the chosen Skills of a source into the global Skills, each frozen at the commit of the
+    source, and notes each in the state file as it is copied."""
+    source = parse_address(address)
+    for name in names:
+        if error := skill_name_error(name):
+            raise NebulaError(error)
+    target = global_skills_dir()
+    with tempfile.TemporaryDirectory(prefix="nebula-skill-") as temporary:
+        clone = pathlib.Path(temporary) / "source"
+        commit = clone_source(source, clone, config)
+        found = find_skills(clone, source)
+        chosen = []
+        for name in dict.fromkeys(names):
+            skill = next((skill for skill in found if skill.name == name), None)
+            if skill is None:
+                raise NebulaError(f"no Skill named {name} in {source}: see nebula skill inspect {address}")
+            if skill.error:
+                raise NebulaError(f"cannot install {skill.path} of {source}: {skill.error}")
+            check_copyable(clone / skill.path, skill)
+            chosen.append(skill)
+        with skills_lock(config):
+            entries = without_missing(read_skill_state(config))
+            for skill in chosen:
+                check_skill_free(skill.name, entries, config)
+            target.mkdir(parents=True, exist_ok=True)
+            for skill in chosen:
+                # Copied beside, then moved in one step: Claude never sees half a Skill.
+                staging = pathlib.Path(tempfile.mkdtemp(dir=target.parent, prefix=".nebula-skill-"))
+                try:
+                    shutil.copytree(clone / skill.path, staging / skill.name, symlinks=True)
+                    os.rename(staging / skill.name, target / skill.name)
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
+                entries.append({
+                    "level": GLOBAL, "proto": None, "name": skill.name, "source": source.repository,
+                    "ref": source.ref, "path": skill.path, "commit": commit,
+                    "digest": folder_digest(target / skill.name), "installed": utc_now(),
+                })
+                write_skill_state(entries, config)
+                print(f"Installed the Skill {skill.name} for every session, from {source} ({commit[:12]})")
+
+
+def skill_status(entry):
+    folder = global_skills_dir() / entry["name"]
+    if not os.path.lexists(folder):
+        return "missing"
+    if folder.is_symlink() or not folder.is_dir() or folder_digest(folder) != entry.get("digest"):
+        return "modified"
+    return "tracked"
+
+
+def global_skills(config):
+    """The global Skills, from the state file and the disk: tracked, modified in place since installed,
+    missing (an entry without its folder), or unmanaged (a folder installed outside of nebula)."""
+    entries = {entry["name"]: entry for entry in read_skill_state(config) if is_global(entry)}
+    folder = global_skills_dir()
+    on_disk = sorted(
+        path for path in folder.iterdir() if not path.name.startswith(".") and (path.is_dir() or path.is_symlink())
+    ) if folder.is_dir() else []
+    skills = []
+    for name in sorted({path.name for path in on_disk} | set(entries)):
+        entry = entries.get(name, {})
+        description = ""
+        if (folder / name / SKILL_FILE).is_file():
+            _, description, _ = describe_skill(folder / name)
+        skills.append({
+            "level": GLOBAL, "proto": None, "name": name, "description": description,
+            "status": skill_status(entry) if entry else "unmanaged",
+            **{key: entry.get(key) for key in ("source", "ref", "path", "commit", "installed")},
+        })
+    return skills
+
+
+SKILL_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed:
+
+  nebula skill inspect --json <address>
+  {"source": "mattpocock/skills",      the repository on GitHub
+   "ref": null,                        the branch or tag of the address; null for its default branch
+   "path": null,                       the folder of the address; null for the whole repository
+   "commit": "3f2a...",                the commit it was read at, that add would install
+   "skills": [                         each folder holding a SKILL.md, in the order of their paths
+     {"name": "tdd",                   from the header of its SKILL.md, else the name of its folder
+      "description": "Test-driven...", from the header of its SKILL.md; "" without one
+      "path": "skills/tdd",            its folder in the repository
+      "error": null}]}                 why it cannot be installed (invalid or shared name...); else null
+
+  nebula skill list --global --json
+  {"skills": [                         in the order of their names
+    {"level": "global",                global: for every session of dev, in ~/.claude/skills
+     "proto": null,                    the Proto of a Skill of a Proto; null for a global one
+     "name": "tdd",
+     "description": "Test-driven...",  from the header of its SKILL.md; "" without one
+     "status": "tracked",              tracked: as installed; modified: changed in place since;
+                                       missing: noted, but its folder is gone (forgotten at the next
+                                       action); unmanaged: installed outside of nebula
+     "source": "mattpocock/skills",    where it was installed from; null when unmanaged
+     "ref": null,                      the branch or tag it was installed from; null for the default
+     "path": "skills/tdd",             its folder in the source; null when unmanaged
+     "commit": "3f2a...",              the commit it is frozen at; null when unmanaged
+     "installed": "2026-10-04T08:00:00Z"}]}   when, in UTC; null when unmanaged
+"""
+
+
+def list_skills(as_json, config):
+    skills = global_skills(config)
+    if as_json:
+        print(json.dumps({"skills": skills}, indent=2))
+        return
+    if not skills:
+        print("No global Skills yet: install some with nebula skill add --global --skill <name> <address>")
+        return
+    rows = [("SKILL", "STATUS", "SOURCE", "COMMIT")]
+    rows += [(skill["name"], skill["status"], skill["source"] or "-", (skill["commit"] or "-")[:12]) for skill in skills]
+    print_table(rows)
+
+
+def remove_skill(name, config):
+    """Removes a global Skill: its folder, or only the link of a Skill linked from elsewhere, and its entry."""
+    if error := skill_name_error(name):
+        raise NebulaError(error)
+    folder = global_skills_dir() / name
+    with skills_lock(config):
+        entries = read_skill_state(config)
+        noted = any(is_global(entry) and entry["name"] == name for entry in entries)
+        if not noted and not os.path.lexists(folder):
+            raise NebulaError(f"no global Skill named '{name}': see nebula skill list --global")
+        if folder.is_symlink() or folder.is_file():
+            folder.unlink()
+        elif folder.is_dir():
+            shutil.rmtree(folder)
+        kept = without_missing([entry for entry in entries if not (is_global(entry) and entry["name"] == name)])
+        if kept != entries:
+            write_skill_state(kept, config)
+    print(f"Removed the global Skill {name}")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -2358,7 +2789,7 @@ def turn_count(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests,skill}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -2578,6 +3009,45 @@ def parse_arguments():
     guests_write_parser.add_argument(
         "--expect", required=True, help="the SHA-256 of the file as it was read, or none when there was none",
     )
+    skill = commands.add_parser(
+        "skill", help="install and remove the Skills of Claude Code, copied from GitHub (ADR 0021)",
+        epilog=SKILL_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    skill_actions = skill.add_subparsers(dest="action", required=True)
+
+    def skill_level(action_parser):
+        level = action_parser.add_mutually_exclusive_group(required=True)
+        level.add_argument(
+            "--global", dest="global_level", action="store_true",
+            help="the global Skills, in ~/.claude/skills: for every session, the Nursery and the Pulsars included",
+        )
+
+    skill_inspect_parser = skill_actions.add_parser(
+        "inspect", help="list the Skills of a repository of GitHub, or of a folder of it, installing nothing",
+        epilog=SKILL_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    skill_inspect_parser.add_argument("address", help=ADDRESS_HELP)
+    skill_inspect_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    skill_add_parser = skill_actions.add_parser(
+        "add", help="copy Skills of a repository of GitHub, frozen at its current commit; never a symbolic link",
+    )
+    skill_add_parser.add_argument("address", help=ADDRESS_HELP)
+    skill_add_parser.add_argument(
+        "--skill", dest="skills", action="append", required=True, metavar="NAME",
+        help="a Skill of the source, as nebula skill inspect names it; once per Skill",
+    )
+    skill_level(skill_add_parser)
+    skill_list_parser = skill_actions.add_parser(
+        "list", help="list the Skills, with their source, their commit and whether they changed in place",
+        epilog=SKILL_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    skill_level(skill_list_parser)
+    skill_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    skill_remove_parser = skill_actions.add_parser(
+        "remove", help="remove a Skill: its folder and what nebula knows of it",
+    )
+    skill_remove_parser.add_argument("name")
+    skill_level(skill_remove_parser)
     arguments = parser.parse_args()
     # <proto>.<pulsar>, as the units of a Pulsar give them.
     for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
@@ -2627,6 +3097,14 @@ def main():
             show_pulse(arguments.id, arguments.json, config)
         elif arguments.command == "guests":
             write_guests(arguments.expect, sys.stdin.read(), config)
+        elif arguments.command == "skill" and arguments.action == "inspect":
+            inspect_skills(arguments.address, arguments.json, config)
+        elif arguments.command == "skill" and arguments.action == "add":
+            add_skills(arguments.address, arguments.skills, config)
+        elif arguments.command == "skill" and arguments.action == "list":
+            list_skills(arguments.json, config)
+        elif arguments.command == "skill":
+            remove_skill(arguments.name, config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":
