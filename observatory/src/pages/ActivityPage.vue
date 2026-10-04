@@ -51,7 +51,8 @@ function actionOption(name: ActivityAction): string {
   if (name === "delete-with-volumes") return `${actionVerb(name)} · ${t("activity.subjects.withVolumes", { proto: "Proto" })}`;
   if (name === "docker-clean") return `${actionVerb(name)} · Docker`;
   if (name === "expose" || name === "unexpose") return `${actionVerb(name)} · Preview`;
-  if (name === "guest-expire") return `${actionVerb(name)} · ${t("activity.guest")}`;
+  if (name.startsWith("guest-")) return `${actionVerb(name)} · ${t("activity.guest")}`;
+  if (name.startsWith("sharing-")) return `${actionVerb(name)} · MFA`;
   if (name === "guests-sync") return `${actionVerb(name)} · Cloudflare Access`;
   return `${actionVerb(name)} · Proto`;
 }

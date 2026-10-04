@@ -13,8 +13,10 @@ import {
   Orbit,
   Radio,
   ScrollText,
+  Share2,
   Sparkles,
   Sunrise,
+  UsersRound,
   Zap,
 } from "@lucide/vue";
 
@@ -37,4 +39,6 @@ export const ICONS = {
   disk: HardDrive,
   network: Network,
   pulsars: Orbit,
+  guest: UsersRound,
+  sharing: Share2,
 } as const;

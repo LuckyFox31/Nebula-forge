@@ -33,6 +33,7 @@ const tabs = computed(() => [
   { route: "proto-previews", label: t("proto.tabs.previews"), icon: ICONS.preview, active: ["proto-previews"] },
   { route: "proto-pulsars", label: t("proto.tabs.pulsars"), icon: ICONS.pulsar, active: ["proto-pulsars", "pulsar"] },
   { route: "proto-volumes", label: t("proto.tabs.volumes"), icon: ICONS.volume, active: ["proto-volumes"] },
+  { route: "proto-sharing", label: t("proto.tabs.sharing"), icon: ICONS.sharing, active: ["proto-sharing"] },
 ]);
 // The tab of the route: the logs of a service and a Pulsar are in theirs.
 const tabKey = computed(() => tabs.value.find((tab) => tab.active.includes(String(route.name)))?.route);
