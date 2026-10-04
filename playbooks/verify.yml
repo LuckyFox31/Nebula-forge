@@ -4945,6 +4945,8 @@
       register: verify_config_initial
 
     - name: Check that nebula config writes a global setting, refuses defaultMode, and that the Observatory writes those of a Proto
+      become: true
+      become_user: "{{ claude_user }}"
       vars:
         verify_config_settings_initial: "{{ verify_config_initial.content | b64decode | from_json }}"
       block:
