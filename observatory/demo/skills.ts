@@ -1,0 +1,112 @@
+import type { InstalledSkill, SkillSource, SourceSkill } from "../shared/skills.ts";
+import { DemoError } from "./cli.ts";
+import type { DemoState } from "./state.ts";
+
+// The Skills of the demo mode: the sources the demo CLI pretends to clone, without the network, and
+// what nebula skill does with them, with the same JSON and refusals as the real CLI.
+
+/** A repository of GitHub of the demo: its commit, and its Skills. */
+interface DemoSource {
+  commit: string;
+  skills: SourceSkill[];
+}
+
+function skill(path: string, description: string, error: string | null = null): SourceSkill {
+  return { name: path.split("/").pop()!, description, path, error };
+}
+
+/** The sources the demo knows, by owner/repository: any other is not found, as on GitHub. */
+export const DEMO_SOURCES: Record<string, DemoSource> = {
+  "mattpocock/skills": {
+    commit: "8c41f0e2b7d9a3c5e6f1029384756abcdef01234",
+    skills: [
+      skill("skills/codebase-design", "Shared vocabulary for designing deep modules."),
+      skill("skills/diagnosing-bugs", "Diagnosis loop for hard bugs and performance regressions."),
+      skill("skills/grilling", "Grill the user relentlessly about a plan, decision, or idea."),
+      skill("skills/prototype", "Build a throwaway prototype to answer a design question."),
+      skill("skills/tdd", "Test-driven development: red, green, refactor."),
+      skill("skills/writing-for-agents", "Writing documents for agents: skills, AGENTS.md, CLAUDE.md."),
+    ],
+  },
+  "nebula-protos/house-skills": {
+    commit: "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e",
+    skills: [
+      skill("deploy-stellar", "Deploy a Proto as a Stellar, the way we do it."),
+      skill("review-checklist", "Review a pull request against our checklist."),
+      { name: "Release_Notes", description: "Write the release notes.", path: "release-notes", error: "invalid name 'Release_Notes': a Skill is named with 1 to 64 lowercase letters, digits and dashes, as Claude Code requires" },
+    ],
+  },
+};
+
+const ADDRESS =
+  /^(?:(?:https:\/\/)?(?:www\.)?github\.com\/)?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/tree\/([^/\s]+)(?:\/(\S*?))?)?\/?$/;
+const ADDRESS_HELP =
+  "owner/repository, https://github.com/owner/repository, or the address of a folder of it, https://github.com/owner/repository/tree/<branch>/<folder>";
+
+/** The installed Skills of the demo, a tracked, a modified in place and an unmanaged one among them. */
+export function seedSkills(now: number): InstalledSkill[] {
+  const installed = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const matt = DEMO_SOURCES["mattpocock/skills"]!;
+  const tracked = (path: string, status: InstalledSkill["status"]): InstalledSkill => {
+    const found = matt.skills.find((candidate) => candidate.path === path)!;
+    return { level: "global", proto: null, name: found.name, description: found.description, status, source: "mattpocock/skills", ref: null, path, commit: matt.commit, installed };
+  };
+  return [
+    tracked("skills/grilling", "tracked"),
+    tracked("skills/tdd", "modified"),
+    { level: "global", proto: null, name: "nebula-notes", description: "Notes Claude wrote on how this Nebula is set up.", status: "unmanaged", source: null, ref: null, path: null, commit: null, installed: null },
+  ];
+}
+
+/** nebula skill inspect --json: the Skills of a source of the demo, or of a folder of it. */
+export function inspectSkills(address: string): SkillSource {
+  const match = ADDRESS.exec(address.trim());
+  const path = (match?.[4] ?? "").replace(/^\/+|\/+$/g, "");
+  if (!match || match[2] === "." || match[2] === ".." || (path && path.split("/").some((part) => ["", ".", ".."].includes(part)))) {
+    throw new DemoError(`'${address}' is not an address of GitHub: give ${ADDRESS_HELP}`);
+  }
+  const repository = `${match[1]}/${match[2]}`;
+  const ref = match[3] ?? null;
+  const where = repository + (ref ? ` at ${ref}` : "");
+  const source = DEMO_SOURCES[repository];
+  if (!source || (ref !== null && ref !== "main")) {
+    throw new DemoError(
+      `cannot read ${where}: GraphQL: Could not resolve to a Repository with the name '${repository}'. (repository)\nIt does not exist, or the server cannot read it: nebula reads the public repositories of GitHub and those of nebula-protos only (ADR 0011)`,
+    );
+  }
+  const skills = source.skills.filter((candidate) => !path || candidate.path === path || candidate.path.startsWith(`${path}/`));
+  if (path && !source.skills.some((candidate) => candidate.path === path || candidate.path.startsWith(`${path}/`))) {
+    throw new DemoError(`no folder ${path} in ${where}`);
+  }
+  return { source: repository, ref, path: path || null, commit: source.commit, skills };
+}
+
+/** nebula skill add --global: copies the chosen Skills of a source, each refused as the real CLI does. */
+export function addSkills(state: DemoState, address: string, names: string[], now: number): string {
+  const found = inspectSkills(address);
+  const chosen = [...new Set(names)].map((name) => {
+    const candidate = found.skills.find((skill) => skill.name === name);
+    if (!candidate) throw new DemoError(`no Skill named ${name} in ${found.source}: see nebula skill inspect ${address}`);
+    if (candidate.error) throw new DemoError(`cannot install ${candidate.path} of ${found.source}: ${candidate.error}`);
+    if (state.skills.some((skill) => skill.name === name && skill.status !== "missing")) {
+      throw new DemoError(`a global Skill named ${name} is already installed: remove it first (nebula skill remove --global ${name})`);
+    }
+    return candidate;
+  });
+  const installed = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
+  for (const candidate of chosen) {
+    state.skills.push({
+      level: "global", proto: null, name: candidate.name, description: candidate.description, status: "tracked",
+      source: found.source, ref: found.ref, path: candidate.path, commit: found.commit, installed,
+    });
+  }
+  state.skills.sort((a, b) => a.name.localeCompare(b.name));
+  return chosen.map((candidate) => `Installed the Skill ${candidate.name} for every session, from ${found.source} (${found.commit.slice(0, 12)})\n`).join("");
+}
+
+/** nebula skill remove --global. */
+export function removeSkill(state: DemoState, name: string): string {
+  if (!state.skills.some((skill) => skill.name === name)) throw new DemoError(`no global Skill named '${name}': see nebula skill list --global`);
+  state.skills = state.skills.filter((skill) => skill.name !== name);
+  return `Removed the global Skill ${name}\n`;
+}

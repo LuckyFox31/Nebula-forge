@@ -3,6 +3,7 @@ import { inUse } from "../shared/docker.ts";
 import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsars.ts";
 import { pulseReport } from "./data.ts";
 import { nextPulse } from "./schedule.ts";
+import { addSkills, inspectSkills, removeSkill } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -20,7 +21,7 @@ const GITHUB = "https://github.com/nebula-protos";
 export function readsOnly(args: string[]): boolean {
   const command = args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ");
   return (
-    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show"].includes(command) ||
+    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect"].includes(command) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
@@ -93,6 +94,16 @@ export function runDemoCommand(state: DemoState, args: string[], now: number): s
       if (!pulse) throw new DemoError(`no Pulse '${names[0]}': see nebula pulse list`);
       return json(pulse);
     }
+    case "skill list":
+      return json({ skills: state.skills });
+    case "skill inspect":
+      return json(inspectSkills(names[0]!));
+    case "skill add": {
+      const skills = flags.filter((flag) => flag.startsWith("--skill=")).map((flag) => flag.slice("--skill=".length));
+      return addSkills(state, names[0]!, skills, now);
+    }
+    case "skill remove":
+      return removeSkill(state, names[0]!);
     default:
       throw new DemoError(`the demo CLI does not know nebula ${args.join(" ")}`);
   }

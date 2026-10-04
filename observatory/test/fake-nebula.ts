@@ -3,6 +3,7 @@ import { delimiter, join } from "node:path";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
+import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
@@ -10,7 +11,8 @@ import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts"
 // JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
 // --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
-// its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; a line for any other command.
+// its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; prints the JSON of
+// FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -49,6 +51,10 @@ elif [ "$1 $2" = "pulse list" ]; then
   cat "$FAKE_NEBULA_PULSES"
 elif [ "$1 $2" = "pulse show" ]; then
   cat "$FAKE_NEBULA_REPORT"
+elif [ "$1 $2" = "skill list" ]; then
+  cat "$FAKE_NEBULA_SKILLS"
+elif [ "$1 $2" = "skill inspect" ]; then
+  cat "$FAKE_NEBULA_SKILL_SOURCE"
 elif [ "$1 $2" = "guests write" ]; then
   mkdir -p "$(dirname "$FAKE_NEBULA_GUESTS")"
   cat > "$FAKE_NEBULA_GUESTS"
@@ -149,6 +155,38 @@ export function report(fields: Partial<PulseReport> = {}): PulseReport {
   return { ...pulse(), output: "All 12 tests passed\n", ...fields };
 }
 
+/** A Skill as nebula skill list --json gives it. */
+export function installedSkill(fields: Partial<InstalledSkill> = {}): InstalledSkill {
+  return {
+    level: "global",
+    proto: null,
+    name: "tdd",
+    description: "Test-driven development, red-green-refactor.",
+    status: "tracked",
+    source: "mattpocock/skills",
+    ref: null,
+    path: "skills/tdd",
+    commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
+    installed: "2026-10-04T08:00:00Z",
+    ...fields,
+  };
+}
+
+/** A source as nebula skill inspect --json gives it. */
+export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
+  return {
+    source: "mattpocock/skills",
+    ref: null,
+    path: null,
+    commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
+    skills: [
+      { name: "grill", description: "Grill the user about a plan.", path: "skills/grill", error: null },
+      { name: "tdd", description: "Test-driven development, red-green-refactor.", path: "skills/tdd", error: null },
+    ],
+    ...fields,
+  };
+}
+
 /**
  * Puts the fake CLI first in the PATH, its files in directory. The caller saves process.env before,
  * and restores it after the test.
@@ -167,6 +205,8 @@ export function installFakeNebula(directory: string) {
     pulsars: join(directory, "pulsars.json"),
     pulses: join(directory, "pulses.json"),
     report: join(directory, "report.json"),
+    skills: join(directory, "skills.json"),
+    skillSource: join(directory, "skill-source.json"),
     fails: join(directory, "fails"),
     rawFails: join(directory, "raw-fails"),
     delay: join(directory, "delay"),
@@ -184,6 +224,8 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_PULSARS = files.pulsars;
   process.env.FAKE_NEBULA_PULSES = files.pulses;
   process.env.FAKE_NEBULA_REPORT = files.report;
+  process.env.FAKE_NEBULA_SKILLS = files.skills;
+  process.env.FAKE_NEBULA_SKILL_SOURCE = files.skillSource;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
   process.env.FAKE_NEBULA_DELAY = files.delay;
@@ -227,6 +269,14 @@ export function installFakeNebula(directory: string) {
     setReport(report: PulseReport | string) {
       writeFileSync(files.report, typeof report === "string" ? report : JSON.stringify(report));
     },
+    /** What skill list --json prints. */
+    setSkills(skills: InstalledSkill[]) {
+      writeFileSync(files.skills, JSON.stringify({ skills }));
+    },
+    /** What skill inspect --json prints. */
+    setSkillSource(source: SkillSource) {
+      writeFileSync(files.skillSource, JSON.stringify(source));
+    },
     /** The message the CLI fails with from now on; "" to make it answer again. */
     setFailure(message: string) {
       writeFileSync(files.fails, message);
@@ -264,5 +314,7 @@ export function installFakeNebula(directory: string) {
   fake.setPulsars([pulsar()]);
   fake.setPulses([pulse()]);
   fake.setReport(report());
+  fake.setSkills([installedSkill()]);
+  fake.setSkillSource(skillSource());
   return fake;
 }

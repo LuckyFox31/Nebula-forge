@@ -33,19 +33,19 @@ export function openActivityStore(path: string): ActivityStore {
     CREATE INDEX IF NOT EXISTS activity_by_time ON activity (at);
   `);
   // Added after the first journals were written: the volumes of an action on them, as a JSON array,
-  // the Pulsar of an action on one, the Guest of an action on one, and the Protos it was given, as a
-  // JSON array.
+  // the Pulsar of an action on one, the Guest of an action on one, the Protos it was given, as a
+  // JSON array, the Skills of an action on them, as a JSON array, and the source they came from.
   const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
-  for (const column of ["volumes", "pulsar", "guest", "protos"]) {
+  for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source"]) {
     if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE activity ADD COLUMN ${column} TEXT`);
   }
 
   const insert = db.prepare(
-    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, skills, source, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
   const purge = db.prepare("DELETE FROM activity WHERE at < ?");
   const select = db.prepare(
-    "SELECT id, at, action, proto, service, volumes, pulsar, guest, protos, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
+    "SELECT id, at, action, proto, service, volumes, pulsar, guest, protos, skills, source, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
   );
 
   return {
@@ -55,26 +55,32 @@ export function openActivityStore(path: string): ActivityStore {
       const pulsar = entry.pulsar ?? null;
       const guest = entry.guest ?? null;
       const protos = entry.protos ? JSON.stringify(entry.protos) : null;
-      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, entry.result, entry.error) as {
+      const skills = entry.skills ? JSON.stringify(entry.skills) : null;
+      const source = entry.source ?? null;
+      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, skills, source, entry.result, entry.error) as {
         id: number;
       };
       return { id, ...entry };
     },
     list(now) {
       purge.run(now - ACTIVITY_RETENTION_MS);
-      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos"> & {
+      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skills" | "source"> & {
         volumes: string | null;
         pulsar: string | null;
         guest: string | null;
         protos: string | null;
+        skills: string | null;
+        source: string | null;
       })[];
       // Each absent when the action has none, as ActionTarget has it.
-      return rows.map(({ volumes, pulsar, guest, protos, ...entry }) => ({
+      return rows.map(({ volumes, pulsar, guest, protos, skills, source, ...entry }) => ({
         ...entry,
         ...(volumes === null ? {} : { volumes: JSON.parse(volumes) as string[] }),
         ...(pulsar === null ? {} : { pulsar }),
         ...(guest === null ? {} : { guest }),
         ...(protos === null ? {} : { protos: JSON.parse(protos) as string[] }),
+        ...(skills === null ? {} : { skills: JSON.parse(skills) as string[] }),
+        ...(source === null ? {} : { source }),
       }));
     },
     close() {

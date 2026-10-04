@@ -8,6 +8,7 @@ import {
   DISK_ACTIONS,
   isDeletion,
   isPulsarsSwitch,
+  isSkillAction,
   LIFECYCLE_ACTIONS,
   type PulsarAction,
   type PulsarsSwitchAction,
@@ -74,6 +75,14 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ ...target, service: null }, body);
   }
 
+  /**
+   * Installs or removes global Skills, with the body of the form of an installation; one at a time,
+   * on all the global Skills. Tells whether it succeeded.
+   */
+  function runOnSkills(target: Omit<ActionTarget, "service" | "proto">, body?: unknown): Promise<boolean> {
+    return start({ ...target, proto: null, service: null }, body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -94,12 +103,14 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar, guest }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
+  if (action === "skill-add") return "/configurations/global/skills";
+  if (isSkillAction(action)) return `/configurations/global/skills/${encodeURIComponent(skills[0]!)}/remove`;
   if (action === "guest-invite") return "/guests";
   if (guest !== undefined) return `/guests/${encodeURIComponent(guest)}/${action.slice("guest-".length)}`;
   if (action === "sharing-mfa-on" || action === "sharing-mfa-off") return `/protos/${encodeURIComponent(proto!)}/sharing`;

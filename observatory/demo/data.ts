@@ -1,5 +1,6 @@
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
+import { seedSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
 // The sample data of the demo mode: every state the interface shows (Proto stopped, partial or that
@@ -232,6 +233,7 @@ export function seed(now: number): DemoState {
     pulsars: list,
     paused: false,
     pulses: pulses(now, list),
+    skills: seedSkills(now),
   };
 }
 

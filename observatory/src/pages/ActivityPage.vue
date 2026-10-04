@@ -54,6 +54,7 @@ function actionOption(name: ActivityAction): string {
   if (name.startsWith("guest-")) return `${actionVerb(name)} · ${t("activity.guest")}`;
   if (name.startsWith("sharing-")) return `${actionVerb(name)} · MFA`;
   if (name === "guests-sync") return `${actionVerb(name)} · Cloudflare Access`;
+  if (name.startsWith("skill-")) return `${actionVerb(name)} · Skill`;
   return `${actionVerb(name)} · Proto`;
 }
 

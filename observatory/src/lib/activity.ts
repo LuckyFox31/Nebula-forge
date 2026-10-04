@@ -25,7 +25,8 @@ type Verb =
   | "extend"
   | "remove"
   | "enable"
-  | "disable";
+  | "disable"
+  | "install";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -58,6 +59,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "sharing-mfa-off": "disable",
   "guest-expire": "expire",
   "guests-sync": "sync",
+  "skill-add": "install",
+  "skill-remove": "remove",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
@@ -68,9 +71,12 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the Nursery", "Docker", "the volume shop_db", "the orphan volumes old_db, scratch", "the Pulsar
  * nightly of shop", "all the Pulsars", "the Guest alice@example.com on shop, blog", "the Protos of the
  * Guest alice@example.com: shop", "the access of the Guest alice@example.com", "the MFA of the Guests
- * of shop", "the Guests with Cloudflare Access".
+ * of shop", "the Guests with Cloudflare Access", "the global Skills tdd, grilling from mattpocock/skills",
+ * "the global Skill tdd".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [] }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source }: ActionTarget): string {
+  if (action === "skill-add") return t("activity.subjects.globalSkillsFrom", { skills: skills.join(", "), source }, skills.length);
+  if (action === "skill-remove") return t("activity.subjects.globalSkill", { skills: skills.join(", ") });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });
