@@ -12,6 +12,8 @@
                                          or updated its draft pull request (pull-request): started
                                          by dev at the end of the Pulse, through
                                          nebula-pulse-notify@PROTO.PULSAR.NOTICE.service
+    nebula-monitor guests                alert that the sync of the Guests with Cloudflare Access
+                                         fails: started by dev, through nebula-guests-alert.service
 
 A disk alert is sent again after disk_repeat_hours while the disk stays too full, and at once when
 it went back below the threshold in between. A failed notification makes the command fail: the
@@ -192,6 +194,13 @@ def pulse_ended(config, instance):
                    f"Read its report with: nebula pulse list {proto} {pulsar}", priority, tags)
 
 
+def guests_failed(config):
+    """dev starts it when the sync of the Guests starts failing, then once a day while it fails: the
+    reason stays in Activity, never on the phone."""
+    notify(config, "The sync of the Guests with Cloudflare Access fails: a Guest may keep an access that ended. "
+                   "Read why in the Activity of the Observatory.", "high", "warning")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="nebula-monitor", description="Notifies the phone through ntfy.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -202,6 +211,7 @@ def main():
     failed.add_argument("unit", help="name of the unit, without .service")
     pulse = commands.add_parser("pulse", help="tell that a Pulse failed or opened a pull request")
     pulse.add_argument("instance", help="<proto>.<pulsar>.<notice>: failure, timeout, quota or pull-request")
+    commands.add_parser("guests", help="alert that the sync of the Guests with Cloudflare Access fails")
     arguments = parser.parse_args()
     try:
         config = load_config()
@@ -211,6 +221,8 @@ def main():
             unit_failed(config, arguments.unit)
         elif arguments.command == "pulse":
             pulse_ended(config, arguments.instance)
+        elif arguments.command == "guests":
+            guests_failed(config)
         else:
             ping(config)
     except MonitorError as error:

@@ -343,6 +343,11 @@ def compose_config(**services):
     return json.dumps({"name": "proto", "services": services})
 
 
+# The user unit of dev that syncs the Guests with Cloudflare Access (observatory role).
+GUESTS_SYNC_UNIT = "nebula-guests-sync.service"
+GUESTS_SYNC = f"systemctl --user start --no-block {GUESTS_SYNC_UNIT}"
+
+
 class NebulaCliTest(unittest.TestCase):
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp())
@@ -370,11 +375,13 @@ class NebulaCliTest(unittest.TestCase):
         self.log.touch()
         self.pulsars = self.home / ".config/nebula/pulsars"
         self.pulses = self.home / ".local/state/nebula/pulses"
+        self.guests = self.home / ".config/nebula/guests.json"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\nproxy_network = proxy\n"
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
+            f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -1385,6 +1392,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.acting_calls(), [
             "systemctl --user disable --now claude-rc@shop.service",
             f"docker compose down --remove-orphans @ {folder.resolve()}",
+            GUESTS_SYNC,
         ])
         self.assertFalse(folder.exists())
         self.assertIn("Deleted shop", result.stdout)
@@ -1434,7 +1442,7 @@ class NebulaCliTest(unittest.TestCase):
         folder = self.add_proto("blog")
         result = self.delete("blog")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.acting_calls(), ["systemctl --user disable --now claude-rc@blog.service"])
+        self.assertEqual(self.acting_calls(), ["systemctl --user disable --now claude-rc@blog.service", GUESTS_SYNC])
         self.assertFalse(folder.exists())
 
     def test_the_name_and_the_subdomains_of_a_deleted_proto_are_free_again(self):
@@ -3559,8 +3567,87 @@ class NebulaCliTest(unittest.TestCase):
         self.create_pulsar(proto="blog", name="audit")
         self.log.write_text("")
         self.assertEqual(self.delete("shop").returncode, 0)
-        self.assertEqual(self.systemctl_calls(), ["systemctl --user disable --now claude-rc@shop.service"])
+        self.assertEqual(self.systemctl_calls(), ["systemctl --user disable --now claude-rc@shop.service", GUESTS_SYNC])
         self.assertTrue((self.pulsars / "blog.json").exists())
+
+    # --- the Guests (ADR 0020) ------------------------------------------------------
+
+    def write_guests(self, state):
+        self.guests.parent.mkdir(parents=True, exist_ok=True)
+        self.guests.write_text(json.dumps(state))
+
+    def test_starts_the_sync_of_the_guests_after_each_change_of_the_previews(self):
+        self.add_compose_proto("shop")
+        self.assertEqual(self.expose("shop", "web", "--port", "80").returncode, 0)
+        self.assertEqual(self.calls().count(GUESTS_SYNC), 1)
+        self.assertEqual(self.nebula("proto", "unexpose", "shop", "web").returncode, 0)
+        self.assertEqual(self.calls().count(GUESTS_SYNC), 2)
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(self.calls().count(GUESTS_SYNC), 3)
+        # It only starts the unit: nebula never reaches Cloudflare, and holds no token.
+        self.assertFalse([call for call in self.calls() if "cloudflare" in call.lower()])
+
+    def test_starts_no_sync_when_the_previews_did_not_change(self):
+        self.add_compose_proto("shop")
+        self.nebula("proto", "unexpose", "shop", "web")
+        self.nebula("proto", "expose", "shop", "web", "--propose", FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}))
+        self.nebula("proto", "list", "--json")
+        self.assertNotIn(GUESTS_SYNC, self.calls())
+
+    def test_a_sync_that_cannot_start_does_not_fail_the_change(self):
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        result = self.nebula("proto", "unexpose", "shop", "web", FAKE_SYSTEMCTL_FAILS="Unit not found.")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Unit not found.", result.stderr)
+        self.assertIn("timer", result.stderr)
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+
+    def test_takes_a_deleted_proto_out_of_the_guests_and_keeps_them(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.write_guests({
+            "guests": [
+                {"email": "alice@client.example", "protos": ["shop", "blog"], "expiresAt": None, "invitedAt": "x"},
+                {"email": "bob@friend.example", "protos": ["shop"], "expiresAt": "2026-11-01T00:00:00.000Z"},
+            ],
+            "protos": {"shop": {"requireMfa": True}, "blog": {"requireMfa": False}},
+            "future": 1,
+        })
+        self.guests.chmod(0o600)
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(json.loads(self.guests.read_text()), {
+            "guests": [
+                {"email": "alice@client.example", "protos": ["blog"], "expiresAt": None, "invitedAt": "x"},
+                {"email": "bob@friend.example", "protos": [], "expiresAt": "2026-11-01T00:00:00.000Z"},
+            ],
+            "protos": {"blog": {"requireMfa": False}},
+            "future": 1,
+        })
+        self.assertEqual(self.guests.stat().st_mode & 0o777, 0o600)
+        # Out of the state file before the sync starts: it then removes the access of the Proto.
+        self.assertTrue(self.calls()[-1] == GUESTS_SYNC)
+
+    def test_deletes_a_proto_without_guests_without_writing_their_file(self):
+        self.add_proto("shop")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertFalse(self.guests.exists())
+        self.add_proto("blog")
+        self.write_guests({"guests": [{"email": "a@b.example", "protos": ["blog"], "expiresAt": None}], "protos": {}})
+        before = self.guests.stat().st_mtime_ns
+        self.add_proto("shop")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(self.guests.stat().st_mtime_ns, before)
+
+    def test_refuses_to_delete_a_proto_when_the_guests_cannot_be_read(self):
+        folder = self.add_proto("shop")
+        self.write_guests({"guests": "nope"})
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(self.guests), result.stderr)
+        # Checked before anything goes: the Proto stays whole.
+        self.assertTrue(folder.exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("systemctl")])
 
     # --- configuration --------------------------------------------------------
 

@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Runs the sync of the Guests on schedule: a Guest is cut soon after the end of its access, without
+# anyone acting, and Access comes back to the state file after a restore.
+[Unit]
+Description=Nebula: sync the Guests with Cloudflare Access, on schedule
+
+[Timer]
+OnCalendar={{ observatory_guests_sync_schedule }}
+# Started again at boot (OnBootSec), rather than for each run missed while the server was off.
+OnBootSec=1min
+
+[Install]
+WantedBy=timers.target

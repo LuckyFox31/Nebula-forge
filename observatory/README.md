@@ -12,6 +12,21 @@ scripts/observatory-npm.sh run check   # types, tests (Vitest) and build
 scripts/observatory-npm.sh run demo    # demo mode, on http://localhost:5173
 ```
 
+## The sync of the Guests
+
+The Guests (ADR 0020) live in a state file on the server, `~/.config/nebula/guests.json` of `dev`,
+backed up by restic. `server/sync-guests.ts`, bundled into `sync-guests.mjs`, syncs it with Cloudflare
+Access: one application per shared Proto, with every hostname of its Previews, carrying the policy of
+the owner and a policy of the Guests of that Proto. It only touches objects named `Nebula Proto: …`
+and `Nebula Proto guests: …`, and the emails of the policy `Nebula guests, MFA enrollment`. A Guest
+removed or cut at the end of its access leaves the policies, then its sessions end, then it leaves the
+Zero Trust organization.
+
+It runs as the user unit `nebula-guests-sync.service`: every 5 minutes on its timer, and after
+`nebula proto expose`, `unexpose` and `delete`, which only start the unit. A failure is written in
+Activity and alerts the phone, then again once a day while it lasts. The tests run it against a fake
+API of Cloudflare (`test/fake-cloudflare.ts`).
+
 ## Demo mode
 
 `run demo` starts the real server of the Observatory (`createApp`) and the development server of

@@ -63,6 +63,13 @@
          observatory_scrypt_n, observatory_scrypt_r, observatory_scrypt_p) }}
   no_log: true
 
+# The sync of the Guests follows what playbooks/cloudflare.yml sets up in Access: the names of its
+# policies and its settings of MFA, literal values of the defaults of that role (observatory_access).
+- name: Read the settings of Access that playbooks/cloudflare.yml sets up
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../cloudflare/defaults/main.yml"
+    name: observatory_cloudflare
+
 - name: Write the configuration of the Observatory
   ansible.builtin.template:
     src: config.json.j2
