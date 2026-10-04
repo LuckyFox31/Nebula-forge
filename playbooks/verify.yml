@@ -10,9 +10,11 @@
 # Protos it removes, one of them with a test repository whose draft pull request it closes before
 # deleting the repository, all the Pulsars it pauses then resumes through the Observatory (a Pulse
 # of another Proto due meanwhile is skipped, and noted), notifications of test Pulses sent to the
-# phone (fifteen more entries in Activity, purged after 90 days; the trust of Claude for the folder
-# of its test Proto stays in ~/.claude.json of dev), and a backup it runs (one more snapshot,
-# forgotten by the retention). Each phase adds its own checks.
+# phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
+# end, then removed with the Proto and their objects in Access (nineteen more entries in Activity,
+# purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
+# of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
+# own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
 # the way a Device or an attacker would. The others read the server's effective state as ops.
@@ -95,6 +97,15 @@
     verify_pulsar_pr_name: verify-pr
     verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
     verify_pulsar_pr_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_pr_proto }}.{{ verify_pulsar_pr_name }}.pull-request.service"
+    # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
+    # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
+    verify_guests_proto: nebula-verify-guests
+    verify_guests_dir: "{{ nebula_cli_protos_dir }}/{{ verify_guests_proto }}"
+    verify_guests_host: "{{ verify_guests_proto }}.{{ nebula_domain }}"
+    verify_guests_email: nebula-verify-guest@example.com
+    # The names the sync of the Guests gives its objects in Access (observatory/server/guests-sync.ts).
+    verify_guests_app: "Nebula Proto: {{ verify_guests_proto }}"
+    verify_guests_policy: "Nebula Proto guests: {{ verify_guests_proto }}"
     # A Proto made by hand with dependencies and build caches, backed up, then removed.
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
@@ -4451,6 +4462,399 @@
             state: absent
           become: true
           become_user: root
+
+    # --- Guests (ADR 0020) ---------------------------------------------------
+
+    # A test Guest, invited through the Observatory on a test Proto exposed by hand, which requires
+    # MFA, until a time a few minutes ahead: Access lets it in on its Preview, and enrolls it for MFA;
+    # then, at its end, the sync its timer runs cuts it alone: out of the policies, its sessions
+    # revoked, out of the Zero Trust organization. The Guest never logs in: the phone wizard of the
+    # Guests (scripts/wizard-phone-guests.sh) checks a real session. Removed whatever happens.
+    - name: Read whether a Proto has the name of the test Proto of the Guests
+      ansible.builtin.stat:
+        path: "{{ verify_guests_dir }}"
+      become: true
+      register: verify_guests_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the Guests
+      ansible.builtin.assert:
+        that: not verify_guests_existing.stat.exists
+        fail_msg: "{{ verify_guests_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to invite a test Guest
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_guests_login
+      no_log: true
+
+    - name: Check that a test Guest gets in through Access, then is cut at its end
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      vars:
+        verify_guests_headers:
+          Cookie: "{{ verify_guests_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_guests_login.json.csrfToken }}"
+      block:
+        - name: From the Mac, read the Guests through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/guests"
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_before
+          no_log: true
+
+        - name: Assert that the test Guest is no Guest yet
+          ansible.builtin.assert:
+            that: verify_guests_email not in (verify_guests_before.json.guests | map(attribute='email') | list)
+            fail_msg: "{{ verify_guests_email }} is a Guest already: remove it in the Observatory before running the verification"
+            quiet: true
+
+        - name: Create the test Proto of the Guests for dev
+          ansible.builtin.file:
+            path: "{{ verify_guests_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file of the test Proto of the Guests for dev
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+            dest: "{{ verify_guests_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: As dev, make the test Proto of the Guests a git repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_guests_dir }}"
+            creates: "{{ verify_guests_dir }}/.git"
+
+        - name: As dev, start the test Proto of the Guests
+          ansible.builtin.command:
+            cmd: docker compose up --detach --wait
+            chdir: "{{ verify_guests_dir }}"
+          changed_when: true
+
+        - name: As dev, expose the test Proto of the Guests
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, expose, "{{ verify_guests_proto }}", web]
+          changed_when: true
+
+        # Only the actions done after it count: the test Guest of an earlier run is in Activity too.
+        - name: From the Mac, read Activity before inviting the test Guest
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_activity_before
+          no_log: true
+
+        # A custom end, on the wall clock of Nebula, the time zone of the server: two to three minutes ahead.
+        - name: Read the time of the server in three minutes
+          ansible.builtin.command: date --date '+3 min' '+%Y-%m-%dT%H:%M'
+          register: verify_guests_until
+          changed_when: false
+
+        - name: From the Mac, invite the test Guest on the test Proto until then, through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/guests"
+            method: POST
+            headers: "{{ verify_guests_headers }}"
+            body_format: json
+            body: "{{ verify_guests_invitation }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+            verify_guests_invitation:
+              email: "{{ verify_guests_email }}"
+              protos: ["{{ verify_guests_proto }}"]
+              length: "{{ {'until': verify_guests_until.stdout} }}"
+          register: verify_guests_invite
+          no_log: true
+
+        - name: From the Mac, require MFA of the Guests of the test Proto, through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_guests_proto }}/sharing"
+            method: POST
+            headers: "{{ verify_guests_headers }}"
+            body_format: json
+            body:
+              requireMfa: true
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+        # The sync writes the enrollment policy last: once the test Guest is in it, its application is there.
+        - name: From the Mac, wait for the test Guest in the policies of Access
+          ansible.builtin.uri:
+            url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/policies?per_page={{ cloudflare_access_page_size }}"
+            headers: "{{ cloudflare_headers }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_policies
+          until: >-
+            verify_guests_email in (verify_guests_policies.json.result | default([])
+            | selectattr('name', 'equalto', cloudflare_access_guests_enrollment_policy_name)
+            | map(attribute='include') | flatten | selectattr('email', 'defined')
+            | map(attribute='email.email') | map('lower') | list)
+          retries: 12
+          delay: 5
+
+        - name: From the Mac, read the applications of Access while the test Guest is in
+          ansible.builtin.uri:
+            url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/apps?per_page={{ cloudflare_access_page_size }}"
+            headers: "{{ cloudflare_headers }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_apps
+
+        - name: Assert that the test Proto has its application, with the policy of the owner then that of its Guests, with MFA
+          vars:
+            verify_guests_app_found: >-
+              {{ verify_guests_apps.json.result | selectattr('name', 'equalto', verify_guests_app) | list }}
+            verify_guests_policy_found: >-
+              {{ verify_guests_policies.json.result | selectattr('name', 'equalto', verify_guests_policy) | list }}
+            verify_guests_owner_id: >-
+              {{ verify_guests_policies.json.result | selectattr('name', 'equalto', cloudflare_access_policy_name)
+                 | map(attribute='id') | first | default('') }}
+          ansible.builtin.assert:
+            that:
+              - verify_guests_app_found | length == 1
+              - verify_guests_policy_found | length == 1
+              - verify_guests_app_found[0].self_hosted_domains | default([]) == [verify_guests_host]
+              - >-
+                verify_guests_app_found[0].policies | default([]) | sort(attribute='precedence') | map(attribute='id') | list
+                == [verify_guests_owner_id, verify_guests_policy_found | map(attribute='id') | first | default('')]
+              - >-
+                verify_guests_policy_found[0].include | selectattr('email', 'defined')
+                | map(attribute='email.email') | map('lower') | list == [verify_guests_email]
+              - verify_guests_policy_found[0].mfa_config.mfa_disabled | default(true) == false
+            fail_msg: >-
+              the sync of the Guests did not give the test Proto its application (journalctl
+              _SYSTEMD_USER_UNIT={{ observatory_guests_sync_service }}): {{ verify_guests_app_found }}
+              {{ verify_guests_policy_found }}; the invitation gave {{ verify_guests_invite.json | default({}) }}
+            quiet: true
+
+        # Nothing starts the sync anymore: only its timer cuts the test Guest, within its period. Its
+        # run writes the end in Activity last, once the policies changed and the revocations are done.
+        - name: From the Mac, wait for the sync to note the end of the test Guest in Activity
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_expired
+          until: >-
+            verify_guests_expired.json.entries | default([])
+            | selectattr('at', 'gt', (verify_guests_activity_before.json.entries | map(attribute='at') | list + [0]) | max)
+            | selectattr('action', 'equalto', 'guest-expire') | selectattr('guest', 'defined')
+            | selectattr('guest', 'equalto', verify_guests_email) | list | length > 0
+          retries: 48
+          delay: 15
+          no_log: true
+
+        - name: From the Mac, read the applications of Access after the end of the test Guest
+          ansible.builtin.uri:
+            url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/apps?per_page={{ cloudflare_access_page_size }}"
+            headers: "{{ cloudflare_headers }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_apps_after
+
+        - name: From the Mac, read the policies of Access after the end of the test Guest
+          ansible.builtin.uri:
+            url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/policies?per_page={{ cloudflare_access_page_size }}"
+            headers: "{{ cloudflare_headers }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_policies_after
+
+        # Listing the users of Zero Trust takes the Access token of the server (ADR 0020): the
+        # administrator token cannot. Read from the Mac, where the Vault holds it too.
+        - name: From the Mac, look for the test Guest among the users of the Zero Trust organization
+          ansible.builtin.uri:
+            url: >-
+              {{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/users?email={{
+              verify_guests_email | urlencode }}&per_page={{ cloudflare_access_page_size }}
+            headers:
+              Authorization: "Bearer {{ nebula_cloudflare_access_token }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_guests_users
+          no_log: true
+
+        # A revocation the sync could not do stays in its status, for the next run.
+        - name: Read the status of the sync of the Guests
+          ansible.builtin.slurp:
+            src: "{{ observatory_state_dir }}/guests-sync.json"
+          become: true
+          become_user: root
+          register: verify_guests_status
+
+        - name: From the Mac, read the Guests and Activity after the end of the test Guest
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/{{ item }}"
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          loop: [guests, activity]
+          register: verify_guests_after
+          no_log: true
+
+        - name: Assert that the test Guest is out of Access, its sessions and the organization, and stays a Guest without access
+          vars:
+            verify_guests_baseline: >-
+              {{ (verify_guests_activity_before.json.entries | map(attribute='at') | list + [0]) | max }}
+            verify_guests_entries: >-
+              {{ verify_guests_after.results[1].json.entries | selectattr('at', 'gt', verify_guests_baseline | int)
+                 | selectattr('guest', 'defined') | selectattr('guest', 'equalto', verify_guests_email)
+                 | rejectattr('result', 'equalto', 'failed') | map(attribute='action') | list }}
+            verify_guests_mfa_on: >-
+              {{ verify_guests_after.results[1].json.entries | selectattr('at', 'gt', verify_guests_baseline | int)
+                 | selectattr('action', 'equalto', 'sharing-mfa-on') | selectattr('proto', 'equalto', verify_guests_proto)
+                 | selectattr('result', 'equalto', 'succeeded') | list }}
+            verify_guests_listed: >-
+              {{ verify_guests_after.results[0].json.guests | selectattr('email', 'equalto', verify_guests_email) | list }}
+            verify_guests_left: >-
+              {{ verify_guests_policies_after.json.result | selectattr('name', 'equalto', verify_guests_policy) | list }}
+            verify_guests_enrolled: >-
+              {{ verify_guests_policies_after.json.result
+                 | selectattr('name', 'equalto', cloudflare_access_guests_enrollment_policy_name)
+                 | map(attribute='include') | flatten | selectattr('email', 'defined')
+                 | map(attribute='email.email') | map('lower') | list }}
+            verify_guests_pending: "{{ (verify_guests_status.content | b64decode | from_json).pending | default(['unreadable']) }}"
+          ansible.builtin.assert:
+            that:
+              - verify_guests_app not in (verify_guests_apps_after.json.result | map(attribute='name') | list)
+              - verify_guests_left == []
+              - verify_guests_email not in verify_guests_enrolled
+              - verify_guests_users.json.result | map(attribute='email') | map('lower') | select('equalto', verify_guests_email) | list == []
+              - verify_guests_pending | selectattr('email', 'defined') | selectattr('email', 'equalto', verify_guests_email) | list == []
+              - verify_guests_listed | length == 1
+              - verify_guests_listed[0].protos == [verify_guests_proto]
+              - verify_guests_entries | sort == ['guest-expire', 'guest-invite']
+              - verify_guests_mfa_on | length == 1
+            fail_msg: >-
+              the test Guest was not cut at its end, {{ verify_guests_until.stdout }} on the server, by the sync of its
+              timer ({{ observatory_guests_sync_schedule }}; journalctl _SYSTEMD_USER_UNIT={{ observatory_guests_sync_service }}):
+              its application is {{ verify_guests_apps_after.json.result | selectattr('name', 'equalto', verify_guests_app) | list }};
+              its policy is {{ verify_guests_left }}; the enrollment policy lets in {{ verify_guests_enrolled }};
+              {{ verify_guests_users.json.result | length }} user(s) of the organization have its email; the revocations
+              left to do are {{ verify_guests_pending }}; the Observatory shows {{ verify_guests_listed }}; Activity holds
+              {{ verify_guests_entries }} on it, and {{ verify_guests_mfa_on | length }} sharing-mfa-on
+            quiet: true
+
+      always:
+        - name: From the Mac, remove the test Guest through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/guests/{{ verify_guests_email | urlencode }}/remove"
+            method: POST
+            headers: "{{ verify_guests_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_guests_invite.status | default(0) == 200
+
+        - name: Read whether the test Proto of the Guests exists
+          ansible.builtin.stat:
+            path: "{{ verify_guests_dir }}"
+          become: true
+          become_user: root
+          register: verify_guests_leftover
+
+        # Its containers, its folder, its Preview and its setting of the Guests go.
+        - name: As dev, delete the test Proto of the Guests
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_guests_proto }}"]
+          changed_when: true
+          when: verify_guests_leftover.stat.exists
+
+        # Whatever happened, one run of the sync ends here, after the removal and the deletion: Access
+        # holds nothing of them anymore, even when the Proto was never created.
+        - name: As dev, sync the Guests with Cloudflare Access after the removal of the test Guest
+          ansible.builtin.command:
+            argv: [systemctl, --user, start, "{{ observatory_guests_sync_service }}"]
+          changed_when: true
+
+        - name: From the Mac, log out of the Observatory after the test Guest
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_guests_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_guests_login.json.csrfToken is defined
 
     # --- Alerts to the phone (ADR 0013) --------------------------------------
 

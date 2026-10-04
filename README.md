@@ -146,7 +146,11 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    metrics, a Proto and its Claude session, a Preview, the live logs, code-server, cleaning Docker
    and the volumes, and Activity. Last, `scripts/wizard-phone-pulsars.sh` walks you through the
    Pulsars of First Light: a claude Pulsar run now that opens a draft pull request and notifies your
-   phone, a shell Pulsar that runs on its schedule, and the switch that pauses them all.
+   phone, a shell Pulsar that runs on its schedule, and the switch that pauses them all. Then
+   `scripts/wizard-phone-guests.sh` walks you through the Guests, with a second email address of
+   yours: a Guest opens the Preview of the Proto you share with it, with the code by email alone,
+   but not that of another Proto; it passes MFA on a Proto that requires it; and it loses its access
+   alone at the end of its 24 hours.
 
 While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
 (`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets
