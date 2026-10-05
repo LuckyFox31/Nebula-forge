@@ -240,6 +240,14 @@ becomes your Nebula again.
                                                   # its tokens go to ~/.config/nebula/mcp.env, never
                                                   # backed up, referred to as ${NEBULA_MCP_...}
   nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
+  nebula config plugin show --global|--proto <proto>
+                                                  # the marketplaces and plugins of a level, in JSON, and
+                                                  # the Skills of a plugin also copied as Skills
+  nebula config plugin marketplace add <owner/repo> [--ref R] --global|--proto <proto>
+  nebula config plugin marketplace remove <name> --global|--proto <proto>
+  nebula config plugin install|enable|disable|update|uninstall <plugin@marketplace> --global|--proto <proto>
+                                                  # through claude plugin, at the scope user, or project
+                                                  # in the folder of the Proto, never committed
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

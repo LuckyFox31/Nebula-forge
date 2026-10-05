@@ -3750,8 +3750,9 @@ def plugin_settings(proto, config):
 
 def claude_plugin(proto, config, *arguments):
     """Runs claude plugin from the folder of the level, its arguments as given, never through a shell. No SSH
-    key is on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh, rather than
-    through the SSH address Claude Code tries first. Returns what it printed; NebulaError with its message."""
+    key is on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh, from the start,
+    rather than through the SSH address Claude Code tries first, before it falls back to HTTPS. Returns what
+    it printed; NebulaError with its message."""
     environment = {**gh_environment(), "GIT_CONFIG_COUNT": "1",
                    "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_0": "git@github.com:"}
     try:
