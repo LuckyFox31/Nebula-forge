@@ -2,6 +2,7 @@ import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
 import { seedConfigs } from "./claude-config.ts";
 import { seedMcp } from "./mcp.ts";
+import { seedPlugins } from "./plugins.ts";
 import { seedSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
@@ -243,6 +244,7 @@ export function seed(now: number): DemoState {
     skills: seedSkills(now),
     configs: seedConfigs(),
     ...seedMcp(),
+    plugins: seedPlugins(),
   };
 }
 

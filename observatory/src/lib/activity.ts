@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPluginAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -29,7 +29,8 @@ type Verb =
   | "install"
   | "update"
   | "overwrite"
-  | "add";
+  | "add"
+  | "uninstall";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -71,6 +72,13 @@ const VERBS: Record<ActivityAction, Verb> = {
   "config-mcp-add": "add",
   "config-mcp-edit": "edit",
   "config-mcp-remove": "remove",
+  "config-marketplace-add": "add",
+  "config-marketplace-remove": "remove",
+  "config-plugin-install": "install",
+  "config-plugin-enable": "enable",
+  "config-plugin-disable": "disable",
+  "config-plugin-update": "update",
+  "config-plugin-uninstall": "uninstall",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
@@ -85,9 +93,10 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skill tdd", "the Skill tdd of shop from mattpocock/skills", "the Skill tdd of shop",
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
- * shop".
+ * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace }: ActionTarget): string {
   if (action === "skill-add") {
     const values = { skills: skills.join(", "), source, proto };
     return t(proto === null ? "activity.subjects.globalSkillsFrom" : "activity.subjects.protoSkillsFrom", values, skills.length);
@@ -96,6 +105,10 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
     return t(proto === null ? "activity.subjects.globalSkillsOfSource" : "activity.subjects.protoSkillsOfSource", { source, proto });
   }
   if (action === "skill-remove" || isSkillUpdate(action)) return t(proto === null ? "activity.subjects.globalSkill" : "activity.subjects.protoSkill", { skills: skills.join(", "), proto });
+  if (isPluginAction(action)) {
+    const what = plugin === undefined ? "Marketplace" : "Plugin";
+    return t(proto === null ? `activity.subjects.global${what}` : `activity.subjects.proto${what}`, { plugin, marketplace, proto });
+  }
   if (isMcpAction(action)) return t(proto === null ? "activity.subjects.globalMcp" : "activity.subjects.protoMcp", { mcp, proto });
   if (isConfigAction(action)) {
     const file = action === "config-settings" ? "Settings" : "ClaudeMd";

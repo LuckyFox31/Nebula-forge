@@ -125,6 +125,17 @@
     verify_mcp_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_mcp_proto }}"
     verify_mcp_server: nebula-verify
     verify_mcp_token_name: NEBULA_MCP_NEBULA_VERIFY
+    # The plugins of Claude (ADR 0021): a test repository of GitHub holds a marketplace with a plugin and its
+    # Skill, pinned on a tag; nebula config plugin adds it globally through claude plugin, over HTTPS (no
+    # SSH key on the server), installs the plugin, disables it, uninstalls it, removes the marketplace, then
+    # the global settings go back as they were and the repository is deleted. Through the CLI, as for the
+    # global settings: through the Observatory, every session of the owner would show "Restart needed".
+    verify_plugin_repository: "{{ nebula_github_org }}/nebula-verify-plugins"
+    verify_plugin_marketplace: nebula-verify-plugins
+    verify_plugin_name: nebula-verify-plugin
+    verify_plugin_id: "{{ verify_plugin_name }}@{{ verify_plugin_marketplace }}"
+    verify_plugin_skill: nebula-verify-plugin-skill
+    verify_plugin_ref: v1
     # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
     # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
     verify_guests_proto: nebula-verify-guests
@@ -5471,6 +5482,178 @@
           # Already deleted above when the check went to its end: then it refuses, and changes nothing.
           failed_when: false
           when: verify_mcp_proto_created is defined
+
+    # --- Plugins of Claude (ADR 0021) -------------------------------------------
+
+    - name: As dev, read whether the test repository of the plugins exists
+      ansible.builtin.command: "gh repo view {{ verify_plugin_repository }} --json name"
+      become: true
+      become_user: "{{ claude_user }}"
+      register: verify_plugin_repository_existing
+      changed_when: false
+      failed_when: false
+
+    - name: Read the global settings of Claude before the check of the plugins
+      ansible.builtin.slurp:
+        src: "{{ verify_config_settings }}"
+      become: true
+      become_user: root
+      register: verify_plugin_settings_initial
+
+    - name: Assert that neither the test repository nor the test marketplace of the plugins exist
+      ansible.builtin.assert:
+        that:
+          - verify_plugin_repository_existing.rc != 0
+          - >-
+            verify_plugin_marketplace not in
+            ((verify_plugin_settings_initial.content | b64decode | from_json).extraKnownMarketplaces | default({}))
+        fail_msg: >-
+          The repository {{ verify_plugin_repository }} or the marketplace {{ verify_plugin_marketplace }} exists:
+          remove them before running the verification
+        quiet: true
+
+    - name: Check that nebula config plugin adds a marketplace globally, installs, disables and uninstalls a plugin of it, then removes it
+      become: true
+      become_user: "{{ claude_user }}"
+      block:
+        - name: As dev, create the test repository of the plugins
+          ansible.builtin.command: >-
+            gh repo create {{ verify_plugin_repository }} --private
+            --description 'Created then deleted by the verification of Nebula'
+          register: verify_plugin_repository_create
+          changed_when: true
+
+        - name: As dev, push a marketplace with a plugin and its Skill to the test repository, tagged
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ verify_plugin_repository }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            mkdir -p .claude-plugin plugins/{{ verify_plugin_name }}/.claude-plugin \
+              plugins/{{ verify_plugin_name }}/skills/{{ verify_plugin_skill }}
+            cat > .claude-plugin/marketplace.json <<'JSON'
+            {"name": "{{ verify_plugin_marketplace }}", "owner": {"name": "Nebula"},
+             "plugins": [{"name": "{{ verify_plugin_name }}", "source": "./plugins/{{ verify_plugin_name }}",
+                          "description": "Test plugin of the verification of Nebula."}]}
+            JSON
+            cat > plugins/{{ verify_plugin_name }}/.claude-plugin/plugin.json <<'JSON'
+            {"name": "{{ verify_plugin_name }}", "version": "1.0.0", "description": "Test plugin of the verification of Nebula."}
+            JSON
+            printf -- '---\nname: {{ verify_plugin_skill }}\ndescription: Test Skill of a plugin of Nebula.\n---\n\nSay NEBULA-PLUGIN-OK.\n' \
+              > plugins/{{ verify_plugin_name }}/skills/{{ verify_plugin_skill }}/SKILL.md
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test marketplace'
+            git tag {{ verify_plugin_ref }}
+            git push --quiet origin main {{ verify_plugin_ref }}
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: As dev, add the test marketplace globally, pinned on its tag, then install its plugin
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - ["{{ nebula_cli_binary }}", config, plugin, marketplace, add, --global, "--ref={{ verify_plugin_ref }}",
+               --, "{{ verify_plugin_repository }}"]
+            - ["{{ nebula_cli_binary }}", config, plugin, install, --global, --, "{{ verify_plugin_id }}"]
+          register: verify_plugin_added
+          changed_when: true
+
+        - name: As dev, read the global plugins
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, plugin, show, --global]
+          register: verify_plugin_installed
+          changed_when: false
+
+        - name: As dev, disable the test plugin, then read the global plugins
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - ["{{ nebula_cli_binary }}", config, plugin, disable, --global, --, "{{ verify_plugin_id }}"]
+            - ["{{ nebula_cli_binary }}", config, plugin, show, --global]
+          register: verify_plugin_disabled
+          changed_when: item[3] == 'disable'
+
+        - name: Assert that the test marketplace is pinned on its tag, its plugin installed with its Skill, then disabled
+          vars:
+            verify_plugin_shown: "{{ verify_plugin_installed.stdout | from_json }}"
+            verify_plugin_marketplaces: >-
+              {{ verify_plugin_shown.marketplaces | selectattr('name', 'equalto', verify_plugin_marketplace) | list }}
+            verify_plugin_found: "{{ verify_plugin_shown.plugins | selectattr('id', 'equalto', verify_plugin_id) | list }}"
+            verify_plugin_after_disable: >-
+              {{ (verify_plugin_disabled.results[1].stdout | from_json).plugins
+                 | selectattr('id', 'equalto', verify_plugin_id) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_plugin_shown.error is none
+              - verify_plugin_marketplaces | length == 1
+              - verify_plugin_marketplaces[0].repository == verify_plugin_repository
+              - verify_plugin_marketplaces[0].ref == verify_plugin_ref
+              - verify_plugin_found | length == 1
+              - verify_plugin_found[0].enabled
+              - verify_plugin_found[0].skills == [verify_plugin_skill]
+              - verify_plugin_found[0].duplicates == []
+              - verify_plugin_after_disable | length == 1
+              - not verify_plugin_after_disable[0].enabled
+            fail_msg: >-
+              nebula config plugin show gave {{ verify_plugin_installed.stdout }}, then after the disable
+              {{ verify_plugin_disabled.results[1].stdout }}
+            quiet: true
+
+        - name: As dev, uninstall the test plugin, remove the test marketplace, then read the global plugins
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - ["{{ nebula_cli_binary }}", config, plugin, uninstall, --global, --, "{{ verify_plugin_id }}"]
+            - ["{{ nebula_cli_binary }}", config, plugin, marketplace, remove, --global, --, "{{ verify_plugin_marketplace }}"]
+            - ["{{ nebula_cli_binary }}", config, plugin, show, --global]
+          register: verify_plugin_removed
+          changed_when: item[3] != 'show'
+
+        - name: Assert that the test plugin and its marketplace are gone
+          vars:
+            verify_plugin_shown: "{{ verify_plugin_removed.results[2].stdout | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_plugin_shown.marketplaces | selectattr('name', 'equalto', verify_plugin_marketplace) | list == []
+              - verify_plugin_shown.plugins | selectattr('id', 'equalto', verify_plugin_id) | list == []
+              - verify_plugin_shown.available | selectattr('marketplace', 'equalto', verify_plugin_marketplace) | list == []
+            fail_msg: >-
+              nebula config plugin show still gives the test plugin or its marketplace:
+              {{ verify_plugin_removed.results[2].stdout }}
+            quiet: true
+
+      always:
+        - name: As dev, remove the test marketplace and its plugin, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, plugin, marketplace, remove, --global, --, "{{ verify_plugin_marketplace }}"]
+          register: verify_plugin_cleanup
+          changed_when: verify_plugin_cleanup.rc == 0
+          # Already removed above when the check went to its end: then claude refuses, and changes nothing.
+          failed_when: false
+          when: verify_plugin_repository_create is defined
+
+        # claude plugin leaves empty keys behind (enabledPlugins, extraKnownMarketplaces): the file as it was.
+        - name: Put the global settings of Claude back as they were before the check of the plugins, whatever happened
+          ansible.builtin.copy:
+            content: "{{ verify_plugin_settings_initial.content | b64decode }}"
+            dest: "{{ verify_config_settings }}"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0600"
+          become: true
+          become_user: root
+
+        - name: As dev, delete the test repository of the plugins, whatever happened
+          ansible.builtin.command: "gh repo delete {{ verify_plugin_repository }} --yes"
+          register: verify_plugin_repository_delete
+          changed_when: verify_plugin_repository_delete.rc == 0
+          failed_when: >-
+            verify_plugin_repository_delete.rc != 0
+            and verify_plugin_repository_create.rc | default(1) == 0
+          when: verify_plugin_repository_create is defined
 
     # --- Guests (ADR 0020) ---------------------------------------------------
 

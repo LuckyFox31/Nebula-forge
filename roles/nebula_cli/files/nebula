@@ -115,6 +115,16 @@
                                  in the tokens file (ADR 0022); exit status 3 when the servers changed
     nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
                                  remove an MCP server, and the tokens no server references any more
+    nebula config plugin show --global|--proto <proto>
+                                 print in JSON the marketplaces and plugins of Claude of a level, and their
+                                 Skills also copied as Skills: see nebula config plugin --help
+    nebula config plugin marketplace add <address> [--ref R] --global|--proto <proto>
+    nebula config plugin marketplace remove <name> --global|--proto <proto>
+                                 add a marketplace, a repository of GitHub maybe pinned on a ref, or remove
+                                 one and its plugins, through claude plugin
+    nebula config plugin install|enable|disable|update|uninstall <plugin@marketplace> --global|--proto <proto>
+                                 the same for a plugin, at the scope user, or project in the folder of the
+                                 Proto, never committed
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -3688,6 +3698,232 @@ def forget_proto_tokens(config):
         print(f"Could not forget the tokens of its MCP servers: {error}", file=sys.stderr)
 
 
+# The plugins of Claude of a level (ADR 0021), through the CLI of Claude Code itself, claude plugin: global,
+# at the scope user, run from the home of dev, for every session, the Nursery and the Pulsars included; or
+# of a Proto, at the scope project, run from its folder, declared in its .claude/settings.json, never
+# committed by nebula. A marketplace is a repository of GitHub, maybe pinned on a ref. Names reach claude as
+# arguments, after --, never through a shell.
+PLUGIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+PLUGIN_ID = re.compile(rf"{PLUGIN_NAME.pattern}@{PLUGIN_NAME.pattern}")
+PLUGIN_REF = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]{0,254}")
+PLUGIN_ACTIONS = ("install", "enable", "disable", "update", "uninstall")
+PLUGIN_DONE = {"install": "Installed", "enable": "Enabled", "disable": "Disabled", "update": "Updated",
+               "uninstall": "Uninstalled"}
+# A clone of a marketplace can wait on GitHub: never longer than that.
+PLUGIN_TIMEOUT = 300
+PLUGIN_JSON_FORMAT = """\
+nebula config plugin show prints one JSON object, for the Observatory. Fields may be added, never renamed
+nor removed:
+
+  {"level": "proto",                   global, or proto
+   "proto": "shop",                    the Proto of the level; null when global
+   "settings": "/home/dev/protos/shop/.claude/settings.json",
+                                       where its marketplaces are declared and its plugins enabled
+   "committed": false,                 of a Proto: whether that file is committed as it is on disk, which its
+                                       Pulsars need, once pushed; null when global
+   "error": null,                      why claude could not list the plugins; else null
+   "marketplaces": [{                  those the level declares
+     "name": "mattpocock",
+     "source": {"source": "github", "repo": "mattpocock/skills", "ref": "v1.3.0"},   as declared
+     "repository": "mattpocock/skills",   its repository of GitHub, or the URL of its git; null otherwise
+     "ref": "v1.3.0"}],                the branch or tag it is pinned on; null for its default branch
+   "plugins": [{                       those installed at the level
+     "id": "mattpocock-skills@mattpocock",
+     "name": "mattpocock-skills",
+     "marketplace": "mattpocock",
+     "version": "1.3.0",
+     "enabled": true,
+     "skills": ["grilling", "tdd"],    the names of its Skills, sorted
+     "duplicates": ["tdd"]}],          those also copied as Skills the sessions of the level see (nebula
+                                       skill): Claude would show them twice
+   "available": [{                     those of the marketplaces Claude knows, not installed at the level
+     "id": "lint@acme", "name": "lint", "marketplace": "acme", "description": "Lints",
+     "skills": [], "duplicates": []}]}
+"""
+
+
+def plugin_settings(proto, config):
+    """The settings.json of a level, where Claude Code declares its marketplaces and enables its plugins; a
+    link is refused, as for the rest of the configuration."""
+    return config_path("settings", proto, config)
+
+
+def claude_plugin(proto, config, *arguments):
+    """Runs claude plugin from the folder of the level, its arguments as given, never through a shell. No SSH
+    key is on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh, from the start,
+    rather than through the SSH address Claude Code tries first, before it falls back to HTTPS. Returns what
+    it printed; NebulaError with its message."""
+    environment = {**gh_environment(), "GIT_CONFIG_COUNT": "1",
+                   "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_0": "git@github.com:"}
+    try:
+        result = subprocess.run([config["claude"], "plugin", *arguments], capture_output=True, text=True,
+                                cwd=config_dir(proto, config), env=environment, stdin=subprocess.DEVNULL,
+                                timeout=PLUGIN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise NebulaError(f"claude plugin {arguments[0]} took more than {PLUGIN_TIMEOUT // 60} minutes: stopped") from None
+    except OSError as error:
+        raise NebulaError(f"cannot run {config['claude']}: {error}") from None
+    if result.returncode != 0:
+        message = "\n".join(part.strip() for part in (result.stderr, result.stdout) if part.strip())
+        raise NebulaError(f"claude plugin {arguments[0]} failed: {message or f'exit status {result.returncode}'}")
+    return result.stdout
+
+
+def plugin_skills(root, manifest_skills=None):
+    """The names of the Skills of a plugin, sorted: the folders its plugin.json names (a Skill, or a folder of
+    them), or else those of its skills/ folder, as Claude Code finds them."""
+    root = pathlib.Path(root)
+    if manifest_skills is None:
+        try:
+            manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+        except (OSError, ValueError):
+            manifest = {}
+        manifest_skills = manifest.get("skills") if isinstance(manifest, dict) else None
+    paths = manifest_skills if isinstance(manifest_skills, list) else ["skills"]
+    if isinstance(manifest_skills, str):
+        paths = [manifest_skills]
+    names = set()
+    for path in paths:
+        if not isinstance(path, str):
+            continue
+        folder = (root / path).resolve()
+        if not folder.is_relative_to(root.resolve()) or not folder.is_dir():
+            continue
+        folders = [folder] if (folder / SKILL_FILE).is_file() else [child for child in folder.iterdir() if is_skill_folder(child)]
+        names.update(describe_skill(child)[0] for child in folders)
+    return sorted(names)
+
+
+def plugin_scope(proto):
+    """The scope of claude plugin for a level."""
+    return "user" if proto is None else "project"
+
+
+def copied_skills(proto, config):
+    """The names of the Skills copied by nebula skill, or written by hand, that the sessions a plugin of the level
+    reaches see: the global ones, and those of the Proto, or of every Proto for a global plugin."""
+    protos = [proto] if proto is not None else [folder.name for folder in proto_folders(config["protos_dir"])]
+    folders = [global_skills_dir()] + [skills_dir(name, config) for name in protos]
+    return {path.name for folder in folders if folder.is_dir() for path in folder.iterdir() if is_skill_folder(path)}
+
+
+def declared_marketplaces(settings_path):
+    """The marketplaces a settings.json declares, sorted by name; NebulaError when it is no JSON object."""
+    data, _ = read_config_file(settings_path)
+    settings = settings_object(data.decode(errors="replace"), settings_path) if data else {}
+    declared = settings.get("extraKnownMarketplaces", {})
+    if not isinstance(declared, dict):
+        raise NebulaError(f"extraKnownMarketplaces of {settings_path} is no JSON object")
+    marketplaces = []
+    for name, entry in sorted(declared.items()):
+        source = entry.get("source", {}) if isinstance(entry, dict) else {}
+        source = source if isinstance(source, dict) else {}
+        repository = source.get("repo") or source.get("url")
+        marketplaces.append({"name": name, "source": source,
+                             "repository": repository if isinstance(repository, str) else None,
+                             "ref": source.get("ref") if isinstance(source.get("ref"), str) else None})
+    return marketplaces
+
+
+def show_plugins(proto, config):
+    path = plugin_settings(proto, config)
+    folder = config_dir(proto, config)
+    shown = {"level": GLOBAL if proto is None else PROTO, "proto": proto, "settings": str(path),
+             "committed": None if proto is None else is_committed(folder, path),
+             "error": None, "marketplaces": [], "plugins": [], "available": []}
+    try:
+        shown["marketplaces"] = declared_marketplaces(path)
+        listed = json.loads(claude_plugin(proto, config, "list", "--json", "--available"))
+        locations = {entry.get("name"): entry.get("installLocation")
+                     for entry in json.loads(claude_plugin(proto, config, "marketplace", "list", "--json"))}
+    except NebulaError as error:
+        shown["error"] = str(error)
+        print(json.dumps(shown, indent=2))
+        return
+    except ValueError as error:
+        shown["error"] = f"claude plugin list printed no JSON: {error}"
+        print(json.dumps(shown, indent=2))
+        return
+    copied = copied_skills(proto, config)
+
+    def described(identifier, extra):
+        name, _, marketplace = identifier.partition("@")
+        return {"id": identifier, "name": name, "marketplace": marketplace, **extra}
+
+    for plugin in listed.get("installed", []):
+        project = plugin.get("projectPath")
+        if not isinstance(plugin.get("id"), str) or plugin.get("scope") != plugin_scope(proto) or (proto is not None and (
+                not isinstance(project, str) or pathlib.Path(project).resolve() != folder.resolve())):
+            continue
+        skills = plugin_skills(plugin["installPath"]) if plugin.get("installPath") else []
+        shown["plugins"].append(described(plugin["id"], {
+            "version": plugin.get("version"), "enabled": bool(plugin.get("enabled")),
+            "skills": skills, "duplicates": sorted(copied.intersection(skills))}))
+    installed = {plugin["id"] for plugin in shown["plugins"]}
+    for plugin in listed.get("available", []):
+        identifier = plugin.get("pluginId")
+        if not isinstance(identifier, str) or identifier in installed:
+            continue
+        # Its Skills are known before it is installed only when it lies in its marketplace.
+        location, source = locations.get(plugin.get("marketplaceName")), plugin.get("source")
+        skills = plugin_skills(pathlib.Path(location) / source) if location and isinstance(source, str) else []
+        shown["available"].append(described(identifier, {
+            "description": plugin.get("description", ""), "skills": skills,
+            "duplicates": sorted(copied.intersection(skills))}))
+    shown["plugins"].sort(key=lambda plugin: plugin["id"])
+    shown["available"].sort(key=lambda plugin: plugin["id"])
+    print(json.dumps(shown, indent=2))
+
+
+def plugin_done(done, proto):
+    if proto is None:
+        print(f"{done}: every Claude session loads it once restarted, the Nursery and the Pulsars included")
+    else:
+        print(f"{done}, not committed: the session of {proto} loads it once restarted, its Pulsars once its "
+              ".claude/settings.json is committed and pushed")
+
+
+def add_marketplace(address, ref, proto, config):
+    """Adds a marketplace, a whole repository of GitHub, at the scope of the level, maybe pinned on a ref."""
+    source = parse_address(address)
+    if source.path:
+        raise NebulaError(f"a marketplace is a whole repository: give {source.repository}, not one of its folders")
+    if ref is not None and source.ref is not None:
+        raise NebulaError("give the ref once: in the address, or with --ref")
+    ref = ref if ref is not None else source.ref
+    if ref is not None and (not PLUGIN_REF.fullmatch(ref) or ".." in ref):
+        raise NebulaError(f"invalid ref '{ref}': give a branch, a tag or a commit")
+    plugin_settings(proto, config)
+    with config_lock(config):
+        claude_plugin(proto, config, "marketplace", "add", f"--scope={plugin_scope(proto)}", "--",
+                      source.repository + (f"#{ref}" if ref else ""))
+    plugin_done(f"Added the marketplace {source.repository}" + (f" at {ref}" if ref else ""), proto)
+
+
+def check_plugin_name(name, pattern, what):
+    if not pattern.fullmatch(name):
+        raise NebulaError(f"invalid {what} '{name}': use letters, digits, ., _ and -"
+                          + (", as plugin@marketplace" if pattern is PLUGIN_ID else ""))
+
+
+def remove_marketplace(name, proto, config):
+    """Removes a marketplace, and the plugins Claude Code installed from it."""
+    check_plugin_name(name, PLUGIN_NAME, "name of marketplace")
+    plugin_settings(proto, config)
+    with config_lock(config):
+        claude_plugin(proto, config, "marketplace", "remove", "--", name)
+    plugin_done(f"Removed the marketplace {name} and its plugins", proto)
+
+
+def change_plugin(action, plugin, proto, config):
+    """Installs, enables, disables, updates or uninstalls a plugin, at the scope of the level."""
+    check_plugin_name(plugin, PLUGIN_ID, "plugin")
+    plugin_settings(proto, config)
+    with config_lock(config):
+        claude_plugin(proto, config, action, f"--scope={plugin_scope(proto)}", "--", plugin)
+    plugin_done(f"{PLUGIN_DONE[action]} the plugin {plugin}", proto)
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -4065,6 +4301,41 @@ def parse_arguments():
             help="the sha256 nebula config mcp show gave, or none when there were no servers",
         )
         action_parser.add_argument("name")
+    config_plugin_parser = config_actions.add_parser(
+        "plugin", help="read and change the marketplaces and plugins of Claude of a level, through claude plugin",
+        epilog=PLUGIN_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    plugin_actions = config_plugin_parser.add_subparsers(dest="plugin_action", required=True)
+
+    def plugin_level(action_parser):
+        level = action_parser.add_mutually_exclusive_group(required=True)
+        level.add_argument("--global", dest="global_level", action="store_true",
+                           help="the scope user of Claude: for every session, the Nursery and the Pulsars included")
+        level.add_argument("--proto", metavar="PROTO",
+                           help="the scope project of a Proto, in its .claude/settings.json, never committed by nebula")
+
+    plugin_show_parser = plugin_actions.add_parser(
+        "show", help="print in JSON the marketplaces and plugins of a level, and the Skills copied twice",
+        epilog=PLUGIN_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    plugin_level(plugin_show_parser)
+    plugin_marketplace_parser = plugin_actions.add_parser("marketplace", help="add or remove a marketplace of plugins")
+    marketplace_actions = plugin_marketplace_parser.add_subparsers(dest="marketplace_action", required=True)
+    marketplace_add_parser = marketplace_actions.add_parser(
+        "add", help="add a marketplace, a repository of GitHub (owner/repository or its address), maybe pinned on a ref",
+    )
+    marketplace_add_parser.add_argument("--ref", help="the branch, tag or commit to pin it on; its default branch otherwise")
+    marketplace_add_parser.add_argument("address")
+    marketplace_remove_parser = marketplace_actions.add_parser(
+        "remove", help="remove a marketplace, by its name, and the plugins installed from it",
+    )
+    marketplace_remove_parser.add_argument("name")
+    plugin_level(marketplace_add_parser)
+    plugin_level(marketplace_remove_parser)
+    for action in PLUGIN_ACTIONS:
+        action_parser = plugin_actions.add_parser(action, help=f"{action} a plugin, named plugin@marketplace")
+        plugin_level(action_parser)
+        action_parser.add_argument("plugin")
     arguments = parser.parse_args()
     # <proto>.<pulsar>, as the units of a Pulsar give them.
     for command, run_parser, field in (("pulse", pulse_run_parser, "pulsar"), ("pulsar", pulsar_run_parser, "name")):
@@ -4134,6 +4405,15 @@ def main():
             set_mcp(arguments.name, arguments.proto, arguments.expect, sys.stdin.read(), config, arguments.new)
         elif arguments.command == "config" and arguments.action == "mcp":
             change_mcp(arguments.name, arguments.proto, arguments.expect, None, {}, config)
+        elif arguments.command == "config" and arguments.action == "plugin" and arguments.plugin_action == "show":
+            show_plugins(arguments.proto, config)
+        elif arguments.command == "config" and arguments.action == "plugin" and arguments.plugin_action == "marketplace":
+            if arguments.marketplace_action == "add":
+                add_marketplace(arguments.address, arguments.ref, arguments.proto, config)
+            else:
+                remove_marketplace(arguments.name, arguments.proto, config)
+        elif arguments.command == "config" and arguments.action == "plugin":
+            change_plugin(arguments.plugin_action, arguments.plugin, arguments.proto, config)
         elif arguments.command == "config":
             write_config(arguments.file, arguments.proto, arguments.expect, sys.stdin.read(), config)
         elif arguments.command == "session":

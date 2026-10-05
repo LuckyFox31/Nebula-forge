@@ -6,6 +6,8 @@ import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
+import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
+import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
@@ -25,6 +27,7 @@ export function readsOnly(args: string[]): boolean {
   const command = words.slice(0, 2).join(" ");
   return (
     words.slice(0, 3).join(" ") === "config mcp show" ||
+    words.slice(0, 3).join(" ") === "config plugin show" ||
     ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
@@ -118,6 +121,18 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "config mcp set":
     case "config mcp remove":
       return changeMcp(state, option("proto") ?? null, names[0]!, option("expect")!, words[2] === "set" ? input : null, flags.includes("--new"));
+    case "config plugin show":
+      return json(showPlugins(state, option("proto") ?? null));
+    case "config plugin marketplace add":
+      return addMarketplace(state, option("proto") ?? null, names[0]!, option("ref") ?? null);
+    case "config plugin marketplace remove":
+      return removeMarketplace(state, option("proto") ?? null, names[0]!);
+    case "config plugin install":
+    case "config plugin enable":
+    case "config plugin disable":
+    case "config plugin update":
+    case "config plugin uninstall":
+      return changePlugin(state, option("proto") ?? null, words[2] as PluginVerb, names[0]!);
     case "config show":
       return json(showConfig(state, option("proto") ?? null));
     case "config write settings":
@@ -196,6 +211,7 @@ function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   state.protos = state.protos.filter((proto) => proto.name !== name);
   state.skills = state.skills.filter((skill) => skill.proto !== name);
   forgetProtoMcp(state, name);
+  forgetProtoPlugins(state, name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

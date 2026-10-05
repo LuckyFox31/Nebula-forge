@@ -327,10 +327,14 @@ fi
 FAKE_CLAUDE = """\
 #!PYTHON
 import json, os, subprocess, sys, time
-call = {"args": sys.argv[1:], "prompt": sys.stdin.read(), "cwd": os.getcwd(),
-        "project": os.environ.get("COMPOSE_PROJECT_NAME")}
+call = {"args": sys.argv[1:], "prompt": "" if sys.argv[1:2] == ["plugin"] else sys.stdin.read(), "cwd": os.getcwd(),
+        "project": os.environ.get("COMPOSE_PROJECT_NAME"),
+        "git_config": [[os.environ.get(f"GIT_CONFIG_KEY_{index}"), os.environ.get(f"GIT_CONFIG_VALUE_{index}")]
+                       for index in range(int(os.environ.get("GIT_CONFIG_COUNT", "0")))]}
 with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as calls:
     calls.write(json.dumps(call) + "\\n")
+if sys.argv[1:2] == ["plugin"]:
+    os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(__file__), "fake-claude-plugin"), *sys.argv[2:]])
 if os.environ.get("FAKE_CLAUDE_RUN"):
     subprocess.run(["sh", "-c", os.environ["FAKE_CLAUDE_RUN"]])
 scenario = os.environ.get("FAKE_CLAUDE", "success")
@@ -356,6 +360,136 @@ elif scenario == "hang":
     time.sleep(30)
     print("finished", file=sys.stderr)
 sys.exit(1)
+"""
+
+# claude plugin, as Claude Code 2.1.117 behaves: the marketplaces it can clone are those of the JSON object
+# FAKE_CLAUDE_MARKETPLACES, {"owner/repo": {"name": ..., "plugins": {name: {"description", "version",
+# "skills": [...]}}}}. What it knows is in ~/.claude/plugins/fake-state.json; a marketplace is declared, and
+# a plugin enabled, in the settings.json of its scope: ~/.claude/settings.json (user), or .claude/settings.json
+# of the folder it runs in (project). A plugin is copied into ~/.claude/plugins/cache, its Skills in
+# skills/<name>/SKILL.md; a marketplace into ~/.claude/plugins/marketplaces/<name>, each plugin in
+# plugins/<name>. Fails as claude does, with ✘ and a message, when FAKE_CLAUDE_PLUGIN_FAILS is set too.
+FAKE_CLAUDE_PLUGIN = """\
+#!PYTHON
+import json, os, pathlib, shutil, sys
+args = sys.argv[1:]
+home = pathlib.Path.home()
+state_path = home / ".claude/plugins/fake-state.json"
+state = json.loads(state_path.read_text()) if state_path.exists() else {"marketplaces": {}, "installed": []}
+catalog = json.loads(os.environ.get("FAKE_CLAUDE_MARKETPLACES", "{}"))
+def option(*names, default=None):
+    for index, arg in enumerate(args):
+        if arg in names:
+            return args[index + 1]
+        if arg.partition("=")[0] in names and "=" in arg:
+            return arg.partition("=")[2]
+    return default
+def fail(message):
+    print(f"\\u2718 {message}", file=sys.stderr)
+    sys.exit(1)
+def settings_path(scope):
+    return home / ".claude/settings.json" if scope == "user" else pathlib.Path.cwd() / ".claude/settings.json"
+def change_settings(scope, change):
+    path = settings_path(scope)
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    change(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings, indent=2))
+def enabled(record):
+    path = home / ".claude/settings.json" if record["scope"] == "user" else pathlib.Path(record["projectPath"]) / ".claude/settings.json"
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    return settings.get("enabledPlugins", {}).get(record["id"], False)
+def find(plugin, scope):
+    for record in state["installed"]:
+        if record["id"] == plugin and record["scope"] == scope and (scope == "user" or record["projectPath"] == os.getcwd()):
+            return record
+    fail(f'Plugin "{plugin}" is not installed at {scope} scope')
+def save():
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state))
+if os.environ.get("FAKE_CLAUDE_PLUGIN_FAILS"):
+    fail(os.environ["FAKE_CLAUDE_PLUGIN_FAILS"])
+words = [arg for arg in args if not arg.startswith("-")]
+if args[:2] == ["marketplace", "add"]:
+    source = words[2]
+    repository, _, ref = source.partition("#")
+    if repository not in catalog:
+        fail(f"Failed to add marketplace: Failed to clone marketplace repository: git@github.com:{repository}.git")
+    name = catalog[repository]["name"]
+    location = home / ".claude/plugins/marketplaces" / name
+    for plugin, details in catalog[repository]["plugins"].items():
+        for skill in details.get("skills", []):
+            (location / "plugins" / plugin / "skills" / skill).mkdir(parents=True, exist_ok=True)
+            (location / "plugins" / plugin / "skills" / skill / "SKILL.md").write_text(f"---\\nname: {skill}\\n---\\n")
+    state["marketplaces"][name] = {"repo": repository, "ref": ref or None, "installLocation": str(location)}
+    scope = option("--scope", default="user")
+    declared = {"source": "github", "repo": repository, **({"ref": ref} if ref else {})}
+    change_settings(scope, lambda settings: settings.setdefault("extraKnownMarketplaces", {}).update({name: {"source": declared}}))
+    save()
+    print(f"\\u2714 Successfully added marketplace: {name} (declared in {scope} settings)")
+elif args[:2] == ["marketplace", "list"]:
+    print(json.dumps([{"name": name, "source": "github", "repo": known["repo"], "installLocation": known["installLocation"]}
+                      for name, known in state["marketplaces"].items()]))
+elif args[:2] == ["marketplace", "remove"]:
+    name = words[2]
+    if name not in state["marketplaces"]:
+        fail(f"Marketplace '{name}' not found")
+    shutil.rmtree(state["marketplaces"].pop(name)["installLocation"], ignore_errors=True)
+    state["installed"] = [record for record in state["installed"] if not record["id"].endswith("@" + name)]
+    for scope in ("user", "project"):
+        if settings_path(scope).exists():
+            def forget(settings):
+                settings.get("extraKnownMarketplaces", {}).pop(name, None)
+                for plugin in [plugin for plugin in settings.get("enabledPlugins", {}) if plugin.endswith("@" + name)]:
+                    del settings["enabledPlugins"][plugin]
+            change_settings(scope, forget)
+    save()
+    print(f"\\u2714 Successfully removed marketplace: {name}")
+elif args[0] in ("install", "i"):
+    plugin, scope = words[1], option("-s", "--scope", default="user")
+    name, _, marketplace = plugin.partition("@")
+    known = state["marketplaces"].get(marketplace)
+    details = catalog.get(known["repo"], {}).get("plugins", {}).get(name) if known else None
+    if details is None:
+        fail(f'Plugin "{plugin}" not found in any configured marketplace')
+    path = home / ".claude/plugins/cache" / marketplace / name / details["version"]
+    for skill in details.get("skills", []):
+        (path / "skills" / skill).mkdir(parents=True, exist_ok=True)
+        (path / "skills" / skill / "SKILL.md").write_text(f"---\\nname: {skill}\\n---\\n")
+    state["installed"].append({"id": plugin, "version": details["version"], "scope": scope, "installPath": str(path),
+                               **({"projectPath": os.getcwd()} if scope == "project" else {})})
+    change_settings(scope, lambda settings: settings.setdefault("enabledPlugins", {}).update({plugin: True}))
+    save()
+    print(f'Installing plugin "{plugin}"...\\u2714 Successfully installed plugin: {plugin} (scope: {scope})')
+elif args[0] in ("enable", "disable"):
+    plugin, scope = words[1], option("-s", "--scope")
+    find(plugin, scope)
+    change_settings(scope, lambda settings: settings.setdefault("enabledPlugins", {}).update({plugin: args[0] == "enable"}))
+    print(f"\\u2714 Successfully {args[0]}d plugin: {plugin.partition('@')[0]} (scope: {scope})")
+elif args[0] == "update":
+    plugin, scope = words[1], option("-s", "--scope", default="user")
+    find(plugin, scope)
+    print(f"\\u2714 {plugin.partition('@')[0]} is already at the latest version.")
+elif args[0] in ("uninstall", "remove"):
+    plugin, scope = words[1], option("-s", "--scope", default="user")
+    state["installed"].remove(find(plugin, scope))
+    change_settings(scope, lambda settings: settings.setdefault("enabledPlugins", {}).pop(plugin, None))
+    save()
+    print(f"\\u2714 Successfully uninstalled plugin: {plugin.partition('@')[0]} (scope: {scope})")
+elif args[0] == "list":
+    installed = [{**record, "enabled": enabled(record)} for record in state["installed"]]
+    if "--available" not in args:
+        print(json.dumps(installed))
+        sys.exit(0)
+    ids = {record["id"] for record in installed}
+    available = [{"pluginId": f"{plugin}@{name}", "name": plugin, "description": details["description"],
+                  "marketplaceName": name, "source": f"./plugins/{plugin}"}
+                 for name, known in state["marketplaces"].items()
+                 for plugin, details in catalog.get(known["repo"], {}).get("plugins", {}).items()
+                 if f"{plugin}@{name}" not in ids]
+    print(json.dumps({"installed": installed, "available": available}))
+else:
+    fail(f"unknown command {' '.join(args)}")
 """
 
 # The identity of the commits of the tests, and of the commands of their Pulses.
@@ -397,6 +531,7 @@ class NebulaCliTest(unittest.TestCase):
         self.claude.parent.mkdir()
         self.claude.write_text(FAKE_CLAUDE.replace("PYTHON", sys.executable))
         self.claude.chmod(0o755)
+        (self.claude.parent / "fake-claude-plugin").write_text(FAKE_CLAUDE_PLUGIN.replace("PYTHON", sys.executable))
         self.claude_calls = self.root / "claude-calls.jsonl"
         (self.root / "tmp").mkdir()
         self.log = self.root / "calls.log"
@@ -5169,6 +5304,201 @@ class NebulaCliTest(unittest.TestCase):
         for args in (("config", "mcp", "show"), ("config", "mcp", "set", "--global", "--", "x"),
                      ("config", "mcp", "remove", "--expect=none", "--", "x"),
                      ("config", "mcp", "remove", "--global", "--expect=none")):
+            with self.subTest(args=args):
+                self.assertEqual(self.nebula(*args).returncode, 2)
+
+    # --- config plugin ---------------------------------------------------------
+
+    MARKETPLACES = {
+        "mattpocock/skills": {"name": "mattpocock", "plugins": {
+            "mattpocock-skills": {"description": "Skills of Matt", "version": "1.3.0", "skills": ["tdd", "grilling"]},
+        }},
+        "acme/tools": {"name": "acme", "plugins": {
+            "lint": {"description": "Lints", "version": "0.1.0", "skills": []},
+        }},
+    }
+
+    def plugin(self, *args):
+        return self.nebula("config", "plugin", *args, FAKE_CLAUDE_MARKETPLACES=json.dumps(self.MARKETPLACES))
+
+    def show_plugins(self, *level):
+        result = self.plugin("show", *level)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def plugin_calls(self):
+        if not self.claude_calls.exists():
+            return []
+        calls = [json.loads(line) for line in self.claude_calls.read_text().splitlines()]
+        return [call for call in calls if call["args"][:1] == ["plugin"]]
+
+    def changing_calls(self):
+        """The calls of claude plugin that change something: never the lists."""
+        return [call["args"] for call in self.plugin_calls() if "list" not in call["args"]]
+
+    def test_plugin_show_without_plugins(self):
+        self.assertEqual(self.show_plugins("--global"), {
+            "level": "global", "proto": None, "settings": str(self.home / ".claude/settings.json"), "committed": None,
+            "error": None, "marketplaces": [], "plugins": [], "available": [],
+        })
+
+    def test_plugin_marketplace_add_runs_claude_from_the_home_of_dev_over_https(self):
+        result = self.plugin("marketplace", "add", "--global", "--", "https://github.com/mattpocock/skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("restart", result.stdout)
+        call = self.plugin_calls()[0]
+        self.assertEqual(call["args"], ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills"])
+        self.assertEqual(call["cwd"], str(self.home.resolve()))
+        # No SSH key on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh.
+        self.assertIn(["url.https://github.com/.insteadOf", "git@github.com:"], call["git_config"])
+        shown = self.show_plugins("--global")
+        self.assertEqual(shown["marketplaces"], [{
+            "name": "mattpocock", "source": {"source": "github", "repo": "mattpocock/skills"},
+            "repository": "mattpocock/skills", "ref": None,
+        }])
+        self.assertEqual(shown["available"], [{
+            "id": "mattpocock-skills@mattpocock", "name": "mattpocock-skills", "marketplace": "mattpocock",
+            "description": "Skills of Matt", "skills": ["grilling", "tdd"], "duplicates": [],
+        }])
+
+    def test_plugin_marketplace_add_pins_a_ref(self):
+        for address, ref in (("mattpocock/skills", "v1.3.0"), ("https://github.com/acme/tools/tree/main", None)):
+            with self.subTest(address=address):
+                args = ["marketplace", "add", "--global", *([f"--ref={ref}"] if ref else []), "--", address]
+                self.assertEqual(self.plugin(*args).returncode, 0)
+        self.assertEqual(self.changing_calls(), [
+            ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills#v1.3.0"],
+            ["plugin", "marketplace", "add", "--scope=user", "--", "acme/tools#main"],
+        ])
+        self.assertEqual([(entry["name"], entry["ref"]) for entry in self.show_plugins("--global")["marketplaces"]],
+                         [("acme", "main"), ("mattpocock", "v1.3.0")])
+
+    def test_plugin_marketplace_add_refuses_what_is_no_repository_of_github(self):
+        for args, message in (
+            (["--", "not an address"], "not an address of GitHub"),
+            (["--", "https://github.com/acme/tools/tree/main/plugins"], "a whole repository"),
+            (["--ref=v1", "--", "https://github.com/acme/tools/tree/main"], "give the ref once"),
+            (["--ref=-x", "--", "acme/tools"], "invalid ref"),
+            (["--ref=a b", "--", "acme/tools"], "invalid ref"),
+        ):
+            with self.subTest(args=args):
+                result = self.plugin("marketplace", "add", "--global", *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+        self.assertEqual(self.plugin_calls(), [])
+
+    def test_plugin_install_globally_tells_its_skills_already_copied(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        (self.skills / "tdd").mkdir(parents=True)
+        (self.skills / "tdd/SKILL.md").write_text("---\nname: tdd\n---\n")
+        self.assertEqual(self.show_plugins("--global")["available"][0]["duplicates"], ["tdd"])
+        result = self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("restart", result.stdout)
+        self.assertEqual(self.changing_calls()[-1], ["plugin", "install", "--scope=user", "--", "mattpocock-skills@mattpocock"])
+        shown = self.show_plugins("--global")
+        self.assertEqual(shown["plugins"], [{
+            "id": "mattpocock-skills@mattpocock", "name": "mattpocock-skills", "marketplace": "mattpocock",
+            "version": "1.3.0", "enabled": True, "skills": ["grilling", "tdd"], "duplicates": ["tdd"],
+        }])
+        self.assertEqual(shown["available"], [])
+
+    def test_plugin_global_tells_its_skills_copied_on_a_proto(self):
+        folder = self.add_proto("shop")
+        (folder / ".claude/skills/grilling").mkdir(parents=True)
+        (folder / ".claude/skills/grilling/SKILL.md").write_text("---\nname: grilling\n---\n")
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.assertEqual(self.show_plugins("--global")["available"][0]["duplicates"], ["grilling"])
+
+    def test_plugin_enable_disable_update_and_uninstall_at_its_scope(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        for action, enabled in (("disable", False), ("enable", True), ("update", True)):
+            with self.subTest(action=action):
+                result = self.plugin(action, "--global", "--", "mattpocock-skills@mattpocock")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.changing_calls()[-1], ["plugin", action, "--scope=user", "--", "mattpocock-skills@mattpocock"])
+                self.assertEqual(self.show_plugins("--global")["plugins"][0]["enabled"], enabled)
+        self.assertEqual(self.plugin("uninstall", "--global", "--", "mattpocock-skills@mattpocock").returncode, 0)
+        self.assertEqual(self.changing_calls()[-1], ["plugin", "uninstall", "--scope=user", "--", "mattpocock-skills@mattpocock"])
+        self.assertEqual(self.show_plugins("--global")["plugins"], [])
+
+    def test_plugin_of_a_proto_runs_in_its_folder_at_the_project_scope_without_committing(self):
+        folder = self.add_proto("shop")
+        subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+        self.add_proto("blog")
+        (self.skills / "grilling").mkdir(parents=True)
+        (self.skills / "grilling/SKILL.md").write_text("---\nname: grilling\n---\n")
+        (folder / ".claude/skills/tdd").mkdir(parents=True)
+        (folder / ".claude/skills/tdd/SKILL.md").write_text("---\nname: tdd\n---\n")
+        for args in (["marketplace", "add", "--proto=shop", "--", "mattpocock/skills"],
+                     ["install", "--proto=shop", "--", "mattpocock-skills@mattpocock"]):
+            result = self.plugin(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("not committed", result.stdout)
+        self.assertEqual(self.changing_calls(), [
+            ["plugin", "marketplace", "add", "--scope=project", "--", "mattpocock/skills"],
+            ["plugin", "install", "--scope=project", "--", "mattpocock-skills@mattpocock"],
+        ])
+        self.assertEqual({call["cwd"] for call in self.plugin_calls()}, {str(folder.resolve())})
+        settings = json.loads((folder / ".claude/settings.json").read_text())
+        self.assertEqual(settings["enabledPlugins"], {"mattpocock-skills@mattpocock": True})
+        status = subprocess.run(["git", "-C", str(folder), "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status.strip(), "?? .claude/")
+        shown = self.show_plugins("--proto=shop")
+        self.assertEqual((shown["level"], shown["proto"], shown["committed"]), ("proto", "shop", False))
+        self.assertEqual(shown["settings"], str(folder / ".claude/settings.json"))
+        self.assertEqual([entry["name"] for entry in shown["marketplaces"]], ["mattpocock"])
+        # The global Skills and those of the Proto: both seen by its session, beside those of the plugin.
+        self.assertEqual(shown["plugins"][0]["duplicates"], ["grilling", "tdd"])
+        # Neither the global level nor another Proto has it.
+        self.assertEqual(self.show_plugins("--global")["plugins"], [])
+        self.assertEqual(self.show_plugins("--global")["marketplaces"], [])
+        self.assertEqual(self.show_plugins("--proto=blog")["plugins"], [])
+        self.assertEqual(self.plugin("disable", "--proto=shop", "--", "mattpocock-skills@mattpocock").returncode, 0)
+        self.assertEqual(self.changing_calls()[-1], ["plugin", "disable", "--scope=project", "--", "mattpocock-skills@mattpocock"])
+
+    def test_plugin_marketplace_remove(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        result = self.plugin("marketplace", "remove", "--global", "--", "mattpocock")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.changing_calls()[-1], ["plugin", "marketplace", "remove", "--", "mattpocock"])
+        shown = self.show_plugins("--global")
+        self.assertEqual((shown["marketplaces"], shown["plugins"]), ([], []))
+
+    def test_plugin_refuses_names_claude_would_misread_without_running_it(self):
+        for action, name in (("install", "mattpocock-skills"), ("install", "-x@y"), ("enable", "a@b c"),
+                             ("uninstall", "a@b;rm -rf ~"), ("update", "a@"), ("marketplace remove", "-all"),
+                             ("marketplace remove", "a/b")):
+            with self.subTest(action=action, name=name):
+                result = self.plugin(*action.split(), "--global", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("invalid", result.stderr)
+        self.assertEqual(self.plugin_calls(), [])
+
+    def test_plugin_tells_why_claude_failed(self):
+        result = self.nebula("config", "plugin", "install", "--global", "--", "nothing@nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not found in any configured marketplace", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        result = self.nebula("config", "plugin", "show", "--global", FAKE_CLAUDE_PLUGIN_FAILS="Claude is down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Claude is down", json.loads(result.stdout)["error"])
+
+    def test_plugin_refuses_a_settings_file_reached_through_a_link(self):
+        folder = self.add_proto("shop")
+        (self.root / "elsewhere").mkdir()
+        (folder / ".claude").symlink_to(self.root / "elsewhere")
+        result = self.plugin("install", "--proto=shop", "--", "mattpocock-skills@mattpocock")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.plugin_calls(), [])
+        self.assertEqual(self.plugin("show", "--proto=nothing").returncode, 1)
+
+    def test_plugin_needs_a_level_and_a_name(self):
+        for args in (("config", "plugin", "show"), ("config", "plugin", "install", "--", "a@b"),
+                     ("config", "plugin", "install", "--global"), ("config", "plugin", "marketplace", "add", "--global")):
             with self.subTest(args=args):
                 self.assertEqual(self.nebula(*args).returncode, 2)
 

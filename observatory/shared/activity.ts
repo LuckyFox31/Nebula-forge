@@ -96,11 +96,30 @@ export function isMcpAction(action: ActivityAction): action is McpAction {
   return (MCP_ACTIONS as readonly string[]).includes(action);
 }
 
+/** The changes of the marketplaces of plugins of a level, each on one (marketplace): its address when added, its name when removed. */
+export const MARKETPLACE_ACTIONS = ["config-marketplace-add", "config-marketplace-remove"] as const;
+
+/** The changes of the plugins of a level, each on one (plugin, as plugin@marketplace), through claude plugin. */
+export const PLUGIN_ACTIONS = [
+  "config-plugin-install",
+  "config-plugin-enable",
+  "config-plugin-disable",
+  "config-plugin-update",
+  "config-plugin-uninstall",
+] as const;
+export type PluginAction = (typeof PLUGIN_ACTIONS)[number] | (typeof MARKETPLACE_ACTIONS)[number];
+
+/** Whether the action changes a marketplace or a plugin. */
+export function isPluginAction(action: ActivityAction): action is PluginAction {
+  return (PLUGIN_ACTIONS as readonly string[]).includes(action) || (MARKETPLACE_ACTIONS as readonly string[]).includes(action);
+}
+
 /**
  * The changes of the configuration of Claude (ADR 0021), global with no Proto, or of a Proto: its
- * settings.json, its CLAUDE.md, its MCP servers. Each takes effect once the sessions it concerns restart.
+ * settings.json, its CLAUDE.md, its MCP servers, its plugins. Each takes effect once the sessions it
+ * concerns restart.
  */
-export const CONFIG_ACTIONS = ["config-settings", "config-claude-md", ...MCP_ACTIONS] as const;
+export const CONFIG_ACTIONS = ["config-settings", "config-claude-md", ...MCP_ACTIONS, ...MARKETPLACE_ACTIONS, ...PLUGIN_ACTIONS] as const;
 export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
 
 /** Whether the action changes the configuration of Claude. */
@@ -146,6 +165,10 @@ export interface ActionTarget {
   source?: string;
   /** The MCP server it adds, edits or removes, for the actions on one; absent otherwise. Never a token. */
   mcp?: string;
+  /** The plugin it acts on, as plugin@marketplace, for the actions on one; absent otherwise. */
+  plugin?: string;
+  /** The marketplace it adds (its address, #ref when pinned) or removes (its name); absent otherwise. */
+  marketplace?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
