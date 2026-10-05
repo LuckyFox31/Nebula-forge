@@ -19,8 +19,12 @@ La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle 
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
-Le journal des actions faites par l'Observatory (quoi, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
+Le journal des actions faites sur Nebula depuis l'Observatory ou l'Eyepiece (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
+
+**Eyepiece** (oculaire) :
+Le Mod de Nebula, présent d'office dans chaque session Claude ouverte sur Nebula (Nursery, Protos), sauf dans les Pulsars : une vue réduite de l'Observatory depuis la session (état et Previews du Proto, métriques du serveur, actions sur le Proto). Il peut être mis en veille depuis l'Observatory, jamais retiré.
+_À éviter_ : mod Nebula, widget, barre Nebula
 
 **Guest** :
 Une adresse email, autre que celle du propriétaire, autorisée par l'Observatory à ouvrir les Previews de Protos choisis un à un, pour une durée limitée ou sans limite. Un Proto créé plus tard n'est jamais partagé d'office. Un Guest ne voit que des Previews : jamais l'Observatory, code-server ni le serveur ; Nebula reste celui d'une seule personne. Comme Activity, c'est un mot courant que l'interface traduit (Invité, Invitado, Gast).
@@ -59,6 +63,10 @@ _À éviter_ : run, exécution, lancement
 **Skill** :
 Un skill de Claude Code (un dossier d'instructions que Claude suit à la demande), installé sur Nebula soit **global**, visible de tous les Protos, y compris ceux créés plus tard, de la Nursery et des Pulsars, soit sur **un Proto**, versionné dans son dépôt. Il reste figé sur la version installée jusqu'à une mise à jour explicite. Terme de Claude Code, gardé tel quel et jamais traduit.
 _À éviter_ : compétence, extension, plugin (un plugin est autre chose dans Claude Code)
+
+**Mod** :
+Un plugin de Claude Code qui exécute du code dans les sessions Claude : il dessine dans leur interface (sur le téléphone comme dans le terminal) et peut intercepter ce que fait Claude. Il s'installe comme tout plugin, en global ou sur un Proto, et s'exécute avec les droits de l'utilisateur du serveur. Terme de Claude Code, gardé tel quel et jamais traduit.
+_À éviter_ : extension, addon, module
 
 **First Light** (`first-light`) :
 Le Proto d'exemple créé une seule fois à l'installation de Nebula, pour montrer et vérifier la chaîne complète ; supprimable.
