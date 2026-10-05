@@ -70,7 +70,8 @@ export function seedPlugins(): DemoPlugins {
 export function showPlugins(state: DemoState, proto: string | null): PluginConfig {
   checkProto(state, proto);
   const level = proto ?? "";
-  const copied = new Set(state.skills.filter((skill) => skill.proto === null || skill.proto === proto).map((skill) => skill.name));
+  // A global plugin reaches every session: the Skills of every Proto would show twice in theirs.
+  const copied = new Set(state.skills.filter((skill) => proto === null || skill.proto === null || skill.proto === proto).map((skill) => skill.name));
   const duplicates = (skills: string[]) => skills.filter((skill) => copied.has(skill)).sort();
   const offered = (id: string) => {
     const [name, marketplace] = id.split("@") as [string, string];

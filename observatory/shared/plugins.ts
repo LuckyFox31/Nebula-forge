@@ -56,12 +56,6 @@ export interface PluginConfig {
 export const PLUGIN_VERBS = ["install", "enable", "disable", "update", "uninstall"] as const;
 export type PluginVerb = (typeof PLUGIN_VERBS)[number];
 
-/** A plugin as the CLI takes it: plugin@marketplace. */
-export const PLUGIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-/** The name of a marketplace, as the CLI takes it. */
-export const MARKETPLACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
 /** The route of the plugins of a level in the API: global with no Proto. */
 export function pluginsPath(proto: string | null): string {
   return proto === null ? "/configurations/global/plugins" : `/configurations/protos/${encodeURIComponent(proto)}/plugins`;

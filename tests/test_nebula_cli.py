@@ -5347,7 +5347,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("restart", result.stdout)
         call = self.plugin_calls()[0]
-        self.assertEqual(call["args"], ["plugin", "marketplace", "add", "--", "mattpocock/skills"])
+        self.assertEqual(call["args"], ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills"])
         self.assertEqual(call["cwd"], str(self.home.resolve()))
         # No SSH key on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh.
         self.assertIn(["url.https://github.com/.insteadOf", "git@github.com:"], call["git_config"])
@@ -5367,8 +5367,8 @@ class NebulaCliTest(unittest.TestCase):
                 args = ["marketplace", "add", "--global", *([f"--ref={ref}"] if ref else []), "--", address]
                 self.assertEqual(self.plugin(*args).returncode, 0)
         self.assertEqual(self.changing_calls(), [
-            ["plugin", "marketplace", "add", "--", "mattpocock/skills#v1.3.0"],
-            ["plugin", "marketplace", "add", "--", "acme/tools#main"],
+            ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills#v1.3.0"],
+            ["plugin", "marketplace", "add", "--scope=user", "--", "acme/tools#main"],
         ])
         self.assertEqual([(entry["name"], entry["ref"]) for entry in self.show_plugins("--global")["marketplaces"]],
                          [("acme", "main"), ("mattpocock", "v1.3.0")])
@@ -5402,6 +5402,13 @@ class NebulaCliTest(unittest.TestCase):
             "version": "1.3.0", "enabled": True, "skills": ["grilling", "tdd"], "duplicates": ["tdd"],
         }])
         self.assertEqual(shown["available"], [])
+
+    def test_plugin_global_tells_its_skills_copied_on_a_proto(self):
+        folder = self.add_proto("shop")
+        (folder / ".claude/skills/grilling").mkdir(parents=True)
+        (folder / ".claude/skills/grilling/SKILL.md").write_text("---\nname: grilling\n---\n")
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.assertEqual(self.show_plugins("--global")["available"][0]["duplicates"], ["grilling"])
 
     def test_plugin_enable_disable_update_and_uninstall_at_its_scope(self):
         self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")

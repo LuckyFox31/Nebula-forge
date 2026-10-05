@@ -3794,10 +3794,16 @@ def plugin_skills(root, manifest_skills=None):
     return sorted(names)
 
 
+def plugin_scope(proto):
+    """The scope of claude plugin for a level."""
+    return "user" if proto is None else "project"
+
+
 def copied_skills(proto, config):
-    """The names of the Skills copied by nebula skill, or written by hand, that the sessions of a level see: the
-    global ones, and those of the Proto."""
-    folders = [global_skills_dir()] + ([] if proto is None else [skills_dir(proto, config)])
+    """The names of the Skills copied by nebula skill, or written by hand, that the sessions a plugin of the level
+    reaches see: the global ones, and those of the Proto, or of every Proto for a global plugin."""
+    protos = [proto] if proto is not None else [folder.name for folder in proto_folders(config["protos_dir"])]
+    folders = [global_skills_dir()] + [skills_dir(name, config) for name in protos]
     return {path.name for folder in folders if folder.is_dir() for path in folder.iterdir() if is_skill_folder(path)}
 
 
@@ -3844,10 +3850,9 @@ def show_plugins(proto, config):
         name, _, marketplace = identifier.partition("@")
         return {"id": identifier, "name": name, "marketplace": marketplace, **extra}
 
-    level_scope = "user" if proto is None else "project"
     for plugin in listed.get("installed", []):
         project = plugin.get("projectPath")
-        if plugin.get("scope") != level_scope or (proto is not None and (
+        if not isinstance(plugin.get("id"), str) or plugin.get("scope") != plugin_scope(proto) or (proto is not None and (
                 not isinstance(project, str) or pathlib.Path(project).resolve() != folder.resolve())):
             continue
         skills = plugin_skills(plugin["installPath"]) if plugin.get("installPath") else []
@@ -3856,8 +3861,8 @@ def show_plugins(proto, config):
             "skills": skills, "duplicates": sorted(copied.intersection(skills))}))
     installed = {plugin["id"] for plugin in shown["plugins"]}
     for plugin in listed.get("available", []):
-        identifier = plugin.get("pluginId", "")
-        if identifier in installed:
+        identifier = plugin.get("pluginId")
+        if not isinstance(identifier, str) or identifier in installed:
             continue
         # Its Skills are known before it is installed only when it lies in its marketplace.
         location, source = locations.get(plugin.get("marketplaceName")), plugin.get("source")
@@ -3890,7 +3895,7 @@ def add_marketplace(address, ref, proto, config):
         raise NebulaError(f"invalid ref '{ref}': give a branch, a tag or a commit")
     plugin_settings(proto, config)
     with config_lock(config):
-        claude_plugin(proto, config, "marketplace", "add", *([] if proto is None else ["--scope=project"]), "--",
+        claude_plugin(proto, config, "marketplace", "add", f"--scope={plugin_scope(proto)}", "--",
                       source.repository + (f"#{ref}" if ref else ""))
     plugin_done(f"Added the marketplace {source.repository}" + (f" at {ref}" if ref else ""), proto)
 
@@ -3915,7 +3920,7 @@ def change_plugin(action, plugin, proto, config):
     check_plugin_name(plugin, PLUGIN_ID, "plugin")
     plugin_settings(proto, config)
     with config_lock(config):
-        claude_plugin(proto, config, action, f"--scope={'user' if proto is None else 'project'}", "--", plugin)
+        claude_plugin(proto, config, action, f"--scope={plugin_scope(proto)}", "--", plugin)
     plugin_done(f"{PLUGIN_DONE[action]} the plugin {plugin}", proto)
 
 
