@@ -20,7 +20,7 @@ import { usePluginsStore } from "@/stores/plugins";
 // plugin. A plugin whose Skills are also copied as Skills warns that Claude would show them twice. Global:
 // at the scope user, for every session, the Pulsars included. Of a Proto: declared in its
 // .claude/settings.json, never committed by Nebula. A session loads a change once restarted: each one
-// concerned shows "Restart needed", and nothing restarts by itself.
+// concerned shows "Restart needed", and nothing restarts by itself, as the MCP servers above it tell.
 const props = defineProps<{
   /** The Proto of the plugins; null for the global ones. */
   proto: string | null;
@@ -221,8 +221,6 @@ onMounted(() => store.load(props.proto));
         <p v-else-if="config && config.marketplaces.length" class="text-xs text-muted-foreground">{{ t("plugins.noneAvailable") }}</p>
       </CardContent>
     </Card>
-
-    <p class="text-xs text-muted-foreground">{{ t("claudeConfig.restartHint") }}</p>
 
     <ConfirmDialog
       :open="removingMarketplace !== null"
