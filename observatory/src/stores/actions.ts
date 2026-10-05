@@ -7,6 +7,7 @@ import {
   actionKey,
   DISK_ACTIONS,
   isConfigAction,
+  isMcpAction,
   isDeletion,
   isPulsarsSwitch,
   isSkillAction,
@@ -17,6 +18,7 @@ import {
   sessionAction,
 } from "../../shared/activity";
 import { configFile, configPath } from "../../shared/claude-config";
+import { mcpPath } from "../../shared/mcp";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
@@ -101,6 +103,15 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ ...target, service: null }, body);
   }
 
+  /**
+   * Adds, edits or removes an MCP server (target.mcp) of a level, with the servers as read (expect),
+   * and for a server its new config and its tokens: these go to the API once, never kept here. One at a
+   * time, as the other changes of the configuration. Tells whether it succeeded.
+   */
+  function runOnMcp(target: Omit<ActionTarget, "service">, body: { expect: string; server?: unknown; tokens?: Record<string, string | null> }): Promise<boolean> {
+    return start({ ...target, service: null }, target.action === "config-mcp-add" ? { ...body, name: target.mcp } : body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -122,12 +133,16 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [] }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp }: ActionTarget): string {
+  if (isMcpAction(action)) {
+    if (action === "config-mcp-add") return mcpPath(proto);
+    return `${mcpPath(proto)}/${encodeURIComponent(mcp!)}${action === "config-mcp-remove" ? "/remove" : ""}`;
+  }
   if (isConfigAction(action)) return `${configPath(proto)}/${configFile(action)}`;
   if (isSkillAction(action)) {
     const level = proto === null ? "/configurations/global/skills" : `/configurations/protos/${encodeURIComponent(proto)}/skills`;

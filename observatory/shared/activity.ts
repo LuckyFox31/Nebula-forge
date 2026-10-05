@@ -87,11 +87,20 @@ export function isSkillAction(action: ActivityAction): boolean {
   return (SKILL_ACTIONS as readonly string[]).includes(action);
 }
 
+/** The changes of the MCP servers of a level (ADR 0022), each on one server (mcp), its tokens included. */
+export const MCP_ACTIONS = ["config-mcp-add", "config-mcp-edit", "config-mcp-remove"] as const;
+export type McpAction = (typeof MCP_ACTIONS)[number];
+
+/** Whether the action changes an MCP server. */
+export function isMcpAction(action: ActivityAction): action is McpAction {
+  return (MCP_ACTIONS as readonly string[]).includes(action);
+}
+
 /**
  * The changes of the configuration of Claude (ADR 0021), global with no Proto, or of a Proto: its
- * settings.json, its CLAUDE.md. Each takes effect once the sessions it concerns restart.
+ * settings.json, its CLAUDE.md, its MCP servers. Each takes effect once the sessions it concerns restart.
  */
-export const CONFIG_ACTIONS = ["config-settings", "config-claude-md"] as const;
+export const CONFIG_ACTIONS = ["config-settings", "config-claude-md", ...MCP_ACTIONS] as const;
 export type ConfigAction = (typeof CONFIG_ACTIONS)[number];
 
 /** Whether the action changes the configuration of Claude. */
@@ -135,6 +144,8 @@ export interface ActionTarget {
   skills?: string[];
   /** The address of the source it installs Skills from, or updates them from, as given; absent otherwise. */
   source?: string;
+  /** The MCP server it adds, edits or removes, for the actions on one; absent otherwise. Never a token. */
+  mcp?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */

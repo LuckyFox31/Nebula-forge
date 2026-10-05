@@ -37,7 +37,8 @@ backup_docker_volumes_dir: /var/lib/docker/volumes
 
 # Left out of the backup, wherever they are: dependencies and build caches, rebuilt from the Proto
 # itself. Directories tagged as caches (CACHEDIR.TAG, as cargo does) are left out too. An absolute
-# path leaves out that path only: the claude.ai login of dev, renewed by claude auth login.
+# path leaves out that path only: the claude.ai login of dev, renewed by claude auth login, and the
+# tokens of the MCP servers, typed again after a restore (ADR 0022).
 backup_excludes:
   - node_modules
   - bower_components
@@ -59,6 +60,7 @@ backup_excludes:
   - .gradle
   - .cache
   - "{{ claude_home }}/.claude/.credentials.json"
+  - "{{ nebula_cli_mcp_tokens_file }}"
 
 # The test Proto of the verification playbook, backed up by its check: nebula-backup restore never
 # brings it back, should the latest snapshot be the one of a verification.

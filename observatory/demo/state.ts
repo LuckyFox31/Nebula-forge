@@ -6,6 +6,7 @@ import type { CliProto } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
 import type { InstalledSkill } from "../shared/skills.ts";
 import type { DemoConfigs } from "./claude-config.ts";
+import type { DemoMcp } from "./mcp.ts";
 
 // The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
 // (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
@@ -33,6 +34,10 @@ export interface DemoState {
   skills: InstalledSkill[];
   /** The CLAUDE.md and settings.json of each level, as nebula config shows them. */
   configs: DemoConfigs;
+  /** The MCP servers of each level, as nebula config mcp shows them. */
+  mcp: DemoMcp;
+  /** The tokens of the MCP servers by name: never shown, as in the tokens file of Nebula. */
+  tokens: Record<string, string>;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

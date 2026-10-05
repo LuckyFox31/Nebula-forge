@@ -406,13 +406,14 @@ class NebulaCliTest(unittest.TestCase):
         self.guests = self.home / ".config/nebula/guests.json"
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.skills = self.home / ".claude/skills"
+        self.mcp_tokens = self.home / ".config/nebula/mcp.env"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\nproxy_network = proxy\n"
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
-            f"skills_file = {self.skills_state}\n"
+            f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
         )
         self.env = {
@@ -4891,6 +4892,283 @@ class NebulaCliTest(unittest.TestCase):
         for args in (("config", "show"), ("config", "write", "settings", "--expect=none"),
                      ("config", "write", "--global", "--expect=none"),
                      ("config", "write", "settings", "--global")):
+            with self.subTest(args=args):
+                self.assertEqual(self.nebula(*args).returncode, 2)
+
+    # --- config: the MCP servers and their tokens (ADR 0022) -------------------
+
+    def show_mcp(self, *level):
+        result = self.nebula("config", "mcp", "show", *level)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def set_mcp(self, name, level, expect, server, tokens=None, new=False):
+        payload = {"server": server, **({} if tokens is None else {"tokens": tokens})}
+        return subprocess.run(
+            [sys.executable, CLI, "config", "mcp", "set", *level, f"--expect={expect}", *(["--new"] if new else []), "--", name],
+            capture_output=True, text=True, cwd=self.root, env=self.env, input=json.dumps(payload),
+        )
+
+    def remove_mcp(self, name, level, expect):
+        return self.nebula("config", "mcp", "remove", *level, f"--expect={expect}", "--", name)
+
+    def tokens_text(self):
+        return self.mcp_tokens.read_text() if self.mcp_tokens.exists() else ""
+
+    GITHUB = {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+              "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${NEBULA_MCP_GITHUB}"}}
+    LINEAR = {"type": "http", "url": "https://mcp.linear.app/mcp",
+              "headers": {"Authorization": "Bearer ${NEBULA_MCP_LINEAR}"}}
+
+    def test_mcp_show_without_servers(self):
+        self.assertEqual(self.show_mcp("--global"), {
+            "level": "global", "proto": None, "path": str(self.home / ".claude.json"), "sha256": "none",
+            "error": None, "committed": None, "servers": [], "tokens_file": str(self.mcp_tokens),
+        })
+
+    def test_mcp_set_writes_only_the_servers_of_claude_json_and_the_token_apart(self):
+        (self.home / ".claude.json").write_text(json.dumps({"numStartups": 3, "projects": {"/x": {}}}))
+        (self.home / ".claude.json").chmod(0o600)
+        result = self.set_mcp("github", ["--global"], "none", self.GITHUB, {"NEBULA_MCP_GITHUB": "ghp_secret 1\"$x\\"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("ghp_secret", result.stdout + result.stderr)
+        self.assertIn("restart", result.stdout)
+        claude = self.claude_config()
+        self.assertEqual(claude, {"numStartups": 3, "projects": {"/x": {}}, "mcpServers": {"github": self.GITHUB}})
+        self.assertNotIn("ghp_secret", (self.home / ".claude.json").read_text())
+        self.assertEqual((self.home / ".claude.json").stat().st_mode & 0o777, 0o600)
+        # A file of environment of systemd, readable by dev alone: the value comes back as given.
+        self.assertEqual(self.mcp_tokens.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.mcp_tokens.parent.stat().st_mode & 0o777, 0o700)
+        self.assertIn('NEBULA_MCP_GITHUB="ghp_secret 1\\"\\$x\\\\"', self.tokens_text())
+
+        shown = self.show_mcp("--global")
+        self.assertNotIn("ghp_secret", json.dumps(shown))
+        self.assertEqual(shown["sha256"], hashlib.sha256(
+            json.dumps({"github": self.GITHUB}, sort_keys=True).encode()).hexdigest())
+        self.assertEqual(shown["servers"], [{
+            "name": "github", "config": self.GITHUB,
+            "variables": [{"name": "NEBULA_MCP_GITHUB", "token": True, "present": True}], "missing": False,
+        }])
+
+    def test_mcp_show_tells_a_missing_token(self):
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "linear": self.LINEAR,
+            "local": {"command": "${HOME}/bin/mcp", "args": ["${PORT:-8080}", "${NOPE_UNSET}"]},
+        }}))
+        servers = {server["name"]: server for server in self.show_mcp("--global")["servers"]}
+        self.assertEqual(servers["linear"]["variables"], [{"name": "NEBULA_MCP_LINEAR", "token": True, "present": False}])
+        self.assertTrue(servers["linear"]["missing"])
+        # A variable of the environment is present; one with a default is never missing.
+        self.assertEqual(servers["local"]["variables"], [{"name": "HOME", "token": False, "present": True},
+                                                         {"name": "NOPE_UNSET", "token": False, "present": False}])
+        self.assertTrue(servers["local"]["missing"])
+
+    def test_mcp_set_replaces_keeps_and_removes_tokens(self):
+        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "one"}).returncode, 0)
+        digest = self.show_mcp("--global")["sha256"]
+        # Without tokens, the one in place stays.
+        changed = {**self.LINEAR, "url": "https://mcp.linear.app/sse", "type": "sse"}
+        self.assertEqual(self.set_mcp("linear", ["--global"], digest, changed).returncode, 0)
+        self.assertIn('NEBULA_MCP_LINEAR="one"', self.tokens_text())
+        digest = self.show_mcp("--global")["sha256"]
+        self.assertEqual(self.set_mcp("linear", ["--global"], digest, changed, {"NEBULA_MCP_LINEAR": "two"}).returncode, 0)
+        self.assertNotIn("one", self.tokens_text())
+        self.assertIn('NEBULA_MCP_LINEAR="two"', self.tokens_text())
+        digest = self.show_mcp("--global")["sha256"]
+        self.assertEqual(self.set_mcp("linear", ["--global"], digest, changed, {"NEBULA_MCP_LINEAR": None}).returncode, 0)
+        self.assertNotIn("NEBULA_MCP_LINEAR", self.tokens_text())
+        self.assertTrue(self.show_mcp("--global")["servers"][0]["missing"])
+
+    def test_mcp_set_forgets_a_token_no_server_references_any_more(self):
+        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "one"}).returncode, 0)
+        renamed = {**self.LINEAR, "headers": {"Authorization": "Bearer ${NEBULA_MCP_LINEAR_2}"}}
+        result = self.set_mcp("linear", ["--global"], self.show_mcp("--global")["sha256"], renamed,
+                              {"NEBULA_MCP_LINEAR_2": "two"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("NEBULA_MCP_LINEAR=", self.tokens_text())
+        self.assertIn('NEBULA_MCP_LINEAR_2="two"', self.tokens_text())
+
+    def test_mcp_set_refuses_tokens_it_cannot_keep_apart(self):
+        cases = (
+            ({"GITHUB_TOKEN": "x"}, "NEBULA_MCP_"),
+            ({"NEBULA_MCP_OTHER": "x"}, "not referenced"),
+            ({"NEBULA_MCP_GITHUB": "a\nb"}, "new line"),
+            ({"NEBULA_MCP_GITHUB": ""}, "empty"),
+            ({"NEBULA_MCP_GITHUB": 3}, "string"),
+        )
+        for tokens, message in cases:
+            with self.subTest(tokens=tokens):
+                result = self.set_mcp("github", ["--global"], "none", self.GITHUB, tokens)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.home / ".claude.json").exists())
+                self.assertFalse(self.mcp_tokens.exists())
+
+    def test_mcp_set_refuses_an_invalid_server(self):
+        cases = (
+            ("bad name", self.GITHUB, "name"),
+            ("github", {"type": "stdio", "command": ""}, "command"),
+            ("github", {"type": "stdio", "command": "npx", "args": "-y"}, "args"),
+            ("github", {"type": "stdio", "command": "npx", "env": {"A": 1}}, "env"),
+            ("github", {"type": "http", "url": "ftp://x"}, "url"),
+            ("github", {"type": "http", "url": "https://x", "headers": ["a"]}, "headers"),
+            ("github", {"type": "ws", "url": "https://x"}, "type"),
+            ("github", [1], "JSON object"),
+        )
+        for name, server, message in cases:
+            with self.subTest(name=name, server=server):
+                result = self.set_mcp(name, ["--global"], "none", server)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.home / ".claude.json").exists())
+        result = subprocess.run([sys.executable, CLI, "config", "mcp", "set", "--global", "--expect=none", "--", "x"],
+                                capture_output=True, text=True, cwd=self.root, env=self.env, input="{nope")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_mcp_set_refuses_servers_changed_since_they_were_read(self):
+        self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB).returncode, 0)
+        read = self.show_mcp("--global")["sha256"]
+        # A change of the rest of ~/.claude.json, as Claude makes all the time, is no change of the servers.
+        claude = self.claude_config()
+        claude["numStartups"] = 9
+        (self.home / ".claude.json").write_text(json.dumps(claude))
+        self.assertEqual(self.show_mcp("--global")["sha256"], read)
+        claude["mcpServers"]["other"] = self.LINEAR
+        (self.home / ".claude.json").write_text(json.dumps(claude))
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.set_mcp("github", ["--global"], expect, self.GITHUB, {"NEBULA_MCP_GITHUB": "x"})
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("changed since", result.stderr)
+                self.assertFalse(self.mcp_tokens.exists())
+        result = self.remove_mcp("github", ["--global"], read)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("github", self.claude_config()["mcpServers"])
+
+    def test_mcp_remove_removes_the_server_and_its_tokens(self):
+        self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, {"NEBULA_MCP_GITHUB": "x"}).returncode, 0)
+        self.assertEqual(self.set_mcp("linear", ["--global"], self.show_mcp("--global")["sha256"], self.LINEAR,
+                                      {"NEBULA_MCP_LINEAR": "y"}).returncode, 0)
+        result = self.remove_mcp("github", ["--global"], self.show_mcp("--global")["sha256"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.claude_config()["mcpServers"]), ["linear"])
+        self.assertNotIn("NEBULA_MCP_GITHUB", self.tokens_text())
+        self.assertIn("NEBULA_MCP_LINEAR", self.tokens_text())
+        result = self.remove_mcp("nope", ["--global"], self.show_mcp("--global")["sha256"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no MCP server named 'nope'", result.stderr)
+
+    def test_mcp_of_a_proto_is_written_in_its_repository_without_committing(self):
+        folder = self.add_repository_proto("shop")
+        before = self.proto_commits(folder)
+        shown = self.show_mcp("--proto", "shop")
+        self.assertEqual((shown["level"], shown["path"], shown["committed"]), ("proto", str(folder / ".mcp.json"), False))
+        result = self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "secret"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        mcp = folder / ".mcp.json"
+        # Only the reference goes into the repository: it can be committed.
+        self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {"linear": self.LINEAR}})
+        self.assertNotIn("secret", mcp.read_text())
+        self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text())
+        self.assertEqual(self.proto_commits(folder), before)
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertNotIn("secret", (folder / ".claude/settings.local.json").read_text())
+        shown = self.show_mcp("--proto", "shop")
+        self.assertEqual(shown["sha256"], self.sha256(mcp))
+        self.assertFalse(shown["committed"])
+        self.commit_proto(folder, "MCP")
+        self.assertTrue(self.show_mcp("--proto", "shop")["committed"])
+
+        # A token another level still references stays when a server goes.
+        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR).returncode, 0)
+        self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
+        self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {}})
+        self.assertIn("NEBULA_MCP_LINEAR", self.tokens_text())
+
+    def test_mcp_set_new_refuses_a_server_that_exists(self):
+        self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, new=True).returncode, 0)
+        result = self.set_mcp("github", ["--global"], self.show_mcp("--global")["sha256"], self.LINEAR,
+                              {"NEBULA_MCP_LINEAR": "x"}, new=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already", result.stderr)
+        self.assertEqual(self.claude_config()["mcpServers"], {"github": self.GITHUB})
+        self.assertFalse(self.mcp_tokens.exists())
+
+    def test_mcp_of_a_proto_is_approved_for_its_session_and_no_longer_once_removed(self):
+        folder = self.add_repository_proto("shop")
+        local = folder / ".claude/settings.local.json"
+        local.parent.mkdir()
+        local.write_text(json.dumps({"enabledMcpjsonServers": ["other"], "model": "opus"}))
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR).returncode, 0)
+        # Claude Code loads a server of a .mcp.json once approved in an untracked settings.local.json of a
+        # trusted folder: its session, headless, cannot ask.
+        self.assertEqual(json.loads(local.read_text()), {"enabledMcpjsonServers": ["other", "linear"], "model": "opus"})
+        mcp = folder / ".mcp.json"
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], self.sha256(mcp), self.LINEAR).returncode, 0)
+        self.assertEqual(json.loads(local.read_text())["enabledMcpjsonServers"], ["other", "linear"])
+        # Untracked for good, without touching a file of the repository: git never offers to commit it.
+        ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "--quiet", ".claude/settings.local.json"])
+        self.assertEqual(ignored.returncode, 0)
+        self.assertEqual(subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "--", ".claude"],
+                                        capture_output=True, text=True).stdout, "")
+        self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
+        self.assertEqual(json.loads(local.read_text())["enabledMcpjsonServers"], ["other"])
+        exclude = (folder / ".git/info/exclude").read_text().splitlines()
+        self.assertEqual(exclude.count("/.claude/settings.local.json"), 1)
+
+    def test_mcp_of_a_proto_refuses_settings_local_it_cannot_read(self):
+        folder = self.add_repository_proto("shop")
+        (folder / ".claude").mkdir()
+        (folder / ".claude/settings.local.json").write_text("{nope")
+        result = self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("settings.local.json", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((folder / ".mcp.json").exists())
+
+    def test_mcp_of_a_proto_keeps_the_rest_of_its_file_and_tells_one_unreadable(self):
+        folder = self.add_repository_proto("shop")
+        mcp = folder / ".mcp.json"
+        mcp.write_text('{"mcpServers": {}, "other": 1}\n')
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], self.sha256(mcp), self.LINEAR).returncode, 0)
+        self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {"linear": self.LINEAR}, "other": 1})
+        mcp.write_text("{nope")
+        shown = self.show_mcp("--proto", "shop")
+        self.assertIsNotNone(shown["error"])
+        self.assertEqual(shown["servers"], [])
+        result = self.set_mcp("linear", ["--proto", "shop"], self.sha256(mcp), self.LINEAR)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("JSON", result.stderr)
+        self.assertEqual(mcp.read_text(), "{nope")
+
+    def test_mcp_refuses_a_file_reached_through_a_link(self):
+        target = self.root / "elsewhere.json"
+        target.write_text("{}")
+        (self.home / ".claude.json").symlink_to(target)
+        self.assertIn("symbolic link", self.nebula("config", "mcp", "show", "--global").stderr)
+        result = self.set_mcp("github", ["--global"], "none", self.GITHUB)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(target.read_text(), "{}")
+
+    def test_deleting_a_proto_forgets_the_tokens_only_it_used(self):
+        folder = self.add_repository_proto("shop")
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "x"}).returncode, 0)
+        self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, {"NEBULA_MCP_GITHUB": "y"}).returncode, 0)
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(folder.exists())
+        self.assertNotIn("NEBULA_MCP_LINEAR", self.tokens_text())
+        self.assertIn("NEBULA_MCP_GITHUB", self.tokens_text())
+
+    def test_mcp_needs_a_level_a_name_and_what_it_expects(self):
+        for args in (("config", "mcp", "show"), ("config", "mcp", "set", "--global", "--", "x"),
+                     ("config", "mcp", "remove", "--expect=none", "--", "x"),
+                     ("config", "mcp", "remove", "--global", "--expect=none")):
             with self.subTest(args=args):
                 self.assertEqual(self.nebula(*args).returncode, 2)
 

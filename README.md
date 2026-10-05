@@ -233,6 +233,13 @@ becomes your Nebula again.
                                                   # replace one with stdin, only if unchanged since read;
                                                   # never changes permissions.defaultMode, which Ansible
                                                   # enforces; those of a Proto are never committed
+  nebula config mcp show --global|--proto <proto> # the MCP servers of a level, in JSON, and whether a
+                                                  # token is missing; never a token
+  nebula config mcp set <name> --global|--proto <proto> --expect <sha256|none>
+                                                  # add or replace an MCP server read as JSON on stdin;
+                                                  # its tokens go to ~/.config/nebula/mcp.env, never
+                                                  # backed up, referred to as ${NEBULA_MCP_...}
+  nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.

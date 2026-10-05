@@ -117,6 +117,14 @@
     verify_config_env: NEBULA_VERIFY_CONFIG
     verify_config_proto: nebula-verify-config
     verify_config_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_config_proto }}"
+    # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
+    # through the Observatory a test MCP server whose fake token goes to the tokens file; its session,
+    # restarted, has it in its environment; a backup leaves the file out; then the Proto is deleted, and
+    # the token with it. On a Proto of its own: the files and the sessions of the owner stay untouched.
+    verify_mcp_proto: nebula-verify-mcp
+    verify_mcp_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_mcp_proto }}"
+    verify_mcp_server: nebula-verify
+    verify_mcp_token_name: NEBULA_MCP_NEBULA_VERIFY
     # A Proto exposed by hand, shared through the Observatory with a test Guest that requires MFA,
     # until a few minutes ahead, then deleted. The address is never used: the Guest never logs in.
     verify_guests_proto: nebula-verify-guests
@@ -5189,6 +5197,280 @@
           become: true
           become_user: root
           when: verify_config_proto_created is defined
+
+    # --- MCP servers and their tokens (ADR 0022) -------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the MCP servers
+      ansible.builtin.stat:
+        path: "{{ verify_mcp_proto_dir }}"
+      become: true
+      register: verify_mcp_existing
+
+    - name: Assert that the test Proto of the MCP servers does not exist
+      ansible.builtin.assert:
+        that: not verify_mcp_existing.stat.exists
+        fail_msg: "{{ verify_mcp_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    # A fresh fake token at each run: never a real one, and never the one of a run before.
+    - name: Draw the fake token of the test MCP server
+      ansible.builtin.set_fact:
+        verify_mcp_token: "fake-{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
+
+    - name: Check that a token of an MCP server stays apart, reaches a restarted session, and never the backup
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        - name: As dev, create the local test Proto of the MCP servers, with its Claude session
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, --, "{{ verify_mcp_proto }}"]
+          register: verify_mcp_proto_created
+          changed_when: true
+
+        - name: From the Mac, log in to the Observatory to add the test MCP server
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_mcp_login
+          no_log: true
+
+        - name: Add the test MCP server and restart the session through the Observatory
+          vars:
+            verify_mcp_headers:
+              Cookie: "{{ verify_mcp_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_mcp_login.json.csrfToken }}"
+            verify_mcp_api: "{{ verify_observatory_url }}/api/configurations/protos/{{ verify_mcp_proto }}/mcp"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the MCP servers of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_mcp_api }}"
+                headers: "{{ verify_mcp_headers }}"
+                status_code: [200]
+              register: verify_mcp_read
+
+            # A server that starts nothing: the session that loads it only fails to reach it.
+            - name: From the Mac, add the test MCP server with its fake token through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_mcp_api }}"
+                method: POST
+                headers: "{{ verify_mcp_headers }}"
+                body_format: json
+                body:
+                  name: "{{ verify_mcp_server }}"
+                  server:
+                    type: stdio
+                    command: "true"
+                    env:
+                      NEBULA_VERIFY_TOKEN: "${{ '{' }}{{ verify_mcp_token_name }}{{ '}' }}"
+                  tokens: "{{ {verify_mcp_token_name: verify_mcp_token} }}"
+                  expect: "{{ verify_mcp_read.json.mcp.sha256 }}"
+                return_content: true
+                status_code: [200]
+              register: verify_mcp_added
+              no_log: true
+
+            - name: From the Mac, read the MCP servers and the Protos through the Observatory once the server is added
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_mcp_headers }}"
+                return_content: true
+                status_code: [200]
+              loop: ["{{ verify_mcp_api }}", "{{ verify_observatory_url }}/api/protos"]
+              register: verify_mcp_after
+              no_log: true
+
+            - name: From the Mac, restart the Claude session of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/sessions/{{ verify_mcp_proto }}/restart"
+                method: POST
+                headers: "{{ verify_mcp_headers }}"
+                status_code: [200]
+              no_log: true
+
+            - name: From the Mac, read the Protos and Activity once the session is restarted
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_mcp_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_observatory_url }}/api/protos", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_mcp_restarted
+              no_log: true
+
+            - name: Assert that the Observatory never gives the token back, tells it present, asks for the restart and writes it in Activity
+              vars:
+                verify_mcp_listed: "{{ verify_mcp_after.results[0].json.mcp.servers | selectattr('name', 'equalto', verify_mcp_server) | list }}"
+                verify_mcp_entry: >-
+                  {{ (verify_mcp_restarted.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_mcp_proto)
+                      | selectattr('action', 'equalto', 'config-mcp-add') | list)[:1] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_mcp_token not in verify_mcp_added.content
+                  - verify_mcp_token not in verify_mcp_after.results[0].content
+                  - verify_mcp_listed | length == 1
+                  - not verify_mcp_listed[0].missing
+                  - >-
+                    verify_mcp_listed[0].variables == [{'name': verify_mcp_token_name, 'token': true, 'present': true}]
+                  - >-
+                    (verify_mcp_after.results[1].json.protos | selectattr('name', 'equalto', verify_mcp_proto)
+                    | map(attribute='restartNeeded') | list) == [true]
+                  - >-
+                    (verify_mcp_restarted.results[0].json.protos | selectattr('name', 'equalto', verify_mcp_proto)
+                    | map(attribute='restartNeeded') | list) == [false]
+                  - verify_mcp_entry | map(attribute='mcp') | list == [verify_mcp_server]
+                  - verify_mcp_entry | map(attribute='result') | list == ['succeeded']
+                fail_msg: >-
+                  the Observatory gave back the token, or lists {{ verify_mcp_listed | to_json }}, or did not ask to
+                  restart the session of {{ verify_mcp_proto }} then clear it, or wrote {{ verify_mcp_entry | to_json }}
+                  in Activity (the token, when given back, is hidden from this message)
+                quiet: true
+              no_log: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after adding the test MCP server
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_mcp_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_mcp_login.json.csrfToken is defined
+
+        - name: Read the .mcp.json of the test Proto, the tokens file and the approval of the server
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_mcp_proto_dir }}/.mcp.json", "{{ nebula_cli_mcp_tokens_file }}", "{{ verify_mcp_proto_dir }}/.claude/settings.local.json"]
+          become: true
+          become_user: root
+          register: verify_mcp_files
+          no_log: true
+
+        - name: As dev, ask git whether it ignores the approval of the server in the test Proto
+          ansible.builtin.command:
+            argv: [git, -C, "{{ verify_mcp_proto_dir }}", check-ignore, --quiet, .claude/settings.local.json]
+          register: verify_mcp_ignored
+          changed_when: false
+          failed_when: false
+
+        - name: Read who may read the tokens file
+          ansible.builtin.stat:
+            path: "{{ nebula_cli_mcp_tokens_file }}"
+          become: true
+          become_user: root
+          register: verify_mcp_tokens_stat
+
+        - name: As dev, read the main process of the restarted session of the test Proto
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_mcp_proto }}.service"
+            scope: user
+          register: verify_mcp_session
+
+        # One variable per line: /proc separates them with NUL.
+        - name: Read the environment of the restarted session of the test Proto
+          ansible.builtin.shell: tr '\0' '\n' < /proc/{{ verify_mcp_session.status.MainPID | int }}/environ
+          become: true
+          become_user: root
+          register: verify_mcp_environ
+          changed_when: false
+          no_log: true
+
+        - name: Assert that the token is in the tokens file alone, readable by dev alone, and in the environment of the session
+          vars:
+            verify_mcp_project: "{{ verify_mcp_files.results[0].content | b64decode }}"
+            verify_mcp_tokens: "{{ verify_mcp_files.results[1].content | b64decode }}"
+            verify_mcp_variable: "{{ verify_mcp_token_name }}={{ verify_mcp_token }}"
+          ansible.builtin.assert:
+            that:
+              - (verify_mcp_project | from_json).mcpServers[verify_mcp_server].env.NEBULA_VERIFY_TOKEN == '${' ~ verify_mcp_token_name ~ '}'
+              - verify_mcp_token not in verify_mcp_project
+              - >-
+                verify_mcp_server in ((verify_mcp_files.results[2].content | b64decode | from_json)
+                .enabledMcpjsonServers | default([]))
+              - verify_mcp_token not in (verify_mcp_files.results[2].content | b64decode)
+              - verify_mcp_ignored.rc == 0
+              - (verify_mcp_token_name ~ '="' ~ verify_mcp_token ~ '"') in verify_mcp_tokens.splitlines()
+              - verify_mcp_tokens_stat.stat.pw_name == claude_user
+              - verify_mcp_tokens_stat.stat.mode == '0600'
+              - verify_mcp_variable in verify_mcp_environ.stdout_lines
+            fail_msg: >-
+              the token is not where it belongs: in {{ nebula_cli_mcp_tokens_file }} alone
+              ({{ verify_mcp_tokens_stat.stat.pw_name | default('missing') }}, {{ verify_mcp_tokens_stat.stat.mode | default('') }};
+              expected {{ claude_user }}, 0600), referred to as {{ '${' ~ verify_mcp_token_name ~ '}' }} in
+              {{ verify_mcp_proto_dir }}/.mcp.json, and in the environment of claude-rc@{{ verify_mcp_proto }} once
+              restarted (EnvironmentFile=, claude role), the server approved in .claude/settings.local.json of the
+              Proto, which git ignores (check-ignore: {{ verify_mcp_ignored.rc }})
+            quiet: true
+
+        # The very service the timer starts, while the tokens file holds the test token.
+        - name: Back up now, the test token in the tokens file
+          ansible.builtin.command:  # noqa: command-instead-of-module (waits for a run already started by the timer, the module does not)
+            cmd: systemctl start {{ backup_unit }}.service
+          become: true
+          become_user: root
+          changed_when: true
+
+        - name: List the folder of the tokens file in the latest snapshot
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest, "{{ nebula_cli_mcp_tokens_file | dirname }}"]
+          become: true
+          become_user: root
+          register: verify_mcp_backup
+          changed_when: false
+
+        - name: Assert that the backup leaves the tokens file out
+          ansible.builtin.assert:
+            that:
+              - nebula_cli_mcp_tokens_file not in verify_mcp_backup.stdout_lines
+              - nebula_cli_skills_file in verify_mcp_backup.stdout_lines
+            fail_msg: >-
+              the latest snapshot should hold {{ nebula_cli_skills_file }}, never {{ nebula_cli_mcp_tokens_file }}:
+              {{ verify_mcp_backup.stdout_lines }}
+            quiet: true
+
+        - name: As dev, delete the test Proto of the MCP servers
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_mcp_proto }}"]
+          changed_when: true
+
+        - name: Read the tokens file once the test Proto is deleted
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_mcp_tokens_file }}"
+          become: true
+          become_user: root
+          register: verify_mcp_tokens_after
+          no_log: true
+
+        - name: Assert that the deletion of the test Proto removed the token only its server used
+          ansible.builtin.assert:
+            that: verify_mcp_token_name not in (verify_mcp_tokens_after.content | b64decode)
+            fail_msg: "{{ nebula_cli_mcp_tokens_file }} still holds {{ verify_mcp_token_name }}"
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the MCP servers, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_mcp_proto }}"]
+          register: verify_mcp_cleanup
+          changed_when: verify_mcp_cleanup.rc == 0
+          # Already deleted above when the check went to its end: then it refuses, and changes nothing.
+          failed_when: false
+          when: verify_mcp_proto_created is defined
 
     # --- Guests (ADR 0020) ---------------------------------------------------
 

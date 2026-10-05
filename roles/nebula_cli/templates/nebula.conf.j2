@@ -24,3 +24,5 @@ skills_file = {{ nebula_cli_skills_file }}
 # The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role): nebula config never
 # changes them, and refuses them in the settings of a Proto (ADR 0021).
 managed_settings = {{ nebula_cli_managed_settings | to_json }}
+# The tokens of the MCP servers, apart from their configuration, which only refers to them (ADR 0022).
+mcp_tokens_file = {{ nebula_cli_mcp_tokens_file }}

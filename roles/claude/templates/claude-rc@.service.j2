@@ -11,6 +11,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment=CLAUDE_RC_NAME=%i
+# The tokens of the MCP servers (ADR 0022), if any: read at each start, so a session sees a new token
+# once restarted.
+EnvironmentFile=-{{ claude_mcp_tokens_file }}
 WorkingDirectory={{ claude_protos_dir }}/%i
 ExecStart={{ claude_binary }} remote-control --name ${CLAUDE_RC_NAME} --spawn same-dir
 # Without a terminal, Remote Control still redraws its screen on its output every second: some

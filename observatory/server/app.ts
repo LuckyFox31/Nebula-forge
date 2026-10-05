@@ -25,6 +25,7 @@ import type { PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
+import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -597,6 +598,62 @@ export function createApp({
         );
       });
     }
+  }
+
+  // The MCP servers of Claude (ADR 0022), global or of a Proto, as the CLI reads them: never a token, only
+  // whether each one is there. Reading is no action.
+  api.get("/configurations/global/mcp", async (c) => c.json({ mcp: await readJson<McpConfig>(["config", "mcp", "show", "--global"]) }));
+
+  api.get("/configurations/protos/:name/mcp", async (c) =>
+    c.json({ mcp: await readJson<McpConfig>(["config", "mcp", "show", `--proto=${c.req.param("name")}`]) }),
+  );
+
+  // Adds (its name in the body, never over a server of that name), edits or removes a server, only if the servers are still those read
+  // (expect): the CLI refuses it otherwise (changed in the answer). Its tokens go to the CLI on its input,
+  // never as arguments, and never come back: neither in the answer nor in Activity. Each session it
+  // concerns reads it once restarted: noted, never restarted from here.
+  for (const level of ["/configurations/global/mcp", "/configurations/protos/:name/mcp"]) {
+    api.post(level, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (typeof body?.name !== "string" || !MCP_NAME.test(body.name)) {
+        return c.json({ error: "Give the name of the MCP server: letters, digits, - and _." }, 400);
+      }
+      return changeMcp(c, body.name, "config-mcp-add", body);
+    });
+    api.post(`${level}/:server`, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      return changeMcp(c, c.req.param("server"), "config-mcp-edit", body);
+    });
+    api.post(`${level}/:server/remove`, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      return changeMcp(c, c.req.param("server"), "config-mcp-remove", body);
+    });
+  }
+
+  /** Runs nebula config mcp set or remove on a server of the level of the route, once the body is checked. */
+  function changeMcp(c: Context<Env>, name: string, action: "config-mcp-add" | "config-mcp-edit" | "config-mcp-remove", body: Record<string, unknown> | null) {
+    const removing = action === "config-mcp-remove";
+    const tokens = body?.tokens ?? {};
+    if (
+      typeof body?.expect !== "string" ||
+      !EXPECTED_DIGEST.test(body.expect) ||
+      (!removing && (!isRecord(body.server) || !isRecord(tokens) || !Object.values(tokens).every((value) => value === null || typeof value === "string")))
+    ) {
+      return c.json({ error: "Give the server, its tokens by name, and the SHA-256 of the servers it changes." }, 400);
+    }
+    const proto = c.req.param("name") ?? null;
+    const args = ["config", "mcp", removing ? "remove" : "set", proto === null ? "--global" : `--proto=${proto}`, `--expect=${body.expect}`, ...(action === "config-mcp-add" ? ["--new"] : []), "--", name];
+    const input = removing ? undefined : JSON.stringify({ server: body.server, tokens });
+    return perform(
+      c,
+      { action, proto, service: null, mcp: name },
+      async () => {
+        await runNebula(cli, args, input);
+        store.noteConfigChange(proto, now());
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null),
+    );
   }
 
   api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));

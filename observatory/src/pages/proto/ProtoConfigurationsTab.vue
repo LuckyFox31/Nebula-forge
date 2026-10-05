@@ -15,6 +15,7 @@ const route = useRoute();
 const tabs = computed(() => [
   { route: "proto-configurations-skills", label: t("configurations.tabs.skills"), icon: ICONS.skill },
   { route: "proto-configurations-claude", label: t("configurations.tabs.claude"), icon: ICONS.session },
+  { route: "proto-configurations-mcp", label: t("configurations.tabs.mcp"), icon: ICONS.mcp },
 ]);
 </script>
 
