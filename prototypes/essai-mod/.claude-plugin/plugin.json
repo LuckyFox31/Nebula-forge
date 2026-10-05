@@ -1,0 +1,6 @@
+{
+  "name": "essai-mod",
+  "version": "0.1.0",
+  "description": "Throwaway mod for issue #120: checks that a mod loads and draws in a Nebula Remote Control session",
+  "types": "./types/index.d.ts"
+}
