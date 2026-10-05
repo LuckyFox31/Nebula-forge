@@ -7,6 +7,7 @@ import type { CliPulsar, PulseReport } from "../shared/pulsars.ts";
 import type { InstalledSkill } from "../shared/skills.ts";
 import type { DemoConfigs } from "./claude-config.ts";
 import type { DemoMcp } from "./mcp.ts";
+import type { DemoPlugins } from "./plugins.ts";
 
 // The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
 // (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
@@ -38,6 +39,8 @@ export interface DemoState {
   mcp: DemoMcp;
   /** The tokens of the MCP servers by name: never shown, as in the tokens file of Nebula. */
   tokens: Record<string, string>;
+  /** The marketplaces and plugins of each level, as nebula config plugin shows them. */
+  plugins: DemoPlugins;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

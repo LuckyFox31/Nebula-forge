@@ -15,6 +15,7 @@ import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts"
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
+import type { PluginConfig } from "../shared/plugins.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -255,6 +256,35 @@ describe("demo nebula CLI", () => {
 
     const shop = (await json<{ mcp: McpConfig }>("/api/configurations/protos/shop/mcp")).mcp;
     expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
+  });
+
+  it("adds marketplaces and installs, disables, updates and uninstalls plugins, warning of the Skills copied twice", async () => {
+    let { plugins } = await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins");
+    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);
+    const unknown = await request("/api/configurations/global/plugins/marketplaces", { method: "POST", body: { address: "nobody/nothing" } });
+    expect(unknown.status).toBe(502);
+    const added = await request("/api/configurations/protos/blog/plugins/marketplaces", { method: "POST", body: { address: "https://github.com/nebula-protos/acme-plugins", ref: "v3.0.0" } });
+    expect(added.status).toBe(200);
+    let blog = (await json<{ plugins: PluginConfig }>("/api/configurations/protos/blog/plugins")).plugins;
+    expect(blog.marketplaces.find((marketplace) => marketplace.repository === "nebula-protos/acme-plugins")?.ref).toBe("v3.0.0");
+    const available = blog.available.find((plugin) => plugin.marketplace === "acme-tools")!;
+    expect((await request(`/api/configurations/protos/blog/plugins/${encodeURIComponent(available.id)}/install`, { method: "POST" })).status).toBe(200);
+    for (const verb of ["disable", "update"]) {
+      expect((await request(`/api/configurations/protos/blog/plugins/${encodeURIComponent(available.id)}/${verb}`, { method: "POST" })).status).toBe(200);
+    }
+    blog = (await json<{ plugins: PluginConfig }>("/api/configurations/protos/blog/plugins")).plugins;
+    expect(blog.plugins.find((plugin) => plugin.id === available.id)).toMatchObject({ enabled: false });
+    expect((await json<ProtosState>("/api/protos")).nursery.restartNeeded).toBe(false);
+    const missing = await request("/api/configurations/global/plugins/nothing@mattpocock/install", { method: "POST" });
+    expect(missing.status).toBe(502);
+    expect((await request("/api/configurations/global/plugins/mattpocock-skills@mattpocock/uninstall", { method: "POST" })).status).toBe(200);
+    plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
+    expect(plugins.plugins.some((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toBe(false);
+    expect(plugins.available.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);
+    expect((await request("/api/configurations/global/plugins/marketplaces/mattpocock/remove", { method: "POST" })).status).toBe(200);
+    plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
+    expect(plugins.marketplaces.some((marketplace) => marketplace.name === "mattpocock")).toBe(false);
+    expect((await json<ProtosState>("/api/protos")).nursery.restartNeeded).toBe(true);
   });
 
   it("gives global Skills, one modified in place and one installed outside of Nebula", async () => {
