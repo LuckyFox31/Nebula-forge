@@ -8,6 +8,7 @@ import {
   DISK_ACTIONS,
   isConfigAction,
   isMcpAction,
+  isPluginAction,
   isDeletion,
   isPulsarsSwitch,
   isSkillAction,
@@ -19,6 +20,7 @@ import {
 } from "../../shared/activity";
 import { configFile, configPath } from "../../shared/claude-config";
 import { mcpPath } from "../../shared/mcp";
+import { pluginsPath } from "../../shared/plugins";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
@@ -112,6 +114,15 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ ...target, service: null }, target.action === "config-mcp-add" ? { ...body, name: target.mcp } : body);
   }
 
+  /**
+   * Adds or removes a marketplace (target.marketplace), or acts on a plugin (target.plugin), of a level;
+   * the address and ref of a marketplace to add in the body. One at a time, as the other changes of the
+   * configuration. Tells whether it succeeded.
+   */
+  function runOnPlugins(target: Omit<ActionTarget, "service">, body?: { address: string; ref: string | null }): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -133,12 +144,17 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnPlugins };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace }: ActionTarget): string {
+  if (isPluginAction(action)) {
+    if (action === "config-marketplace-add") return `${pluginsPath(proto)}/marketplaces`;
+    if (action === "config-marketplace-remove") return `${pluginsPath(proto)}/marketplaces/${encodeURIComponent(marketplace!)}/remove`;
+    return `${pluginsPath(proto)}/${encodeURIComponent(plugin!)}/${action.slice("config-plugin-".length)}`;
+  }
   if (isMcpAction(action)) {
     if (action === "config-mcp-add") return mcpPath(proto);
     return `${mcpPath(proto)}/${encodeURIComponent(mcp!)}${action === "config-mcp-remove" ? "/remove" : ""}`;
