@@ -26,6 +26,7 @@ import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
+import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
@@ -653,6 +654,68 @@ export function createApp({
         return {};
       },
       (error) => (error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null),
+    );
+  }
+
+  // The marketplaces and plugins of Claude, global or of a Proto, as the CLI reads them through claude
+  // plugin, with the Skills of each plugin also copied as Skills. Reading is no action.
+  api.get("/configurations/global/plugins", async (c) => c.json({ plugins: await readJson<PluginConfig>(["config", "plugin", "show", "--global"]) }));
+
+  api.get("/configurations/protos/:name/plugins", async (c) =>
+    c.json({ plugins: await readJson<PluginConfig>(["config", "plugin", "show", `--proto=${c.req.param("name")}`]) }),
+  );
+
+  // Adds a marketplace (a repository of GitHub, maybe pinned on a ref), removes one, or installs, enables,
+  // disables, updates or uninstalls a plugin: the CLI runs claude plugin, at the scope of the level. Each
+  // session it concerns loads it once restarted: noted, never restarted from here.
+  for (const level of ["/configurations/global/plugins", "/configurations/protos/:name/plugins"]) {
+    api.post(`${level}/marketplaces`, async (c) => {
+      const body = (await c.req.json().catch(() => null)) as { address?: unknown; ref?: unknown } | null;
+      const address = typeof body?.address === "string" ? body.address.trim() : "";
+      const ref = typeof body?.ref === "string" && body.ref.trim() !== "" ? body.ref.trim() : null;
+      if (address === "" || (body?.ref !== undefined && body.ref !== null && typeof body.ref !== "string")) {
+        return c.json({ error: "Give the repository of GitHub of the marketplace, and the ref to pin it on if any." }, 400);
+      }
+      const proto = c.req.param("name") ?? null;
+      return changePlugins(c, { action: "config-marketplace-add", proto, service: null, marketplace: marketplaceLabel(address, ref) }, [
+        "marketplace",
+        "add",
+        ...(ref === null ? [] : [`--ref=${ref}`]),
+        "--",
+        address,
+      ]);
+    });
+
+    api.post(`${level}/marketplaces/:marketplace/remove`, (c) => {
+      const proto = c.req.param("name") ?? null;
+      const marketplace = c.req.param("marketplace");
+      return changePlugins(c, { action: "config-marketplace-remove", proto, service: null, marketplace }, ["marketplace", "remove", "--", marketplace]);
+    });
+
+    api.post(`${level}/:plugin/:verb`, (c) => {
+      const verb = c.req.param("verb");
+      if (!(PLUGIN_VERBS as readonly string[]).includes(verb)) return c.json({ error: `Unknown action on a plugin: ${verb}.` }, 404);
+      const proto = c.req.param("name") ?? null;
+      const plugin = c.req.param("plugin");
+      return changePlugins(c, { action: `config-plugin-${verb as PluginVerb}`, proto, service: null, plugin }, [verb, "--", plugin]);
+    });
+  }
+
+  /** Runs nebula config plugin at the level of the target, its arguments after the level. */
+  function changePlugins(c: Context<Env>, what: ActionTarget, args: string[]) {
+    const level = what.proto === null ? "--global" : `--proto=${what.proto}`;
+    // The level goes before "--": after it, every word is a name.
+    const split = args.indexOf("--");
+    const full = ["config", "plugin", ...args.slice(0, split), level, ...args.slice(split)];
+    return perform(
+      c,
+      what,
+      async () => {
+        await runNebula(cli, full);
+        store.noteConfigChange(what.proto, now());
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: {} } : null),
     );
   }
 
