@@ -151,7 +151,7 @@ scripts/observatory-npm.sh run demo                                      # mode 
   - Validé si : depuis le téléphone, chaque page est utilisable en clair comme en sombre ; `run check` passe ; `site.yml` donne `changed=0` au second passage ; `verify.yml` passe
 - [x] Phase 10 — Guests : invitation depuis l'Observatory sur des Protos choisis, durée limitée ou permanente, MFA par Proto, synchronisation avec Cloudflare Access (ADR 0020)
   - Validé si : depuis le téléphone, un Guest ouvre la Preview d'un Proto partagé avec le seul code par email, pas celle d'un autre Proto, passe le MFA sur un Proto qui l'exige et perd l'accès à l'échéance d'un preset de 24 h sans action humaine
-- [ ] Phase 11 — Configurations : Skills et configuration de Claude (`settings.json`, `CLAUDE.md`, serveurs MCP et leurs tokens, plugins), en global ou sur un Proto, depuis l'Observatory (ADR 0021, ADR 0022)
+- [x] Phase 11 — Configurations : Skills et configuration de Claude (`settings.json`, `CLAUDE.md`, serveurs MCP et leurs tokens, plugins), en global ou sur un Proto, depuis l'Observatory (ADR 0021, ADR 0022)
   - Validé si : depuis le téléphone, les skills de Matt installés en global ; un Skill d'un autre dépôt installé sur un seul Proto, utilisé dans sa session et absent d'un autre ; un Skill modifié sur place mis à jour après l'avertissement ; un MCP avec token utilisé après le redémarrage proposé ; le `CLAUDE.md` global modifié ; `defaultMode` verrouillé ; `site.yml` donne `changed=0` et `verify.yml` passe
 
 ## Compétences des agents
