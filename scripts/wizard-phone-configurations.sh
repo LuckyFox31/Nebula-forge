@@ -302,21 +302,23 @@ print(r if not isinstance(r, (list, dict)) else json.dumps(r))'
 
 # The newest entry of Activity when the wizard starts: only the actions done after it count.
 BASELINE=0
-# entries ACTION PROTO [RESULT]: the times of the entries of Activity of ACTION after BASELINE, with
-# RESULT (succeeded by default), on PROTO, or global for an empty PROTO; one per line.
+# entries ACTION PROTO [RESULT] [SOURCE]: the times of the entries of Activity of ACTION after
+# BASELINE, with RESULT (succeeded by default), on PROTO, or global for an empty PROTO, and of the
+# Skills of SOURCE when given; one per line.
 entries() {
-  obs /activity | ACTION="$1" PROTO="$2" RESULT="${3:-succeeded}" SINCE="$BASELINE" json '
+  obs /activity | ACTION="$1" PROTO="$2" RESULT="${3:-succeeded}" SOURCE="${4:-}" SINCE="$BASELINE" json '
 "\n".join(str(e["at"]) for e in d["entries"]
           if e["at"] > int(os.environ["SINCE"]) and e["action"] == os.environ["ACTION"]
-          and e["result"] == os.environ["RESULT"] and (e.get("proto") or "") == os.environ["PROTO"])'
+          and e["result"] == os.environ["RESULT"] and (e.get("proto") or "") == os.environ["PROTO"]
+          and (not os.environ["SOURCE"] or os.environ["SOURCE"] in (e.get("source") or "").lower()))'
 }
 
-# until_activity ACTION PROTO "what to do" [RESULT]: waits until Activity holds ACTION, or the human
-# gives up; fails then.
+# until_activity ACTION PROTO "what to do" [RESULT] [SOURCE]: waits until Activity holds ACTION, or
+# the human gives up; fails then.
 until_activity() {
   local where="global"
   [[ -n "$2" ]] && where="on $2"
-  until entries "$1" "$2" "${4:-succeeded}" >/dev/null; do
+  until entries "$1" "$2" "${4:-succeeded}" "${5:-}" >/dev/null; do
     warn "Activity holds no ${4:-succeeded} ${BOLD}$1${RESET}${YELLOW} $where yet."
     note "If the Observatory showed an error, read it, then $3 again."
     confirm "Check again?" || return 1
@@ -324,8 +326,8 @@ until_activity() {
   printf '  %s✓%s Activity holds the %s.\n' "$GREEN" "$RESET" "$1"
 }
 
-# skill PROTO FIELD: a field of the test Skill on PROTO, as the nebula CLI lists it; fails without it.
-skill() {
+# skill_field PROTO FIELD: a field of the test Skill on PROTO, as the nebula CLI lists it; fails without it.
+skill_field() {
   as_dev "$NEBULA skill list --json --proto $1" | NAME="$SKILL" FIELD="$2" json \
     'next((s[os.environ["FIELD"]] for s in d["skills"] if s["name"] == os.environ["NAME"]), None)'
 }
@@ -338,8 +340,8 @@ matt_skills() {
 restart_needed() {
   obs /protos | NAME="$1" json 'next((p["restartNeeded"] for p in d["protos"] if p["name"] == os.environ["NAME"]), None)' >/dev/null
 }
-# session PROTO: the state of the Claude session of PROTO.
-session() {
+# session_state PROTO: the state of the Claude session of PROTO.
+session_state() {
   obs /protos | NAME="$1" json 'next((p["session"] for p in d["protos"] if p["name"] == os.environ["NAME"]), None)'
 }
 # global_claude EXPRESSION: EXPRESSION on the global configuration of Claude, bound to c.
@@ -612,15 +614,13 @@ step "check the Skills you want, all of them if you like, then ${BOLD}Install${R
 say "They are copied, frozen at their commit, for every Claude session: the Nursery, each Proto,"
 say "those created later, and the Pulsars."
 if [[ -n "$MATT_BEFORE" ]]; then
-  note "Some are installed already: $(tr '\n' ' ' <<< "$MATT_BEFORE")— install at least one more, or press"
-  note "Enter to keep them as they are."
+  note "Some are installed already: $(tr '\n' ' ' <<< "$MATT_BEFORE")— install at least one more; if all"
+  note "of them are, remove one in the list of the global Skills, then install it again."
 fi
 say ""
 pause "Press Enter once installed"
 MATT_HELD=held
-if [[ -z "$MATT_BEFORE" ]] || entries skill-add "" >/dev/null; then
-  until_activity skill-add "" "install them" || MATT_HELD=failed
-fi
+until_activity skill-add "" "install them" succeeded "$MATT" || MATT_HELD=failed
 if MATT_NOW=$(matt_skills); then
   printf '  %s✓%s Global Skills of %s: %s\n' "$GREEN" "$RESET" "$MATT" "$(tr '\n' ' ' <<< "$MATT_NOW")"
 else
@@ -640,16 +640,16 @@ say ""
 pause "Press Enter once installed"
 ONE_SKILL=held
 until_activity skill-add "$ONE" "install it" || ONE_SKILL=failed
-if [[ "$(skill "$ONE" commit 2>/dev/null)" != "$FIRST_COMMIT" || "$(skill "$ONE" status 2>/dev/null)" != tracked ]]; then
+if [[ "$(skill_field "$ONE" commit 2>/dev/null)" != "$FIRST_COMMIT" || "$(skill_field "$ONE" status 2>/dev/null)" != tracked ]]; then
   warn "$ONE has no $SKILL as installed, at ${FIRST_COMMIT:0:7}."
   ONE_SKILL=failed
-elif skill "$ONE" committed >/dev/null 2>&1; then
+elif skill_field "$ONE" committed >/dev/null 2>&1; then
   warn "$SKILL is committed in $ONE: Nebula never commits."
   ONE_SKILL=failed
 else
   printf '  %s✓%s %s has %s, at %s, not committed.\n' "$GREEN" "$RESET" "$ONE" "$SKILL" "${FIRST_COMMIT:0:7}"
 fi
-if skill "$TWO" name >/dev/null 2>&1 || as_dev "test -e $PROTOS_DIR/$TWO/.claude/skills/$SKILL"; then
+if skill_field "$TWO" name >/dev/null 2>&1 || as_dev "test -e $PROTOS_DIR/$TWO/.claude/skills/$SKILL"; then
   warn "$TWO has $SKILL too: it should not."
   ONE_SKILL=failed
 else
@@ -680,7 +680,7 @@ if ! as_dev "sh -c 'echo \"$EDIT_LINE\" >> $PROTOS_DIR/$ONE/.claude/skills/$SKIL
   warn "Could not modify the test Skill, or push its newer version: read the error above."
   exit 1
 fi
-if [[ "$(skill "$ONE" status 2>/dev/null)" != modified ]]; then
+if [[ "$(skill_field "$ONE" status 2>/dev/null)" != modified ]]; then
   warn "The nebula CLI does not tell $SKILL modified in place."
   UPDATE=failed
 fi
@@ -688,12 +688,13 @@ printf '  %s✓%s %s is modified in place; %s has its newer version, at %s.\n' "
 say ""
 say "In the Observatory, on the page of ${BOLD}$ONE${RESET}, tab ${BOLD}Configurations${RESET}, ${BOLD}Skills${RESET}:"
 step "$SKILL shows ${BOLD}Modified${RESET}; tap ${BOLD}Check for updates${RESET}: it shows ${BOLD}Newer version${RESET};"
-step "tap ${BOLD}Update${RESET} on it: the Observatory warns ${BOLD}Overwrite the changes to $SKILL?${RESET};"
+step "tap its ${BOLD}update${RESET} button, the arrow in a circle: the Observatory warns"
+say "    ${BOLD}Overwrite the changes to $SKILL?${RESET};"
 step "read it, then ${BOLD}Overwrite and update${RESET}."
 say ""
 pause "Press Enter once updated"
 until_activity skill-overwrite "$ONE" "update it" || UPDATE=failed
-if [[ "$(skill "$ONE" commit 2>/dev/null)" != "$NEWER_COMMIT" || "$(skill "$ONE" status 2>/dev/null)" != tracked ]]; then
+if [[ "$(skill_field "$ONE" commit 2>/dev/null)" != "$NEWER_COMMIT" || "$(skill_field "$ONE" status 2>/dev/null)" != tracked ]]; then
   warn "$SKILL in $ONE is not as installed at ${NEWER_COMMIT:0:7}."
   UPDATE=failed
 elif as_dev "grep -q '$EDIT_LINE' $PROTOS_DIR/$ONE/.claude/skills/$SKILL/SKILL.md"; then
@@ -721,7 +722,7 @@ say ""
 pause "Press Enter once saved"
 CLAUDE_MD=held
 until_activity config-claude-md "" "save it" || CLAUDE_MD=failed
-if ! global_claude 'c["claude_md"]["text"]' | grep -qF "$WORD_CLAUDE_MD"; then
+if [[ "$(global_claude 'c["claude_md"]["text"]' || true)" != *"$WORD_CLAUDE_MD"* ]]; then
   warn "The global CLAUDE.md holds no line with $WORD_CLAUDE_MD."
   CLAUDE_MD=failed
 else
@@ -758,7 +759,7 @@ MCP_HELD=held
 until_activity config-mcp-add "$ONE" "save it" || MCP_HELD=failed
 SERVER_JSON=$(obs "/configurations/protos/$ONE/mcp" | NAME="$MCP" json \
   'next((s for s in d["mcp"]["servers"] if s["name"] == os.environ["NAME"]), None)' || echo '{}')
-if grep -qF "$TOKEN" <<< "$SERVER_JSON"; then
+if [[ "$SERVER_JSON" == *"$TOKEN"* ]]; then
   warn "The Observatory gave the token back."
   MCP_HELD=failed
 fi
@@ -783,7 +784,7 @@ step "tap ${BOLD}Restart${RESET} on it."
 say ""
 pause "Press Enter once restarted"
 until_activity session-restart "$ONE" "restart it" || MCP_HELD=failed
-if restart_needed "$ONE" || [[ "$(session "$ONE" 2>/dev/null)" != active ]]; then
+if restart_needed "$ONE" || [[ "$(session_state "$ONE" 2>/dev/null)" != active ]]; then
   warn "The session of $ONE is not active, or still shows Restart needed."
   MCP_HELD=failed
 fi
@@ -808,11 +809,12 @@ stage "permissions.defaultMode, locked"
 say "In the Observatory, page ${BOLD}Configurations${RESET}, tab ${BOLD}Claude${RESET}, ${BOLD}Settings${RESET}:"
 step "permissions.defaultMode shows ${BOLD}auto${RESET}, ${BOLD}Managed by Ansible${RESET}, and cannot be changed;"
 step "in ${BOLD}Advanced JSON${RESET}, try anyway: set ${BOLD}\"permissions\": {\"defaultMode\": \"default\"}${RESET}."
-say "The Observatory refuses to save: permissions.defaultMode is managed by Ansible."
-step "then leave without saving."
+say "The Observatory says permissions.defaultMode is managed by Ansible, and ${BOLD}Save the settings${RESET}"
+say "stays disabled."
+step "then turn Advanced JSON off again, without saving."
 say ""
 LOCKED=held
-confirm "Did the Observatory show permissions.defaultMode locked, and refuse to save another value?" || LOCKED=failed
+confirm "Did the Observatory show permissions.defaultMode locked, and keep Save disabled for another value?" || LOCKED=failed
 say ""
 say "From the Mac, the wizard tries the same through the API of the Observatory, past the form: the"
 say "nebula CLI must refuse it, and leave the settings as they are."
@@ -846,14 +848,14 @@ pause "Press Enter to continue"
 # ── Clean up ─────────────────────────────────────────────────────────────
 stage "Remove the test Skill, then what the wizard made"
 say "In the Observatory, on the page of ${BOLD}$ONE${RESET}, tab ${BOLD}Configurations${RESET}, ${BOLD}Skills${RESET}:"
-step "${BOLD}Remove${RESET} $SKILL;"
+step "remove $SKILL with its ${BOLD}trash${RESET} button, then confirm;"
 step "on the page ${BOLD}Activity${RESET}: each installation, update, change of configuration and restart of"
 say "    this run is there, global or on $ONE."
 say ""
 pause "Press Enter once removed"
 CLEANED=held
 until_activity skill-remove "$ONE" "remove it" || CLEANED=failed
-if skill "$ONE" name >/dev/null 2>&1 || as_dev "test -e $PROTOS_DIR/$ONE/.claude/skills/$SKILL"; then
+if skill_field "$ONE" name >/dev/null 2>&1 || as_dev "test -e $PROTOS_DIR/$ONE/.claude/skills/$SKILL"; then
   warn "$ONE still has $SKILL."
   CLEANED=failed
 fi
@@ -866,7 +868,7 @@ if clean_up; then
 else
   CLEANED=failed
 fi
-if global_claude 'c["claude_md"]["text"]' | grep -qF "$CLAUDE_MD_MARK"; then
+if [[ "$(global_claude 'c["claude_md"]["text"]' || true)" == *"$CLAUDE_MD_MARK"* ]]; then
   warn "The global CLAUDE.md still holds the line of this run."
   CLEANED=failed
 fi
@@ -923,5 +925,5 @@ note "Check phase 11 in CLAUDE.md of nebula-forge."
 pause "Press Enter to finish"
 
 finish
-for line in "${RESULTS[@]}"; do say "$line"; done
+for line in ${RESULTS[@]+"${RESULTS[@]}"}; do say "$line"; done
 printf '\n'
