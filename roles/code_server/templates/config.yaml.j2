@@ -1,6 +1,6 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Traefik serves code-server in HTTPS on {{ code_server_host }}, for the Devices only (WireGuard).
-# It listens on the server side of the {{ code_server_network }} network, where only its containers reach it.
+# It listens on the server side of the {{ code_server_network }} network, which Traefik alone joins (ADR 0024).
 bind-addr: {{ code_server_address }}:{{ code_server_port }}
 auth: password
 # SHA-256 digest of the password of the Vault (ADR 0010).

@@ -73,12 +73,17 @@ observatory_code_server_url: "https://code.{{ nebula_domain }}"
 # Served by Traefik on nebula.<domain>, on the entry point of the Devices only (WireGuard).
 observatory_host: "nebula.{{ nebula_domain }}"
 observatory_route: "{{ traefik_dynamic_dir }}/observatory.yml"
-# Lets the Devices only in: a container of the proxy network, or the server itself, is refused (ADR 0017).
+# Lets the Devices only in: a container that reaches Traefik, or the server itself, is refused (ADR 0017).
 observatory_middleware: "{{ traefik_devices_middleware }}"
 
-# The Observatory listens on the server side of the proxy network, like code-server: Traefik
-# reaches it there, never from loopback nor from a public address. The address is read from Docker.
-observatory_network: "{{ docker_proxy_network }}"
+# The Observatory listens on the server side of the network of the services of the Devices, like
+# code-server: Traefik alone joins it (ADR 0024), so no container of a Proto reaches the Observatory,
+# even directly. Never on loopback nor on a public address. The address is read from Docker.
+observatory_network: "{{ traefik_devices_network }}"
+# The comment of its rule in the firewall, and the ones it had before, removed when found.
+observatory_ufw_comment: Observatory from Traefik
+observatory_former_ufw_comments:
+  - Observatory from the proxy network
 observatory_port: 8090
 
 # scrypt parameters of the digest of the password: N = 2^15, r = 8, p = 1, about 32 MiB of memory.

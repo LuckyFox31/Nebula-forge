@@ -8,6 +8,11 @@ traefik_image: traefik:v3.7.13
 traefik_container: traefik
 traefik_network: "{{ docker_proxy_network }}"
 
+# The services of the Devices (code-server, the Observatory) listen on the server side of this
+# network, which Traefik alone joins: no Proto is ever connected to it, so no container of a Proto
+# reaches them, even directly (ADR 0024). Traefik keeps the proxy network as its default gateway.
+traefik_devices_network: devices
+
 traefik_config: /etc/traefik/traefik.yml
 
 # The services of the Devices (code-server, then the Observatory) are served in HTTPS on the
@@ -19,8 +24,8 @@ traefik_wireguard_service: wg-quick@wg0.service
 # written by its role, read again by Traefik as soon as it changes.
 traefik_dynamic_dir: /etc/traefik/dynamic
 
-# A container of the proxy network reaches port 443 of Traefik too: the routes of the Devices add
-# this middleware, which only lets the WireGuard network in (ADR 0017). Traefik sees the real
+# A container of the proxy network, or of the network of a Proto, reaches port 443 of Traefik too:
+# the routes of the Devices add this middleware, which only lets the WireGuard network in (ADR 0017). Traefik sees the real
 # address of a Device, and that of the container for a container. X-Forwarded-For is not trusted
 # on websecure: the address of the connection decides.
 # The addresses of the Devices: 10.8.0.0/24 without the server, 10.8.0.1. A process of the server,

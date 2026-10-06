@@ -170,6 +170,25 @@
       - name: the Observatory
         host: "{{ observatory_host }}"
         url: "{{ verify_observatory_url }}/api/session"
+    # The same services, asked directly where they listen, and what they answer without a session:
+    # code-server sends to its login page, the Observatory serves nothing, a request that changes
+    # something included.
+    verify_devices_direct:
+      - name: code-server
+        port: "{{ code_server_port }}"
+        method: GET
+        path: /
+        status: "302"
+      - name: the Observatory
+        port: "{{ observatory_port }}"
+        method: GET
+        path: /api/session
+        status: "401"
+      - name: the Observatory, to log out everywhere
+        port: "{{ observatory_port }}"
+        method: POST
+        path: /api/logout-all
+        status: "401"
     # Directories where a copy of the administrator token could hide, container settings included.
     verify_secret_directories: >-
       /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
@@ -410,20 +429,31 @@
       register: verify_iptables_version
       changed_when: false
 
-    - name: As dev, read the address and the network of the proxy network on the server side
+    - name: As dev, read the address, the subnet and the containers of the network of the services of the Devices
       ansible.builtin.command: >-
-        docker network inspect {{ docker_proxy_network }}
-        --format '{{ '{{' }}(index .IPAM.Config 0).Gateway{{ '}}' }} {{ '{{' }}(index .IPAM.Config 0).Subnet{{ '}}' }}'
+        docker network inspect {{ traefik_devices_network }}
+        --format '{{ '{{' }}(index .IPAM.Config 0).Gateway{{ '}}' }} {{ '{{' }}(index .IPAM.Config 0).Subnet{{ '}}' }}
+        {{ '{{' }}range .Containers{{ '}}' }}{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}end{{ '}}' }}'
       become: true
       become_user: dev
-      register: verify_proxy_network
+      register: verify_devices_network
       changed_when: false
 
-    # code-server and the Observatory both listen there.
+    # code-server and the Observatory both listen there, on the server side.
     - name: Note where code-server and the Observatory listen and who may reach them
       ansible.builtin.set_fact:
-        verify_code_server_address: "{{ verify_proxy_network.stdout.split()[0] }}"
-        verify_code_server_clients: "{{ verify_proxy_network.stdout.split()[1] }}"
+        verify_code_server_address: "{{ verify_devices_network.stdout.split()[0] }}"
+        verify_code_server_clients: "{{ verify_devices_network.stdout.split()[1] }}"
+
+    # Traefik alone joins it: no container of a Proto ever reaches code-server or the Observatory
+    # (ADR 0024).
+    - name: Assert that Traefik alone joins the network of the services of the Devices
+      ansible.builtin.assert:
+        that: verify_devices_network.stdout.split()[2:] == [traefik_container]
+        fail_msg: >-
+          only {{ traefik_container }} may join the {{ traefik_devices_network }} network
+          (site.yml --tags traefik), it holds: {{ verify_devices_network.stdout.split()[2:] }}
+        quiet: true
 
     - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and code-server and the Observatory from Traefik
       vars:
@@ -434,10 +464,10 @@
             to any port 22 proto tcp comment 'SSH from the Devices'
           - >-
             ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
-            port {{ code_server_port }} proto tcp comment 'code-server from the proxy network'
+            port {{ code_server_port }} proto tcp comment '{{ code_server_ufw_comment }}'
           - >-
             ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
-            port {{ observatory_port }} proto tcp comment 'Observatory from the proxy network'
+            port {{ observatory_port }} proto tcp comment '{{ observatory_ufw_comment }}'
       ansible.builtin.assert:
         that:
           - "'Status: active' in verify_ufw_status.stdout_lines"
@@ -465,7 +495,7 @@
       changed_when: false
 
     # Local column of "ss": 0.0.0.0:22, [::]:22, 127.0.0.53%lo:53... Only loopback, the WireGuard
-    # address and code-server on the proxy network are allowed, so nothing waits behind a
+    # address and the network of the services of the Devices are allowed, so nothing waits behind a
     # firewall mistake.
     - name: Assert that no TCP socket listens on a public address
       vars:
@@ -983,7 +1013,7 @@
           no_log: true
           when: verify_code_server_before.status is defined
 
-    # A Preview reaches port 443 of Traefik on the proxy network, and could ask it for code.<domain>
+    # A container of the proxy network reaches port 443 of Traefik, and could ask it for code.<domain>
     # or nebula.<domain>: only the WireGuard network gets in (ADR 0017). The Mac reaches them through
     # WireGuard; a container started by dev gets a 403 from the middleware, before the service is
     # asked. It claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
@@ -1525,48 +1555,55 @@
         fail_msg: "Cloudflare serves the Observatory: {{ verify_observatory_cloudflare.stdout }}"
         quiet: true
 
-    # The firewall opens the Observatory to the whole proxy network, as it does code-server: a
-    # Preview reaches it directly, without Traefik, and only meets the password (ADR 0017). Nothing
-    # is served to it without a session, a request that changes something included.
-    - name: As dev, from a container of the proxy network, ask the Observatory directly
+    # The firewall opens code-server and the Observatory to the network of the services of the
+    # Devices alone, which Traefik alone joins (ADR 0024): a container of the proxy network does not
+    # reach them directly. Control check: from the network namespace of Traefik, they answer.
+    - name: As dev, ask code-server and the Observatory directly, from a container of the proxy network and from Traefik
       ansible.builtin.command:
         argv:
           - docker
           - run
           - --rm
-          - --network={{ docker_proxy_network }}
+          - --network={{ item.0.network }}
           - "{{ verify_docker_test_image }}"
           - curl
           - --silent
           - --output
           - /dev/null
           - --max-time
-          - "15"
+          - "5"
           - --write-out
           - "%{http_code}"
           - --request
-          - "{{ item.method }}"
-          - "http://{{ verify_code_server_address }}:{{ observatory_port }}{{ item.path }}"
+          - "{{ item.1.method }}"
+          - "http://{{ verify_code_server_address }}:{{ item.1.port }}{{ item.1.path }}"
       become: true
       become_user: dev
-      loop:
-        - method: GET
-          path: /api/session
-        - method: POST
-          path: /api/logout-all
+      loop: >-
+        {{ [{'name': 'the proxy network', 'network': docker_proxy_network},
+            {'name': 'Traefik', 'network': 'container:' ~ traefik_container}]
+           | product(verify_devices_direct) | list }}
       loop_control:
-        label: "{{ item.method }} {{ item.path }}"
-      register: verify_observatory_direct
+        label: "{{ item.1.name }} from {{ item.0.name }}"
+      register: verify_devices_direct_answers
       changed_when: false
       failed_when: false
 
-    - name: Assert that the Observatory serves nothing to a container of the proxy network without the password
+    - name: Assert that code-server and the Observatory answer Traefik alone, and no container of the proxy network
+      vars:
+        verify_devices_direct_count: "{{ verify_devices_direct | length }}"
       ansible.builtin.assert:
-        that: verify_observatory_direct.results | map(attribute='stdout') | unique == ['401']
+        that:
+          - >-
+            verify_devices_direct_answers.results[:verify_devices_direct_count | int]
+            | map(attribute='stdout') | unique == ['000']
+          - >-
+            verify_devices_direct_answers.results[verify_devices_direct_count | int:] | map(attribute='stdout') | list
+            == verify_devices_direct | map(attribute='status') | list
         fail_msg: >-
-          a container of the proxy network must get 401 from the Observatory without a session, it gets:
-          {% for result in verify_observatory_direct.results %}
-          {{ result.stdout | default('nothing') }} for {{ result.item.method }} {{ result.item.path }} {{ result.stderr }};
+          code-server and the Observatory must answer Traefik alone (site.yml --tags traefik,code_server,observatory):
+          {% for result in verify_devices_direct_answers.results %}
+          {{ result.item.1.name }} from {{ result.item.0.name }} gives {{ result.stdout | default('nothing') }} {{ result.stderr }};
           {% endfor %}
         quiet: true
 
@@ -1659,7 +1696,7 @@
             quiet: true
 
         # Chromium runs on the server, which Traefik refuses (ADR 0017): it opens the Observatory
-        # where Traefik reaches it, on the proxy network. Without a session, the interface sends to
+        # where Traefik reaches it, on the network of the services of the Devices. Without a session, the interface sends to
         # its login page, drawn by Vue once the API answered.
         - name: As dev, open the Observatory in Chromium
           ansible.builtin.command:
@@ -2828,6 +2865,80 @@
               {{ verify_tunnel_from_cloudflared.stdout | truncate(100) }} {{ verify_tunnel_from_cloudflared.stderr }},
               and the Mac {{ verify_tunnel_anonymous.location | default('no redirection to Access') }};
               the tunnel connector is on {{ verify_tunnel_cloudflared_networks.stdout }}
+            quiet: true
+
+        # code-server and the Observatory listen on a network that Traefik alone joins (ADR 0024): the
+        # first Proto does not reach them directly, and Traefik, which it reaches on its own network,
+        # refuses them to it with the middleware of the Devices.
+        - name: As dev, from the first test Proto, ask code-server and the Observatory directly
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - --no-TTY
+              - web
+              - curl
+              - --silent
+              - --output
+              - /dev/null
+              - --max-time
+              - "5"
+              - --write-out
+              - "%{http_code}"
+              - --request
+              - "{{ item.method }}"
+              - "http://{{ verify_code_server_address }}:{{ item.port }}{{ item.path }}"
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          loop: "{{ verify_devices_direct }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: verify_isolation_devices_direct
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, from the first test Proto, ask Traefik for code-server and the Observatory
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - --no-TTY
+              - web
+              - curl
+              - --silent
+              - --insecure
+              - --output
+              - /dev/null
+              - --max-time
+              - "15"
+              - --write-out
+              - "%{http_code}"
+              - --connect-to
+              - "{{ item.host }}:443:{{ traefik_container }}:443"
+              - "{{ item.url }}"
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          loop: "{{ verify_devices_services }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: verify_isolation_devices_traefik
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that a Proto reaches neither code-server nor the Observatory
+          ansible.builtin.assert:
+            that:
+              - verify_isolation_devices_direct.results | map(attribute='stdout') | unique == ['000']
+              - verify_isolation_devices_traefik.results | map(attribute='stdout') | unique == ['403']
+            fail_msg: >-
+              a Proto must not reach code-server nor the Observatory directly, and Traefik must refuse
+              them to it (site.yml --tags traefik,code_server,observatory):
+              {% for result in verify_isolation_devices_direct.results %}
+              {{ result.item.name }} directly gives {{ result.stdout | default('nothing') }} {{ result.stderr }};
+              {% endfor %}
+              {% for result in verify_isolation_devices_traefik.results %}
+              {{ result.item.name }} by Traefik gives {{ result.stdout | default('nothing') }} {{ result.stderr }};
+              {% endfor %}
             quiet: true
 
         - name: Assert that each Proto is on its own network with Traefik, and never reaches another one

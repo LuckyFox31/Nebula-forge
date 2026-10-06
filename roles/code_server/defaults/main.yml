@@ -18,12 +18,16 @@ code_server_config: "/home/{{ code_server_user }}/.config/code-server/config.yam
 # Served by Traefik on code.<domain>, on the entry point of the Devices only (WireGuard).
 code_server_host: "code.{{ nebula_domain }}"
 code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
-# Lets the Devices only in: a container of the proxy network, or the server itself, is refused (ADR 0017).
+# Lets the Devices only in: a container that reaches Traefik, or the server itself, is refused (ADR 0017).
 code_server_middleware: "{{ traefik_devices_middleware }}"
 
-# code-server listens on the server side of the proxy network, where only the containers of that
-# network, Traefik first, reach it: never on loopback (out of reach of Traefik) nor on a public
-# address. The address is read from Docker: if the proxy network is ever recreated, run the
-# code_server role again.
-code_server_network: "{{ docker_proxy_network }}"
+# code-server listens on the server side of the network of the services of the Devices, which
+# Traefik alone joins (ADR 0024): no container of a Proto reaches it, even directly. Never on
+# loopback (out of reach of Traefik) nor on a public address. The address is read from Docker: if
+# that network is ever recreated, run the code_server role again.
+code_server_network: "{{ traefik_devices_network }}"
+# The comment of its rule in the firewall, and the ones it had before, removed when found.
+code_server_ufw_comment: code-server from Traefik
+code_server_former_ufw_comments:
+  - code-server from the proxy network
 code_server_port: 8080

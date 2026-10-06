@@ -1244,7 +1244,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn("proto-shop", self.override("blog"))
 
     def test_connects_traefik_again_at_each_exposure(self):
-        # A Traefik recreated by Ansible is on the proxy network alone: the next exposure connects it again.
+        # A Traefik recreated by Ansible is on its own networks alone: the next exposure connects it again.
         self.add_compose_proto("shop")
         self.expose("shop", "web", "--port", "80")
         (self.root / "networks" / "proto-shop").write_text("")
@@ -1597,7 +1597,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("Started shop", result.stdout)
 
     def test_connects_traefik_again_when_an_exposed_proto_starts_or_restarts(self):
-        # A Traefik recreated by Ansible is on the proxy network alone: starting the Proto connects it again.
+        # A Traefik recreated by Ansible is on its own networks alone: starting the Proto connects it again.
         folder = self.add_compose_proto("shop")
         self.expose("shop", "web", "--port", "80")
         for command in (("start", "shop"), ("restart", "shop"), ("restart", "shop", "web")):
