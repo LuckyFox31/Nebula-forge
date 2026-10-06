@@ -75,6 +75,29 @@
       diff: false
       notify: Restart code-server
 
+    # The proxy network got a fixed subnet (ADR 0024): the rule of its former subnet goes, and any
+    # other one of code-server for an address it no longer listens on.
+    - name: Read the rules of the firewall
+      ansible.builtin.command: ufw show added
+      register: code_server_ufw_rules
+      changed_when: false
+      check_mode: false
+
+    - name: Remove the rules of code-server for a former proxy network
+      community.general.ufw:
+        rule: allow
+        direction: in
+        from_ip: "{{ item | regex_search(' from (\\S+) ', '\\1') | first }}"
+        to_ip: "{{ item | regex_search(' to (\\S+) ', '\\1') | first }}"
+        port: "{{ code_server_port | string }}"
+        proto: tcp
+        delete: true
+      loop: >-
+        {{ code_server_ufw_rules.stdout_lines
+           | select('search', "comment 'code-server from the proxy network'$")
+           | reject('search', ' from ' ~ (code_server_clients | regex_escape) ~ ' to ' ~ (code_server_address | regex_escape) ~ ' ')
+           | list }}
+
     # UFW refuses incoming traffic, containers included: let the proxy network reach code-server.
     # Traefik, and the Previews too, which only meet the password (ADR 0010).
     - name: Let the proxy network reach code-server

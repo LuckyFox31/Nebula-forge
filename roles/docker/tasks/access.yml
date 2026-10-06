@@ -1,7 +1,19 @@
 ---
+- name: Check that the subnet of the proxy network is a /24
+  ansible.builtin.assert:
+    that: docker_proxy_subnet is match('^([0-9]{1,3}[.]){3}0/24$')
+    fail_msg: "nebula_proxy_subnet must be a /24 ending in .0, such as 172.16.80.0/24: {{ docker_proxy_subnet }}"
+    quiet: true
+
+# A proxy network of another subnet, such as one created before ADR 0024, is recreated: its
+# containers, Traefik and the tunnel connector, are connected again at once, and their roles then
+# give the tunnel connector its fixed address.
 - name: Create the proxy network
   community.docker.docker_network:
     name: "{{ docker_proxy_network }}"
+    ipam_config:
+      - subnet: "{{ docker_proxy_subnet }}"
+        iprange: "{{ docker_proxy_ip_range }}"
   when: docker_available
 
 # The docker group is worth root: accepted because the server holds no production

@@ -39,6 +39,10 @@ nebula_initial_user: ubuntu
 # Only used when the swap file is created: it is never resized afterwards.
 # nebula_swap_size_mb: 2048
 
+# Optional: subnet of the Docker network of Traefik and the tunnel, a /24 ending in .0. Defaults to
+# 172.16.80.0/24. Change it only if it collides with a private network of your hosting provider.
+# nebula_proxy_subnet: 172.16.80.0/24
+
 # --- WireGuard -------------------------------------------------------------
 
 # Optional: UDP port of WireGuard, the only port open on the public IP.

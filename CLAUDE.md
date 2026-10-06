@@ -54,7 +54,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 
 ## Règles de sécurité NON NÉGOCIABLES
 
-1. **Aucun port de conteneur joignable depuis l'IP publique.** Docker contourne UFW : le rôle `docker` pose `"ip": "127.0.0.1"` dans `daemon.json` et des règles `DOCKER-USER` qui rejettent le trafic entrant par l'interface publique (ADR 0006). Tout le trafic web passe par Traefik sur le réseau `proxy`.
+1. **Aucun port de conteneur joignable depuis l'IP publique.** Docker contourne UFW : le rôle `docker` pose `"ip": "127.0.0.1"` dans `daemon.json` et des règles `DOCKER-USER` qui rejettent le trafic entrant par l'interface publique (ADR 0006). Tout le trafic web passe par Traefik : chaque Proto exposé est sur son propre réseau, partagé avec Traefik seul, et l'entrée `web` de Traefik n'accepte que cloudflared, à son adresse fixe sur le réseau `proxy` (ADR 0024).
 2. **SSH n'écoute que sur l'interface WireGuard** (après la bascule de fin de `site.yml`). Clés uniquement, `PermitRootLogin no`, `PasswordAuthentication no`.
 3. **Pare-feu en « deny incoming »** (UFW, backend iptables-nft). Jamais de règles `nft` directes : Docker ne les supporte pas.
 4. **Aucun secret en clair dans un dépôt.** Les secrets sont dans Ansible Vault, dans le dépôt de configuration privé, jamais dans `nebula-forge`.

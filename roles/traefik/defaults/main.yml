@@ -38,6 +38,18 @@ traefik_devices_middleware_name: devices-only
 traefik_devices_middleware_file: "{{ traefik_dynamic_dir }}/{{ traefik_devices_middleware_name }}.yml"
 traefik_devices_middleware: "{{ traefik_devices_middleware_name }}@file"
 
+# The entry point of the tunnel (web) lets in the tunnel connector alone, by its fixed address on the
+# proxy network: a container of a Proto that asks Traefik for the Preview of another Proto is refused
+# with a 403, whatever the host, so Access is never skipped from the inside (ADR 0024). Traefik
+# itself, on its loopback, gets in too: nothing else shares its network namespace, and the
+# verification asks it for the routes this way.
+traefik_tunnel_source_range:
+  - "{{ docker_cloudflared_address }}/32"
+  - 127.0.0.1/32
+traefik_tunnel_middleware_name: tunnel-only
+traefik_tunnel_middleware_file: "{{ traefik_dynamic_dir }}/{{ traefik_tunnel_middleware_name }}.yml"
+traefik_tunnel_middleware: "{{ traefik_tunnel_middleware_name }}@file"
+
 # Wildcard certificate of Let's Encrypt, obtained by the DNS challenge of Cloudflare with a token
 # limited to "Zone > DNS > Edit" on the zone of Nebula (ADR 0004). Kept across restarts.
 traefik_acme_dir: /var/lib/traefik

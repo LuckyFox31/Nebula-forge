@@ -11,7 +11,8 @@
     quiet: true
 
 # Outgoing connections only: the tunnel opens no port on the server. Its routes live at
-# Cloudflare and send the whole wildcard to Traefik, on the proxy network.
+# Cloudflare and send the whole wildcard to Traefik, on the proxy network, from the fixed address
+# that Traefik only lets in on the entry point of the tunnel (ADR 0024).
 # The token goes through the environment, not the command line, which ps shows.
 # docker_available comes from the docker role: false on a fresh server in --check mode.
 - name: Run the tunnel connector on the proxy network
@@ -24,6 +25,7 @@
     restart_policy: unless-stopped
     networks:
       - name: "{{ cloudflared_network }}"
+        ipv4_address: "{{ cloudflared_address }}"
     security_opts:
       - no-new-privileges:true
   no_log: true

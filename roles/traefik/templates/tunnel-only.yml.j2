@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# For the whole entry point of the tunnel (web), set on the entry point itself, never route by
+# route: only the tunnel connector, at {{ docker_cloudflared_address }} on the {{ traefik_network }} network, gets
+# in, and Traefik itself. A container of a Proto that asks for any Preview is refused with a 403,
+# before the Preview is ever asked: Access is never skipped from the inside (ADR 0024).
+http:
+  middlewares:
+    {{ traefik_tunnel_middleware_name }}:
+      ipAllowList:
+        sourceRange:
+{% for range in traefik_tunnel_source_range %}
+          - "{{ range }}"
+{% endfor %}

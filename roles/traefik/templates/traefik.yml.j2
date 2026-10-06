@@ -17,14 +17,18 @@ entryPoints:
     # A route that names no entry point, like the one of a Preview, is on this one only: the
     # Previews never skip Access by the entry point of the Devices.
     asDefault: true
-    # Reached by the containers of the {{ traefik_network }} network, the tunnel first, and by those
-    # of the networks of the exposed Protos (ADR 0024): keep the X-Forwarded-* headers the tunnel
-    # sets (https, address of the visitor). Only the tunnel should reach it: see ADR 0024.
+    # Keep the X-Forwarded-* headers the tunnel sets (https, address of the visitor), from the
+    # tunnel only.
     forwardedHeaders:
-      insecure: true
-    # Previews run any backend (PHP, Node, Python...): drop the headers whose name only aliases
-    # another one (X_Forwarded_For, X.Forwarded.For), so none can spoof the headers above.
+      trustedIPs:
+        - "{{ docker_cloudflared_address }}"
     http:
+      # The containers of the exposed Protos reach this entry point too, on their own networks
+      # (ADR 0024): it lets the tunnel connector alone in, whatever the route.
+      middlewares:
+        - {{ traefik_tunnel_middleware }}
+      # Previews run any backend (PHP, Node, Python...): drop the headers whose name only aliases
+      # another one (X_Forwarded_For, X.Forwarded.For), so none can spoof the headers above.
       aliasHeadersStrategy: delete
 
   # Published on {{ traefik_wireguard_address }}:443 only: the Devices, through WireGuard. The services
