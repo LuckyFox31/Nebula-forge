@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -173,7 +174,9 @@ fi
 """
 
 # docker: "compose config" prints the configuration of the Proto in JSON, from its fake-compose.json
-# or from FAKE_COMPOSE_CONFIG, or fails without them like in a folder without a compose file;
+# or from FAKE_COMPOSE_CONFIG, else the single web service of the docker-compose.yml of
+# add_compose_proto unless FAKE_COMPOSE_UNREADABLE is set, or fails without them like in a folder
+# without a compose file;
 # "image inspect" prints FAKE_IMAGE_PORTS, the ports the image declares; "compose ps --all" prints
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
 # running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
@@ -307,6 +310,10 @@ case "$1 $2" in
   "compose config")
     if [ -f fake-compose.json ]; then
       cat fake-compose.json
+      exit 0
+    fi
+    if [ -z "$FAKE_COMPOSE_CONFIG" ] && [ -f docker-compose.yml ] && [ -z "$FAKE_COMPOSE_UNREADABLE" ]; then
+      printf '{"name": "%s", "services": {"web": {"image": "nginx"}}}\\n' "$(basename "$PWD")"
       exit 0
     fi
     if [ -z "$FAKE_COMPOSE_CONFIG" ]; then
@@ -559,6 +566,9 @@ def compose_config(**services):
     return json.dumps({"name": "proto", "services": services})
 
 
+# The exit status of a command whose compose file the guard refuses.
+COMPOSE_REFUSED_STATUS = 5
+
 # How nebula reads the networks of the container of Traefik.
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
@@ -600,6 +610,8 @@ class NebulaCliTest(unittest.TestCase):
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.skills = self.home / ".claude/skills"
         self.mcp_tokens = self.home / ".config/nebula/mcp.env"
+        self.activity = self.home / ".local/state/nebula-observatory/activity.db"
+        self.activity.parent.mkdir(parents=True)
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
@@ -607,6 +619,7 @@ class NebulaCliTest(unittest.TestCase):
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
             f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
+            f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
         )
         self.env = {
@@ -958,7 +971,7 @@ class NebulaCliTest(unittest.TestCase):
 
     def test_fails_clearly_when_compose_cannot_read_the_proto(self):
         self.add_compose_proto("shop")
-        result = self.nebula("proto", "expose", "shop", "web", "--port", "80")
+        result = self.nebula("proto", "expose", "shop", "web", "--port", "80", FAKE_COMPOSE_UNREADABLE="1")
         self.assertEqual(result.returncode, 1)
         self.assertIn("no configuration file provided", result.stderr)
         self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
@@ -1529,7 +1542,7 @@ class NebulaCliTest(unittest.TestCase):
 
     def test_says_why_docker_compose_cannot_read_a_proto(self):
         self.add_compose_proto("shop")
-        proto = self.list_json()[0]
+        proto = self.list_json(FAKE_COMPOSE_UNREADABLE="1")[0]
         self.assertEqual((proto["status"], proto["services"]), ("stopped", []))
         self.assertIn("no configuration file provided", proto["error"])
 
@@ -1692,6 +1705,283 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"nebula: error: could not {action} shop: {failure}", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+
+    # --- the guard of the compose files -----------------------------------------
+
+    def guarded_config(self, proto="shop", networks=None, volumes=None, secrets=None, name=None, **services):
+        """The JSON of docker compose config as Docker Compose prints it for the Proto: its services on
+        the default network of its project unless they say otherwise, the top-level sections given."""
+        project = name or proto
+        config = {
+            "name": project,
+            "services": {
+                service: {"networks": {"default": None}, **settings} if "network_mode" not in settings else settings
+                for service, settings in services.items()
+            },
+            "networks": {"default": {"name": f"{project}_default", "ipam": {}, "external": False}, **(networks or {})},
+        }
+        if volumes is not None:
+            config["volumes"] = volumes
+        if secrets is not None:
+            config["secrets"] = secrets
+        return json.dumps(config)
+
+    def bind(self, source, target="/data"):
+        return {"type": "bind", "source": str(source), "target": target, "bind": {"create_host_path": True}}
+
+    def open_activity(self):
+        """Activity, as the Observatory creates it before the CLI writes in it (observatory/server/activity.ts)."""
+        db = sqlite3.connect(self.activity)
+        db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
+                   "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT)")
+        db.commit()
+        db.close()
+
+    def activity_entries(self):
+        db = sqlite3.connect(self.activity)
+        db.row_factory = sqlite3.Row
+        rows = [dict(row) for row in db.execute("SELECT at, action, proto, service, origin, result, error FROM activity ORDER BY id")]
+        db.close()
+        return rows
+
+    def assert_launch_refused(self, result, *lines):
+        """Refused with the exit status of the guard, one line per violation, and nothing launched."""
+        self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        for line in lines:
+            self.assertIn(line, result.stderr)
+        self.assertEqual([call for call in self.compose_calls() if " up " in call or " stop" in call], [])
+
+    def start_with(self, *options, proto="shop", **services):
+        return self.nebula("proto", "start", *options, proto,
+                           FAKE_COMPOSE_CONFIG=self.guarded_config(proto, **services))
+
+    def test_refuses_each_key_that_gives_root_on_the_server(self):
+        self.add_compose_proto("shop")
+        refused = {
+            "privileged": ({"privileged": True}, "web: privileged: "),
+            "cap_add": ({"cap_add": ["SYS_ADMIN"]}, "web: cap_add: "),
+            "devices": ({"devices": [{"source": "/dev/sda", "target": "/dev/sda", "permissions": "rwm"}]},
+                        "web: devices: "),
+            "device_cgroup_rules": ({"device_cgroup_rules": ["c 1:3 mr"]}, "web: device_cgroup_rules: "),
+            "network_mode host": ({"network_mode": "host"}, "web: network_mode: "),
+            "network_mode container": ({"network_mode": "container:traefik"}, "web: network_mode: "),
+            "network_mode bridge": ({"network_mode": "bridge"}, "web: network_mode: "),
+            "pid host": ({"pid": "host"}, "web: pid: "),
+            "pid container": ({"pid": "container:traefik"}, "web: pid: "),
+            "ipc host": ({"ipc": "host"}, "web: ipc: "),
+            "ipc container": ({"ipc": "container:traefik"}, "web: ipc: "),
+            "uts host": ({"uts": "host"}, "web: uts: "),
+            "userns_mode host": ({"userns_mode": "host"}, "web: userns_mode: "),
+            "cgroup host": ({"cgroup": "host"}, "web: cgroup: "),
+            "seccomp": ({"security_opt": ["seccomp=unconfined"]}, "web: security_opt: "),
+            "seccomp with a colon": ({"security_opt": ["seccomp:unconfined"]}, "web: security_opt: "),
+            "seccomp profile": ({"security_opt": ["seccomp=/tmp/allow-all.json"]}, "web: security_opt: "),
+            "apparmor": ({"security_opt": ["apparmor=unconfined"]}, "web: security_opt: "),
+            "no-new-privileges": ({"security_opt": ["no-new-privileges=false"]}, "web: security_opt: "),
+            "no-new-privileges with a colon": ({"security_opt": ["no-new-privileges:false"]}, "web: security_opt: "),
+            "systempaths": ({"security_opt": ["systempaths=unconfined"]}, "web: security_opt: "),
+            "docker.sock": ({"volumes": [self.bind("/var/run/docker.sock", "/var/run/docker.sock")]},
+                            "web: volumes: /var/run/docker.sock: "),
+            "the root of the server": ({"volumes": [self.bind("/", "/host")]}, "web: volumes: /: "),
+            "a folder of the server": ({"volumes": [self.bind("/etc", "/etc")]}, "web: volumes: /etc: "),
+            "volumes_from a container": ({"volumes_from": ["container:traefik"]}, "web: volumes_from: "),
+        }
+        for case, (settings, line) in refused.items():
+            with self.subTest(case=case):
+                self.log.write_text("")
+                result = self.start_with(web={"image": "nginx", **settings})
+                self.assert_launch_refused(result, line)
+
+    def test_refuses_a_bind_mount_of_another_proto(self):
+        self.add_compose_proto("shop")
+        blog = self.add_compose_proto("blog")
+        result = self.start_with(web={"image": "nginx", "volumes": [self.bind(blog / "data")]})
+        self.assert_launch_refused(result, f"web: volumes: {blog / 'data'}: ")
+
+    def test_refuses_a_symbolic_link_of_the_proto_that_leads_out_of_it(self):
+        folder = self.add_compose_proto("shop")
+        (folder / "etc").symlink_to("/etc")
+        result = self.start_with(web={"image": "nginx", "volumes": [self.bind(folder / "etc" / "ssh")]})
+        self.assert_launch_refused(result, f"web: volumes: {folder / 'etc' / 'ssh'}: ", "/etc/ssh")
+        (folder / "socket").symlink_to("/var/run/docker.sock")
+        self.log.write_text("")
+        result = self.start_with(web={"image": "nginx", "volumes": [self.bind(folder / "socket")]})
+        self.assert_launch_refused(result, f"web: volumes: {folder / 'socket'}: ", "Docker")
+
+    def test_refuses_each_network_that_is_not_of_the_proto(self):
+        self.add_compose_proto("shop")
+        refused = {
+            "proxy": {"name": "proxy", "external": True},
+            "devices": {"name": "devices", "external": True},
+            "the network of another Proto": {"name": "proto-blog", "external": True},
+            "the default network of another Proto": {"name": "blog_default", "external": True},
+            "a network named by name": {"name": "proxy"},
+        }
+        for case, network in refused.items():
+            with self.subTest(case=case):
+                self.log.write_text("")
+                result = self.start_with(networks={"edge": network},
+                                         web={"image": "nginx", "networks": {"default": None, "edge": None}})
+                self.assert_launch_refused(result, f"web: networks: edge: ", network["name"])
+
+    def test_refuses_the_project_name_of_another_proto(self):
+        # Its containers and its networks would be those of the other Proto.
+        self.add_compose_proto("shop")
+        self.add_compose_proto("blog")
+        result = self.start_with(name="blog", web={"image": "nginx"})
+        self.assert_launch_refused(result, "name: ", "blog")
+
+    def test_refuses_a_named_volume_bound_out_of_the_proto(self):
+        self.add_compose_proto("shop")
+        volumes = {"data": {"name": "shop_data", "driver_opts": {"type": "none", "o": "bind", "device": "/etc"}}}
+        mount = {"type": "volume", "source": "data", "target": "/data", "volume": {}}
+        result = self.start_with(volumes=volumes, web={"image": "nginx", "volumes": [mount]})
+        self.assert_launch_refused(result, "web: volumes: data: ", "/etc")
+
+    def test_refuses_a_secret_read_out_of_the_proto(self):
+        self.add_compose_proto("shop")
+        secrets = {"key": {"name": "shop_key", "file": "/home/dev/.config/nebula/mcp.env"}}
+        result = self.start_with(secrets=secrets, web={"image": "nginx", "secrets": [{"source": "key"}]})
+        self.assert_launch_refused(result, "web: secrets: key: ", "/home/dev/.config/nebula/mcp.env")
+
+    def test_lets_an_ordinary_compose_file_through(self):
+        folder = self.add_compose_proto("shop")
+        (folder / "shared").mkdir()
+        (folder / "link").symlink_to(folder / "shared")
+        allowed = {
+            "a mount in the Proto": {"volumes": [self.bind(folder / "src", "/app")]},
+            "the Proto itself": {"volumes": [self.bind(folder, "/workspace")]},
+            "a symbolic link that stays in the Proto": {"volumes": [self.bind(folder / "link")]},
+            "a named volume": {"volumes": [{"type": "volume", "source": "data", "target": "/var/lib/data", "volume": {}}]},
+            "a tmpfs": {"volumes": [{"type": "tmpfs", "target": "/tmp"}]},
+            "a published port": {"ports": [{"mode": "ingress", "target": 3000, "published": "3000", "protocol": "tcp"}]},
+            "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}},
+            "root": {"user": "root"},
+            "an env_file": {"env_file": [{"path": str(folder / ".env"), "required": True}]},
+            "a healthcheck": {"healthcheck": {"test": ["CMD", "true"], "interval": "10s"}},
+            "depends_on": {"depends_on": {"db": {"condition": "service_started", "required": True}}},
+            "no network": {"network_mode": "none"},
+            "the network of a service": {"network_mode": "service:db"},
+            "the namespaces of a service": {"pid": "service:db", "ipc": "service:db"},
+            "shareable ipc": {"ipc": "shareable"},
+            "no-new-privileges": {"security_opt": ["no-new-privileges:true", "no-new-privileges"]},
+            "the default AppArmor profile": {"security_opt": ["apparmor=docker-default"]},
+            "volumes_from a service": {"volumes_from": ["db"]},
+            "capabilities dropped": {"cap_drop": ["ALL"]},
+        }
+        volumes = {"data": {"name": "shop_data"}}
+        for case, settings in allowed.items():
+            with self.subTest(case=case):
+                self.log.write_text("")
+                result = self.start_with(volumes=volumes, web={"image": "nginx", **settings}, db={"image": "postgres"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.compose_calls(), [f"docker compose up --detach @ {folder.resolve()}"])
+
+    def test_lets_its_own_networks_and_secrets_through(self):
+        folder = self.add_compose_proto("shop")
+        networks = {
+            "back": {"name": "shop_back", "ipam": {}, "external": False},
+            "proto-shop": {"name": "proto-shop", "external": True},
+        }
+        secrets = {"key": {"name": "shop_key", "file": str(folder / "secrets" / "key")}}
+        result = self.start_with(networks=networks, secrets=secrets,
+                                 web={"image": "nginx", "networks": {"default": None, "back": None, "proto-shop": None},
+                                      "secrets": [{"source": "key"}]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_lets_a_project_name_of_its_own_through(self):
+        self.add_compose_proto("shop")
+        result = self.start_with(name="my-shop", web={"image": "nginx"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gives_one_line_per_violation_with_its_service_key_reason_and_fix(self):
+        self.add_compose_proto("shop")
+        self.open_activity()
+        result = self.start_with(web={"image": "nginx", "privileged": True, "cap_add": ["NET_ADMIN"]},
+                                 db={"image": "postgres", "volumes": [self.bind("/var/run/docker.sock")]})
+        self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
+        lines = result.stderr.splitlines()
+        self.assertTrue(lines[0].startswith("nebula: error: the compose file of shop is refused"), lines[0])
+        violations = lines[1:]
+        self.assertEqual([line.split(": ")[:2] for line in violations],
+                         [["  web", "privileged"], ["  web", "cap_add"], ["  db", "volumes"]])
+        for line in violations:
+            # The service, the key, why, then how to fix it.
+            reason, _, fix = line.partition("; ")
+            self.assertTrue(reason and fix, line)
+
+    def test_refuses_before_each_launch_by_nebula(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        override = self.override("shop")
+        config = self.guarded_config(web={"image": "nginx", "privileged": True})
+        for command in (("start", "shop"), ("restart", "shop"), ("restart", "shop", "web"),
+                        ("expose", "shop", "web", "--port", "8080"), ("unexpose", "shop", "web")):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                result = self.nebula("proto", *command, FAKE_COMPOSE_CONFIG=config, FAKE_RUNNING="web")
+                self.assert_launch_refused(result, "web: privileged: ")
+                # Refused before anything changes: the Previews stay as they were.
+                self.assertEqual(self.override("shop"), override)
+                self.assertNotIn(GUESTS_SYNC, self.calls())
+        self.assertTrue((folder / "compose.override.yml").exists())
+
+    def test_refuses_to_expose_a_service_even_when_it_is_not_running(self):
+        self.add_compose_proto("shop")
+        result = self.expose("shop", "web", "--port", "80",
+                             config=self.guarded_config(web={"image": "nginx", "cap_add": ["SYS_ADMIN"]}))
+        self.assert_launch_refused(result, "web: cap_add: ")
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+        self.assertEqual(self.networks(), {})
+
+    def test_unexposes_a_stopped_service_without_launching_anything(self):
+        # Nothing is launched: the guard has nothing to refuse.
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        result = self.nebula("proto", "unexpose", "shop", "web",
+                             FAKE_COMPOSE_CONFIG=self.guarded_config(web={"image": "nginx", "privileged": True}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+
+    def test_writes_each_refusal_in_activity_with_its_origin(self):
+        self.add_compose_proto("shop")
+        self.open_activity()
+        before = int(time.time() * 1000)
+        result = self.start_with(web={"image": "nginx", "privileged": True})
+        self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
+        self.start_with("--origin", "eyepiece", web={"image": "nginx", "privileged": True})
+        self.expose("shop", "web", "--port", "80",
+                    config=self.guarded_config(web={"image": "nginx", "privileged": True}))
+        entries = self.activity_entries()
+        self.assertEqual([(entry["action"], entry["proto"], entry["service"], entry["origin"], entry["result"])
+                          for entry in entries],
+                         [("start", "shop", None, "cli", "failed"), ("start", "shop", None, "eyepiece", "failed"),
+                          ("expose", "shop", "web", "cli", "failed")])
+        # The message as the CLI prints it, without its prefix, as the Observatory keeps it.
+        self.assertEqual(entries[0]["error"], result.stderr.strip().removeprefix("nebula: error: "))
+        self.assertGreaterEqual(entries[0]["at"], before)
+
+    def test_leaves_the_refusals_asked_by_the_observatory_to_it(self):
+        # The Observatory writes in Activity each action it asks for, refused or not: once only.
+        self.add_compose_proto("shop")
+        self.open_activity()
+        result = self.start_with("--origin", "observatory", web={"image": "nginx", "privileged": True})
+        self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_refuses_even_when_activity_cannot_be_written(self):
+        # The Observatory has not created Activity yet: the refusal stands, and says so.
+        self.add_compose_proto("shop")
+        result = self.start_with(web={"image": "nginx", "privileged": True})
+        self.assert_launch_refused(result, "web: privileged: ", "could not write the refusal in Activity")
+        self.assertFalse(self.activity.exists())
+
+    def test_refuses_an_unknown_origin(self):
+        self.add_compose_proto("shop")
+        result = self.nebula("proto", "start", "--origin", "phone", "shop")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.compose_calls(), [])
 
     # --- proto logs -------------------------------------------------------------
 

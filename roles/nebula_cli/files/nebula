@@ -6,16 +6,17 @@
                                  the same with a local git repository, without GitHub
     nebula proto list            list the Protos, their Previews and the state of their Claude session
     nebula proto list --json     the same in JSON, with their services: see nebula proto list --help
-    nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input]
+    nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input] [--origin O]
                                  expose a service of a Proto as a Preview, on a subdomain
     nebula proto expose <proto> <service> --propose
                                  print in JSON the subdomain and port it would propose: see
                                  nebula proto expose --help
-    nebula proto unexpose <proto> <service>
+    nebula proto unexpose <proto> <service> [--origin O]
                                  stop exposing it
-    nebula proto start <proto>   start the containers of a Proto, its Previews included
+    nebula proto start <proto> [--origin O]
+                                 start the containers of a Proto, its Previews included
     nebula proto stop <proto>    stop them, without removing them
-    nebula proto restart <proto> [service]
+    nebula proto restart <proto> [service] [--origin O]
                                  restart them, or a single service
     nebula proto logs <proto> <service> [--tail N] [--follow]
                                  print the last lines of a service, then follow the new ones
@@ -126,6 +127,17 @@
                                  the same for a plugin, at the scope user, or project in the folder of the
                                  Proto, never committed
 
+Before it launches the compose file of a Proto (expose, start, restart, and unexpose when it recreates
+the service), nebula reads it as Docker Compose merges it, override included, and refuses what would
+give a container root on the server or reach out of the Proto: privileged, cap_add, devices,
+device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
+another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
+docker.sock or of a path out of the folder of the Proto (symbolic links followed), a network that is not
+of the Proto, the project name of another Proto. It prints one line per refusal (service, key, why, fix),
+exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
+origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, which writes its
+own actions in Activity itself).
+
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
 deleted Proto leaves the Guests it was shared with.
@@ -147,6 +159,7 @@ import pathlib
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -204,6 +217,20 @@ PROTO_NETWORK = "proto-{proto}"
 PROTO_LABEL = "nebula.proto"
 # The networks of a container, as docker container inspect prints them with this format.
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
+
+# Who asks nebula for an action, as Activity names it: a terminal or a Claude session (cli), the
+# Eyepiece, or the Observatory, which writes its own actions in Activity itself.
+ORIGINS = ("cli", "eyepiece", "observatory")
+DEFAULT_ORIGIN = "cli"
+OBSERVATORY_ORIGIN = "observatory"
+# The namespaces a container may share with the server (host) or another container (container:<name>):
+# the guard of the compose files lets a service share them only with a service of its own compose file.
+NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "userns_mode": "users",
+              "cgroup": "control groups"}
+# The security_opt that turn a protection of Docker off: seccomp (any profile but the built-in one),
+# AppArmor (any profile but docker-default), no-new-privileges, and the masked paths of /proc and /sys.
+SECCOMP_DEFAULT = "builtin"
+APPARMOR_DEFAULT = "docker-default"
 
 # A Pulsar has a timer and a service of dev, instances of templates installed by Ansible: the timer
 # holds Persistent=true, and nebula writes its schedule in a drop-in of the instance.
@@ -295,9 +322,18 @@ class ConfigChanged(NebulaError):
 # The exit status of nebula config write when the file changed since it was read, as for the Guests.
 CONFIG_CHANGED_STATUS = 3
 
+
+class ComposeRefused(NebulaError):
+    """The compose file of a Proto asks for what would give a container root on the server, or reach out
+    of the Proto: nebula never launches it."""
+
+
+# The exit status of a launch of a compose file the guard refuses: the Observatory shows its message as is.
+COMPOSE_REFUSED_STATUS = 5
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
 ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
-                  (ConfigChanged, CONFIG_CHANGED_STATUS))
+                  (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -338,6 +374,7 @@ def load_config():
             "guests_sync_unit": section["guests_sync_unit"],
             "skills_file": pathlib.Path(section["skills_file"]),
             "mcp_tokens_file": pathlib.Path(section["mcp_tokens_file"]),
+            "activity_file": pathlib.Path(section["activity_file"]),
             "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
@@ -731,11 +768,158 @@ def write_exposures(folder, exposures, config):
                 file.write(f"/{OVERRIDE_FILE}\n")
 
 
-def compose_services(folder):
+def compose_config(folder):
+    """The compose file of the Proto as Docker Compose merges it at each up, the override of nebula
+    included, and prints it: paths absolute, short forms written long."""
     result = run("docker", "compose", "config", "--format", "json", cwd=folder)
     if result.returncode != 0:
         raise NebulaError(f"Docker Compose cannot read the Proto {folder.name}: {result.stderr.strip()}")
-    return json.loads(result.stdout).get("services", {})
+    return json.loads(result.stdout)
+
+
+def compose_services(folder):
+    return compose_config(folder).get("services", {})
+
+
+def mount_refusal(source, folder):
+    """Why a mount of source, a path of the server, is refused, and how to fix it; None when it stays
+    in the folder of the Proto, symbolic links followed."""
+    real = os.path.realpath(folder / source)
+    root = os.path.realpath(folder)
+    shown = source if real == source else f"{source}, that is {real}"
+    if "docker.sock" in (os.path.basename(source), os.path.basename(real)):
+        return (f"mounts {shown}, the socket of Docker: the container would drive Docker, and so be root on "
+                "the server", "remove this mount")
+    if real != root and not real.startswith(root + os.sep):
+        return (f"mounts {shown}, out of the folder of the Proto",
+                "mount a folder of the Proto (./data:/data) or a named volume instead")
+    return None
+
+
+def security_refusal(option):
+    """Why a security_opt is refused: it turns a protection of Docker off; None otherwise."""
+    # name=value, or name:value as older versions of Docker wrote it.
+    name, _, value = option.partition("=") if "=" in option else option.partition(":")
+    if name == "seccomp" and value != SECCOMP_DEFAULT:
+        return "turns off or replaces the seccomp profile of Docker, which keeps the container from calling the kernel of the server as root could"
+    if name == "apparmor" and value != APPARMOR_DEFAULT:
+        return "turns off or replaces the AppArmor profile of Docker, which confines the container"
+    if name == "no-new-privileges" and value == "false":
+        return "lets a process of the container gain privileges, through a setuid program"
+    if name == "systempaths" and value == "unconfined":
+        return "unmasks /proc and /sys, which Docker hides from the container"
+    return None
+
+
+def service_refusals(settings, compose, folder):
+    """What a service asks for that nebula refuses to launch: (key, why, fix) in the order of its keys."""
+    proto = folder.name
+    project = compose.get("name") or proto
+    services = compose.get("services") or {}
+    for key, reason in (("privileged", "gives the container root on the server"),
+                        ("cap_add", "gives the container powers of root on the server"),
+                        ("devices", "gives the container devices of the server"),
+                        ("device_cgroup_rules", "lets the container use devices of the server")):
+        if settings.get(key):
+            yield key, reason, "remove it"
+    mode = settings.get("network_mode")
+    if mode is not None and mode != "none" and not (mode.startswith("service:") and mode[len("service:"):] in services):
+        reason = ("puts the container on the network of the server" if mode == "host"
+                  else "puts the container on the network of a container out of the Proto" if mode.startswith("container:")
+                  else "takes the container out of the networks of the Proto")
+        yield "network_mode", reason, "remove it: the services of a compose file share its default network"
+    for key, what in NAMESPACES.items():
+        value = str(settings.get(key) or "")
+        if value == "host":
+            yield key, f"shares the {what} of the server with the container", "remove it"
+        elif value.startswith("container:"):
+            yield key, f"shares the {what} of a container out of the Proto", "remove it, or name a service of this compose file (service:<name>)"
+    for option in settings.get("security_opt") or []:
+        if reason := security_refusal(str(option)):
+            yield "security_opt", reason, f"remove {option}"
+    volumes = compose.get("volumes") or {}
+    for mount in settings.get("volumes") or []:
+        source = str(mount.get("source") or "")
+        refusal = None
+        if mount.get("type") == "bind":
+            refusal = mount_refusal(source, folder)
+        elif mount.get("type") == "volume":
+            # A named volume of the local driver can be a bind mount of a path of the server in disguise.
+            options = (volumes.get(source) or {}).get("driver_opts") or {}
+            device = options.get("device")
+            if device and (options.get("type") == "none" or "bind" in str(options.get("o", "")).split(",")):
+                refusal = mount_refusal(str(device), folder)
+        if refusal:
+            yield f"volumes: {source}", *refusal
+    for other in settings.get("volumes_from") or []:
+        if str(other).startswith("container:"):
+            yield "volumes_from", f"mounts the volumes of {other}, a container out of the Proto", "name a service of this compose file, or use a named volume"
+    networks = compose.get("networks") or {}
+    for key in settings.get("networks") or {}:
+        network = networks.get(key) or {}
+        name = network.get("name") or f"{project}_{key}"
+        if name != proto_network(proto) and (network.get("external") or name != f"{project}_{key}"):
+            yield (f"networks: {key}", f"joins {name}, a network that is not of the Proto",
+                   "remove it: the services of a compose file share its default network, and nebula proto expose "
+                   "connects a service to Traefik")
+    # Secrets and configs read from a file are mounted into the container: a bind mount of that file.
+    for kind in ("secrets", "configs"):
+        declared = compose.get(kind) or {}
+        for reference in settings.get(kind) or []:
+            name = reference.get("source") if isinstance(reference, dict) else reference
+            path = (declared.get(name) or {}).get("file")
+            if path and (refusal := mount_refusal(str(path), folder)):
+                yield f"{kind}: {name}", *refusal
+
+
+def compose_refusals(folder, compose, config):
+    """The lines of what the compose file of the Proto asks for that nebula refuses to launch, one per
+    service and key: where, the key, why, then how to fix it. None for an ordinary compose file."""
+    lines = []
+    project = compose.get("name") or folder.name
+    if project != folder.name and project in {other.name for other in proto_folders(config["protos_dir"])}:
+        lines.append(f"  the compose file: name: names the project after the Proto {project}: both would share their "
+                     "containers and networks; remove it, or choose a name no other Proto has")
+    for service, settings in (compose.get("services") or {}).items():
+        lines += [f"  {service}: {key}: {reason}; {fix}" for key, reason, fix in service_refusals(settings, compose, folder)]
+    return lines
+
+
+def check_compose(folder, compose, action, service, origin, config):
+    """The guard of the compose files: refuses to launch one that would give a container root on the
+    server, or reach out of the Proto, and writes the refusal in Activity, unless the Observatory asked."""
+    lines = compose_refusals(folder, compose, config)
+    if not lines:
+        return
+    message = "\n".join([
+        f"the compose file of {folder.name} is refused: it would give a container root on the server, or "
+        "reach out of the Proto. Fix each line in the compose file, then try again:",
+        *lines,
+    ])
+    if origin != OBSERVATORY_ORIGIN:
+        record_refusal(folder.name, action, service, origin, message, config)
+    raise ComposeRefused(message)
+
+
+def checked_compose(folder, action, service, origin, config):
+    """The compose file of the Proto, once the guard let it through."""
+    compose = compose_config(folder)
+    check_compose(folder, compose, action, service, origin, config)
+    return compose
+
+
+def record_refusal(proto, action, service, origin, message, config):
+    """Writes a refusal in Activity: the journal of the Observatory, which creates it and its columns. A
+    journal that cannot be written changes nothing of the refusal."""
+    path = config["activity_file"]
+    try:
+        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
+            db.execute(
+                "INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, 'failed', ?)",
+                (int(time.time() * 1000), action, proto, service, origin, message),
+            )
+    except sqlite3.Error as error:
+        print(f"nebula: could not write the refusal in Activity ({path}): {error}", file=sys.stderr)
 
 
 def check_service(proto, service, services):
@@ -803,10 +987,14 @@ def check_subdomain(subdomain, proto, service, exposures, config):
                 raise NebulaError(f"'{subdomain}' is the subdomain of a Preview of {folder.name}: {host}")
 
 
+def service_running(folder, service):
+    running = run("docker", "compose", "ps", "--status", "running", "--services", cwd=folder)
+    return service in running.stdout.split()
+
+
 def apply_exposures(folder, service):
     """Recreates the service if it runs, so that it takes the override; a stopped Proto stays so."""
-    running = run("docker", "compose", "ps", "--status", "running", "--services", cwd=folder)
-    if service not in running.stdout.split():
+    if not service_running(folder, service):
         print(f"{service} is not running: the change applies at the next docker compose up of {folder.name}")
         return
     result = run("docker", "compose", "up", "--detach", "--no-deps", service, cwd=folder)
@@ -905,25 +1093,25 @@ def unshare_proto(name, config):
     print(f"{name} is no longer shared with its Guests")
 
 
-def expose(proto, service, subdomain, port, ask, config):
+def expose(proto, service, subdomain, port, ask, origin, config):
     folder = existing_proto(proto, config)
     with previews_lock(config):
-        expose_locked(folder, service, subdomain, port, ask, config)
+        expose_locked(folder, service, subdomain, port, ask, origin, config)
     start_guests_sync(config)
     apply_exposures(folder, service)
 
 
 def exposable_services(folder, service):
-    """The Previews of the Proto and the services of its compose file, once checked that the
-    service can be one."""
+    """The Previews of the Proto and its compose file, once checked that the service can be one."""
     exposures = read_exposures(folder)
-    services = compose_services(folder)
+    compose = compose_config(folder)
+    services = compose.get("services", {})
     check_service(folder.name, service, services)
     if "network_mode" in services[service]:
         raise NebulaError(
             f"{service} sets network_mode: it cannot join the network of its Proto, so it cannot be a Preview"
         )
-    return exposures, services
+    return exposures, compose
 
 
 def default_subdomain(proto, service, exposures):
@@ -934,9 +1122,12 @@ def default_subdomain(proto, service, exposures):
     return f"{proto}-{service}" if exposures else proto
 
 
-def expose_locked(folder, service, subdomain, port, ask, config):
+def expose_locked(folder, service, subdomain, port, ask, origin, config):
     proto = folder.name
-    exposures, services = exposable_services(folder, service)
+    exposures, compose = exposable_services(folder, service)
+    # Always, even for a service that is not running: its next up would launch it.
+    check_compose(folder, compose, "expose", service, origin, config)
+    services = compose["services"]
     if subdomain is None:
         subdomain = default_subdomain(proto, service, exposures)
         try:
@@ -982,7 +1173,8 @@ service cannot be a Preview, or when the Proto has an override that nebula did n
 def propose(proto, service, config):
     """What expose would propose, without the lock: it only reads."""
     folder = existing_proto(proto, config)
-    exposures, services = exposable_services(folder, service)
+    exposures, compose = exposable_services(folder, service)
+    services = compose["services"]
     subdomain = default_subdomain(proto, service, exposures)
     try:
         check_subdomain(subdomain, proto, service, exposures, config)
@@ -1003,12 +1195,15 @@ def propose(proto, service, config):
     }, indent=2))
 
 
-def unexpose(proto, service, config):
+def unexpose(proto, service, origin, config):
     folder = existing_proto(proto, config)
     with previews_lock(config):
         exposures = read_exposures(folder)
         if service not in exposures:
             raise NebulaError(f"{service} of {proto} is not exposed: see nebula proto list")
+        # Before anything changes: a running service is recreated without its Preview.
+        if service_running(folder, service):
+            checked_compose(folder, "unexpose", service, origin, config)
         preview = exposures.pop(service)
         write_exposures(folder, exposures, config)
     print(f"{service} of {proto} is no longer exposed on {preview.subdomain}.{config['domain']}")
@@ -1102,8 +1297,9 @@ def connect_exposed_proto(folder, config):
             connect_proto_network(folder.name, config)
 
 
-def start(proto, config):
+def start(proto, origin, config):
     folder = compose_proto(proto, config)
+    checked_compose(folder, "start", None, origin, config)
     connect_exposed_proto(folder, config)
     compose_action(folder, "start", "up", "--detach")
     print(f"Started {proto}")
@@ -1116,17 +1312,20 @@ def stop(proto, config):
     print(f"Stopped {proto}")
 
 
-def restart(proto, service, config):
+def restart(proto, service, origin, config):
     """Stops then starts again, rather than docker compose restart: that one skips the containers
     not created yet, and the changes of the override since the last up."""
     folder = compose_proto(proto, config)
+    compose = compose_config(folder)
+    if service is not None:
+        check_service(proto, service, compose.get("services", {}))
+    check_compose(folder, compose, "restart", service, origin, config)
     connect_exposed_proto(folder, config)
     if service is None:
         compose_action(folder, "restart", "stop")
         compose_action(folder, "restart", "up", "--detach")
         print(f"Restarted {proto}")
         return
-    check_service(proto, service, compose_services(folder))
     # --no-deps: the services it depends on are left as they are.
     compose_action(folder, "restart", "stop", service)
     compose_action(folder, "restart", "up", "--detach", "--no-deps", service)
@@ -4093,6 +4292,13 @@ def parse_arguments():
     restart_parser = actions.add_parser("restart", help="restart the containers of a Proto, or a single service")
     restart_parser.add_argument("proto")
     restart_parser.add_argument("service", nargs="?", help="a service of the compose file of the Proto; default: all")
+    # Each command that launches the compose file of a Proto writes in Activity the refusal of its guard.
+    for launcher in (expose_parser, unexpose_parser, start_parser, restart_parser):
+        launcher.add_argument(
+            "--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+            help="who asks, as Activity notes a refusal of the compose file: default: cli; the Observatory "
+                 "writes its own actions in Activity",
+        )
     logs_parser = actions.add_parser("logs", help="print the last lines of a service of a Proto, then follow them")
     logs_parser.add_argument("proto")
     logs_parser.add_argument("service", help="a service of the compose file of the Proto")
@@ -4523,15 +4729,15 @@ def main():
             propose(arguments.proto, arguments.service, config)
         elif arguments.action == "expose":
             expose(arguments.proto, arguments.service, arguments.subdomain, arguments.port,
-                   not arguments.no_input, config)
+                   not arguments.no_input, arguments.origin, config)
         elif arguments.action == "unexpose":
-            unexpose(arguments.proto, arguments.service, config)
+            unexpose(arguments.proto, arguments.service, arguments.origin, config)
         elif arguments.action == "start":
-            start(arguments.proto, config)
+            start(arguments.proto, arguments.origin, config)
         elif arguments.action == "stop":
             stop(arguments.proto, config)
         elif arguments.action == "restart":
-            restart(arguments.proto, arguments.service, config)
+            restart(arguments.proto, arguments.service, arguments.origin, config)
         elif arguments.action == "logs":
             logs(arguments.proto, arguments.service, arguments.tail, arguments.follow, config)
         elif arguments.action == "delete":
