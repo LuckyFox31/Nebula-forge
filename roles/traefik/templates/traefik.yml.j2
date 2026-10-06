@@ -21,7 +21,7 @@ entryPoints:
     # tunnel only.
     forwardedHeaders:
       trustedIPs:
-        - "{{ docker_cloudflared_address }}"
+        - "{{ traefik_tunnel_address }}"
     http:
       # The containers of the exposed Protos reach this entry point too, on their own networks
       # (ADR 0024): it lets the tunnel connector alone in, whatever the route.

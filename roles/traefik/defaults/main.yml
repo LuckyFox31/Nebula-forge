@@ -43,8 +43,9 @@ traefik_devices_middleware: "{{ traefik_devices_middleware_name }}@file"
 # with a 403, whatever the host, so Access is never skipped from the inside (ADR 0024). Traefik
 # itself, on its loopback, gets in too: nothing else shares its network namespace, and the
 # verification asks it for the routes this way.
+traefik_tunnel_address: "{{ docker_cloudflared_address }}"
 traefik_tunnel_source_range:
-  - "{{ docker_cloudflared_address }}/32"
+  - "{{ traefik_tunnel_address }}/32"
   - 127.0.0.1/32
 traefik_tunnel_middleware_name: tunnel-only
 traefik_tunnel_middleware_file: "{{ traefik_dynamic_dir }}/{{ traefik_tunnel_middleware_name }}.yml"
