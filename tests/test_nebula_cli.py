@@ -185,10 +185,65 @@ fi
 # a container, its state and its mounts per line; "system df" prints FAKE_DF, and "system df -v"
 # FAKE_DF_VERBOSE, or fail with FAKE_DF_FAILS; "volume rm" and the prunes fail with
 # FAKE_DOCKER_RM_FAILS. "compose down" first runs the command FAKE_COMPOSE_DOWN_RUNS, if any: what
-# another nebula does meanwhile. Each call is logged with the folder it runs in.
+# another nebula does meanwhile. The networks live in the folder FAKE_NETWORKS, a file per network that
+# lists the containers connected to it: "network inspect" finds them, "network create", "connect",
+# "disconnect" and "rm" change them as Docker would, and fail with FAKE_NETWORK_FAILS when it is set;
+# "container inspect" prints the networks of a container, proxy and those it is connected to, or fails
+# like for a missing container when FAKE_NO_TRAEFIK is set. Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD" >> "$FAKE_LOG"
+for last; do :; done
+case "$1 $2" in
+  "network create"|"network connect"|"network disconnect"|"network rm")
+    if [ -n "$FAKE_NETWORK_FAILS" ]; then
+      echo "$FAKE_NETWORK_FAILS" >&2
+      exit 1
+    fi ;;
+esac
+case "$1 $2" in
+  "network inspect")
+    [ -f "$FAKE_NETWORKS/$last" ] && echo "$last" && exit 0
+    echo "Error response from daemon: network $last not found" >&2
+    exit 1 ;;
+  "network create")
+    mkdir -p "$FAKE_NETWORKS"
+    : > "$FAKE_NETWORKS/$last"
+    exit 0 ;;
+  "network connect")
+    for argument; do [ "$argument" = "$last" ] || network="$argument"; done
+    [ -f "$FAKE_NETWORKS/$network" ] || { echo "Error response from daemon: network $network not found" >&2; exit 1; }
+    echo "$last" >> "$FAKE_NETWORKS/$network"
+    exit 0 ;;
+  "network disconnect")
+    network="$3"
+    if ! grep -qx "$last" "$FAKE_NETWORKS/$network" 2>/dev/null; then
+      echo "Error response from daemon: container $last is not connected to network $network" >&2
+      exit 1
+    fi
+    grep -vx "$last" "$FAKE_NETWORKS/$network" > "$FAKE_NETWORKS/.left"
+    mv "$FAKE_NETWORKS/.left" "$FAKE_NETWORKS/$network"
+    exit 0 ;;
+  "network rm")
+    [ -f "$FAKE_NETWORKS/$last" ] || { echo "Error response from daemon: network $last not found" >&2; exit 1; }
+    if [ -s "$FAKE_NETWORKS/$last" ]; then
+      echo "Error response from daemon: error while removing network: network $last has active endpoints" >&2
+      exit 1
+    fi
+    rm "$FAKE_NETWORKS/$last"
+    exit 0 ;;
+  "container inspect")
+    if [ -n "$FAKE_NO_TRAEFIK" ]; then
+      echo "Error: No such container: $last" >&2
+      exit 1
+    fi
+    printf 'proxy '
+    for file in "$FAKE_NETWORKS"/*; do
+      [ -f "$file" ] && grep -qx "$last" "$file" && printf '%s ' "$(basename "$file")"
+    done
+    echo
+    exit 0 ;;
+esac
 if [ "$1 $2" = "compose down" ] && [ -n "$FAKE_COMPOSE_DOWN_RUNS" ]; then
   sh -c "$FAKE_COMPOSE_DOWN_RUNS"
 fi
@@ -504,6 +559,9 @@ def compose_config(**services):
     return json.dumps({"name": "proto", "services": services})
 
 
+# How nebula reads the networks of the container of Traefik.
+NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
+
 # The user unit of dev that syncs the Guests with Cloudflare Access (observatory role).
 GUESTS_SYNC_UNIT = "nebula-guests-sync.service"
 GUESTS_SYNC = f"systemctl --user start --no-block {GUESTS_SYNC_UNIT}"
@@ -545,7 +603,7 @@ class NebulaCliTest(unittest.TestCase):
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
-            f"domain = {DOMAIN}\nproxy_network = proxy\n"
+            f"domain = {DOMAIN}\ntraefik_container = traefik\n"
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
             f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
@@ -557,6 +615,7 @@ class NebulaCliTest(unittest.TestCase):
             "NEBULA_CONFIG": str(config),
             "FAKE_LOG": str(self.log),
             "FAKE_UNITS": str(self.root / "units"),
+            "FAKE_NETWORKS": str(self.root / "networks"),
             "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
             "FAKE_GH_PRS": str(self.prs),
@@ -785,9 +844,12 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("traefik.enable=true", self.labels("shop"))
         self.assertIn(f"traefik.http.routers.shop.rule=Host(`shop.{DOMAIN}`)", self.labels("shop"))
         self.assertIn("traefik.http.services.shop.loadbalancer.server.port=80", self.labels("shop"))
-        # The service joins the proxy network of Traefik, and keeps the default network of the Proto.
-        self.assertIn("      - default\n      - proxy\n", override)
-        self.assertIn("networks:\n  proxy:\n    external: true\n", override)
+        # The service joins the network of its Proto, shared with Traefik alone, and keeps the default
+        # network of the Proto; Traefik reaches it by the network of the Proto, never by another one.
+        self.assertIn("      - default\n      - proto-shop\n", override)
+        self.assertIn("networks:\n  proto-shop:\n    external: true\n", override)
+        self.assertIn("traefik.docker.network=proto-shop", self.labels("shop"))
+        self.assertNotIn("proxy", override)
 
     def test_names_the_next_previews_after_the_proto_and_the_service(self):
         self.add_compose_proto("shop")
@@ -831,12 +893,14 @@ class NebulaCliTest(unittest.TestCase):
 
     def assert_expose_refused(self, message, proto="shop", service="web", *options, **env):
         before = self.override(proto) if (self.protos / proto / "compose.override.yml").exists() else None
+        networks = self.networks()
         result = self.expose(proto, service, "--port", "80", *options, **env)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(message, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         after = self.override(proto) if (self.protos / proto / "compose.override.yml").exists() else None
         self.assertEqual(after, before)
+        self.assertEqual(self.networks(), networks)
 
     def test_refuses_invalid_and_reserved_subdomains(self):
         self.add_compose_proto("shop")
@@ -922,11 +986,11 @@ class NebulaCliTest(unittest.TestCase):
         self.add_compose_proto("shop")
         config = compose_config(web={"image": "nginx", "networks": {"backend": None}})
         self.assertEqual(self.expose("shop", "web", "--port", "80", config=config).returncode, 0)
-        self.assertIn("    networks:\n      - proxy\n", self.override("shop"))
+        self.assertIn("    networks:\n      - proto-shop\n", self.override("shop"))
         # Its networks stay as they were when another Preview is exposed or removed.
         self.expose("shop", "api", "--port", "8000")
         self.nebula("proto", "unexpose", "shop", "api")
-        self.assertIn("    networks:\n      - proxy\n", self.override("shop"))
+        self.assertIn("    networks:\n      - proto-shop\n", self.override("shop"))
 
     def test_refuses_an_override_of_nebula_edited_by_hand(self):
         folder = self.add_compose_proto("shop")
@@ -1139,6 +1203,167 @@ class NebulaCliTest(unittest.TestCase):
                 result = self.expose("shop", "web", "--propose", *options)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("--propose", result.stderr)
+
+    # --- proto expose: the network of the Proto --------------------------------
+
+    def networks(self):
+        """The networks of the fake Docker, but proxy: {name: the containers connected to it}."""
+        folder = self.root / "networks"
+        if not folder.is_dir():
+            return {}
+        return {path.name: path.read_text().split() for path in folder.iterdir() if not path.name.startswith(".")}
+
+    def network_calls(self):
+        """The calls that act on the networks, or read them, without the folder they run in."""
+        return [call.split(" @ ")[0] for call in self.calls()
+                if call.startswith(("docker network ", "docker container inspect "))]
+
+    def test_creates_the_network_of_the_proto_and_connects_traefik_at_the_first_preview(self):
+        folder = self.add_compose_proto("shop")
+        result = self.expose("shop", "web", "--port", "80", FAKE_RUNNING="web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
+        self.assertIn("docker network create --label nebula.proto=shop proto-shop", self.network_calls())
+        # Never its default gateway: the proxy network stays it, or Traefik could not answer a Device
+        # once the network of the Proto goes.
+        self.assertIn("docker network connect --gw-priority -1 proto-shop traefik", self.network_calls())
+        # Before the service is recreated: Docker Compose refuses an external network that does not exist.
+        calls = self.calls()
+        self.assertLess(calls.index(f"docker network connect --gw-priority -1 proto-shop traefik @ {self.root.resolve()}"),
+                        calls.index(f"docker compose up --detach --no-deps web @ {folder.resolve()}"))
+
+    def test_keeps_one_network_per_proto_for_all_its_previews(self):
+        self.add_compose_proto("shop")
+        self.add_compose_proto("blog")
+        self.expose("shop", "web", "--port", "80")
+        self.expose("shop", "api", "--port", "8000")
+        self.expose("blog", "web", "--port", "80")
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"], "proto-blog": ["traefik"]})
+        self.assertEqual(self.network_calls().count("docker network create --label nebula.proto=shop proto-shop"), 1)
+        self.assertIn("traefik.docker.network=proto-blog", self.labels("blog"))
+        self.assertNotIn("proto-shop", self.override("blog"))
+
+    def test_connects_traefik_again_at_each_exposure(self):
+        # A Traefik recreated by Ansible is on the proxy network alone: the next exposure connects it again.
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        (self.root / "networks" / "proto-shop").write_text("")
+        self.log.write_text("")
+        result = self.expose("shop", "web", "--port", "8080")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
+        self.assertNotIn("docker network create", "\n".join(self.network_calls()))
+        self.assertIn("Connected Traefik", result.stdout)
+
+    def test_leaves_traefik_as_it_is_when_it_is_already_connected(self):
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        self.assertEqual(self.expose("shop", "api", "--port", "8000").returncode, 0)
+        self.assertEqual([call for call in self.network_calls() if not call.startswith(("docker network inspect",
+                                                                                        "docker container inspect"))], [])
+
+    def test_refuses_to_expose_without_traefik(self):
+        self.add_compose_proto("shop")
+        result = self.expose("shop", "web", "--port", "80", FAKE_NO_TRAEFIK="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No such container: traefik", result.stderr)
+        self.assertIn("site.yml", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+
+    def test_writes_no_preview_when_the_network_cannot_be_created(self):
+        self.add_compose_proto("shop")
+        failure = "Error response from daemon: Pool overlaps with other one on this address space"
+        result = self.expose("shop", "web", "--port", "80", FAKE_NETWORK_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not create the network proto-shop of shop: {failure}", result.stderr)
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+
+    def test_moves_the_previews_of_an_override_on_the_proxy_network_to_the_network_of_the_proto(self):
+        # An override written before the networks of the Protos: the next exposure rewrites it whole.
+        folder = self.add_compose_proto("shop")
+        (folder / "compose.override.yml").write_text(
+            '# Generated by nebula: do not edit by hand.\nservices:\n  "web":\n    labels:\n'
+            '      - "traefik.enable=true"\n'
+            '      - "traefik.http.routers.shop.rule=Host(`shop.example.com`)"\n'
+            '      - "traefik.http.routers.shop.service=shop"\n'
+            '      - "traefik.http.services.shop.loadbalancer.server.port=80"\n'
+            '    networks:\n      - default\n      - proxy\n'
+            'networks:\n  proxy:\n    external: true\n'
+        )
+        result = self.expose("shop", "api", "--port", "8000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        override = self.override("shop")
+        self.assertNotIn("proxy", override)
+        self.assertEqual(override.count("      - default\n      - proto-shop\n"), 2)
+        self.assertEqual(self.labels("shop").count("traefik.docker.network=proto-shop"), 2)
+
+    def test_removes_the_network_of_the_proto_with_its_last_preview(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.expose("shop", "api", "--port", "8000")
+        self.assertEqual(self.nebula("proto", "unexpose", "shop", "api").returncode, 0)
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
+        self.log.write_text("")
+        result = self.nebula("proto", "unexpose", "shop", "web", FAKE_RUNNING="web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {})
+        calls = self.calls()
+        # Once the service, recreated, has left it.
+        self.assertLess(calls.index(f"docker compose up --detach --no-deps web @ {folder.resolve()}"),
+                        calls.index(f"docker network disconnect proto-shop traefik @ {self.root.resolve()}"))
+        self.assertLess(calls.index(f"docker network disconnect proto-shop traefik @ {self.root.resolve()}"),
+                        calls.index(f"docker network rm proto-shop @ {self.root.resolve()}"))
+
+    def test_says_so_when_the_network_of_the_proto_cannot_be_removed(self):
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        (self.root / "networks" / "proto-shop").write_text("traefik\nshop-web-1\n")
+        result = self.nebula("proto", "unexpose", "shop", "web")
+        # The Preview is gone all the same: only the network stays, without Traefik.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+        self.assertIn("could not remove the network proto-shop", result.stderr)
+        self.assertIn("active endpoints", result.stderr)
+        self.assertEqual(self.networks(), {"proto-shop": ["shop-web-1"]})
+
+    def test_deletes_the_network_of_a_deleted_proto_after_its_containers(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {})
+        calls = self.calls()
+        self.assertLess(calls.index(f"docker compose down --remove-orphans @ {folder.resolve()}"),
+                        calls.index(f"docker network rm proto-shop @ {self.root.resolve()}"))
+
+    def test_deletes_the_network_left_by_a_proto_without_a_compose_file(self):
+        self.add_proto("shop")
+        (self.root / "networks").mkdir()
+        (self.root / "networks" / "proto-shop").write_text("traefik\n")
+        self.assertEqual(self.delete("shop").returncode, 0)
+        self.assertEqual(self.networks(), {})
+
+    def test_keeps_the_folder_when_the_network_of_a_deleted_proto_cannot_be_removed(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        (self.root / "networks" / "proto-shop").write_text("traefik\nshop-web-1\n")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not remove the network proto-shop of shop", result.stderr)
+        self.assertIn("try again", result.stderr)
+        self.assertTrue(folder.is_dir())
+
+    def test_leaves_the_networks_of_the_other_protos(self):
+        self.add_compose_proto("shop")
+        self.add_compose_proto("blog")
+        self.expose("shop", "web", "--port", "80")
+        self.expose("blog", "web", "--port", "80")
+        self.nebula("proto", "unexpose", "blog", "web")
+        self.delete("blog")
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
 
     # --- proto unexpose -------------------------------------------------------
 
@@ -1371,6 +1596,37 @@ class NebulaCliTest(unittest.TestCase):
         self.assertTrue((folder / "compose.override.yml").exists())
         self.assertIn("Started shop", result.stdout)
 
+    def test_connects_traefik_again_when_an_exposed_proto_starts_or_restarts(self):
+        # A Traefik recreated by Ansible is on the proxy network alone: starting the Proto connects it again.
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        for command in (("start", "shop"), ("restart", "shop"), ("restart", "shop", "web")):
+            with self.subTest(command=command):
+                (self.root / "networks" / "proto-shop").write_text("")
+                self.log.write_text("")
+                result = self.nebula("proto", *command, FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
+                calls = self.calls()
+                up = next(call for call in calls if call.startswith("docker compose up"))
+                self.assertLess(calls.index(f"docker network connect --gw-priority -1 proto-shop traefik @ {self.root.resolve()}"),
+                                calls.index(up))
+
+    def test_creates_again_the_missing_network_of_an_exposed_proto_before_it_starts(self):
+        # Docker Compose refuses an external network that does not exist.
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        (self.root / "networks" / "proto-shop").unlink()
+        result = self.nebula("proto", "start", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
+
+    def test_starts_a_proto_without_previews_without_touching_the_networks(self):
+        self.add_compose_proto("shop")
+        self.assertEqual(self.nebula("proto", "start", "shop").returncode, 0)
+        self.assertEqual(self.network_calls(), [])
+        self.assertEqual(self.networks(), {})
+
     def test_stops_a_proto_without_removing_its_containers(self):
         folder = self.add_compose_proto("shop")
         result = self.nebula("proto", "stop", "shop")
@@ -1578,6 +1834,10 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.acting_calls(), [
             "systemctl --user disable --now claude-rc@shop.service",
             f"docker compose down --remove-orphans @ {folder.resolve()}",
+            f"docker network inspect --format {{{{.Name}}}} proto-shop @ {self.root.resolve()}",
+            f"docker container inspect --format {NETWORKS_FORMAT} traefik @ {self.root.resolve()}",
+            f"docker network disconnect proto-shop traefik @ {self.root.resolve()}",
+            f"docker network rm proto-shop @ {self.root.resolve()}",
             GUESTS_SYNC,
         ])
         self.assertFalse(folder.exists())
@@ -1624,11 +1884,16 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(f"https://github.com/{ORG}/shop stays on GitHub", result.stdout)
         self.assertIn("backup", result.stdout)
 
-    def test_deletes_a_proto_without_a_compose_file_without_docker(self):
+    def test_deletes_a_proto_without_a_compose_file_without_docker_compose(self):
         folder = self.add_proto("blog")
         result = self.delete("blog")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.acting_calls(), ["systemctl --user disable --now claude-rc@blog.service", GUESTS_SYNC])
+        # Only to look for the network of the Proto, that it does not have.
+        self.assertEqual(self.acting_calls(), [
+            "systemctl --user disable --now claude-rc@blog.service",
+            f"docker network inspect --format {{{{.Name}}}} proto-blog @ {self.root.resolve()}",
+            GUESTS_SYNC,
+        ])
         self.assertFalse(folder.exists())
 
     def test_the_name_and_the_subdomains_of_a_deleted_proto_are_free_again(self):

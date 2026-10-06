@@ -1,7 +1,8 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Static configuration of Traefik. The routes of the Previews come from the labels of the
-# containers on the {{ traefik_network }} network: a Preview is a container with traefik.enable=true
-# and a Host rule. The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
+# containers: a Preview is a container with traefik.enable=true and a Host rule, on the network of
+# its Proto, which nebula connects Traefik to and its label traefik.docker.network names (ADR 0024).
+# The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
@@ -16,8 +17,9 @@ entryPoints:
     # A route that names no entry point, like the one of a Preview, is on this one only: the
     # Previews never skip Access by the entry point of the Devices.
     asDefault: true
-    # Only containers of the {{ traefik_network }} network reach this entry point, the tunnel
-    # first: keep the X-Forwarded-* headers it sets (https, address of the visitor).
+    # Reached by the containers of the {{ traefik_network }} network, the tunnel first, and by those
+    # of the networks of the exposed Protos (ADR 0024): keep the X-Forwarded-* headers the tunnel
+    # sets (https, address of the visitor). Only the tunnel should reach it: see ADR 0024.
     forwardedHeaders:
       insecure: true
     # Previews run any backend (PHP, Node, Python...): drop the headers whose name only aliases

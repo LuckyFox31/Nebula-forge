@@ -70,6 +70,9 @@
     verify_disk_volume: "{{ verify_disk_proto }}_data"
     verify_disk_orphan: nebula-verify-orphan
     verify_expose_host: "{{ verify_expose_proto }}.{{ nebula_domain }}"
+    # Two Protos made by hand, exposed by the CLI, each on its own network (ADR 0024): the first never
+    # reaches the second. Deleted by the CLI at the end, with their networks.
+    verify_isolation_protos: [nebula-verify-isolation-a, nebula-verify-isolation-b]
     # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
     verify_pulsar_proto: nebula-verify-pulsar
     verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
@@ -2523,6 +2526,17 @@
             chdir: "{{ verify_expose_dir }}"
             removes: "{{ verify_expose_dir }}/docker-compose.yml"
 
+        # Already gone with its last Preview when the check went to its end.
+        - name: As dev, remove the network of the test Proto
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, network, disconnect, "proto-{{ verify_expose_proto }}", "{{ traefik_container }}"]
+            - [docker, network, rm, "proto-{{ verify_expose_proto }}"]
+          register: verify_expose_network_cleanup
+          changed_when: verify_expose_network_cleanup.rc == 0
+          failed_when: false
+
         # As root: the folder may hold files the containers wrote as another user.
         - name: Remove the test Proto
           ansible.builtin.file:
@@ -2530,6 +2544,211 @@
             state: absent
           become: true
           become_user: root
+
+    # --- The network of each Proto (ADR 0024) --------------------------------
+
+    - name: Read whether the test Protos of the networks exist
+      ansible.builtin.stat:
+        path: "{{ nebula_cli_protos_dir }}/{{ item }}"
+      become: true
+      loop: "{{ verify_isolation_protos }}"
+      register: verify_isolation_existing
+
+    - name: Assert that no Proto has the name of a test Proto of the networks
+      ansible.builtin.assert:
+        that: verify_isolation_existing.results | selectattr('stat.exists') | list == []
+        fail_msg: "{{ verify_isolation_protos | join(' or ') }} exists: remove them before running the verification"
+        quiet: true
+
+    # Two Protos exposed by the CLI: Traefik reaches both, the first never the second, neither by its
+    # address nor by its name. Deleted by the CLI whatever happens, with their networks.
+    - name: Check that a Proto never reaches another one
+      become: true
+      become_user: "{{ claude_user }}"
+      # nebula proto delete stops the Claude session of the Proto, a user unit of dev.
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      vars:
+        verify_isolation_first: "{{ verify_isolation_protos[0] }}"
+        verify_isolation_second: "{{ verify_isolation_protos[1] }}"
+        verify_isolation_container: "{{ verify_isolation_second }}-web-1"
+      block:
+        - name: Create the test Protos of the networks for dev
+          ansible.builtin.file:
+            path: "{{ nebula_cli_protos_dir }}/{{ item }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+          loop: "{{ verify_isolation_protos }}"
+
+        - name: Write the compose files of the test Protos of the networks for dev
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+            dest: "{{ nebula_cli_protos_dir }}/{{ item }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+          loop: "{{ verify_isolation_protos }}"
+
+        - name: As dev, start and expose the test Protos of the networks
+          ansible.builtin.shell: >-
+            docker compose up --detach --wait
+            && {{ nebula_cli_binary }} proto expose {{ item }} web
+          args:
+            chdir: "{{ nebula_cli_protos_dir }}/{{ item }}"
+          loop: "{{ verify_isolation_protos }}"
+          changed_when: true
+
+        - name: Wait for Traefik to route both test Protos of the networks
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ item }}.{{ nebula_domain }}' http://127.0.0.1/
+          loop: "{{ verify_isolation_protos }}"
+          register: verify_isolation_routed
+          until: "'Welcome to nginx' in verify_isolation_routed.stdout"
+          retries: 10
+          delay: 1
+          changed_when: false
+
+        - name: As dev, read the networks of the test Protos and of Traefik
+          ansible.builtin.command:
+            argv:
+              - docker
+              - container
+              - inspect
+              - --format
+              - >-
+                {% raw %}{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}{% endraw %}
+              - "{{ verify_isolation_first }}-web-1"
+              - "{{ verify_isolation_container }}"
+              - "{{ traefik_container }}"
+          register: verify_isolation_networks
+          changed_when: false
+
+        # Traefik answers the Devices by its default gateway: it must stay the one of the proxy network,
+        # or it goes with the network of a Proto.
+        - name: As dev, read the gateway of the proxy network and the default route of Traefik
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, network, inspect, --format, "{% raw %}{{ (index .IPAM.Config 0).Gateway }}{% endraw %}", "{{ docker_proxy_network }}"]
+            - [docker, exec, "{{ traefik_container }}", ip, route, show, default]
+          register: verify_isolation_gateway
+          changed_when: false
+
+        - name: As dev, read the address of the second test Proto on its own network
+          ansible.builtin.command:
+            argv:
+              - docker
+              - container
+              - inspect
+              - --format
+              - >-
+                {% raw %}{{ (index .NetworkSettings.Networks "{% endraw %}proto-{{ verify_isolation_second }}{% raw %}").IPAddress }}{% endraw %}
+              - "{{ verify_isolation_container }}"
+          register: verify_isolation_address
+          changed_when: false
+
+        # Control check: Traefik reaches the second Proto by this address.
+        - name: As dev, from Traefik, open the second test Proto by its address
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet -T 3 --output-document=- http://{{ verify_isolation_address.stdout }}/
+          register: verify_isolation_from_traefik
+          changed_when: false
+          failed_when: false
+
+        # Control check: the first Proto reaches its own service, so a failure below is the network.
+        - name: As dev, from the first test Proto, open its own service by its name
+          ansible.builtin.command:
+            argv: [docker, compose, exec, --no-TTY, web, wget, --quiet, -T, "3", --output-document=-, "http://web/"]
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          register: verify_isolation_own
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, from the first test Proto, open the second one by its address and by its name
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - --no-TTY
+              - web
+              - wget
+              - --quiet
+              - -T
+              - "3"
+              - --output-document=-
+              - "http://{{ item }}/"
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          loop:
+            - "{{ verify_isolation_address.stdout }}"
+            - "{{ verify_isolation_container }}"
+          register: verify_isolation_from_first
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that each Proto is on its own network with Traefik, and never reaches another one
+          vars:
+            verify_isolation_first_networks: "{{ verify_isolation_networks.stdout_lines[0].split() | sort }}"
+            verify_isolation_second_networks: "{{ verify_isolation_networks.stdout_lines[1].split() | sort }}"
+            verify_isolation_traefik_networks: "{{ verify_isolation_networks.stdout_lines[2].split() }}"
+          ansible.builtin.assert:
+            that:
+              - verify_isolation_first_networks == [verify_isolation_first ~ '_default', 'proto-' ~ verify_isolation_first] | sort
+              - verify_isolation_second_networks == [verify_isolation_second ~ '_default', 'proto-' ~ verify_isolation_second] | sort
+              - "'proto-' ~ verify_isolation_first in verify_isolation_traefik_networks"
+              - "'proto-' ~ verify_isolation_second in verify_isolation_traefik_networks"
+              - "'Welcome to nginx' in verify_isolation_from_traefik.stdout"
+              - "'Welcome to nginx' in verify_isolation_own.stdout"
+              - verify_isolation_gateway.results[1].stdout is search('^default via ' ~ (verify_isolation_gateway.results[0].stdout | regex_escape) ~ ' ')
+              - verify_isolation_from_first.results | map(attribute='rc') | select('equalto', 0) | list == []
+              - verify_isolation_from_first.results | map(attribute='stdout') | select('search', 'Welcome to nginx') | list == []
+            fail_msg: >-
+              the networks of the Protos misbehave (site.yml --tags nebula_cli): the first is on
+              {{ verify_isolation_first_networks }}, the second on {{ verify_isolation_second_networks }},
+              Traefik on {{ verify_isolation_traefik_networks }}, with the default route
+              {{ verify_isolation_gateway.results[1].stdout }} (the proxy network has the gateway
+              {{ verify_isolation_gateway.results[0].stdout }}); Traefik gets
+              {{ verify_isolation_from_traefik.stdout | truncate(100) }} {{ verify_isolation_from_traefik.stderr }}
+              from the second, the first gets {{ verify_isolation_own.stdout | truncate(100) }}
+              {{ verify_isolation_own.stderr }} from itself and
+              {{ verify_isolation_from_first.results | map(attribute='stdout') | map('truncate', 100) | list }}
+            quiet: true
+
+      always:
+        # Its containers, its network and its folder go; deleting a Proto that was never created refuses.
+        - name: As dev, delete the test Protos of the networks
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}"]
+          loop: "{{ verify_isolation_protos }}"
+          register: verify_isolation_cleanup
+          changed_when: verify_isolation_cleanup.rc == 0
+          failed_when: false
+
+        - name: As dev, look for the networks of the deleted test Protos
+          ansible.builtin.command:
+            argv: [docker, network, ls, --quiet, --filter, "name=^proto-{{ item }}$"]
+          loop: "{{ verify_isolation_protos }}"
+          register: verify_isolation_leftover
+          changed_when: false
+
+        - name: Assert that nebula proto delete removed the networks of the test Protos
+          ansible.builtin.assert:
+            that: verify_isolation_leftover.results | map(attribute='stdout') | select | list == []
+            fail_msg: >-
+              the networks of {{ verify_isolation_protos | join(' and ') }} remain after nebula proto delete:
+              {{ verify_isolation_cleanup.results | map(attribute='stderr') | select | list }}
+            quiet: true
 
     # --- First Light (ADR 0001, exception) -----------------------------------
 
