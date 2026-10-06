@@ -1843,6 +1843,17 @@ class NebulaCliTest(unittest.TestCase):
         result = self.start_with(volumes=volumes, web={"image": "nginx", "volumes": [mount]})
         self.assert_launch_refused(result, "web: volumes: data: ", "/etc")
 
+    def test_refuses_each_volume_that_is_not_of_the_proto(self):
+        # The volumes of a deleted Proto stay: none is mounted by another one.
+        self.add_compose_proto("shop")
+        mount = {"type": "volume", "source": "data", "target": "/data", "volume": {}}
+        for case, volume in {"external": {"name": "blog_pgdata", "external": True},
+                             "named by name": {"name": "blog_pgdata"}}.items():
+            with self.subTest(case=case):
+                self.log.write_text("")
+                result = self.start_with(volumes={"data": volume}, web={"image": "nginx", "volumes": [mount]})
+                self.assert_launch_refused(result, "web: volumes: data: ", "blog_pgdata")
+
     def test_refuses_a_secret_read_out_of_the_proto(self):
         self.add_compose_proto("shop")
         secrets = {"key": {"name": "shop_key", "file": "/home/dev/.config/nebula/mcp.env"}}
@@ -1858,6 +1869,7 @@ class NebulaCliTest(unittest.TestCase):
             "the Proto itself": {"volumes": [self.bind(folder, "/workspace")]},
             "a symbolic link that stays in the Proto": {"volumes": [self.bind(folder / "link")]},
             "a named volume": {"volumes": [{"type": "volume", "source": "data", "target": "/var/lib/data", "volume": {}}]},
+            "an anonymous volume": {"volumes": [{"type": "volume", "target": "/cache", "volume": {}}]},
             "a tmpfs": {"volumes": [{"type": "tmpfs", "target": "/tmp"}]},
             "a published port": {"ports": [{"mode": "ingress", "target": 3000, "published": "3000", "protocol": "tcp"}]},
             "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}},

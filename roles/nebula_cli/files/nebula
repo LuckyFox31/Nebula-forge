@@ -132,8 +132,8 @@ the service), nebula reads it as Docker Compose merges it, override included, an
 give a container root on the server or reach out of the Proto: privileged, cap_add, devices,
 device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
 another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
-docker.sock or of a path out of the folder of the Proto (symbolic links followed), a network that is not
-of the Proto, the project name of another Proto. It prints one line per refusal (service, key, why, fix),
+docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
+that is not of the Proto, the project name of another Proto. It prints one line per refusal (service, key, why, fix),
 exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
 origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, which writes its
 own actions in Activity itself).
@@ -843,11 +843,17 @@ def service_refusals(settings, compose, folder):
         refusal = None
         if mount.get("type") == "bind":
             refusal = mount_refusal(source, folder)
-        elif mount.get("type") == "volume":
+        elif mount.get("type") == "volume" and source:
+            volume = volumes.get(source) or {}
+            name = volume.get("name") or f"{project}_{source}"
+            # A volume external or named by name: may be the one of another Proto, its data with it.
+            if volume.get("external") or name != f"{project}_{source}":
+                refusal = (f"mounts {name}, a volume that is not of the Proto",
+                           "remove external and name: Docker Compose then creates the volume of the Proto")
             # A named volume of the local driver can be a bind mount of a path of the server in disguise.
-            options = (volumes.get(source) or {}).get("driver_opts") or {}
+            options = volume.get("driver_opts") or {}
             device = options.get("device")
-            if device and (options.get("type") == "none" or "bind" in str(options.get("o", "")).split(",")):
+            if not refusal and device and (options.get("type") == "none" or "bind" in str(options.get("o", "")).split(",")):
                 refusal = mount_refusal(str(device), folder)
         if refusal:
             yield f"volumes: {source}", *refusal
