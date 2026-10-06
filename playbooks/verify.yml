@@ -2633,6 +2633,17 @@
           register: verify_isolation_networks
           changed_when: false
 
+        # Traefik answers the Devices by its default gateway: it must stay the one of the proxy network,
+        # or it goes with the network of a Proto.
+        - name: As dev, read the gateway of the proxy network and the default route of Traefik
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, network, inspect, --format, "{% raw %}{{ (index .IPAM.Config 0).Gateway }}{% endraw %}", "{{ docker_proxy_network }}"]
+            - [docker, exec, "{{ traefik_container }}", ip, route, show, default]
+          register: verify_isolation_gateway
+          changed_when: false
+
         - name: As dev, read the address of the second test Proto on its own network
           ansible.builtin.command:
             argv:
@@ -2699,12 +2710,15 @@
               - "'proto-' ~ verify_isolation_second in verify_isolation_traefik_networks"
               - "'Welcome to nginx' in verify_isolation_from_traefik.stdout"
               - "'Welcome to nginx' in verify_isolation_own.stdout"
+              - verify_isolation_gateway.results[1].stdout is search('^default via ' ~ (verify_isolation_gateway.results[0].stdout | regex_escape) ~ ' ')
               - verify_isolation_from_first.results | map(attribute='rc') | select('equalto', 0) | list == []
               - verify_isolation_from_first.results | map(attribute='stdout') | select('search', 'Welcome to nginx') | list == []
             fail_msg: >-
               the networks of the Protos misbehave (site.yml --tags nebula_cli): the first is on
               {{ verify_isolation_first_networks }}, the second on {{ verify_isolation_second_networks }},
-              Traefik on {{ verify_isolation_traefik_networks }}; Traefik gets
+              Traefik on {{ verify_isolation_traefik_networks }}, with the default route
+              {{ verify_isolation_gateway.results[1].stdout }} (the proxy network has the gateway
+              {{ verify_isolation_gateway.results[0].stdout }}); Traefik gets
               {{ verify_isolation_from_traefik.stdout | truncate(100) }} {{ verify_isolation_from_traefik.stderr }}
               from the second, the first gets {{ verify_isolation_own.stdout | truncate(100) }}
               {{ verify_isolation_own.stderr }} from itself and

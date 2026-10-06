@@ -1052,7 +1052,9 @@ def connect_proto_network(proto, config):
             raise NebulaError(f"could not create the network {network} of {proto}: {result.stderr.strip()}")
         print(f"Created {network}, the network of {proto} shared with Traefik alone")
     if network not in connected:
-        result = run("docker", "network", "connect", network, traefik)
+        # Below the proxy network, which stays the default gateway of Traefik: Docker would otherwise
+        # take the first network by name, and Traefik could not answer the Devices once it goes.
+        result = run("docker", "network", "connect", "--gw-priority", "-1", network, traefik)
         if result.returncode != 0:
             raise NebulaError(f"could not connect Traefik to the network {network} of {proto}: {result.stderr.strip()}")
         print(f"Connected Traefik to {network}")

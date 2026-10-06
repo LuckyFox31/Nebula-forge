@@ -211,7 +211,7 @@ case "$1 $2" in
     : > "$FAKE_NETWORKS/$last"
     exit 0 ;;
   "network connect")
-    network="$3"
+    for argument; do [ "$argument" = "$last" ] || network="$argument"; done
     [ -f "$FAKE_NETWORKS/$network" ] || { echo "Error response from daemon: network $network not found" >&2; exit 1; }
     echo "$last" >> "$FAKE_NETWORKS/$network"
     exit 0 ;;
@@ -1224,10 +1224,12 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
         self.assertIn("docker network create --label nebula.proto=shop proto-shop", self.network_calls())
-        self.assertIn("docker network connect proto-shop traefik", self.network_calls())
+        # Never its default gateway: the proxy network stays it, or Traefik could not answer a Device
+        # once the network of the Proto goes.
+        self.assertIn("docker network connect --gw-priority -1 proto-shop traefik", self.network_calls())
         # Before the service is recreated: Docker Compose refuses an external network that does not exist.
         calls = self.calls()
-        self.assertLess(calls.index(f"docker network connect proto-shop traefik @ {self.root.resolve()}"),
+        self.assertLess(calls.index(f"docker network connect --gw-priority -1 proto-shop traefik @ {self.root.resolve()}"),
                         calls.index(f"docker compose up --detach --no-deps web @ {folder.resolve()}"))
 
     def test_keeps_one_network_per_proto_for_all_its_previews(self):
@@ -1607,7 +1609,7 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertEqual(self.networks(), {"proto-shop": ["traefik"]})
                 calls = self.calls()
                 up = next(call for call in calls if call.startswith("docker compose up"))
-                self.assertLess(calls.index(f"docker network connect proto-shop traefik @ {self.root.resolve()}"),
+                self.assertLess(calls.index(f"docker network connect --gw-priority -1 proto-shop traefik @ {self.root.resolve()}"),
                                 calls.index(up))
 
     def test_creates_again_the_missing_network_of_an_exposed_proto_before_it_starts(self):
