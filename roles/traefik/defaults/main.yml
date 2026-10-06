@@ -3,7 +3,8 @@
 traefik_image: traefik:v3.7.13
 
 # The tunnel reaches Traefik by this name (cloudflare_tunnel_origin), on the network the docker
-# role creates for Traefik and the Previews (docker_proxy_network).
+# role creates for Traefik (docker_proxy_network). The Previews are on the network of their Proto,
+# which the nebula CLI connects Traefik to (ADR 0024).
 traefik_container: traefik
 traefik_network: "{{ docker_proxy_network }}"
 

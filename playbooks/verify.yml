@@ -2528,9 +2528,11 @@
 
         # Already gone with its last Preview when the check went to its end.
         - name: As dev, remove the network of the test Proto
-          ansible.builtin.shell: >-
-            docker network disconnect proto-{{ verify_expose_proto }} {{ traefik_container }};
-            docker network rm proto-{{ verify_expose_proto }}
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, network, disconnect, "proto-{{ verify_expose_proto }}", "{{ traefik_container }}"]
+            - [docker, network, rm, "proto-{{ verify_expose_proto }}"]
           register: verify_expose_network_cleanup
           changed_when: verify_expose_network_cleanup.rc == 0
           failed_when: false
@@ -2653,6 +2655,15 @@
           changed_when: false
           failed_when: false
 
+        # Control check: the first Proto reaches its own service, so a failure below is the network.
+        - name: As dev, from the first test Proto, open its own service by its name
+          ansible.builtin.command:
+            argv: [docker, compose, exec, --no-TTY, web, wget, --quiet, -T, "3", --output-document=-, "http://web/"]
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          register: verify_isolation_own
+          changed_when: false
+          failed_when: false
+
         - name: As dev, from the first test Proto, open the second one by its address and by its name
           ansible.builtin.command:
             argv:
@@ -2687,6 +2698,7 @@
               - "'proto-' ~ verify_isolation_first in verify_isolation_traefik_networks"
               - "'proto-' ~ verify_isolation_second in verify_isolation_traefik_networks"
               - "'Welcome to nginx' in verify_isolation_from_traefik.stdout"
+              - "'Welcome to nginx' in verify_isolation_own.stdout"
               - verify_isolation_from_first.results | map(attribute='rc') | select('equalto', 0) | list == []
               - verify_isolation_from_first.results | map(attribute='stdout') | select('search', 'Welcome to nginx') | list == []
             fail_msg: >-
@@ -2694,7 +2706,8 @@
               {{ verify_isolation_first_networks }}, the second on {{ verify_isolation_second_networks }},
               Traefik on {{ verify_isolation_traefik_networks }}; Traefik gets
               {{ verify_isolation_from_traefik.stdout | truncate(100) }} {{ verify_isolation_from_traefik.stderr }}
-              from the second, and the first gets
+              from the second, the first gets {{ verify_isolation_own.stdout | truncate(100) }}
+              {{ verify_isolation_own.stderr }} from itself and
               {{ verify_isolation_from_first.results | map(attribute='stdout') | map('truncate', 100) | list }}
             quiet: true
 

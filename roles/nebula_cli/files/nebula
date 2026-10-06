@@ -316,7 +316,7 @@ class Preview(typing.NamedTuple):
 
     subdomain: str
     port: int
-    default: bool
+    on_default_network: bool
 
 
 def load_config():
@@ -698,7 +698,7 @@ def render_override(proto, exposures, config):
         f"# the labels of its route in Traefik and {network}, the network of the Proto shared with Traefik alone.",
         "services:",
     ]
-    for service, (subdomain, port, default) in exposures.items():
+    for service, (subdomain, port, on_default_network) in exposures.items():
         labels = [
             "traefik.enable=true",
             # Traefik is on the network of each exposed Proto: it reaches this service by its own.
@@ -709,7 +709,7 @@ def render_override(proto, exposures, config):
         ]
         lines += [f"  {json.dumps(service)}:", "    labels:"]
         lines += [f"      - {json.dumps(label)}" for label in labels]
-        lines += ["    networks:"] + [f"      - {name}" for name in (["default"] if default else []) + [network]]
+        lines += ["    networks:"] + [f"      - {name}" for name in (["default"] if on_default_network else []) + [network]]
     lines += ["networks:", f"  {network}:", "    external: true"]
     return "\n".join(lines) + "\n"
 
@@ -949,12 +949,12 @@ def expose_locked(folder, service, subdomain, port, ask, config):
         port = choose_port(service, services[service], ask)
 
     if service in exposures:
-        default = exposures[service].default
+        on_default_network = exposures[service].on_default_network
     else:
         # Listing networks replaces the implicit default one: keep it if the service is on it.
-        default = "default" in (services[service].get("networks") or {"default": None})
+        on_default_network = "default" in (services[service].get("networks") or {"default": None})
     connect_proto_network(proto, config)
-    exposures[service] = Preview(subdomain, port, default)
+    exposures[service] = Preview(subdomain, port, on_default_network)
     write_exposures(folder, exposures, config)
     print(f"Exposed {service} of {proto}, port {port}, on https://{subdomain}.{config['domain']}")
 

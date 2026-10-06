@@ -17,8 +17,9 @@ entryPoints:
     # A route that names no entry point, like the one of a Preview, is on this one only: the
     # Previews never skip Access by the entry point of the Devices.
     asDefault: true
-    # Only containers of the {{ traefik_network }} network reach this entry point, the tunnel
-    # first: keep the X-Forwarded-* headers it sets (https, address of the visitor).
+    # Reached by the containers of the {{ traefik_network }} network, the tunnel first, and by those
+    # of the networks of the exposed Protos (ADR 0024): keep the X-Forwarded-* headers the tunnel
+    # sets (https, address of the visitor). Only the tunnel should reach it: see ADR 0024.
     forwardedHeaders:
       insecure: true
     # Previews run any backend (PHP, Node, Python...): drop the headers whose name only aliases

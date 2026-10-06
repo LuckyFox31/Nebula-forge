@@ -17,7 +17,7 @@ Le cloisonnement de la phase 13 se complète par deux autres verrous, décidés 
 ## Consequences
 
 - Deux services qui doivent se parler en interne vivent dans le même compose : aucune communication interne entre deux Protos, même déclarée.
-- Le compose de l'utilisateur n'est toujours jamais modifié (ADR 0005) ; un override écrit avant ce changement, sur `proxy`, est réécrit entier à la prochaine exposition ou au prochain retrait d'une Preview de son Proto, et `nebula proto migrate` fait passer d'un coup les Protos exposés existants.
-- Un Traefik recréé par Ansible (nouvelle image, nouvelle configuration) perd ses réseaux de Protos : leurs Previews ne répondent plus jusqu'à la prochaine exposition sur chacun, ou jusqu'à `nebula proto migrate`.
+- Le compose de l'utilisateur n'est toujours jamais modifié (ADR 0005) ; un override écrit avant ce changement, sur `proxy`, est réécrit entier à la prochaine exposition ou au prochain retrait d'une Preview de son Proto, et la commande de migration de la phase 13, `nebula proto migrate`, fait passer d'un coup les Protos exposés existants.
+- Un Traefik recréé par Ansible (nouvelle image, nouvelle configuration) perd ses réseaux de Protos : leurs Previews ne répondent plus jusqu'à la prochaine exposition sur chacun, ou jusqu'à la migration.
 - Le réseau d'un Proto n'est pas `internal` : un service exposé qui n'est que sur ce réseau garde l'accès à Internet. Le filtrage des sorties reste hors de cette phase.
 - Ce cloisonnement ne couvre que la CLI et les conteneurs : un `docker` lancé à la main par `dev` peut toujours brancher un conteneur sur n'importe quel réseau (ADR 0003), jusqu'au proxy Docker de la phase 14.

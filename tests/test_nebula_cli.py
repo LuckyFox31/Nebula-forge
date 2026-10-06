@@ -1337,7 +1337,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertLess(calls.index(f"docker compose down --remove-orphans @ {folder.resolve()}"),
                         calls.index(f"docker network rm proto-shop @ {self.root.resolve()}"))
 
-    def test_deletes_the_network_a_proto_without_a_compose_file_left(self):
+    def test_deletes_the_network_left_by_a_proto_without_a_compose_file(self):
         self.add_proto("shop")
         (self.root / "networks").mkdir()
         (self.root / "networks" / "proto-shop").write_text("traefik\n")
