@@ -442,8 +442,8 @@
     # code-server and the Observatory both listen there, on the server side.
     - name: Note where code-server and the Observatory listen and who may reach them
       ansible.builtin.set_fact:
-        verify_code_server_address: "{{ verify_devices_network.stdout.split()[0] }}"
-        verify_code_server_clients: "{{ verify_devices_network.stdout.split()[1] }}"
+        verify_devices_address: "{{ verify_devices_network.stdout.split()[0] }}"
+        verify_devices_clients: "{{ verify_devices_network.stdout.split()[1] }}"
 
     # Traefik alone joins it: no container of a Proto ever reaches code-server or the Observatory
     # (ADR 0024).
@@ -463,10 +463,10 @@
             ufw allow in on {{ security_wireguard_interface }} from {{ security_wireguard_network }}
             to any port 22 proto tcp comment 'SSH from the Devices'
           - >-
-            ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
+            ufw allow from {{ verify_devices_clients }} to {{ verify_devices_address }}
             port {{ code_server_port }} proto tcp comment '{{ code_server_ufw_comment }}'
           - >-
-            ufw allow from {{ verify_code_server_clients }} to {{ verify_code_server_address }}
+            ufw allow from {{ verify_devices_clients }} to {{ verify_devices_address }}
             port {{ observatory_port }} proto tcp comment '{{ observatory_ufw_comment }}'
       ansible.builtin.assert:
         that:
@@ -503,7 +503,7 @@
           {{ verify_tcp_listeners.stdout_lines | map('split') | map(attribute=3)
              | map('regex_replace', ':[0-9*]+$', '') | map('regex_replace', '%.*$', '') | unique }}
         verify_public_listen_addresses: >-
-          {{ verify_listen_addresses | reject('match', '127[.]') | reject('in', ['[::1]', security_ssh_listen_address, verify_code_server_address]) }}
+          {{ verify_listen_addresses | reject('match', '127[.]') | reject('in', ['[::1]', security_ssh_listen_address, verify_devices_address]) }}
       ansible.builtin.assert:
         that: verify_public_listen_addresses == []
         fail_msg: "TCP sockets listen on public addresses: {{ verify_public_listen_addresses }}"
@@ -1576,7 +1576,7 @@
           - "%{http_code}"
           - --request
           - "{{ item.1.method }}"
-          - "http://{{ verify_code_server_address }}:{{ item.1.port }}{{ item.1.path }}"
+          - "http://{{ verify_devices_address }}:{{ item.1.port }}{{ item.1.path }}"
       become: true
       become_user: dev
       loop: >-
@@ -1591,15 +1591,17 @@
 
     - name: Assert that code-server and the Observatory answer Traefik alone, and no container of the proxy network
       vars:
-        verify_devices_direct_count: "{{ verify_devices_direct | length }}"
+        verify_devices_from_proxy_direct: >-
+          {{ verify_devices_direct_answers.results | selectattr('item.0.name', 'equalto', 'the proxy network') | list }}
+        verify_devices_from_traefik_direct: >-
+          {{ verify_devices_direct_answers.results | selectattr('item.0.name', 'equalto', 'Traefik') | list }}
       ansible.builtin.assert:
         that:
+          - verify_devices_from_proxy_direct | map(attribute='stdout') | unique == ['000']
           - >-
-            verify_devices_direct_answers.results[:verify_devices_direct_count | int]
-            | map(attribute='stdout') | unique == ['000']
-          - >-
-            verify_devices_direct_answers.results[verify_devices_direct_count | int:] | map(attribute='stdout') | list
-            == verify_devices_direct | map(attribute='status') | list
+            verify_devices_from_traefik_direct | map(attribute='stdout') | list
+            == verify_devices_from_traefik_direct | map(attribute='item.1.status') | list
+          - verify_devices_from_traefik_direct | length == verify_devices_direct | length
         fail_msg: >-
           code-server and the Observatory must answer Traefik alone (site.yml --tags traefik,code_server,observatory):
           {% for result in verify_devices_direct_answers.results %}
@@ -1696,8 +1698,8 @@
             quiet: true
 
         # Chromium runs on the server, which Traefik refuses (ADR 0017): it opens the Observatory
-        # where Traefik reaches it, on the network of the services of the Devices. Without a session, the interface sends to
-        # its login page, drawn by Vue once the API answered.
+        # where Traefik reaches it, on the network of the services of the Devices. Without a session,
+        # the interface sends to its login page, drawn by Vue once the API answered.
         - name: As dev, open the Observatory in Chromium
           ansible.builtin.command:
             argv:
@@ -1706,7 +1708,7 @@
               - >-
                 require('playwright').chromium.launch().then(async browser => {
                 const page = await browser.newPage();
-                await page.goto('http://{{ verify_code_server_address }}:{{ observatory_port }}/');
+                await page.goto('http://{{ verify_devices_address }}:{{ observatory_port }}/');
                 const password = page.locator('input#password');
                 await password.waitFor({ timeout: 15000 });
                 console.log(new URL(page.url()).pathname + ' ' + await password.getAttribute('autocomplete'));
@@ -2888,7 +2890,7 @@
               - "%{http_code}"
               - --request
               - "{{ item.method }}"
-              - "http://{{ verify_code_server_address }}:{{ item.port }}{{ item.path }}"
+              - "http://{{ verify_devices_address }}:{{ item.port }}{{ item.path }}"
             chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
           loop: "{{ verify_devices_direct }}"
           loop_control:

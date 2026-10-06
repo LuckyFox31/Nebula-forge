@@ -25,9 +25,9 @@ traefik_wireguard_service: wg-quick@wg0.service
 traefik_dynamic_dir: /etc/traefik/dynamic
 
 # A container of the proxy network, or of the network of a Proto, reaches port 443 of Traefik too:
-# the routes of the Devices add this middleware, which only lets the WireGuard network in (ADR 0017). Traefik sees the real
-# address of a Device, and that of the container for a container. X-Forwarded-For is not trusted
-# on websecure: the address of the connection decides.
+# the routes of the Devices add this middleware, which only lets the WireGuard network in
+# (ADR 0017). Traefik sees the real address of a Device, and that of the container for a
+# container. X-Forwarded-For is not trusted on websecure: the address of the connection decides.
 # The addresses of the Devices: 10.8.0.0/24 without the server, 10.8.0.1. A process of the server,
 # or a container on the network of the host, comes from 10.8.0.1 and is refused too. Traefik
 # cannot leave an address out of a range: the list covers 10.8.0.2 to 10.8.0.255.

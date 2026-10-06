@@ -118,7 +118,8 @@
         group: root
         mode: "0644"
 
-# code-server listens on the network of the services of the Devices, which Docker creates when it starts.
+# code-server listens on the network of the services of the Devices, which Docker creates when it
+# starts.
 - name: Create the drop-in directory of code-server
   ansible.builtin.file:
     path: "/etc/systemd/system/{{ code_server_service }}.d"
