@@ -1,7 +1,8 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Static configuration of Traefik. The routes of the Previews come from the labels of the
-# containers on the {{ traefik_network }} network: a Preview is a container with traefik.enable=true
-# and a Host rule. The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
+# containers: a Preview is a container with traefik.enable=true and a Host rule, on the network of
+# its Proto, which nebula connects Traefik to and its label traefik.docker.network names (ADR 0024).
+# The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
 global:
   checkNewVersion: false
   sendAnonymousUsage: false

@@ -28,10 +28,15 @@ interfaces (`0.0.0.0`), not only on `localhost`. `nebula proto unexpose <proto> 
 exposing it.
 
 nebula writes the exposure in a `compose.override.yml`, kept out of git, that Docker Compose merges
-at each `docker compose up`: never edit it by hand, never write Traefik labels or the
-`{{ nebula_cli_proxy_network }}` network in the `docker-compose.yml` of a Proto, and never create
-another override file. Never set `COMPOSE_FILE` nor run `docker compose -f`: Docker Compose would
-then skip the override, and the Previews with it.
+at each `docker compose up`: never edit it by hand, never write Traefik labels or networks of Nebula
+in the `docker-compose.yml` of a Proto, and never create another override file. Never set
+`COMPOSE_FILE` nor run `docker compose -f`: Docker Compose would then skip the override, and the
+Previews with it.
+
+The exposed services of a Proto join `proto-<proto>`, the network of that Proto shared with Traefik
+alone: a Proto never reaches the containers of another one. Two services that must talk to each other
+belong in the same `docker-compose.yml`; a Proto reaches another one only by the URL of its Preview,
+through Cloudflare Access, like anyone.
 
 To delete a Proto, and only when the user asks for it by its name, run `nebula proto delete <proto>`:
 it stops its Claude session and removes its Pulsars, its containers, its Previews and its folder;

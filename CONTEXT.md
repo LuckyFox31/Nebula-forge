@@ -37,7 +37,7 @@ _À éviter_ : Appareil, client, machine, poste
 ### Le cycle de vie du travail
 
 **Proto** (de *protostar*, protoétoile) :
-Une application, un site ou un script en cours de développement sur Nebula avec Claude.
+Une application, un site ou un script en cours de développement sur Nebula avec Claude. Un Proto est sa propre frontière : il n'atteint jamais un autre Proto en interne, seulement par son URL publique, par Cloudflare et Access, comme n'importe qui (ADR 0024).
 _À éviter_ : projet, prototype, app
 
 **Stellar** :

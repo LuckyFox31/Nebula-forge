@@ -197,6 +197,13 @@ SIZE_UNITS = {
 RUNNING_STATES = ("running", "paused", "restarting")
 ROUTER_RULE = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule=")
 SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)")
+# Each exposed Proto has its own network, shared with Traefik alone: its exposed services join it, and
+# none of another Proto (ADR 0024). nebula creates it at the first Preview, connects Traefik to it at
+# each exposure, and removes it with the last Preview or the Proto.
+PROTO_NETWORK = "proto-{proto}"
+PROTO_LABEL = "nebula.proto"
+# The networks of a container, as docker container inspect prints them with this format.
+NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
 # A Pulsar has a timer and a service of dev, instances of templates installed by Ansible: the timer
 # holds Persistent=true, and nebula writes its schedule in a drop-in of the instance.
@@ -304,11 +311,12 @@ class CloneBase(typing.NamedTuple):
 
 
 class Preview(typing.NamedTuple):
-    """A service of a Proto exposed on <subdomain>.<domain>: the networks it is on, proxy last."""
+    """A service of a Proto exposed on <subdomain>.<domain>, on the network of its Proto, and on its
+    default network too when it was on it."""
 
     subdomain: str
     port: int
-    networks: tuple
+    default: bool
 
 
 def load_config():
@@ -322,7 +330,7 @@ def load_config():
             "protos_dir": pathlib.Path(section["protos_dir"]),
             "github_org": section["github_org"],
             "domain": section["domain"],
-            "proxy_network": section["proxy_network"],
+            "traefik_container": section["traefik_container"],
             "pulsars_dir": pathlib.Path(section["pulsars_dir"]),
             "pulses_dir": pathlib.Path(section["pulses_dir"]),
             "claude": section["claude"],
@@ -667,7 +675,7 @@ def parse_override(text, path):
             service = None
     try:
         return {
-            service: Preview(fields["subdomain"], fields["port"], tuple(fields["networks"]))
+            service: Preview(fields["subdomain"], fields["port"], "default" in fields["networks"])
             for service, fields in found.items()
         }
     except KeyError:
@@ -676,25 +684,32 @@ def parse_override(text, path):
         ) from None
 
 
-def render_override(exposures, config):
-    """The override that exposes these Previews: Traefik labels and the proxy network, nothing else."""
-    network = config["proxy_network"]
+def proto_network(proto):
+    return PROTO_NETWORK.format(proto=proto)
+
+
+def render_override(proto, exposures, config):
+    """The override that exposes these Previews: Traefik labels and the network of the Proto, nothing else.
+    An override on the proxy network, written before the networks of the Protos, is rewritten so."""
+    network = proto_network(proto)
     lines = [
         f"{GENERATED_MARKER}: do not edit by hand, use nebula proto expose and nebula proto unexpose.",
         "# Docker Compose merges it into the compose file at each up: it adds to each exposed service",
-        f"# the labels of its route in Traefik and the {network} network of Traefik.",
+        f"# the labels of its route in Traefik and {network}, the network of the Proto shared with Traefik alone.",
         "services:",
     ]
-    for service, (subdomain, port, networks) in exposures.items():
+    for service, (subdomain, port, default) in exposures.items():
         labels = [
             "traefik.enable=true",
+            # Traefik is on the network of each exposed Proto: it reaches this service by its own.
+            f"traefik.docker.network={network}",
             f"traefik.http.routers.{subdomain}.rule=Host(`{subdomain}.{config['domain']}`)",
             f"traefik.http.routers.{subdomain}.service={subdomain}",
             f"traefik.http.services.{subdomain}.loadbalancer.server.port={port}",
         ]
         lines += [f"  {json.dumps(service)}:", "    labels:"]
         lines += [f"      - {json.dumps(label)}" for label in labels]
-        lines += ["    networks:"] + [f"      - {name}" for name in networks]
+        lines += ["    networks:"] + [f"      - {name}" for name in (["default"] if default else []) + [network]]
     lines += ["networks:", f"  {network}:", "    external: true"]
     return "\n".join(lines) + "\n"
 
@@ -704,7 +719,7 @@ def write_exposures(folder, exposures, config):
     if not exposures:
         path.unlink(missing_ok=True)
         return
-    write_atomically(path, render_override(exposures, config), 0o644)
+    write_atomically(path, render_override(folder.name, exposures, config), 0o644)
     # Out of git without touching the .gitignore of the user: the exclusions of the clone itself.
     git_dir = folder / ".git"
     if git_dir.is_dir():
@@ -906,7 +921,7 @@ def exposable_services(folder, service):
     check_service(folder.name, service, services)
     if "network_mode" in services[service]:
         raise NebulaError(
-            f"{service} sets network_mode: it cannot join the network of Traefik, so it cannot be a Preview"
+            f"{service} sets network_mode: it cannot join the network of its Proto, so it cannot be a Preview"
         )
     return exposures, services
 
@@ -934,12 +949,12 @@ def expose_locked(folder, service, subdomain, port, ask, config):
         port = choose_port(service, services[service], ask)
 
     if service in exposures:
-        networks = exposures[service].networks
+        default = exposures[service].default
     else:
         # Listing networks replaces the implicit default one: keep it if the service is on it.
-        own = services[service].get("networks") or {"default": None}
-        networks = ("default", config["proxy_network"]) if "default" in own else (config["proxy_network"],)
-    exposures[service] = Preview(subdomain, port, networks)
+        default = "default" in (services[service].get("networks") or {"default": None})
+    connect_proto_network(proto, config)
+    exposures[service] = Preview(subdomain, port, default)
     write_exposures(folder, exposures, config)
     print(f"Exposed {service} of {proto}, port {port}, on https://{subdomain}.{config['domain']}")
 
@@ -999,6 +1014,66 @@ def unexpose(proto, service, config):
     print(f"{service} of {proto} is no longer exposed on {preview.subdomain}.{config['domain']}")
     start_guests_sync(config)
     apply_exposures(folder, service)
+    # Read again under the lock: another exposure of the Proto may have come meanwhile.
+    with previews_lock(config):
+        if not read_exposures(folder):
+            try:
+                remove_proto_network(proto, config)
+            except NebulaError as error:
+                print(f"nebula: {error}; nebula proto delete removes it", file=sys.stderr)
+
+
+def docker_network_exists(network):
+    return run("docker", "network", "inspect", "--format", "{{.Name}}", network).returncode == 0
+
+
+def traefik_networks(config, required):
+    """The networks Traefik is connected to; none when it has no container, unless it is required."""
+    result = run("docker", "container", "inspect", "--format", NETWORKS_FORMAT, config["traefik_container"])
+    if result.returncode == 0:
+        return set(result.stdout.split())
+    if required:
+        raise NebulaError(
+            f"Traefik serves the Previews, and Docker cannot find its container: {result.stderr.strip()}\n"
+            "Apply site.yml (--tags traefik) from the Mac, then try again"
+        )
+    return set()
+
+
+def connect_proto_network(proto, config):
+    """Creates the network of the Proto if it has none, and connects Traefik to it if it is not: a
+    Traefik recreated by Ansible is on the proxy network alone."""
+    network = proto_network(proto)
+    traefik = config["traefik_container"]
+    connected = traefik_networks(config, required=True)
+    if not docker_network_exists(network):
+        result = run("docker", "network", "create", "--label", f"{PROTO_LABEL}={proto}", network)
+        if result.returncode != 0:
+            raise NebulaError(f"could not create the network {network} of {proto}: {result.stderr.strip()}")
+        print(f"Created {network}, the network of {proto} shared with Traefik alone")
+    if network not in connected:
+        result = run("docker", "network", "connect", network, traefik)
+        if result.returncode != 0:
+            raise NebulaError(f"could not connect Traefik to the network {network} of {proto}: {result.stderr.strip()}")
+        print(f"Connected Traefik to {network}")
+
+
+def remove_proto_network(proto, config):
+    """Disconnects Traefik from the network of the Proto, then removes it; nothing if it has none."""
+    network = proto_network(proto)
+    if not docker_network_exists(network):
+        return
+    traefik = config["traefik_container"]
+    if network in traefik_networks(config, required=False):
+        result = run("docker", "network", "disconnect", network, traefik)
+        if result.returncode != 0:
+            raise NebulaError(
+                f"could not disconnect Traefik from the network {network} of {proto}: {result.stderr.strip()}"
+            )
+    result = run("docker", "network", "rm", network)
+    if result.returncode != 0:
+        raise NebulaError(f"could not remove the network {network} of {proto}: {result.stderr.strip()}")
+    print(f"Removed {network}, the network of {proto}")
 
 
 def compose_proto(name, config):
@@ -1082,7 +1157,7 @@ def session_action(action, name, config):
 
 
 def delete(name, volumes, config):
-    """Deletes a Proto: its Claude session, its Pulsars, then its containers, then its folder, which
+    """Deletes a Proto: its Claude session, its Pulsars, then its containers and its network, then its folder, which
     holds its Previews; then it leaves its Guests. Each step can be done again: a deletion that failed half way ends when asked again.
     Its repository on GitHub always stays: nebula never deletes one, whatever the token allows."""
     folder = existing_proto(name, config)
@@ -1114,6 +1189,10 @@ def delete(name, volumes, config):
                 f"{folder} is untouched: fix the cause, then try again"
             )
         print(f"Removed the containers of {name}")
+    try:
+        remove_proto_network(name, config)
+    except NebulaError as error:
+        raise NebulaError(f"{error}\n{folder} is untouched: fix the cause, then try again") from None
     if volumes:
         remove_volumes(name)
 
