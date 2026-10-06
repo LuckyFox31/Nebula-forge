@@ -406,8 +406,8 @@ describe("the journal of an earlier Observatory", () => {
     const earlier = openActivityStore(path);
     earlier.record({ at: 2000, action: "pulsar-run", proto: "shop", service: null, pulsar: "nightly", result: "succeeded", error: null });
     expect(earlier.list(3000)).toEqual([
-      { id: 2, at: 2000, action: "pulsar-run", proto: "shop", service: null, pulsar: "nightly", result: "succeeded", error: null },
-      { id: 1, at: 1000, action: "stop", proto: "shop", service: null, result: "succeeded", error: null },
+      { id: 2, at: 2000, action: "pulsar-run", proto: "shop", service: null, pulsar: "nightly", origin: "observatory", result: "succeeded", error: null },
+      { id: 1, at: 1000, action: "stop", proto: "shop", service: null, origin: "observatory", result: "succeeded", error: null },
     ]);
     earlier.close();
   });

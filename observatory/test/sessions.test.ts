@@ -124,7 +124,7 @@ describe("actions on the Claude session of a Proto", () => {
     ]);
     expect(containers.status).toBe(200);
     expect(claude.status).toBe(409);
-    expect(fake.calls()).toEqual(["proto restart -- shop"]);
+    expect(fake.calls()).toEqual(["proto restart --origin=observatory -- shop"]);
   });
 
   it("are unknown beyond start, stop and restart", async () => {

@@ -89,7 +89,7 @@ describe("a run of the sync of the Guests", () => {
     await runGuestsSync(options());
     await runGuestsSync(options());
     expect(entries()).toEqual([
-      { at: NOW + HOUR, action: "guest-expire", proto: null, service: null, guest: ALICE, result: "succeeded", error: null },
+      { at: NOW + HOUR, action: "guest-expire", proto: null, service: null, guest: ALICE, origin: "observatory", result: "succeeded", error: null },
     ]);
   });
 
@@ -105,6 +105,7 @@ describe("a run of the sync of the Guests", () => {
         action: "guests-sync",
         proto: null,
         service: null,
+        origin: "observatory",
         result: "failed",
         error: "GET access/apps?per_page=1000: HTTP 500, 10000 internal error",
       },

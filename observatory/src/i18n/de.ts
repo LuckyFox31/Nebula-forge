@@ -176,7 +176,7 @@ const de: Messages = {
     title: "Aktivität",
     sortNewest: "Nach Zeit sortieren, neueste zuerst",
     sortOldest: "Nach Zeit sortieren, älteste zuerst",
-    description: "Jede Aktion des Observatory, 90 Tage lang aufbewahrt.",
+    description: "Jede Aktion des Observatory und jede Compose-Datei, deren Start die CLI verweigert hat, 90 Tage lang aufbewahrt.",
     label: "{subject}: {verb}",
     done: "{action}: erledigt",
     verbs: {
@@ -239,6 +239,11 @@ const de: Messages = {
       protoMarketplace: "Marketplace {marketplace} von {proto}",
       globalPlugin: "Globales Plugin {plugin}",
       protoPlugin: "Plugin {plugin} von {proto}",
+    },
+    origins: {
+      observatory: "Aus dem Observatory",
+      cli: "Aus der CLI",
+      eyepiece: "Aus dem Eyepiece",
     },
     guest: "Gast",
     filterProto: "Proto",

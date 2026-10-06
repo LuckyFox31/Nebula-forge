@@ -203,6 +203,6 @@ describe("deleting a Proto", () => {
     ]);
     expect(restart.status).toBe(200);
     expect(deletion.status).toBe(409);
-    expect(fake.calls()).toEqual(["proto restart -- shop"]);
+    expect(fake.calls()).toEqual(["proto restart --origin=observatory -- shop"]);
   });
 });

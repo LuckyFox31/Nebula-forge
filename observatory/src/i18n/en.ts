@@ -178,7 +178,7 @@ const en = {
     title: "Activity",
     sortNewest: "Sort by time, newest first",
     sortOldest: "Sort by time, oldest first",
-    description: "Every action of the Observatory, kept 90 days.",
+    description: "Every action of the Observatory, and each compose file the CLI refused to launch, kept 90 days.",
     label: "{verb} {subject}",
     done: "{action}: done",
     verbs: {
@@ -241,6 +241,11 @@ const en = {
       protoMarketplace: "the marketplace {marketplace} of {proto}",
       globalPlugin: "the global plugin {plugin}",
       protoPlugin: "the plugin {plugin} of {proto}",
+    },
+    origins: {
+      observatory: "From the Observatory",
+      cli: "From the CLI",
+      eyepiece: "From the Eyepiece",
     },
     guest: "Guest",
     filterProto: "Proto",

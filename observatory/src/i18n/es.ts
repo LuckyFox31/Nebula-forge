@@ -176,7 +176,7 @@ const es: Messages = {
     title: "Actividad",
     sortNewest: "Ordenar por fecha, el más reciente primero",
     sortOldest: "Ordenar por fecha, el más antiguo primero",
-    description: "Cada acción del Observatory, guardada 90 días.",
+    description: "Cada acción del Observatory, y cada compose que la CLI se negó a lanzar, guardadas 90 días.",
     label: "{verb} {subject}",
     done: "{action}: hecho",
     verbs: {
@@ -239,6 +239,11 @@ const es: Messages = {
       protoMarketplace: "el marketplace {marketplace} de {proto}",
       globalPlugin: "el plugin global {plugin}",
       protoPlugin: "el plugin {plugin} de {proto}",
+    },
+    origins: {
+      observatory: "Desde el Observatory",
+      cli: "Desde la CLI",
+      eyepiece: "Desde el Eyepiece",
     },
     guest: "Invitado",
     filterProto: "Proto",
