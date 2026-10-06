@@ -227,8 +227,7 @@ OBSERVATORY_ORIGIN = "observatory"
 # the guard of the compose files lets a service share them only with a service of its own compose file.
 NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "userns_mode": "users",
               "cgroup": "control groups"}
-# The security_opt that turn a protection of Docker off: seccomp (any profile but the built-in one),
-# AppArmor (any profile but docker-default), no-new-privileges, and the masked paths of /proc and /sys.
+# The only seccomp and AppArmor profiles a security_opt may name: those of Docker.
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
 
@@ -797,7 +796,8 @@ def mount_refusal(source, folder):
 
 
 def security_refusal(option):
-    """Why a security_opt is refused: it turns a protection of Docker off; None otherwise."""
+    """Why a security_opt is refused: it turns a protection of Docker off (seccomp or AppArmor, with any
+    profile but that of Docker, no-new-privileges, the masked paths of /proc and /sys); None otherwise."""
     # name=value, or name:value as older versions of Docker wrote it.
     name, _, value = option.partition("=") if "=" in option else option.partition(":")
     if name == "seccomp" and value != SECCOMP_DEFAULT:
@@ -1101,12 +1101,15 @@ def expose(proto, service, subdomain, port, ask, origin, config):
     apply_exposures(folder, service)
 
 
-def exposable_services(folder, service):
-    """The Previews of the Proto and its compose file, once checked that the service can be one."""
+def exposable_services(folder, service, guard=None):
+    """The Previews of the Proto and its compose file, once checked that the service can be one; guard
+    checks the compose file first, so that a refusal of the guard is one, whatever the service sets."""
     exposures = read_exposures(folder)
     compose = compose_config(folder)
     services = compose.get("services", {})
     check_service(folder.name, service, services)
+    if guard:
+        guard(compose)
     if "network_mode" in services[service]:
         raise NebulaError(
             f"{service} sets network_mode: it cannot join the network of its Proto, so it cannot be a Preview"
@@ -1124,9 +1127,9 @@ def default_subdomain(proto, service, exposures):
 
 def expose_locked(folder, service, subdomain, port, ask, origin, config):
     proto = folder.name
-    exposures, compose = exposable_services(folder, service)
     # Always, even for a service that is not running: its next up would launch it.
-    check_compose(folder, compose, "expose", service, origin, config)
+    exposures, compose = exposable_services(
+        folder, service, lambda compose: check_compose(folder, compose, "expose", service, origin, config))
     services = compose["services"]
     if subdomain is None:
         subdomain = default_subdomain(proto, service, exposures)

@@ -221,7 +221,7 @@ export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */
-export const OBSERVATORY_ORIGIN = "--origin=observatory";
+export const OBSERVATORY_ORIGIN_OPTION = "--origin=observatory";
 
 export interface ActivityEntry extends ActionTarget {
   id: number;

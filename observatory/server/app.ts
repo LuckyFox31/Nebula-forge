@@ -12,7 +12,7 @@ import {
   DOCKER_DISK,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
-  OBSERVATORY_ORIGIN,
+  OBSERVATORY_ORIGIN_OPTION,
   PROTO_ACTIONS,
   PULSAR_ACTIONS,
   PULSARS_SWITCH,
@@ -247,18 +247,18 @@ export function createApp({
 
   // The actions on the containers of a Proto. Like every action, through the nebula CLI only: after
   // "--", a name is never read as an option of the CLI. Those that launch the compose file of the Proto
-  // pass the guard of the CLI, which leaves its refusal to the Activity of the Observatory (OBSERVATORY_ORIGIN).
+  // pass the guard of the CLI, which leaves its refusal to the Activity of the Observatory (OBSERVATORY_ORIGIN_OPTION).
   for (const action of PROTO_ACTIONS) {
     api.post(`/protos/:name/${action}`, (c) => {
       const proto = c.req.param("name");
-      const origin = action === "stop" ? [] : [OBSERVATORY_ORIGIN];
+      const origin = action === "stop" ? [] : [OBSERVATORY_ORIGIN_OPTION];
       return act(c, { action, proto, service: null }, ["proto", action, ...origin, "--", proto]);
     });
   }
 
   api.post("/protos/:name/services/:service/restart", (c) => {
     const { name: proto, service } = c.req.param();
-    return act(c, { action: "restart", proto, service }, ["proto", "restart", OBSERVATORY_ORIGIN, "--", proto, service]);
+    return act(c, { action: "restart", proto, service }, ["proto", "restart", OBSERVATORY_ORIGIN_OPTION, "--", proto, service]);
   });
 
   // The actions on the Claude session of a Proto, or of the Nursery (NURSERY): the CLI never stops
@@ -291,7 +291,7 @@ export function createApp({
       "proto",
       "expose",
       "--no-input",
-      OBSERVATORY_ORIGIN,
+      OBSERVATORY_ORIGIN_OPTION,
       `--subdomain=${body.subdomain}`,
       `--port=${body.port}`,
       "--",
@@ -302,7 +302,7 @@ export function createApp({
 
   api.post("/protos/:name/services/:service/unexpose", (c) => {
     const { name: proto, service } = c.req.param();
-    return act(c, { action: "unexpose", proto, service }, ["proto", "unexpose", OBSERVATORY_ORIGIN, "--", proto, service]);
+    return act(c, { action: "unexpose", proto, service }, ["proto", "unexpose", OBSERVATORY_ORIGIN_OPTION, "--", proto, service]);
   });
 
   // The logs of a service, live: its last lines, then the new ones, until the page closes. Each page

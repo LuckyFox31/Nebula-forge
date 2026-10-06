@@ -976,9 +976,10 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("no configuration file provided", result.stderr)
         self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
 
-    def test_refuses_a_service_on_the_network_of_the_host(self):
+    def test_refuses_a_service_without_a_network_of_its_own(self):
+        # The guard lets network_mode: none through; a Preview needs the network of its Proto.
         self.add_compose_proto("shop")
-        config = compose_config(web={"image": "nginx", "network_mode": "host"})
+        config = compose_config(web={"image": "nginx", "network_mode": "none"})
         self.assert_expose_refused("network_mode", config=config)
 
     def test_refuses_an_override_that_nebula_did_not_generate(self):
@@ -1772,8 +1773,11 @@ class NebulaCliTest(unittest.TestCase):
             "ipc host": ({"ipc": "host"}, "web: ipc: "),
             "ipc container": ({"ipc": "container:traefik"}, "web: ipc: "),
             "uts host": ({"uts": "host"}, "web: uts: "),
+            "uts container": ({"uts": "container:traefik"}, "web: uts: "),
             "userns_mode host": ({"userns_mode": "host"}, "web: userns_mode: "),
+            "userns_mode container": ({"userns_mode": "container:traefik"}, "web: userns_mode: "),
             "cgroup host": ({"cgroup": "host"}, "web: cgroup: "),
+            "cgroup container": ({"cgroup": "container:traefik"}, "web: cgroup: "),
             "seccomp": ({"security_opt": ["seccomp=unconfined"]}, "web: security_opt: "),
             "seccomp with a colon": ({"security_opt": ["seccomp:unconfined"]}, "web: security_opt: "),
             "seccomp profile": ({"security_opt": ["seccomp=/tmp/allow-all.json"]}, "web: security_opt: "),
@@ -1926,6 +1930,15 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertEqual(self.override("shop"), override)
                 self.assertNotIn(GUESTS_SYNC, self.calls())
         self.assertTrue((folder / "compose.override.yml").exists())
+
+    def test_refuses_to_expose_a_service_on_the_network_of_the_server_as_the_guard_does(self):
+        # The refusal of the guard, with its status and its entry in Activity, before the rule of the Previews.
+        self.add_compose_proto("shop")
+        self.open_activity()
+        result = self.expose("shop", "web", "--port", "80",
+                             config=self.guarded_config(web={"image": "nginx", "network_mode": "host"}))
+        self.assert_launch_refused(result, "web: network_mode: ")
+        self.assertEqual([entry["action"] for entry in self.activity_entries()], ["expose"])
 
     def test_refuses_to_expose_a_service_even_when_it_is_not_running(self):
         self.add_compose_proto("shop")
