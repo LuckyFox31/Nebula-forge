@@ -2,8 +2,10 @@
 # Pinned on purpose: bump it by hand.
 cloudflared_image: cloudflare/cloudflared:2026.9.3
 cloudflared_container: cloudflared
-# The network the docker role creates for Traefik and the Previews.
+# The network the docker role creates for Traefik and the tunnel connector, on which the connector
+# has a fixed address: the only one the entry point of the tunnel lets in (ADR 0024).
 cloudflared_network: "{{ docker_proxy_network }}"
+cloudflared_address: "{{ docker_cloudflared_address }}"
 
 # Token of a remotely managed tunnel: account, tunnel and secret, in base64 JSON. It is rebuilt
 # from the Vault (secret) and from what playbooks/cloudflare.yml wrote next to the inventory

@@ -2697,6 +2697,139 @@
           changed_when: false
           failed_when: false
 
+        # The entry point of the tunnel lets the tunnel connector alone in (ADR 0024): the first Proto,
+        # on its own network, and a container of the proxy network ask Traefik for the Preview of the
+        # second one, as the tunnel would, and get a 403 from its middleware.
+        - name: As dev, from the first test Proto, ask Traefik for the Preview of the second one
+          ansible.builtin.command:
+            argv:
+              - docker
+              - compose
+              - exec
+              - --no-TTY
+              - web
+              - curl
+              - --silent
+              - --output
+              - /dev/null
+              - --max-time
+              - "15"
+              - --write-out
+              - "%{http_code}"
+              - --header
+              - "Host: {{ verify_isolation_second }}.{{ nebula_domain }}"
+              - "http://{{ traefik_container }}:80/"
+            chdir: "{{ nebula_cli_protos_dir }}/{{ verify_isolation_first }}"
+          register: verify_tunnel_from_proto
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, from a container of the proxy network, ask Traefik for the Preview of the second test Proto
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --network={{ docker_proxy_network }}
+              - "{{ verify_docker_test_image }}"
+              - curl
+              - --silent
+              - --output
+              - /dev/null
+              - --max-time
+              - "15"
+              - --write-out
+              - "%{http_code}"
+              - --header
+              - "Host: {{ verify_isolation_second }}.{{ nebula_domain }}"
+              - "http://{{ traefik_container }}:80/"
+          register: verify_tunnel_from_proxy
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, read the address of Traefik on the proxy network
+          ansible.builtin.command:
+            argv:
+              - docker
+              - container
+              - inspect
+              - --format
+              - >-
+                {% raw %}{{ (index .NetworkSettings.Networks "{% endraw %}{{ docker_proxy_network }}{% raw %}").IPAddress }}{% endraw %}
+              - "{{ traefik_container }}"
+          register: verify_tunnel_traefik_address
+          changed_when: false
+
+        # The tunnel connector has one network, proxy, at its fixed address: the traffic of the tunnel
+        # comes from there.
+        - name: As dev, read the networks of the tunnel connector
+          ansible.builtin.command:
+            argv:
+              - docker
+              - container
+              - inspect
+              - --format
+              - >-
+                {% raw %}{{range $name, $network := .NetworkSettings.Networks}}{{$name}}={{$network.IPAddress}} {{end}}{% endraw %}
+              - "{{ cloudflared_container }}"
+          register: verify_tunnel_cloudflared_networks
+          changed_when: false
+
+        # Control check: the same request, from the network namespace of the tunnel connector, so from
+        # its fixed address, gets the Preview: the 403 above is the middleware, not the route.
+        - name: As dev, from the address of the tunnel connector, ask Traefik for the Preview of the second test Proto
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --network=container:{{ cloudflared_container }}
+              - "{{ verify_docker_test_image }}"
+              - curl
+              - --silent
+              - --max-time
+              - "15"
+              - --header
+              - "Host: {{ verify_isolation_second }}.{{ nebula_domain }}"
+              - "http://{{ verify_tunnel_traefik_address.stdout }}:80/"
+          register: verify_tunnel_from_cloudflared
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, open the Preview of the second test Proto without logging in
+          ansible.builtin.uri:
+            url: "https://{{ verify_isolation_second }}.{{ nebula_domain }}/"
+            follow_redirects: none
+            status_code: [302]
+          delegate_to: localhost
+          connection: local
+          become: false
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_tunnel_anonymous
+          until: verify_tunnel_anonymous.status == 302
+          retries: 6
+          delay: 5
+
+        - name: Assert that the entry point of the tunnel lets the tunnel connector alone in
+          ansible.builtin.assert:
+            that:
+              - verify_tunnel_from_proto.stdout == '403'
+              - verify_tunnel_from_proxy.stdout == '403'
+              - verify_tunnel_cloudflared_networks.stdout.split() == [docker_proxy_network ~ '=' ~ docker_cloudflared_address]
+              - "'Welcome to nginx' in verify_tunnel_from_cloudflared.stdout"
+              - verify_tunnel_anonymous.location is search('^https://[^/]+[.]cloudflareaccess[.]com/cdn-cgi/access/login/')
+            fail_msg: >-
+              the entry point of the tunnel must refuse the containers with a 403 and serve the tunnel
+              connector (site.yml --tags docker,traefik,cloudflared): the first Proto gets
+              {{ verify_tunnel_from_proto.stdout | default('nothing') }} {{ verify_tunnel_from_proto.stderr }},
+              a container of the proxy network {{ verify_tunnel_from_proxy.stdout | default('nothing') }}
+              {{ verify_tunnel_from_proxy.stderr }}, the tunnel connector
+              {{ verify_tunnel_from_cloudflared.stdout | truncate(100) }} {{ verify_tunnel_from_cloudflared.stderr }},
+              and the Mac {{ verify_tunnel_anonymous.location | default('no redirection to Access') }};
+              the tunnel connector is on {{ verify_tunnel_cloudflared_networks.stdout }}
+            quiet: true
+
         - name: Assert that each Proto is on its own network with Traefik, and never reaches another one
           vars:
             verify_isolation_first_networks: "{{ verify_isolation_networks.stdout_lines[0].split() | sort }}"

@@ -84,6 +84,29 @@
 - name: Serve the Observatory to the Devices
   when: observatory_address | length > 0
   block:
+    # The proxy network got a fixed subnet (ADR 0024): the rule of its former subnet goes, and any
+    # other one of the Observatory for an address it no longer listens on.
+    - name: Read the rules of the firewall
+      ansible.builtin.command: ufw show added
+      register: observatory_ufw_rules
+      changed_when: false
+      check_mode: false
+
+    - name: Remove the rules of the Observatory for a former proxy network
+      community.general.ufw:
+        rule: allow
+        direction: in
+        from_ip: "{{ item | regex_search(' from (\\S+) ', '\\1') | first }}"
+        to_ip: "{{ item | regex_search(' to (\\S+) ', '\\1') | first }}"
+        port: "{{ observatory_port | string }}"
+        proto: tcp
+        delete: true
+      loop: >-
+        {{ observatory_ufw_rules.stdout_lines
+           | select('search', "comment 'Observatory from the proxy network'$")
+           | reject('search', ' from ' ~ (observatory_clients | regex_escape) ~ ' to ' ~ (observatory_address | regex_escape) ~ ' ')
+           | list }}
+
     # UFW refuses incoming traffic, containers included: let the proxy network reach the
     # Observatory. Traefik, and the Previews too, which only meet the password (ADR 0017).
     - name: Let the proxy network reach the Observatory
