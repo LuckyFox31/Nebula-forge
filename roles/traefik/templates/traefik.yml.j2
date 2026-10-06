@@ -2,7 +2,8 @@
 # Static configuration of Traefik. The routes of the Previews come from the labels of the
 # containers: a Preview is a container with traefik.enable=true and a Host rule, on the network of
 # its Proto, which nebula connects Traefik to and its label traefik.docker.network names (ADR 0024).
-# The routes of the services of the Devices come from {{ traefik_dynamic_dir }}.
+# The routes of the services of the Devices come from {{ traefik_dynamic_dir }}: they listen on the
+# {{ traefik_devices_network }} network, which Traefik alone joins (ADR 0024).
 global:
   checkNewVersion: false
   sendAnonymousUsage: false

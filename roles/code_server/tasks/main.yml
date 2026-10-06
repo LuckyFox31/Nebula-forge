@@ -37,13 +37,13 @@
   when: not ansible_check_mode or (code_server_download is not skipped and code_server_download is not changed)
   notify: Restart code-server
 
-- name: Read the proxy network
+- name: Read the network of the services of the Devices
   community.docker.docker_network_info:
     name: "{{ code_server_network }}"
   register: code_server_network_info
   when: docker_available | default(true)
 
-# On a fresh server in --check mode, Docker and the proxy network do not exist yet.
+# On a fresh server in --check mode, Docker and the network do not exist yet.
 - name: Note where code-server listens and who may reach it
   ansible.builtin.set_fact:
     code_server_address: "{{ code_server_network_info.network.IPAM.Config[0].Gateway | default('') }}"
@@ -75,15 +75,15 @@
       diff: false
       notify: Restart code-server
 
-    # The proxy network got a fixed subnet (ADR 0024): the rule of its former subnet goes, and any
-    # other one of code-server for an address it no longer listens on.
+    # code-server listened on the proxy network before (ADR 0024): the rules of its former networks
+    # go, and any other one of code-server for an address it no longer listens on.
     - name: Read the rules of the firewall
       ansible.builtin.command: ufw show added
       register: code_server_ufw_rules
       changed_when: false
       check_mode: false
 
-    - name: Remove the rules of code-server for a former proxy network
+    - name: Remove the rules of code-server for a former network
       community.general.ufw:
         rule: allow
         direction: in
@@ -94,13 +94,13 @@
         delete: true
       loop: >-
         {{ code_server_ufw_rules.stdout_lines
-           | select('search', "comment 'code-server from the proxy network'$")
+           | select('search', " comment '(" ~ (([code_server_ufw_comment] + code_server_former_ufw_comments) | map('regex_escape') | join('|')) ~ ")'$")
            | reject('search', ' from ' ~ (code_server_clients | regex_escape) ~ ' to ' ~ (code_server_address | regex_escape) ~ ' ')
            | list }}
 
-    # UFW refuses incoming traffic, containers included: let the proxy network reach code-server.
-    # Traefik, and the Previews too, which only meet the password (ADR 0010).
-    - name: Let the proxy network reach code-server
+    # UFW refuses incoming traffic, containers included: let the network of the services of the
+    # Devices, so Traefik alone, reach code-server (ADR 0024).
+    - name: Let Traefik reach code-server
       community.general.ufw:
         rule: allow
         direction: in
@@ -108,7 +108,7 @@
         to_ip: "{{ code_server_address }}"
         port: "{{ code_server_port | string }}"
         proto: tcp
-        comment: code-server from the proxy network
+        comment: "{{ code_server_ufw_comment }}"
 
     - name: Route code.<domain> to code-server, for the Devices only
       ansible.builtin.template:
@@ -118,7 +118,8 @@
         group: root
         mode: "0644"
 
-# code-server listens on the proxy network, which Docker creates when it starts.
+# code-server listens on the network of the services of the Devices, which Docker creates when it
+# starts.
 - name: Create the drop-in directory of code-server
   ansible.builtin.file:
     path: "/etc/systemd/system/{{ code_server_service }}.d"
@@ -131,7 +132,7 @@
   ansible.builtin.copy:
     content: |
       # Managed by Ansible (nebula-forge) — do not edit by hand
-      # code-server listens on the proxy network, which Docker creates: start it after Docker.
+      # code-server listens on a network of Docker, which Docker creates: start it after Docker.
       [Unit]
       Wants=docker.service
       After=docker.service

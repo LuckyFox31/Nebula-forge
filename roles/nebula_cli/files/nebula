@@ -1042,7 +1042,7 @@ def traefik_networks(config, required):
 
 def connect_proto_network(proto, config):
     """Creates the network of the Proto if it has none, and connects Traefik to it if it is not: a
-    Traefik recreated by Ansible is on the proxy network alone."""
+    Traefik recreated by Ansible is on its own networks alone, proxy and devices."""
     network = proto_network(proto)
     traefik = config["traefik_container"]
     connected = traefik_networks(config, required=True)

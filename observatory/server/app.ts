@@ -68,8 +68,8 @@ export interface AppOptions {
   passwordDigest: string;
   now?: () => number;
   /**
-   * The address the connection comes from, never a header: Traefik for every Device, or a container
-   * of the proxy network that reaches the Observatory directly (ADR 0017).
+   * The address the connection comes from, never a header: Traefik for every Device, or a process of
+   * the server that reaches the Observatory directly. No container of a Proto reaches it (ADR 0024).
    */
   remoteAddress?: (c: Context) => string;
   /** The built interface (dist/public): served for every route but /api. */

@@ -11,5 +11,5 @@ code-server protège `code.<domaine>` par un mot de passe, en plus du VPN. Le mo
 ## Consequences
 
 - code-server met l'empreinte dans son cookie de session : quiconque lit la configuration peut se connecter sans connaître le mot de passe. Seul `dev` la lit, et `dev` a déjà tout.
-- code-server écoute du côté serveur du réseau `proxy`, que le pare-feu lui ouvre : Traefik l'atteint, mais les Previews aussi. Un conteneur d'un Proto ne rencontre alors que le mot de passe et la limite de tentatives de code-server ; c'est une raison de plus pour un mot de passe long et aléatoire.
+- code-server écoutait du côté serveur du réseau `proxy`, que le pare-feu lui ouvrait : un conteneur d'un Proto l'atteignait directement et n'y rencontrait que le mot de passe et la limite de tentatives. Révisé par l'ADR 0024 : code-server écoute désormais du côté serveur du réseau `devices`, sur lequel seul Traefik est branché, et le pare-feu n'accepte que ce réseau ; aucun conteneur de Proto ne l'atteint, ni en direct ni par Traefik, dont la route garde le middleware des Devices. Le mot de passe reste la barrière face à un Device perdu ou prêté.
 - Changer le mot de passe se fait dans le Vault, puis `site.yml --tags code_server`.

@@ -1,8 +1,8 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # For the routes of the Devices ({{ traefik_devices_middleware }}): only the Devices, through
-# WireGuard, get in. A container of the {{ traefik_network }} network also reaches port 443 of Traefik,
-# and the server itself comes from {{ traefik_wireguard_address }}: both are refused here with a 403,
-# before the service is ever asked (ADR 0017).
+# WireGuard, get in. A container of the {{ traefik_network }} network, or of the network of a Proto,
+# also reaches port 443 of Traefik, and the server itself comes from {{ traefik_wireguard_address }}:
+# both are refused here with a 403, before the service is ever asked (ADR 0017).
 http:
   middlewares:
     {{ traefik_devices_middleware_name }}:

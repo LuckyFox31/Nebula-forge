@@ -1,8 +1,8 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # code-server runs on the server, not in a container: its route is here, not in labels.
 # Entry point websecure only: {{ code_server_host }} is served to the Devices, through WireGuard,
-# never through the tunnel. A container of the proxy network reaches websecure too: the middleware
-# lets the Devices only in (ADR 0017).
+# never through the tunnel. A container of the proxy network, or of the network of a Proto, reaches
+# websecure too: the middleware lets the Devices only in (ADR 0017).
 http:
   routers:
     code-server:

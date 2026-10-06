@@ -95,18 +95,31 @@
     mode: "0644"
   notify: Load the new order of Docker
 
+# Joined by Traefik alone: code-server and the Observatory listen on its server side (ADR 0024).
+# The nebula CLI never connects a Proto to it.
+- name: Create the network of the services of the Devices
+  community.docker.docker_network:
+    name: "{{ traefik_devices_network }}"
+  register: traefik_devices_network_created
+  when: docker_available | default(true)
+
 # Port 80 is published nowhere: the containers of the networks of Traefik reach it, and its
 # middleware lets the tunnel alone in. Port 443 is published on the WireGuard address only, for
 # the Devices.
 # The Docker socket, read-only, lets it read the labels (dev drives Docker anyway: ADR 0003).
 # docker_available comes from the docker role: false on a fresh server in --check mode.
-- name: Run Traefik on the proxy network
+# On the network of the services of the Devices too, with a negative gateway priority: the proxy
+# network stays its default gateway, as when the nebula CLI connects it to the network of a Proto.
+# In --check mode, that network is not created yet: nothing to connect Traefik to.
+- name: Run Traefik on the proxy network and on the network of the services of the Devices
   community.docker.docker_container:
     name: "{{ traefik_container }}"
     image: "{{ traefik_image }}"
     restart_policy: unless-stopped
     networks:
       - name: "{{ traefik_network }}"
+      - name: "{{ traefik_devices_network }}"
+        gw_priority: -1
     published_ports:
       - "{{ traefik_wireguard_address }}:443:443"
     env:
@@ -120,4 +133,6 @@
     security_opts:
       - no-new-privileges:true
   register: traefik_container_run
-  when: docker_available | default(true)
+  when:
+    - docker_available | default(true)
+    - not (ansible_check_mode and traefik_devices_network_created is changed)

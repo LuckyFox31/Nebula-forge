@@ -1,11 +1,11 @@
 ---
-- name: Read the proxy network
+- name: Read the network of the services of the Devices
   community.docker.docker_network_info:
     name: "{{ observatory_network }}"
   register: observatory_network_info
   when: docker_available | default(true)
 
-# On a fresh server in --check mode, Docker and the proxy network do not exist yet.
+# On a fresh server in --check mode, Docker and the network do not exist yet.
 - name: Note where the Observatory listens and who may reach it
   ansible.builtin.set_fact:
     observatory_address: "{{ observatory_network_info.network.IPAM.Config[0].Gateway | default('') }}"
@@ -84,15 +84,15 @@
 - name: Serve the Observatory to the Devices
   when: observatory_address | length > 0
   block:
-    # The proxy network got a fixed subnet (ADR 0024): the rule of its former subnet goes, and any
-    # other one of the Observatory for an address it no longer listens on.
+    # The Observatory listened on the proxy network before (ADR 0024): the rules of its former
+    # networks go, and any other one of the Observatory for an address it no longer listens on.
     - name: Read the rules of the firewall
       ansible.builtin.command: ufw show added
       register: observatory_ufw_rules
       changed_when: false
       check_mode: false
 
-    - name: Remove the rules of the Observatory for a former proxy network
+    - name: Remove the rules of the Observatory for a former network
       community.general.ufw:
         rule: allow
         direction: in
@@ -103,13 +103,13 @@
         delete: true
       loop: >-
         {{ observatory_ufw_rules.stdout_lines
-           | select('search', "comment 'Observatory from the proxy network'$")
+           | select('search', " comment '(" ~ (([observatory_ufw_comment] + observatory_former_ufw_comments) | map('regex_escape') | join('|')) ~ ")'$")
            | reject('search', ' from ' ~ (observatory_clients | regex_escape) ~ ' to ' ~ (observatory_address | regex_escape) ~ ' ')
            | list }}
 
-    # UFW refuses incoming traffic, containers included: let the proxy network reach the
-    # Observatory. Traefik, and the Previews too, which only meet the password (ADR 0017).
-    - name: Let the proxy network reach the Observatory
+    # UFW refuses incoming traffic, containers included: let the network of the services of the
+    # Devices, so Traefik alone, reach the Observatory (ADR 0024).
+    - name: Let Traefik reach the Observatory
       community.general.ufw:
         rule: allow
         direction: in
@@ -117,7 +117,7 @@
         to_ip: "{{ observatory_address }}"
         port: "{{ observatory_port | string }}"
         proto: tcp
-        comment: Observatory from the proxy network
+        comment: "{{ observatory_ufw_comment }}"
 
     - name: Route nebula.<domain> to the Observatory, for the Devices only
       ansible.builtin.template:

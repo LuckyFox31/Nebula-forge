@@ -15,10 +15,10 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
 
 const HOST = "nebula.example.com";
 const CODE_SERVER = "https://code.example.com";
-// Every Device reaches the Observatory through Traefik: one address on the proxy network. A Preview
-// can also reach it directly, from its own address (ADR 0017).
+// Every Device reaches the Observatory through Traefik: one address on the network of the services
+// of the Devices. Anything that reaches it directly comes from another address (ADR 0017, ADR 0024).
 const TRAEFIK = "172.18.0.2";
-const PREVIEW = "172.18.0.9";
+const DIRECT = "172.18.0.9";
 const DAY = 24 * 60 * 60 * 1000;
 
 let directory: string;
@@ -127,16 +127,16 @@ describe("limit of login attempts", () => {
     expect((await login()).status).toBe(200);
   });
 
-  it("counts the failures of each address apart: a Preview cannot block the Devices behind Traefik", async () => {
-    for (let attempt = 0; attempt < 5; attempt++) expect((await login("wrong password", PREVIEW)).status).toBe(401);
-    expect((await login(vector.password, PREVIEW)).status).toBe(429);
+  it("counts the failures of each address apart: a direct client cannot block the Devices behind Traefik", async () => {
+    for (let attempt = 0; attempt < 5; attempt++) expect((await login("wrong password", DIRECT)).status).toBe(401);
+    expect((await login(vector.password, DIRECT)).status).toBe(429);
     expect((await login()).status).toBe(200);
   });
 
   it("keeps blocking an address when another one logs in", async () => {
-    for (let attempt = 0; attempt < 5; attempt++) await login("wrong password", PREVIEW);
+    for (let attempt = 0; attempt < 5; attempt++) await login("wrong password", DIRECT);
     expect((await login()).status).toBe(200);
-    expect((await login(vector.password, PREVIEW)).status).toBe(429);
+    expect((await login(vector.password, DIRECT)).status).toBe(429);
   });
 
   it("forgets the failures after a successful login", async () => {
