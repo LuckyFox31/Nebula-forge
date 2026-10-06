@@ -199,7 +199,7 @@ ROUTER_RULE = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule=")
 SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)")
 # Each exposed Proto has its own network, shared with Traefik alone: its exposed services join it, and
 # none of another Proto (ADR 0024). nebula creates it at the first Preview, connects Traefik to it at
-# each exposure, and removes it with the last Preview or the Proto.
+# each exposure and each start of the Proto, and removes it with the last Preview or the Proto.
 PROTO_NETWORK = "proto-{proto}"
 PROTO_LABEL = "nebula.proto"
 # The networks of a container, as docker container inspect prints them with this format.
@@ -1092,8 +1092,17 @@ def compose_action(folder, verb, *command):
         raise NebulaError(f"could not {verb} {folder.name}: {result.stderr.strip()}")
 
 
+def connect_exposed_proto(folder, config):
+    """Before an up: the network of an exposed Proto, Traefik connected to it, as at each exposure. A
+    Traefik recreated by Ansible finds its Previews again at the next start of each Proto."""
+    with previews_lock(config):
+        if read_exposures(folder):
+            connect_proto_network(folder.name, config)
+
+
 def start(proto, config):
     folder = compose_proto(proto, config)
+    connect_exposed_proto(folder, config)
     compose_action(folder, "start", "up", "--detach")
     print(f"Started {proto}")
 
@@ -1109,6 +1118,7 @@ def restart(proto, service, config):
     """Stops then starts again, rather than docker compose restart: that one skips the containers
     not created yet, and the changes of the override since the last up."""
     folder = compose_proto(proto, config)
+    connect_exposed_proto(folder, config)
     if service is None:
         compose_action(folder, "restart", "stop")
         compose_action(folder, "restart", "up", "--detach")
