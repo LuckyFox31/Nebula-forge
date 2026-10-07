@@ -40,6 +40,7 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 - **`ops`** : administration, clé SSH uniquement, sudo. Utilisé par Ansible.
 - **`dev`** : Claude Code, code-server, Protos. **Pas de sudo.** Membre du groupe `docker`, ce qui équivaut à root : accepté parce qu'il n'y a **aucun secret de production** sur le serveur (ADR 0003).
 - `root` : connexion SSH interdite.
+- `nebula-tools` : sans connexion, propriétaire de `/opt/nebula-tools` (Claude Code et navigateurs Playwright), qu'il met à jour par le timer `nebula-tools-update` ; les sessions les lisent sans pouvoir les modifier.
 - `nebula-userns` : sans connexion, porte la plage `400000-465535` de `userns-remap`. Le root des conteneurs est `400000` sur le serveur, propriétaire des dossiers des Protos ; `dev` y garde l'accès par des ACL jusqu'aux enceintes de la phase 14.
 
 ## Protos

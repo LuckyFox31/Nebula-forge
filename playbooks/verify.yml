@@ -1950,7 +1950,7 @@
         path: "{{ item }}"
         follow: true
       become: true
-      loop: "{{ [claude_binary, platform_tools_playwright_browsers_path] + claude_own_copies }}"
+      loop: "{{ [claude_binary, platform_tools_playwright_browsers_path] + claude_native_install_paths }}"
       register: verify_platform_tools
 
     - name: Assert that Claude Code and the browsers belong to the platform, and that dev has no Claude Code of its own

@@ -4,8 +4,9 @@
 claude_user: dev
 claude_home: "/home/{{ claude_user }}"
 claude_binary: "{{ platform_tools_claude_binary }}"
-# Where the native installer used to put Claude Code, in the home of dev: removed, so that nothing runs it.
-claude_own_copies:
+# What the native installer of Claude Code used to leave: its copy in the home of dev and the installer
+# itself. Removed, so that nothing runs them.
+claude_native_install_paths:
   - "{{ claude_home }}/.local/bin/claude"
   - "{{ claude_home }}/.local/share/claude"
   - /var/cache/nebula/claude-install.sh

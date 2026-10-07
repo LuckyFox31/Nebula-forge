@@ -16,7 +16,8 @@
     - claude_nursery_start is not changed
 
 # Every running session, the Nursery and each Proto: they read the unit, the settings and Claude Code
-# again. A stopped one stays stopped (try-restart): Ansible never starts a Proto (ADR 0001).
+# again. A stopped one stays stopped (try-restart): Ansible never starts a Proto (ADR 0001). A command:
+# systemd_service neither takes a pattern of units nor knows try-restart.
 - name: Restart the Claude sessions
   ansible.builtin.command:
     argv:

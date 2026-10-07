@@ -6,7 +6,7 @@
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
-  loop: "{{ claude_own_copies }}"
+  loop: "{{ claude_native_install_paths }}"
   notify: Restart the Claude sessions
 
 # On a fresh server in --check mode, the platform has not installed it yet.

@@ -10,4 +10,4 @@ claude_platform = linux-{{ 'arm64' if ansible_facts.architecture == 'aarch64' el
 playwright_dir = {{ platform_tools_playwright_dir }}
 playwright_registry = {{ platform_tools_playwright_registry }}
 playwright_browsers = {{ platform_tools_playwright_browsers | join(' ') }}
-npm = /usr/bin/npm
+npm = {{ platform_tools_npm }}

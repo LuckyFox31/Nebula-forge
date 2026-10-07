@@ -19,6 +19,8 @@ platform_tools_claude_binary: "{{ platform_tools_claude_dir }}/claude"
 platform_tools_claude_command: /usr/local/bin/claude
 platform_tools_claude_releases: https://downloads.claude.ai/claude-code-releases
 platform_tools_claude_channel: latest
+# The previous version stays for the sessions started before an update, as with the native updater of
+# Claude Code; older ones are removed.
 
 # The browsers of the latest Playwright of the npm registry, for the tooling of Claude (Playwright MCP...),
 # found through PLAYWRIGHT_BROWSERS_PATH (claude role); their system libraries come from the devtools
@@ -28,3 +30,5 @@ platform_tools_playwright_browsers_path: "{{ platform_tools_playwright_dir }}/br
 platform_tools_playwright_registry: https://registry.npmjs.org
 platform_tools_playwright_browsers:
   - chromium
+# npm of Node LTS (devtools role), that installs Playwright.
+platform_tools_npm: /usr/bin/npm
