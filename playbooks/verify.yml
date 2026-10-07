@@ -613,6 +613,32 @@
           {{ docker_remapped_root }} (site.yml --tags docker): {{ verify_docker_info.results | map(attribute='stdout') }}
         quiet: true
 
+    # A bridge of a network Docker no longer knows, such as one of before userns-remap, steals the replies of a
+    # network of now on the same subnet: the tunnel connector would no longer reach Cloudflare.
+    - name: As dev, read the networks of Docker and the bridges of the server
+      ansible.builtin.command: "{{ item }}"
+      become: true
+      become_user: dev
+      loop:
+        - docker network ls --no-trunc --quiet
+        - ip -brief link show type bridge
+      register: verify_docker_bridges
+      changed_when: false
+
+    - name: Assert that every bridge of Docker belongs to a network of Docker
+      vars:
+        verify_docker_stale_bridges: >-
+          {{ verify_docker_bridges.results[1].stdout_lines | map('split') | map('first') | map('regex_replace', '@.*$', '')
+             | select('match', '^br-[0-9a-f]{12}$')
+             | reject('in', verify_docker_bridges.results[0].stdout_lines | map('regex_replace', '^(.{12}).*$', 'br-\1') | list)
+             | list }}
+      ansible.builtin.assert:
+        that: verify_docker_stale_bridges == []
+        fail_msg: >-
+          These bridges belong to no network of Docker and may steal the replies of its networks:
+          {{ verify_docker_stale_bridges | join(', ') }} (site.yml --tags docker removes them)
+        quiet: true
+
     # The root of a container is the first id of the range of userns-remap on the server; Traefik alone, which
     # reads the socket of Docker, leaves it.
     - name: Check that the root of a container is not root on the server

@@ -14,3 +14,7 @@
 
 - name: Create the proxy network and let dev drive Docker
   ansible.builtin.import_tasks: access.yml
+
+- name: Remove what the networks Docker no longer knows left
+  ansible.builtin.import_tasks: stale.yml
+  when: docker_available
