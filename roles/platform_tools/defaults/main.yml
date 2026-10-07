@@ -27,6 +27,9 @@ platform_tools_claude_channel: latest
 # role. A Proto that tests with Playwright in its own containers brings its own browsers.
 platform_tools_playwright_dir: "{{ platform_tools_dir }}/playwright"
 platform_tools_playwright_browsers_path: "{{ platform_tools_playwright_dir }}/browsers"
+# The newest Chromium of those browsers, whatever its revision: Playwright MCP takes it by this path
+# (PLAYWRIGHT_MCP_EXECUTABLE_PATH, claude role), since its own Playwright may expect another revision.
+platform_tools_playwright_chromium: "{{ platform_tools_playwright_dir }}/chromium"
 platform_tools_playwright_registry: https://registry.npmjs.org
 platform_tools_playwright_browsers:
   - chromium

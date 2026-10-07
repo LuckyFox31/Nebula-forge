@@ -14,6 +14,8 @@ Playwright: the latest Playwright of the npm registry goes to packages/<version>
 script of a package, then its command downloads the browsers into browsers/, the folder that
 PLAYWRIGHT_BROWSERS_PATH names; the link package then leads to it. The previous package stays; older
 ones are removed, and Playwright removes the browsers no package uses any more at its next install.
+The link chromium leads to the newest Chromium: Playwright MCP brings its own Playwright, whose
+revision of Chromium may not be there, and takes this one by its path instead.
 
 A link only moves once what it leads to is complete: a failed update leaves the previous version. A
 failure of one tool does not stop the other, but makes the command fail: the next run tries again.
@@ -158,6 +160,7 @@ def update_playwright(config):
     packages = folder / "packages"
     previous = current(folder / "package")
     if previous == version and (packages / version).is_dir():
+        link_chromium(folder)
         return f"Playwright {version} is up to date"
 
     packages.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -181,7 +184,23 @@ def update_playwright(config):
 
     link(folder / "package", f"packages/{version}")
     keep_only(packages, {version, previous})
+    link_chromium(folder)
     return f"Playwright {version} and its browsers installed"
+
+
+def link_chromium(folder):
+    """Points the link chromium to the Chromium of the highest revision in browsers/, when it changed."""
+    found = []
+    for executable in (folder / "browsers").glob("chromium-*/chrome-linux*/chrome"):
+        revision = executable.parent.parent.name.removeprefix("chromium-")
+        if revision.isdigit():
+            found.append((int(revision), executable.relative_to(folder).as_posix()))
+    if not found:
+        raise ToolsError(f"no Chromium in {folder / 'browsers'}")
+    target = max(found)[1]
+    if os.path.islink(folder / "chromium") and os.readlink(folder / "chromium") == target:
+        return
+    link(folder / "chromium", target)
 
 
 def run(command, failure, environment=None):

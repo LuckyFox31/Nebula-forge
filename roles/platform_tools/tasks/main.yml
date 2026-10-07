@@ -80,12 +80,13 @@
   ansible.builtin.set_fact:
     platform_tools_units_installed: "{{ platform_tools_timer_file.stat.exists }}"
 
-- name: Check whether Claude Code and Playwright are installed
+- name: Check whether Claude Code, Playwright and the path of its Chromium are installed
   ansible.builtin.stat:
     path: "{{ item }}"
   loop:
     - "{{ platform_tools_claude_binary }}"
     - "{{ platform_tools_playwright_dir }}/package"
+    - "{{ platform_tools_playwright_chromium }}"
   register: platform_tools_installed
 
 # Once only: the timer updates them from then on. The service is a oneshot: started, it has run.

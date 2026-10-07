@@ -2,7 +2,8 @@
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, the
-# browsers of Playwright of the platform it launches as dev, sessions of the Observatory it
+# browsers of Playwright of the platform it launches as dev, also through Playwright MCP (kept in the
+# cache of npm of dev), sessions of the Observatory it
 # opens then closes, actions of the Observatory on a Proto that does not exist, on the test Proto of
 # the Previews, on the Nursery and on the Claude session of First Light, which it stops then starts
 # again, a test Proto it creates through the Observatory, with its repository and its Claude session,
@@ -1816,6 +1817,89 @@
         that: verify_observatory_page.stdout == '/login current-password'
         fail_msg: "Chromium did not get the login page of the Observatory: {{ verify_observatory_page.stdout }} {{ verify_observatory_page.stderr }}"
         quiet: true
+
+    # The way Claude checks the Preview of a Proto: Playwright MCP, at its latest version, whose Playwright
+    # may expect another revision of Chromium than the platform's. It gets the environment the settings of
+    # Claude give each session, and works in a temporary directory of dev, removed whatever happens; npx
+    # keeps the package in the cache of npm of dev, as a session would.
+    - name: Check that Playwright MCP opens the Observatory with the Chromium of the platform
+      block:
+        - name: As dev, create a temporary directory for Playwright MCP
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: nebula-verify-mcp.
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_mcp_dir
+
+        # Speaks to the server over stdio as Claude does: initialize, then browser_navigate.
+        - name: As dev, write a client of Playwright MCP
+          ansible.builtin.copy:
+            dest: "{{ verify_mcp_dir.path }}/client.js"
+            mode: "0600"
+            content: |
+              const { spawn } = require('child_process');
+              const server = spawn('npx', ['-y', '@playwright/mcp@latest', '--isolated'], { stdio: ['pipe', 'pipe', 'inherit'] });
+              const send = (message) => server.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+              const timer = setTimeout(() => { console.log('no answer from Playwright MCP'); server.kill(); process.exit(1); }, 180000);
+              let buffer = '';
+              server.stdout.on('data', (data) => {
+                buffer += data;
+                let end;
+                while ((end = buffer.indexOf('\n')) >= 0) {
+                  const line = buffer.slice(0, end).trim();
+                  buffer = buffer.slice(end + 1);
+                  if (!line) continue;
+                  const message = JSON.parse(line);
+                  if (message.id === 1) {
+                    send({ method: 'notifications/initialized' });
+                    send({ id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: process.argv[2] } } });
+                  } else if (message.id === 2) {
+                    const failed = !message.result || message.result.isError;
+                    console.log(JSON.stringify(message.result || message.error));
+                    clearTimeout(timer);
+                    server.kill();
+                    process.exit(failed ? 1 : 0);
+                  }
+                }
+              });
+              send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
+                clientInfo: { name: 'nebula-verify', version: '1' } } });
+          become: true
+          become_user: "{{ claude_user }}"
+
+        - name: As dev, open the Observatory through Playwright MCP
+          ansible.builtin.command:
+            argv:
+              - node
+              - client.js
+              - "http://{{ verify_devices_address }}:{{ observatory_port }}/"
+            chdir: "{{ verify_mcp_dir.path }}"
+          environment: "{{ claude_settings.env }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_mcp_page
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that Playwright MCP opened the Observatory
+          ansible.builtin.assert:
+            that:
+              - verify_mcp_page.rc == 0
+              - verify_mcp_page.stdout is search('Page URL: http://' ~ verify_devices_address ~ ':' ~ observatory_port ~ '/')
+            fail_msg: >-
+              Playwright MCP did not open the Observatory with {{ platform_tools_playwright_chromium }}:
+              {{ verify_mcp_page.stdout }} {{ verify_mcp_page.stderr }}
+            quiet: true
+
+      always:
+        - name: As dev, remove the temporary directory of Playwright MCP
+          ansible.builtin.file:
+            path: "{{ verify_mcp_dir.path }}"
+            state: absent
+          become: true
+          become_user: "{{ claude_user }}"
+          when: verify_mcp_dir.path is defined
 
     - name: As dev, read the GitHub account gh is logged in with
       ansible.builtin.command: gh api user --jq .login

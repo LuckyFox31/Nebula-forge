@@ -83,7 +83,10 @@ FAKE_NPM = textwrap.dedent("""\
     #!/bin/sh
     echo "playwright $* PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$NEBULA_TEST_CALLS"
     [ -z "$NEBULA_TEST_BROWSERS_FAIL" ] || { echo "download failed" >&2; exit 1; }
-    mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1"
+    revision="${NEBULA_TEST_REVISION:-1243}"
+    mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-$revision/chrome-linux64"
+    touch "$PLAYWRIGHT_BROWSERS_PATH/chromium-$revision/chrome-linux64/chrome"
+    mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-$revision/chrome-headless-shell-linux64"
     EOF
     chmod +x "$prefix/node_modules/.bin/playwright"
     """)
@@ -213,7 +216,24 @@ class NebulaToolsUpdateTest(unittest.TestCase):
         self.assertIn("playwright@1.63.0", npm.split())
         self.assertEqual(playwright,
                          f"playwright install chromium PLAYWRIGHT_BROWSERS_PATH={self.playwright_dir / 'browsers'}")
-        self.assertTrue((self.playwright_dir / "browsers/chromium-1").is_dir())
+        self.assertTrue((self.playwright_dir / "browsers/chromium-1243").is_dir())
+
+    # Playwright MCP brings its own Playwright, whose browsers may differ: it takes Chromium by this path.
+    def test_a_stable_path_leads_to_the_chromium_of_the_platform(self):
+        self.update()
+        self.assertEqual(os.readlink(self.playwright_dir / "chromium"), "browsers/chromium-1243/chrome-linux64/chrome")
+        self.releases.playwright = "1.64.0"
+        result = self.update(NEBULA_TEST_REVISION="1250")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(self.playwright_dir / "chromium"), "browsers/chromium-1250/chrome-linux64/chrome")
+
+    # A platform installed before the stable path existed gets it at the next run, without an update.
+    def test_an_up_to_date_playwright_gets_the_stable_path_of_chromium(self):
+        self.update()
+        (self.playwright_dir / "chromium").unlink()
+        result = self.update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(self.playwright_dir / "chromium"), "browsers/chromium-1243/chrome-linux64/chrome")
 
     def test_an_up_to_date_playwright_is_left_alone(self):
         self.update()

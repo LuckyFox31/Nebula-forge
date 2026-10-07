@@ -17,13 +17,19 @@ claude_protos_dir: "{{ claude_home }}/protos"
 # Settings of Claude that Ansible enforces in ~/.claude/settings.json of dev. They are merged into
 # the file: whatever Claude writes there itself (plugins, /config) is kept. Only
 # ~/.claude/settings.json takes "auto" as default mode. Each session, and what it starts (MCP servers,
-# commands), never updates Claude Code, and finds the browsers of Playwright of the platform.
+# commands), never updates Claude Code, and finds the browsers of Playwright of the platform. Playwright
+# MCP, by which Claude checks the Preview of a Proto, looks for Google Chrome by default, absent from the
+# server, and shows a window, which the server has no screen for: it takes the Chromium of the platform,
+# without a window.
 claude_settings:
   permissions:
     defaultMode: auto
   env:
     DISABLE_AUTOUPDATER: "1"
     PLAYWRIGHT_BROWSERS_PATH: "{{ platform_tools_playwright_browsers_path }}"
+    PLAYWRIGHT_MCP_BROWSER: chromium
+    PLAYWRIGHT_MCP_EXECUTABLE_PATH: "{{ platform_tools_playwright_chromium }}"
+    PLAYWRIGHT_MCP_HEADLESS: "true"
 
 # One Remote Control server per Proto (claude-rc@<Proto>), plus the Nursery (claude-rc@nursery),
 # as user units of dev, which linger to start with the server. "nursery" is therefore not a name
