@@ -20,6 +20,11 @@
                                  restart them, or a single service
     nebula proto logs <proto> <service> [--tail N] [--follow]
                                  print the last lines of a service, then follow the new ones
+    nebula proto migrate         move the exposed Protos to their own networks (ADR 0024): their override,
+                                 their network with Traefik, their running exposed services recreated; then
+                                 report the compose files the guard below would refuse. Changes nothing a
+                                 second time, takes an interrupted run up again; status 1 while a Proto is
+                                 left to migrate
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -1246,11 +1251,13 @@ def traefik_networks(config, required):
 
 def connect_proto_network(proto, config):
     """Creates the network of the Proto if it has none, and connects Traefik to it if it is not: a
-    Traefik recreated by Ansible is on its own networks alone, proxy and devices."""
+    Traefik recreated by Ansible is on its own networks alone, proxy and devices. True when it did either."""
     network = proto_network(proto)
     traefik = config["traefik_container"]
     connected = traefik_networks(config, required=True)
+    changed = False
     if not docker_network_exists(network):
+        changed = True
         result = run("docker", "network", "create", "--label", f"{PROTO_LABEL}={proto}", network)
         if result.returncode != 0:
             raise NebulaError(f"could not create the network {network} of {proto}: {result.stderr.strip()}")
@@ -1262,6 +1269,8 @@ def connect_proto_network(proto, config):
         if result.returncode != 0:
             raise NebulaError(f"could not connect Traefik to the network {network} of {proto}: {result.stderr.strip()}")
         print(f"Connected Traefik to {network}")
+        changed = True
+    return changed
 
 
 def remove_proto_network(proto, config):
@@ -1339,6 +1348,81 @@ def restart(proto, service, origin, config):
     compose_action(folder, "restart", "stop", service)
     compose_action(folder, "restart", "up", "--detach", "--no-deps", service)
     print(f"Restarted {service} of {proto}")
+
+
+def off_proto_network(folder, exposures):
+    """The exposed services of the Proto that run, in a container not on the network of the Proto yet:
+    started before their override was on it."""
+    network = proto_network(folder.name)
+    services = []
+    for service in exposures:
+        containers = run("docker", "compose", "ps", "--quiet", "--status", "running", service, cwd=folder).stdout.split()
+        if any(network not in run("docker", "container", "inspect", "--format", NETWORKS_FORMAT, container).stdout.split()
+               for container in containers):
+            services.append(service)
+    return services
+
+
+def migrate_proto(folder, config):
+    """Moves an exposed Proto to its own network, each step done only if it is not yet: its override, its
+    network with Traefik connected, then its running exposed services recreated, unless the guard refuses
+    its compose file. Returns whether it changed anything, and the refusals of the guard."""
+    proto = folder.name
+    with previews_lock(config):
+        exposures = read_exposures(folder)
+        changed = False
+        if exposures:
+            if (folder / OVERRIDE_FILE).read_text() != render_override(proto, exposures, config):
+                write_exposures(folder, exposures, config)
+                print(f"Moved the Previews of {proto} to {proto_network(proto)}")
+                changed = True
+            changed = connect_proto_network(proto, config) or changed
+    refusals = compose_refusals(folder, compose_config(folder), config)
+    if exposures and not refusals and (services := off_proto_network(folder, exposures)):
+        result = run("docker", "compose", "up", "--detach", "--no-deps", *services, cwd=folder)
+        if result.returncode != 0:
+            raise NebulaError(f"could not recreate {', '.join(services)}: {result.stderr.strip()}; "
+                              "run nebula proto migrate again")
+        print(f"Recreated {', '.join(services)} of {proto} on {proto_network(proto)}")
+        changed = True
+    return changed, refusals
+
+
+def migrate(config):
+    """Moves the exposed Protos to their own networks, then reports the compose files the guard would refuse at
+    their next launch by nebula. Changes nothing a second time; an interrupted run is taken up where it stopped.
+    Exits with status 1 while a Proto is left to migrate."""
+    migrated, already, left, unread, refused = [], [], [], [], {}
+    for folder in proto_folders(config["protos_dir"]):
+        proto = folder.name
+        exposed = any((folder / name).exists() for name in OVERRIDE_FILES)
+        if not exposed and not any((folder / name).is_file() for name in COMPOSE_FILES):
+            continue
+        try:
+            changed, refusals = migrate_proto(folder, config)
+        except NebulaError as error:
+            (left if exposed else unread).append(f"  {proto}: {error}")
+            continue
+        if refusals:
+            refused[proto] = refusals
+        if exposed and refusals:
+            left.append(f"  {proto}: the guard refuses its compose file: fix it, then run nebula proto migrate again")
+        elif exposed:
+            (migrated if changed else already).append(proto)
+    if migrated:
+        print(f"Migrated: {', '.join(migrated)}")
+    if already:
+        print(f"Already on the network of their Proto: {', '.join(already)}")
+    if left:
+        print("Left to migrate:", *left, sep="\n")
+    if unread:
+        print("Could not audit:", *unread, sep="\n")
+    for proto, lines in refused.items():
+        print(f"The guard would refuse the compose file of {proto} at its next launch by nebula; fix each line:",
+              *lines, sep="\n")
+    if not refused:
+        print("The guard would refuse no compose file of a Proto")
+    return 1 if left else 0
 
 
 def logs(proto, service, tail, follow, config):
@@ -4314,6 +4398,10 @@ def parse_arguments():
     logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
+    actions.add_parser(
+        "migrate", help="move the exposed Protos to their own networks, and report the compose files the guard "
+                        "would refuse; changes nothing a second time",
+    )
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -4751,6 +4839,8 @@ def main():
             logs(arguments.proto, arguments.service, arguments.tail, arguments.follow, config)
         elif arguments.action == "delete":
             delete(arguments.proto, arguments.volumes, config)
+        elif arguments.action == "migrate":
+            return migrate(config)
         elif arguments.json:
             list_protos_json(config)
         else:
