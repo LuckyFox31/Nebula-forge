@@ -1,0 +1,28 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ platform_tools_unit }}.timer, and by Ansible when a tool is missing. Its output goes to
+# the journal: journalctl -u {{ platform_tools_unit }}
+# When it fails, {{ monitoring_failure_unit }}@{{ platform_tools_unit }}.service alerts the phone.
+[Unit]
+Description=Nebula: update Claude Code and the browsers of Playwright
+Wants=network-online.target
+After=network-online.target
+OnFailure={{ monitoring_failure_unit }}@%N.service
+
+[Service]
+Type=oneshot
+User={{ platform_tools_user }}
+Group={{ platform_tools_user }}
+ExecStart={{ platform_tools_binary }}
+# npm and Playwright keep their downloads here, out of the folder of the platform.
+CacheDirectory={{ platform_tools_unit }}
+CacheDirectoryMode=0700
+Environment=HOME=%C/{{ platform_tools_unit }}
+Environment=npm_config_cache=%C/{{ platform_tools_unit }}/npm
+UMask=0022
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths={{ platform_tools_claude_dir }} {{ platform_tools_playwright_dir }}
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

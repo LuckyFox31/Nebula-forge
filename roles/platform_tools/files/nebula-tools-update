@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""nebula-tools-update: keeps Claude Code and the browsers of Playwright up to date in the folder of the
+platform, as nebula-tools, from a systemd timer (platform_tools role). The sessions read them, and
+never write them.
+
+    nebula-tools-update        install the latest Claude Code and the browsers of the latest Playwright
+
+Claude Code: the binary of the release channel, downloaded from the releases of Anthropic and checked
+against the SHA-256 of their manifest, as the native installer does, goes to versions/<version>; the
+link claude then leads to it. The previous version stays, for the sessions started before the update;
+older ones are removed.
+
+Playwright: the latest Playwright of the npm registry goes to packages/<version>, without running any
+script of a package, then its command downloads the browsers into browsers/, the folder that
+PLAYWRIGHT_BROWSERS_PATH names; the link package then leads to it. The previous package stays; older
+ones are removed, and Playwright removes the browsers no package uses any more at its next install.
+
+A link only moves once what it leads to is complete: a failed update leaves the previous version. A
+failure of one tool does not stop the other, but makes the command fail: the next run tries again.
+Its settings are read from /etc/nebula/tools.conf, or from the file named by NEBULA_TOOLS_CONFIG. Only
+the Python standard library is used.
+"""
+
+import configparser
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+CONFIG_FILE = "/etc/nebula/tools.conf"
+TIMEOUT_SECONDS = 60
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
+CHUNK = 1024 * 1024
+
+
+class ToolsError(Exception):
+    """An error explained in the journal, without a traceback."""
+
+
+def load_config():
+    path = os.environ.get("NEBULA_TOOLS_CONFIG", CONFIG_FILE)
+    parser = configparser.ConfigParser(interpolation=None)
+    if not parser.read(path):
+        raise ToolsError(f"cannot read the settings of nebula-tools-update in {path}")
+    try:
+        section = parser["tools"]
+        return {
+            "claude_dir": pathlib.Path(section["claude_dir"]),
+            "claude_releases": section["claude_releases"].rstrip("/"),
+            "claude_channel": section["claude_channel"],
+            "claude_platform": section["claude_platform"],
+            "playwright_dir": pathlib.Path(section["playwright_dir"]),
+            "playwright_registry": section["playwright_registry"].rstrip("/"),
+            "playwright_browsers": section["playwright_browsers"].split(),
+            "npm": section["npm"],
+        }
+    except KeyError as error:
+        raise ToolsError(f"{path} lacks {error} in its [tools] section") from None
+
+
+def fetch(url):
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:
+            return response.read()
+    except (urllib.error.URLError, OSError) as error:
+        raise ToolsError(f"cannot download {url}: {getattr(error, 'reason', error)}") from None
+
+
+def download(url, destination):
+    """Writes url to destination, and gives the SHA-256 of what it wrote."""
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response, open(destination, "wb") as file:
+            while chunk := response.read(CHUNK):
+                digest.update(chunk)
+                file.write(chunk)
+    except (urllib.error.URLError, OSError) as error:
+        raise ToolsError(f"cannot download {url}: {getattr(error, 'reason', error)}") from None
+    return digest.hexdigest()
+
+
+def link(path, target):
+    """Points the link path to target, relative to its folder, in one step: a reader sees either one."""
+    temporary = path.with_name(f".{path.name}.new")
+    temporary.unlink(missing_ok=True)
+    os.symlink(target, temporary)
+    os.replace(temporary, path)
+
+
+def current(path):
+    """The name the link path leads to, or None."""
+    try:
+        return pathlib.PurePath(os.readlink(path)).name
+    except OSError:
+        return None
+
+
+def keep_only(folder, names):
+    """Removes from folder all but names, and what a failed run left behind."""
+    for entry in folder.iterdir():
+        if entry.name not in names:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+
+
+def update_claude(config):
+    folder = config["claude_dir"]
+    releases = config["claude_releases"]
+    platform = config["claude_platform"]
+    version = fetch(f"{releases}/{config['claude_channel']}").decode(errors="replace").strip()
+    if not VERSION.fullmatch(version):
+        raise ToolsError(f"{releases}/{config['claude_channel']} gives no version of Claude Code: {version[:80]!r}")
+
+    versions = folder / "versions"
+    previous = current(folder / "claude")
+    if previous == version and (versions / version).is_file():
+        return f"Claude Code {version} is up to date"
+
+    try:
+        manifest = json.loads(fetch(f"{releases}/{version}/manifest.json"))
+        checksum = manifest["platforms"][platform]["checksum"]
+    except (ValueError, KeyError, TypeError):
+        raise ToolsError(f"Claude Code {version}: its manifest gives no checksum for {platform}") from None
+
+    versions.mkdir(mode=0o755, parents=True, exist_ok=True)
+    partial = versions / f".{version}.partial"
+    try:
+        if download(f"{releases}/{version}/{platform}/claude", partial) != checksum:
+            raise ToolsError(f"Claude Code {version}: its checksum differs from the manifest; nothing installed")
+        partial.chmod(0o755)
+        os.replace(partial, versions / version)
+    finally:
+        partial.unlink(missing_ok=True)
+
+    link(folder / "claude", f"versions/{version}")
+    keep_only(versions, {version, previous})
+    return f"Claude Code {version} installed"
+
+
+def update_playwright(config):
+    folder = config["playwright_dir"]
+    try:
+        version = json.loads(fetch(f"{config['playwright_registry']}/playwright/latest"))["version"]
+    except (ValueError, KeyError, TypeError):
+        raise ToolsError("the npm registry gives no latest version of Playwright") from None
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise ToolsError(f"the npm registry gives no version of Playwright: {str(version)[:80]!r}")
+
+    packages = folder / "packages"
+    previous = current(folder / "package")
+    if previous == version and (packages / version).is_dir():
+        return f"Playwright {version} is up to date"
+
+    packages.mkdir(mode=0o755, parents=True, exist_ok=True)
+    staging = pathlib.Path(tempfile.mkdtemp(prefix=f".{version}.", dir=packages))
+    try:
+        run([config["npm"], "install", "--prefix", str(staging), "--no-save", "--no-package-lock",
+             "--no-audit", "--no-fund", "--ignore-scripts", f"playwright@{version}"],
+            f"Playwright {version} did not install")
+        # Playwright notes which package uses its browsers by the path of the package: the final one.
+        os.chmod(staging, 0o755)
+        shutil.rmtree(packages / version, ignore_errors=True)
+        os.replace(staging, packages / version)
+        environment = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(folder / "browsers")}
+        run([str(packages / version / "node_modules/.bin/playwright"), "install", *config["playwright_browsers"]],
+            f"Playwright {version}: the browsers did not install", environment)
+    except ToolsError:
+        shutil.rmtree(staging, ignore_errors=True)
+        if previous != version:
+            shutil.rmtree(packages / version, ignore_errors=True)
+        raise
+
+    link(folder / "package", f"packages/{version}")
+    keep_only(packages, {version, previous})
+    return f"Playwright {version} and its browsers installed"
+
+
+def run(command, failure, environment=None):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    except OSError as error:
+        raise ToolsError(f"{failure}: {error}") from None
+    if result.returncode != 0:
+        output = (result.stderr.strip() or result.stdout.strip()).splitlines()
+        raise ToolsError(f"{failure}: {output[-1] if output else f'exit code {result.returncode}'}")
+
+
+def main():
+    try:
+        config = load_config()
+    except ToolsError as error:
+        print(f"nebula-tools-update: {error}", file=sys.stderr)
+        return 1
+    failed = False
+    for update in (update_claude, update_playwright):
+        try:
+            print(update(config), flush=True)
+        except ToolsError as error:
+            print(f"nebula-tools-update: {error}", file=sys.stderr, flush=True)
+            failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

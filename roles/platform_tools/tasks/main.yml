@@ -1,0 +1,107 @@
+---
+- name: Create the user that owns the tools of the platform
+  ansible.builtin.user:
+    name: "{{ platform_tools_user }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+# Readable by all, writable by nebula-tools alone: dev runs the tools, never changes them.
+- name: Create the folder of the tools of the platform
+  ansible.builtin.file:
+    path: "{{ platform_tools_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the folders of Claude Code and Playwright, writable by nebula-tools alone
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ platform_tools_user }}"
+    group: "{{ platform_tools_user }}"
+    mode: "0755"
+  loop:
+    - "{{ platform_tools_claude_dir }}"
+    - "{{ platform_tools_playwright_dir }}"
+
+- name: Install nebula-tools-update
+  ansible.builtin.copy:
+    src: nebula-tools-update
+    dest: "{{ platform_tools_binary }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the configuration directory of Nebula
+  ansible.builtin.file:
+    path: "{{ platform_tools_config | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure nebula-tools-update
+  ansible.builtin.template:
+    src: tools.conf.j2
+    dest: "{{ platform_tools_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the service and the timer of the update of the tools
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - "{{ platform_tools_unit }}.service"
+    - "{{ platform_tools_unit }}.timer"
+  notify: Restart the timer of the tools
+
+# claude on the PATH of everyone, for a terminal of dev or a Bash command of Claude.
+- name: Put claude on the PATH
+  ansible.builtin.file:
+    src: "{{ platform_tools_claude_binary }}"
+    dest: "{{ platform_tools_claude_command }}"
+    state: link
+    force: true
+
+# On a fresh server in --check mode, the units were not written: skip what needs them.
+- name: Check whether the timer of the tools is installed
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ platform_tools_unit }}.timer"
+  register: platform_tools_timer_file
+
+- name: Note whether the timer of the tools is installed
+  ansible.builtin.set_fact:
+    platform_tools_units_installed: "{{ platform_tools_timer_file.stat.exists }}"
+
+- name: Check whether Claude Code and Playwright are installed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ platform_tools_claude_binary }}"
+    - "{{ platform_tools_playwright_dir }}/package"
+  register: platform_tools_installed
+
+# Once only: the timer updates them from then on. The service is a oneshot: started, it has run.
+- name: Install Claude Code and the browsers of Playwright now
+  ansible.builtin.systemd_service:
+    name: "{{ platform_tools_unit }}.service"
+    state: started
+    daemon_reload: true
+  when:
+    - platform_tools_units_installed
+    - not (platform_tools_installed.results | map(attribute='stat.exists') is all)
+
+- name: Start the timer of the tools now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ platform_tools_unit }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: platform_tools_units_installed

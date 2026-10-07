@@ -1,0 +1,30 @@
+---
+# Claude Code and the browsers of Playwright live in a folder of the platform, owned by nebula-tools, a
+# system user without login: the sessions of dev run and read them, never write them. One session can
+# therefore never change the Claude Code of the others. nebula-tools-update keeps them up to date, as
+# nebula-tools, from a system timer; Ansible only runs it once, when one of them is missing.
+platform_tools_user: nebula-tools
+platform_tools_dir: /opt/nebula-tools
+platform_tools_binary: /usr/local/sbin/nebula-tools-update
+platform_tools_config: /etc/nebula/tools.conf
+platform_tools_unit: nebula-tools-update
+# Several times a day, as Claude Code updates itself: a session runs the new version once restarted.
+platform_tools_schedule: "*-*-* 00/6:17:00"
+
+# Claude Code: the binary of the release channel (latest or stable), checked against the SHA-256 of the
+# manifest of its release, as the native installer does. claude leads to the current version: the
+# sessions run it (claude role), and claude on the PATH leads to it.
+platform_tools_claude_dir: "{{ platform_tools_dir }}/claude"
+platform_tools_claude_binary: "{{ platform_tools_claude_dir }}/claude"
+platform_tools_claude_command: /usr/local/bin/claude
+platform_tools_claude_releases: https://downloads.claude.ai/claude-code-releases
+platform_tools_claude_channel: latest
+
+# The browsers of the latest Playwright of the npm registry, for the tooling of Claude (Playwright MCP...),
+# found through PLAYWRIGHT_BROWSERS_PATH (claude role); their system libraries come from the devtools
+# role. A Proto that tests with Playwright in its own containers brings its own browsers.
+platform_tools_playwright_dir: "{{ platform_tools_dir }}/playwright"
+platform_tools_playwright_browsers_path: "{{ platform_tools_playwright_dir }}/browsers"
+platform_tools_playwright_registry: https://registry.npmjs.org
+platform_tools_playwright_browsers:
+  - chromium

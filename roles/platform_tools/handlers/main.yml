@@ -1,0 +1,9 @@
+---
+# platform_tools_units_installed is set by tasks/main.yml (false on a fresh server in --check mode).
+# A restarted timer reads its new schedule.
+- name: Restart the timer of the tools
+  ansible.builtin.systemd_service:
+    name: "{{ platform_tools_unit }}.timer"
+    state: restarted
+    daemon_reload: true
+  when: platform_tools_units_installed
