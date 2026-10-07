@@ -20,11 +20,13 @@
                                  restart them, or a single service
     nebula proto logs <proto> <service> [--tail N] [--follow]
                                  print the last lines of a service, then follow the new ones
-    nebula proto migrate         move the exposed Protos to their own networks (ADR 0024): their override,
-                                 their network with Traefik, their running exposed services recreated; then
-                                 report the compose files the guard (see below) would refuse. Changes nothing
-                                 a second time, takes an interrupted run up again; exit status 1 while a Proto
-                                 is left to migrate
+    nebula proto migrate         move the named volumes of before userns-remap to its storage, their data kept
+                                 and their owners shifted; give the folders of the Protos to the root of the
+                                 containers; move the exposed Protos to their own networks (ADR 0024): their
+                                 override, their network with Traefik, their running exposed services
+                                 recreated; then report the compose files the guard (see below) would refuse.
+                                 Changes nothing a second time, takes an interrupted run up again; exit status
+                                 1 while a volume or a Proto is left to migrate
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -196,9 +198,18 @@ HOST_RULE = re.compile(r"Host\(`([^`]+)`\)")
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 # A remote of git on GitHub, over HTTPS or SSH: its owner and repository.
 GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?")
-# A throwaway container empties the folder of a deleted Proto of what dev cannot remove: the files
-# its containers wrote as root (node_modules, caches...). It only needs rm and find.
-CLEANUP_IMAGE = "busybox:1.37"
+# Docker runs with userns-remap: the root of the containers is an unprivileged user of the server, which
+# owns the folders of the Protos. nebula writes in them through throwaway containers of this image, which
+# only needs sh, cat, find, chown, stat and mv, as root of the server with no other folder mounted: the
+# override, given to the owner of the folder, the folder given to that root, what another user left erased.
+# Until the Claude sessions run in their enclosures, ACLs keep the folders of the Protos open to dev.
+FILES_IMAGE = "busybox:1.37"
+FILES_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
+# The exit status of the move of a volume when its copy under userns-remap already holds data.
+VOLUME_CONFLICT_STATUS = 4
+# Anonymous volumes: nebula proto migrate leaves them where they are, their containers gone with the switch to
+# userns-remap.
+ANONYMOUS_VOLUME = re.compile(r"[0-9a-f]{64}")
 # The lines of the override written by render_override: a service, one of its labels or networks.
 SERVICE_LINE = re.compile(r'  ("[^"]*"):')
 LABEL_LINE = re.compile(r'      - ("traefik\..*")')
@@ -379,10 +390,15 @@ def load_config():
             "skills_file": pathlib.Path(section["skills_file"]),
             "mcp_tokens_file": pathlib.Path(section["mcp_tokens_file"]),
             "activity_file": pathlib.Path(section["activity_file"]),
+            "userns_uid": int(section["userns_uid"]),
+            "userns_gid": int(section["userns_gid"]),
+            "docker_data_root": pathlib.Path(section["docker_data_root"]),
             "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
+    except ValueError as error:
+        raise NebulaError(f"{path} mistypes a setting of its [nebula] section: {error}") from None
 
 
 def managed_settings(text, path):
@@ -411,6 +427,93 @@ def write_atomically(path, text, mode):
     except BaseException:
         os.unlink(temporary)
         raise
+
+
+def in_container(script, *arguments, mounts=(), input=""):
+    """Runs the script by sh in a throwaway container without network, with its arguments and these folders
+    of the server mounted at the same path, and nothing else of the server. As root of the server, out of
+    userns-remap, with the capabilities to read, write and give files only: whatever their owner."""
+    command = ["docker", "run", "--rm", "--interactive", "--network", "none", "--userns", "host",
+               "--security-opt", "no-new-privileges", "--cap-drop", "ALL"]
+    command += [argument for capability in FILES_CAPABILITIES for argument in ("--cap-add", capability)]
+    for path in mounts:
+        command += ["--volume", f"{path}:{path}"]
+    return run(*command, FILES_IMAGE, "sh", "-ec", script, "sh", *map(str, arguments), input=input)
+
+
+# Shifts the owners of the files it is given as userns-remap does ($1: the root of the containers): an id
+# below 65536 is shifted by it, those of dev ($2:$3, -1 for none) become the root of the containers. A file
+# already shifted stays as it is. Set as $SHIFT in the scripts that run it by find -exec sh -c.
+SHIFT_SCRIPT = """\
+base=$1 user_of_dev=$2 group_of_dev=$3
+shift 3
+for path; do
+  owner=$(stat -c %u:%g "$path")
+  user=${owner%:*} group=${owner#*:}
+  if [ "$user" = "$user_of_dev" ]; then user=0; fi
+  if [ "$group" = "$group_of_dev" ]; then group=0; fi
+  if [ "$user" -lt 65536 ]; then user=$((user + base)); fi
+  if [ "$group" -lt 65536 ]; then group=$((group + base)); fi
+  if [ "$owner" != "$user:$group" ]; then chown -h "$user:$group" "$path"; fi
+done
+"""
+# Gives the folder of a Proto ($1) to the root of the containers ($2: its id), the folder itself last: a folder
+# that belongs to it was given whole. The files of root of the server go to dev ($3:$4) first, which sets the
+# ACLs of its own files; then the ids are shifted ($5: shift). Exits with 3, changing nothing, when the folder
+# belongs to the root of the containers already and $6 is set.
+GIVE_SCRIPT = f"SHIFT='{SHIFT_SCRIPT}'\n" + """\
+if [ -n "$6" ] && [ "$(stat -c %u:%g "$1")" = "$2:$2" ]; then exit 3; fi
+if [ "$5" = shift ]; then
+  find "$1" -depth -exec sh -c "$SHIFT" sh "$2" "$3" "$4" {} +
+else
+  find "$1" -depth -user 0 -exec chown -h "$3:$4" {} +
+fi
+"""
+ALREADY_GIVEN_STATUS = 3
+
+
+def give_to_containers(folder, config, only_once=False):
+    """Gives the folder of a Proto to the root of the containers (userns-remap): its containers write in it as in
+    their own. The files of dev and of root of the server go to that root, those of another user of the
+    containers to the same user under userns-remap. Until the Claude sessions run in their enclosures, ACLs keep
+    the files of dev open to it, and what is created in the folder to dev and to that root. With only_once, a
+    folder that belongs to that root already is left as it is: returns False."""
+    dev = (os.getuid(), os.getgid())
+    common = (folder, config["userns_uid"], *dev)
+    result = in_container(GIVE_SCRIPT, *common, "", "once" if only_once else "", mounts=[folder])
+    if result.returncode == ALREADY_GIVEN_STATUS:
+        return False
+    if result.returncode == 0:
+        share_with_dev(folder, config)
+        result = in_container(GIVE_SCRIPT, *common, "shift", "", mounts=[folder])
+    if result.returncode != 0:
+        raise NebulaError(f"could not give {folder} to the containers: {result.stderr.strip()}")
+    return True
+
+
+def share_with_dev(folder, config):
+    """Opens the files of dev in the folder to dev and to the root of the containers, and what will be created in
+    its folders too (default ACLs): whoever writes a file, the other one keeps writing it. Those of another user
+    of the containers stay as they were."""
+    users = (os.getuid(), config["userns_uid"])
+    access = ",".join(f"u:{user}:rwX" for user in users) + ",m::rwX"
+    default = ",".join(f"d:u:{user}:rwx" for user in users) + ",d:m::rwx"
+    files, folders = [], []
+    for parent, names, file_names in os.walk(folder):
+        for path in [os.path.join(parent, name) for name in names + file_names]:
+            if not os.path.islink(path) and os.lstat(path).st_uid == users[0]:
+                (folders if os.path.isdir(path) else files).append(path)
+    folders.insert(0, str(folder))
+    files += folders
+    commands = [("setfacl", "-m", access, *files[start:start + 500]) for start in range(0, len(files), 500)]
+    commands += [("setfacl", "-m", default, *folders[start:start + 500]) for start in range(0, len(folders), 500)]
+    for command in commands:
+        try:
+            result = run(*command)
+        except OSError as error:
+            raise NebulaError(f"could not open {folder} to dev: {error}") from None
+        if result.returncode != 0:
+            raise NebulaError(f"could not open {folder} to dev: {result.stderr.strip()}")
 
 
 def session_unit(name):
@@ -502,6 +605,11 @@ def create_proto(name, config, local=False):
         create_local_repository(folder)
     else:
         create_github_repository(name, folder, config)
+    try:
+        give_to_containers(folder, config)
+    except NebulaError as error:
+        raise NebulaError(f"{error}\n{folder} exists: nebula proto migrate gives it to them") from None
+    print(f"Gave {folder} to the containers")
 
     trust_folder(folder)
 
@@ -766,21 +874,31 @@ def render_override(proto, exposures, config):
     return "\n".join(lines) + "\n"
 
 
+# Replaces the override ($2) of the folder ($1) with what it reads, or removes it ($3: remove), and keeps it
+# out of git without touching the .gitignore of the user: in the exclusions of the clone itself. What it
+# creates belongs to the owner of the folder.
+OVERRIDE_SCRIPT = """\
+owner=$(stat -c %u:%g "$1")
+if [ "$3" = remove ]; then rm -f "$1/$2"; exit 0; fi
+cat > "$1/.$2.nebula"
+chown "$owner" "$1/.$2.nebula"
+mv -f "$1/.$2.nebula" "$1/$2"
+if [ -d "$1/.git" ] && ! grep -qxF "/$2" "$1/.git/info/exclude" 2>/dev/null; then
+  if [ ! -d "$1/.git/info" ]; then mkdir "$1/.git/info"; chown "$owner" "$1/.git/info"; fi
+  if [ ! -e "$1/.git/info/exclude" ]; then : > "$1/.git/info/exclude"; chown "$owner" "$1/.git/info/exclude"; fi
+  echo "/$2" >> "$1/.git/info/exclude"
+fi
+"""
+
+
 def write_exposures(folder, exposures, config):
-    path = folder / OVERRIDE_FILE
-    if not exposures:
-        path.unlink(missing_ok=True)
-        return
-    write_atomically(path, render_override(folder.name, exposures, config), 0o644)
-    # Out of git without touching the .gitignore of the user: the exclusions of the clone itself.
-    git_dir = folder / ".git"
-    if git_dir.is_dir():
-        exclude = git_dir / "info" / "exclude"
-        exclude.parent.mkdir(exist_ok=True)
-        lines = exclude.read_text().splitlines() if exclude.exists() else []
-        if f"/{OVERRIDE_FILE}" not in lines:
-            with exclude.open("a") as file:
-                file.write(f"/{OVERRIDE_FILE}\n")
+    """Writes the override of these Previews, or removes it without any, through a throwaway container: the
+    folder of the Proto belongs to the root of the containers. Replaced in one step, never half written."""
+    text = render_override(folder.name, exposures, config) if exposures else ""
+    result = in_container(OVERRIDE_SCRIPT, folder, OVERRIDE_FILE, "write" if exposures else "remove",
+                          mounts=[folder], input=text)
+    if result.returncode != 0:
+        raise NebulaError(f"could not write {folder / OVERRIDE_FILE}: {result.stderr.strip()}")
 
 
 def compose_config(folder):
@@ -1410,14 +1528,114 @@ def migrate_proto(folder, config):
     return changed, refusals
 
 
+# The volumes Docker kept before userns-remap, in its data root ($1): Docker no longer sees them. Those with data,
+# and those an interrupted move left empty.
+OLD_VOLUMES_SCRIPT = """\
+for volume in "$1"/volumes/*/; do
+  volume=${volume%/}
+  [ -d "$volume" ] || continue
+  if [ -d "$volume/_data" ] || [ -z "$(ls -A "$volume")" ]; then basename "$volume"; fi
+done
+"""
+# Moves the data of a volume of before userns-remap ($1) into its volume of now ($2), unless that one already
+# holds data, then shifts its owners as userns-remap does ($3: the root of the containers), the files moved
+# by an interrupted run included: a file already shifted stays as it is. The folder of before goes last, unless
+# it holds the options of its driver.
+MOVE_VOLUME_SCRIPT = f"SHIFT='{SHIFT_SCRIPT}'\n" + """\
+if [ -d "$1/_data" ]; then
+  if [ -d "$2/_data" ] && [ -n "$(ls -A "$2/_data")" ]; then
+    echo "it already holds data" >&2
+    exit 4
+  fi
+  if [ -d "$2/_data" ]; then rmdir "$2/_data"; fi
+  mv "$1/_data" "$2/_data"
+fi
+find "$2/_data" -exec sh -c "$SHIFT" sh "$3" -1 -1 {} +
+rmdir "$1" 2>/dev/null || true
+"""
+
+
+def volume_labels(name):
+    """The labels of Docker Compose of a volume of before userns-remap, read from its name, <project>_<volume>:
+    nebula volume list then finds its Proto again, even a deleted one; none for a volume of another name. Docker
+    kept its labels and the options of its driver where it no longer reads them: the volume of now is a plain
+    local volume."""
+    project, separator, volume = name.partition("_")
+    if not (separator and volume and NAME_PATTERN.fullmatch(project)):
+        return []
+    return [f"{PROJECT_LABEL}={project}", f"com.docker.compose.volume={volume}"]
+
+
+def volume_folder(name):
+    """The folder of a volume of Docker, created with the labels of its name when missing."""
+    def inspect():
+        return run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name)
+    found = inspect()
+    if found.returncode != 0:
+        labels = [argument for label in volume_labels(name) for argument in ("--label", label)]
+        created = run("docker", "volume", "create", *labels, name)
+        if created.returncode != 0:
+            raise NebulaError(f"could not create it under userns-remap: {created.stderr.strip()}")
+        found = inspect()
+    if found.returncode != 0:
+        raise NebulaError(f"could not find it under userns-remap: {found.stderr.strip()}")
+    return pathlib.Path(found.stdout.strip()).parent
+
+
+def migrate_volumes(config):
+    """Moves the named volumes of before userns-remap into the storage of Docker under userns-remap, their
+    owners shifted: their Protos find their data again. The anonymous ones stay where they are. Returns the
+    report lines and whether a volume is left to move."""
+    root = config["docker_data_root"]
+    found = in_container(OLD_VOLUMES_SCRIPT, root, mounts=[root])
+    if found.returncode != 0:
+        return [f"Could not read the volumes of before userns-remap in {root}: {found.stderr.strip()}"], True
+    moved, anonymous, left = [], [], []
+    for name in found.stdout.split():
+        if ANONYMOUS_VOLUME.fullmatch(name):
+            anonymous.append(name)
+            continue
+        try:
+            folder = volume_folder(name)
+        except NebulaError as error:
+            left.append(f"  {name}: {error}")
+            continue
+        result = in_container(MOVE_VOLUME_SCRIPT, root / "volumes" / name, folder, config["userns_uid"],
+                              mounts=[root])
+        if result.returncode == 0:
+            moved.append(name)
+        elif result.returncode == VOLUME_CONFLICT_STATUS:
+            left.append(f"  {name}: its volume under userns-remap already holds data: both are kept, "
+                        f"the one of before in {root / 'volumes' / name}; to move it over the one of now, "
+                        f"docker volume rm {name}, then nebula proto migrate")
+        else:
+            left.append(f"  {name}: could not move it: {result.stderr.strip()}")
+    lines = []
+    if moved:
+        lines.append(f"Moved to the storage of userns-remap, their data kept: {', '.join(moved)}")
+    if anonymous:
+        lines.append(f"Left in {root / 'volumes'}: {len(anonymous)} anonymous volumes, of containers that are gone")
+    if left:
+        lines += ["Volumes left to move:", *left]
+    return lines, bool(left)
+
+
 def migrate(config):
-    """Moves the exposed Protos to their own networks, then reports the compose files the guard would refuse at
-    their next launch by nebula. Changes nothing a second time; an interrupted run is taken up where it stopped.
-    Exits with status 1 while a Proto is left to migrate; an override of the user, without Previews to migrate,
-    is only to fix."""
-    migrated, already, left, to_fix, unread, refused = [], [], [], [], [], {}
+    """Moves the volumes of before userns-remap to its storage, gives the folders of the Protos to the root of the
+    containers, moves the exposed Protos to their own networks, then reports the compose files the guard would
+    refuse at their next launch by nebula. Changes nothing a second time; an interrupted run is taken up where it
+    stopped. Exits with status 1 while a volume or a Proto is left to migrate; an override of the user, without
+    Previews to migrate, is only to fix."""
+    volume_lines, volumes_left = migrate_volumes(config)
+    migrated, already, left, to_fix, unread, refused, given = [], [], [], [], [], {}, []
     for folder in proto_folders(config["protos_dir"]):
         proto = folder.name
+        try:
+            if give_to_containers(folder, config, only_once=True):
+                given.append(proto)
+        except NebulaError as error:
+            left.append(f"  {proto}: {error}")
+            continue
         foreign = user_override(folder)
         exposed = not foreign and (folder / OVERRIDE_FILE).exists()
         if foreign:
@@ -1437,6 +1655,11 @@ def migrate(config):
             left.append(f"  {proto}: the guard refuses its compose file: fix it, then run nebula proto migrate again")
         elif exposed:
             (migrated if changed else already).append(proto)
+    for line in volume_lines:
+        print(line)
+    if given:
+        print(f"Given to the root of the containers (userns-remap): {', '.join(given)}. Docker stopped the containers "
+              "of before its switch to userns-remap: start a Proto again with nebula proto start <proto>")
     if migrated:
         print(f"Migrated: {', '.join(migrated)}")
     if already:
@@ -1452,7 +1675,7 @@ def migrate(config):
               *lines, sep="\n")
     if not refused:
         print("The guard would refuse no compose file of a Proto" + (" it could read" if unread else ""))
-    return 1 if left else 0
+    return 1 if left or volumes_left else 0
 
 
 def logs(proto, service, tail, follow, config):
@@ -1562,17 +1785,14 @@ def remove_volumes(name):
 
 
 def erase_folder(folder):
-    """Erases the folder of a deleted Proto, the files its containers wrote as another user included."""
+    """Erases the folder of a deleted Proto, or a clone, the files its containers wrote as another user included."""
     try:
         shutil.rmtree(folder)
         return
     except PermissionError:
         pass
-    # Files its containers wrote as root: a container, root too, empties the folder.
-    result = run(
-        "docker", "run", "--rm", "--network", "none", "--volume", f"{folder}:/proto",
-        CLEANUP_IMAGE, "find", "/proto", "-mindepth", "1", "-delete",
-    )
+    # What dev cannot remove: a throwaway container empties the folder.
+    result = in_container('find "$1" -mindepth 1 -delete', folder, mounts=[folder])
     if result.returncode != 0:
         raise NebulaError(
             f"could not erase {folder}: some of its files belong to another user, and a container "
@@ -4429,8 +4649,9 @@ def parse_arguments():
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
     actions.add_parser(
-        "migrate", help="move the exposed Protos to their own networks, and report the compose files the guard "
-                        "would refuse; changes nothing a second time",
+        "migrate", help="move the volumes to the storage of userns-remap, give the Protos to the root of the "
+                        "containers, move the exposed Protos to their own networks, and report the compose files the "
+                        "guard would refuse; changes nothing a second time",
     )
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",

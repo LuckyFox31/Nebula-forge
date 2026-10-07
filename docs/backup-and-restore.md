@@ -13,7 +13,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The Guests, their Protos and the end of their access; restored, the sync recreates them in Cloudflare Access within minutes | `/home/dev/.config/nebula/guests.json` |
 | The configuration of Claude (settings, memory, sessions) and the global Skills | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | What Nebula knows of the Skills it installed: their source, commit and digest | `/home/dev/.config/nebula/skills.json` |
-| The data of the named Docker volumes | `/var/lib/docker/volumes/<volume>/_data` |
+| The data of the named Docker volumes, in the storage of Docker under userns-remap | `/var/lib/docker/400000.400000/volumes/<volume>/_data` |
 | The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
 
@@ -86,10 +86,15 @@ Then, as `ops`, restore the data of the volume (here `shop_db`) and put it back 
 the owners of the files, the ones the containers expect:
 
 ```bash
-sudo nebula-backup restic restore latest --target /tmp/restore --include /var/lib/docker/volumes/shop_db/_data
-sudo rsync -a --delete /tmp/restore/var/lib/docker/volumes/shop_db/_data/ /var/lib/docker/volumes/shop_db/_data/
+sudo nebula-backup restic restore latest --target /tmp/restore --include /var/lib/docker/400000.400000/volumes/shop_db/_data
+sudo rsync -a --delete /tmp/restore/var/lib/docker/400000.400000/volumes/shop_db/_data/ /var/lib/docker/400000.400000/volumes/shop_db/_data/
 sudo rm -rf /tmp/restore
 ```
+
+A snapshot of before userns-remap holds the volume in `/var/lib/docker/volumes/shop_db/_data`, its owners
+those of before. Remove the empty volume (`docker volume rm shop_db`, as `dev`), restore the data where
+Docker kept it then (`--target /` and that path as `--include`), and `nebula proto migrate`, as `dev`,
+moves it into the storage of userns-remap, its owners shifted.
 
 Then, as `dev`: `docker compose up -d`.
 
@@ -112,8 +117,9 @@ notifies your phone every night (`sudo nebula-backup state` prints `awaiting-res
    systemctl --user disable --now claude-rc@first-light
    cd ~/protos/first-light && docker compose down && cd && rm -rf ~/protos/first-light
    ```
-3. For each Proto, restore its Docker volumes as above, then start it, as `dev` (its Previews come
-   back with it):
+3. A snapshot of before userns-remap gives the Protos back to `dev`: `nebula proto migrate`, as `dev`,
+   gives them to the root of the containers again. For each Proto, restore its Docker volumes as above,
+   then start it, as `dev` (its Previews come back with it):
 
    ```bash
    cd ~/protos/shop && docker compose up -d

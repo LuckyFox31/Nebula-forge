@@ -63,6 +63,35 @@
       mode: "0700"
     - path: "{{ nebula_cli_pulses_dir }}"
       mode: "0700"
+    - path: "{{ nebula_cli_pulses_dir }}/clones"
+      mode: "0700"
+
+# Under userns-remap (docker role), the folder of a Proto belongs to the root of the containers: nebula gives it
+# to it, and writes in it through throwaway containers. Until the Claude sessions run in their enclosures,
+# dev keeps working in it through ACLs: those nebula sets on the Protos it gives, and these defaults, which
+# every file created in the folder of the Protos and of the clones of the Pulses inherits, open to dev and to
+# that root whoever creates it. The Protos themselves stay out of Ansible (ADR 0001).
+- name: Open what is created in the folders of the Protos and of the clones to dev and to the root of the containers
+  ansible.posix.acl:
+    path: "{{ item.0 }}"
+    etype: user
+    entity: "{{ item.1 }}"
+    permissions: rwx
+    default: true
+    state: present
+  loop: >-
+    {{ [nebula_cli_protos_dir, nebula_cli_pulses_dir ~ '/clones']
+       | product([nebula_cli_user, docker_userns_uid | string]) | list }}
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1 }}"
+
+# git refuses a repository of another user: the Protos belong to the root of the containers.
+- name: Let git work in the Protos
+  community.general.git_config:
+    name: safe.directory
+    scope: system
+    value: "{{ nebula_cli_protos_dir }}/*"
+    add_mode: add
 
 # Lingering, the user id of dev and its service manager: shared with the Nursery (claude role).
 # Sets claude_uid and claude_runtime_dir, for the reload of the units of dev.

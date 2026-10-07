@@ -74,6 +74,16 @@
     # Two Protos made by hand, exposed by the CLI, each on its own network (ADR 0024): the first never
     # reaches the second. Deleted by the CLI at the end, with their networks.
     verify_isolation_protos: [nebula-verify-isolation-a, nebula-verify-isolation-b]
+    # userns-remap: a test container whose root sleeps, never root on the server.
+    verify_userns_image: busybox:1.37
+    verify_userns_container: nebula-verify-userns
+    # A Proto made by hand with a volume of before userns-remap, written as root where Docker kept it:
+    # nebula proto migrate moves it, its data kept and its owners shifted; then the Proto is deleted with it.
+    verify_userns_proto: nebula-verify-userns
+    verify_userns_dir: "{{ nebula_cli_protos_dir }}/{{ verify_userns_proto }}"
+    verify_userns_volume: "{{ verify_userns_proto }}_data"
+    verify_userns_old_volume: "{{ docker_data_root }}/volumes/{{ verify_userns_volume }}"
+    verify_userns_witness: kept by nebula proto migrate
     # A Proto made by hand whose compose file the guard refuses (ADR 0025): never launched, deleted at the end.
     verify_guard_proto: nebula-verify-guard
     verify_guard_dir: "{{ nebula_cli_protos_dir }}/{{ verify_guard_proto }}"
@@ -156,6 +166,8 @@
     # nebula-backup restore never brings it back (backup role).
     verify_backup_proto: "{{ backup_test_proto }}"
     verify_backup_dir: "{{ nebula_cli_protos_dir }}/{{ verify_backup_proto }}"
+    # Its volume, in the storage of Docker under userns-remap: the backup follows it there.
+    verify_backup_volume: "{{ backup_test_proto }}_data"
     verify_backup_left_out:
       - node_modules/left-out/index.js
       - .next/cache/build.json
@@ -196,6 +208,7 @@
     # Directories where a copy of the administrator token could hide, container settings included.
     verify_secret_directories: >-
       /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
+      {{ docker_remapped_root }}/containers
   tasks:
     # --- Bootstrap ---------------------------------------------------------
 
@@ -576,6 +589,104 @@
         that: verify_docker_as_dev.results | map(attribute='rc') | unique == [0]
         fail_msg: "dev cannot use Docker, or the proxy network is missing: {{ verify_docker_as_dev.results | map(attribute='stderr') | select }}"
         quiet: true
+
+    - name: As dev, read the security options, the storage driver and the data root of Docker
+      ansible.builtin.command:
+        argv: [docker, info, --format, "{{ item }}"]
+      become: true
+      become_user: dev
+      loop:
+        - "{{ '{{' }}json .SecurityOptions{{ '}}' }}"
+        - "{{ '{{' }}.Driver{{ '}}' }}"
+        - "{{ '{{' }}.DockerRootDir{{ '}}' }}"
+      register: verify_docker_info
+      changed_when: false
+
+    - name: Assert that Docker runs its containers under userns-remap, with its own overlay2 storage
+      ansible.builtin.assert:
+        that:
+          - "'name=userns' in verify_docker_info.results[0].stdout | from_json"
+          - verify_docker_info.results[1].stdout == 'overlay2'
+          - verify_docker_info.results[2].stdout == docker_remapped_root
+        fail_msg: >-
+          Docker should run under userns-remap ({{ docker_userns_user }}), with overlay2, in
+          {{ docker_remapped_root }} (site.yml --tags docker): {{ verify_docker_info.results | map(attribute='stdout') }}
+        quiet: true
+
+    # A bridge of a network Docker no longer knows, such as one of before userns-remap, steals the replies of a
+    # network of now on the same subnet: the tunnel connector would no longer reach Cloudflare.
+    - name: As dev, read the networks of Docker and the bridges of the server
+      ansible.builtin.command: "{{ item }}"
+      become: true
+      become_user: dev
+      loop:
+        - docker network ls --no-trunc --quiet
+        - ip -brief link show type bridge
+      register: verify_docker_bridges
+      changed_when: false
+
+    - name: Assert that every bridge of Docker belongs to a network of Docker
+      vars:
+        verify_docker_stale_bridges: >-
+          {{ verify_docker_bridges.results[1].stdout_lines | map('split') | map('first') | map('regex_replace', '@.*$', '')
+             | select('match', '^br-[0-9a-f]{12}$')
+             | reject('in', verify_docker_bridges.results[0].stdout_lines | map('regex_replace', '^(.{12}).*$', 'br-\1') | list)
+             | list }}
+      ansible.builtin.assert:
+        that: verify_docker_stale_bridges == []
+        fail_msg: >-
+          These bridges belong to no network of Docker and may steal the replies of its networks:
+          {{ verify_docker_stale_bridges | join(', ') }} (site.yml --tags docker removes them)
+        quiet: true
+
+    # The root of a container is the first id of the range of userns-remap on the server; Traefik alone, which
+    # reads the socket of Docker, leaves it.
+    - name: Check that the root of a container is not root on the server
+      become: true
+      become_user: dev
+      block:
+        - name: As dev, start a test container whose root sleeps
+          ansible.builtin.command:
+            argv: [docker, run, --detach, --rm, --name, "{{ verify_userns_container }}", "{{ verify_userns_image }}", sleep, "120"]
+          changed_when: true
+
+        - name: As dev, read the process of the test container and the users of Traefik
+          ansible.builtin.command:
+            argv: [docker, inspect, --format, "{{ item.format }}", "{{ item.container }}"]
+          loop:
+            - container: "{{ verify_userns_container }}"
+              format: "{{ '{{' }}.State.Pid{{ '}}' }}"
+            - container: "{{ traefik_container }}"
+              format: "{{ '{{' }}.HostConfig.UsernsMode{{ '}}' }}"
+          loop_control:
+            label: "{{ item.container }}"
+          register: verify_userns_inspect
+          changed_when: false
+
+        - name: Read the user the process of the test container runs as on the server
+          ansible.builtin.command:
+            argv: [ps, -o, uid=, -p, "{{ verify_userns_inspect.results[0].stdout }}"]
+          register: verify_userns_process
+          changed_when: false
+
+        - name: Assert that the root of the test container is the first id of the range, and Traefik out of it
+          ansible.builtin.assert:
+            that:
+              - verify_userns_process.stdout | trim == docker_userns_uid | string
+              - verify_userns_inspect.results[1].stdout == 'host'
+            fail_msg: >-
+              The root of a container should run as {{ docker_userns_uid }} on the server, and Traefik with
+              userns_mode host: it runs as {{ verify_userns_process.stdout | trim }}, Traefik with
+              "{{ verify_userns_inspect.results[1].stdout }}"
+            quiet: true
+
+      always:
+        - name: As dev, remove the test container whose root sleeps
+          ansible.builtin.command:
+            argv: [docker, rm, --force, "{{ verify_userns_container }}"]
+          register: verify_userns_cleanup
+          changed_when: true
+          failed_when: verify_userns_cleanup.rc != 0 and 'No such container' not in verify_userns_cleanup.stderr
 
     - name: Read the public network interface
       ansible.builtin.setup:
@@ -1561,31 +1672,20 @@
 
     # The firewall opens code-server and the Observatory to the network of the services of the
     # Devices alone, which Traefik alone joins (ADR 0024): a container of the proxy network does not
-    # reach them directly. Control check: from the network namespace of Traefik, they answer.
+    # reach them directly. Control check: from the network namespace of Traefik, they answer. Traefik runs out of
+    # userns-remap: a container joins its network namespace only out of it too.
     - name: As dev, ask code-server and the Observatory directly, from a container of the proxy network and from Traefik
       ansible.builtin.command:
-        argv:
-          - docker
-          - run
-          - --rm
-          - --network={{ item.0.network }}
-          - "{{ verify_docker_test_image }}"
-          - curl
-          - --silent
-          - --output
-          - /dev/null
-          - --max-time
-          - "5"
-          - --write-out
-          - "%{http_code}"
-          - --request
-          - "{{ item.1.method }}"
-          - "http://{{ verify_devices_address }}:{{ item.1.port }}{{ item.1.path }}"
+        argv: >-
+          {{ ['docker', 'run', '--rm', '--network=' ~ item.0.network] + item.0.options
+             + [verify_docker_test_image, 'curl', '--silent', '--output', '/dev/null', '--max-time', '5',
+                '--write-out', '%{http_code}', '--request', item.1.method,
+                'http://' ~ verify_devices_address ~ ':' ~ item.1.port ~ item.1.path] }}
       become: true
       become_user: dev
       loop: >-
-        {{ [{'name': 'the proxy network', 'network': docker_proxy_network},
-            {'name': 'Traefik', 'network': 'container:' ~ traefik_container}]
+        {{ [{'name': 'the proxy network', 'network': docker_proxy_network, 'options': []},
+            {'name': 'Traefik', 'network': 'container:' ~ traefik_container, 'options': ['--userns=host']}]
            | product(verify_devices_direct) | list }}
       loop_control:
         label: "{{ item.1.name }} from {{ item.0.name }}"
@@ -3136,6 +3236,191 @@
           ansible.builtin.assert:
             that: not verify_guard_gone.stat.exists
             fail_msg: "{{ verify_guard_dir }} remains after nebula proto delete: {{ verify_guard_cleanup.stderr }}"
+            quiet: true
+
+    # --- userns-remap: the volumes and the folders of the Protos --------------------
+
+    - name: Read whether a Proto or a volume has the name of the test Proto of userns-remap
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      become: true
+      loop:
+        - "{{ verify_userns_dir }}"
+        - "{{ verify_userns_old_volume }}"
+        - "{{ docker_volumes_dir }}/{{ verify_userns_volume }}"
+      register: verify_userns_existing
+
+    - name: Assert that no Proto nor volume has the name of the test Proto of userns-remap
+      ansible.builtin.assert:
+        that: verify_userns_existing.results | selectattr('stat.exists') | list == []
+        fail_msg: >-
+          {{ verify_userns_existing.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          exists: remove it before running the verification
+        quiet: true
+
+    # Docker left the volumes of before userns-remap in its data root, where it no longer sees them: nebula
+    # proto migrate moves them into the storage of userns-remap, their owners shifted, and gives the folder
+    # of each Proto to the root of the containers, open to dev through ACLs. The real migration, of every Proto:
+    # it changes nothing once the wizard of the phase ran it.
+    - name: Check that a volume of before userns-remap survives the migration
+      become: true
+      become_user: "{{ claude_user }}"
+      # nebula proto delete stops the Claude session of the Proto, a user unit of dev.
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        - name: Create the test Proto of userns-remap for dev
+          ansible.builtin.file:
+            path: "{{ verify_userns_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file of the test Proto of userns-remap for dev, with a named volume
+          ansible.builtin.copy:
+            content: |
+              services:
+                app:
+                  image: {{ verify_userns_image }}
+                  volumes:
+                    - data:/data
+              volumes:
+                data:
+            dest: "{{ verify_userns_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        # As Docker kept it before userns-remap: owned by root of the server, and by a user of the container.
+        - name: Create the folder of a volume of the test Proto where Docker kept it before userns-remap
+          ansible.builtin.file:
+            path: "{{ verify_userns_old_volume }}/_data"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the data of the volume of before userns-remap
+          ansible.builtin.copy:
+            content: "{{ item.content }}\n"
+            dest: "{{ verify_userns_old_volume }}/_data/{{ item.name }}"
+            owner: "{{ item.owner }}"
+            group: "{{ item.owner }}"
+            mode: "0644"
+          become: true
+          become_user: root
+          loop:
+            - name: witness
+              content: "{{ verify_userns_witness }}"
+              owner: "0"
+            - name: of-a-user
+              content: written by the user 999 of a container
+              owner: "999"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: As dev, migrate the Protos
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, migrate]
+          register: verify_userns_migrate
+          changed_when: true
+          failed_when: false
+
+        - name: Read the moved volume, the volume of before and the test Proto
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ docker_volumes_dir }}/{{ verify_userns_volume }}/_data/witness"
+            - "{{ docker_volumes_dir }}/{{ verify_userns_volume }}/_data/of-a-user"
+            - "{{ verify_userns_old_volume }}"
+            - "{{ verify_userns_dir }}"
+          register: verify_userns_stats
+
+        - name: Read the ACLs of the test Proto of userns-remap
+          ansible.builtin.command:
+            argv: [getfacl, --absolute-names, --omit-header, "{{ verify_userns_dir }}"]
+          register: verify_userns_acl
+          changed_when: false
+
+        - name: As dev, read the Proto of the moved volume, and its data through the test Proto
+          ansible.builtin.command:
+            argv: "{{ item }}"
+            chdir: "{{ verify_userns_dir }}"
+          loop:
+            - [docker, volume, inspect, --format, "{{ '{{' }}index .Labels \"com.docker.compose.project\"{{ '}}' }}", "{{ verify_userns_volume }}"]
+            - [docker, compose, run, --rm, --no-deps, app, cat, /data/witness]
+          register: verify_userns_read
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the volume kept its data and its Proto, its owners shifted, and the Proto given to the root of the containers
+          vars:
+            verify_userns_witness_stat: "{{ verify_userns_stats.results[0].stat }}"
+            verify_userns_user_stat: "{{ verify_userns_stats.results[1].stat }}"
+          ansible.builtin.assert:
+            that:
+              - >-
+                verify_userns_volume in (verify_userns_migrate.stdout_lines
+                | select('match', 'Moved to the storage of userns-remap') | first | default('')
+                | regex_replace('^[^:]*: ', '') | split(', '))
+              - verify_userns_witness_stat.uid | default(-1) == docker_userns_uid
+              - verify_userns_user_stat.uid | default(-1) == docker_userns_uid + 999
+              - not verify_userns_stats.results[2].stat.exists
+              - verify_userns_stats.results[3].stat.uid == docker_userns_uid
+              - ('user:' ~ claude_user ~ ':rwx') in verify_userns_acl.stdout_lines
+              - verify_userns_read.results[0].stdout == verify_userns_proto
+              - verify_userns_read.results[1].stdout == verify_userns_witness
+            fail_msg: >-
+              nebula proto migrate should move {{ verify_userns_volume }} into {{ docker_volumes_dir }}, its owners
+              shifted by {{ docker_userns_uid }}, and give {{ verify_userns_dir }} to the root of the containers,
+              open to {{ claude_user }}: it printed {{ verify_userns_migrate.stdout }} {{ verify_userns_migrate.stderr }};
+              owners {{ verify_userns_stats.results | map(attribute='stat') | map(attribute='uid', default='missing') | list }},
+              the volume of before {{ 'remains' if verify_userns_stats.results[2].stat.exists else 'is gone' }};
+              ACLs {{ verify_userns_acl.stdout_lines }}; the volume reads
+              {{ verify_userns_read.results | map(attribute='stdout') | list }}
+              {{ verify_userns_read.results | map(attribute='stderr') | select | list }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of userns-remap with its volume
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, --volumes, "{{ verify_userns_proto }}"]
+          register: verify_userns_delete
+          changed_when: verify_userns_delete.rc == 0
+          failed_when: false
+
+        - name: Remove what is left of the volume of before userns-remap
+          ansible.builtin.file:
+            path: "{{ verify_userns_old_volume }}"
+            state: absent
+          become: true
+          become_user: root
+
+        - name: Read whether the test Proto of userns-remap and its volume are gone
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_userns_dir }}"
+            - "{{ docker_volumes_dir }}/{{ verify_userns_volume }}"
+          register: verify_userns_gone
+
+        - name: Assert that nebula proto delete removed the test Proto of userns-remap and its volume
+          ansible.builtin.assert:
+            that: verify_userns_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_userns_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }} remains
+              after nebula proto delete --volumes: {{ verify_userns_delete.stderr }}
             quiet: true
 
     # --- First Light (ADR 0001, exception) -----------------------------------
@@ -6792,6 +7077,17 @@
             mode: "0644"
           loop: "{{ verify_backup_left_out + ['kept.txt'] }}"
 
+        - name: As dev, create the volume of the test Proto, with a file written by a container
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          loop:
+            - [docker, volume, create, "{{ verify_backup_volume }}"]
+            - [docker, run, --rm, --volume, "{{ verify_backup_volume }}:/data", "{{ verify_userns_image }}",
+               sh, -c, "echo kept > /data/kept.txt"]
+          changed_when: true
+
         # The very service the timer starts. A failure here alerts the phone, as it should.
         - name: Back up now, as the timer does every night
           ansible.builtin.command:  # noqa: command-instead-of-module (waits for a run already started by the timer, the module does not)
@@ -6827,6 +7123,45 @@
               {{ verify_backup_listing.stdout_lines }}
             quiet: true
 
+        - name: List the volume of the test Proto in the latest snapshot
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest,
+                   "{{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data"]
+          register: verify_backup_volume_listing
+          changed_when: false
+
+        - name: Assert that the snapshot holds the volume, in the storage of Docker under userns-remap
+          ansible.builtin.assert:
+            that: (docker_volumes_dir ~ '/' ~ verify_backup_volume ~ '/_data/kept.txt') in verify_backup_volume_listing.stdout_lines
+            fail_msg: >-
+              The latest snapshot should hold {{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data/kept.txt
+              (site.yml --tags backup): {{ verify_backup_volume_listing.stdout_lines }}
+            quiet: true
+
+        - name: Restore the data of the volume of the test Proto from the latest snapshot
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: nebula-verify-restore-
+          register: verify_backup_restore_dir
+
+        - name: Restore the file of the volume of the test Proto into a temporary directory
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, restore, latest, --tag, "{{ backup_tag }}",
+                   --target, "{{ verify_backup_restore_dir.path }}",
+                   --include, "{{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data/kept.txt"]
+          changed_when: false
+
+        - name: Read the restored file of the volume
+          ansible.builtin.slurp:
+            src: "{{ verify_backup_restore_dir.path }}{{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data/kept.txt"
+          register: verify_backup_volume_restored
+
+        - name: Assert that the volume comes back from the snapshot
+          ansible.builtin.assert:
+            that: verify_backup_volume_restored.content | b64decode == 'kept\n'
+            fail_msg: "The file of the volume restored from the latest snapshot differs: {{ verify_backup_volume_restored.content | b64decode }}"
+            quiet: true
+
         - name: List the folder of the Pulsars in the latest snapshot
           ansible.builtin.command:
             argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest, "{{ nebula_cli_pulsars_dir }}"]
@@ -6859,6 +7194,19 @@
           ansible.builtin.file:
             path: "{{ verify_backup_dir }}"
             state: absent
+
+        - name: Remove the temporary directory of the restoration
+          ansible.builtin.file:
+            path: "{{ verify_backup_restore_dir.path }}"
+            state: absent
+          when: verify_backup_restore_dir.path is defined
+
+        - name: As dev, remove the volume of the test Proto of the backup
+          ansible.builtin.command:
+            argv: [docker, volume, rm, --force, "{{ verify_backup_volume }}"]
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
 
     # --- Secrets in the repositories ------------------------------------------
 

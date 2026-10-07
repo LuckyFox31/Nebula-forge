@@ -25,12 +25,31 @@ docker_cloudflared_address: "{{ docker_proxy_prefix }}.2"
 # everything that enters by it towards a container (ADR 0006).
 docker_public_interface: "{{ ansible_facts.default_ipv4.interface }}"
 
+# userns-remap: the root of the containers is an unprivileged user of the server, the first id of this
+# range of /etc/subuid and /etc/subgid, given to this user without a login. A container that escapes is no
+# longer root on the server. Every container shares the range: the Protos are kept apart by their folders,
+# not by their ids. 400000 sits above the ranges useradd gives the users of the server (100000, 165536...).
+docker_userns_user: nebula-userns
+docker_userns_uid: 400000
+docker_userns_size: 65536
+# Under userns-remap, Docker keeps its images, containers and volumes in a folder of the range, in its data
+# root: what it kept before stays in the data root, unseen (nebula proto migrate moves the volumes).
+docker_data_root: /var/lib/docker
+docker_remapped_root: "{{ docker_data_root }}/{{ docker_userns_uid }}.{{ docker_userns_uid }}"
+docker_volumes_dir: "{{ docker_remapped_root }}/volumes"
+
 # First lock (ADR 0006): a port published without an address stays on loopback.
 # The rules of the second lock live in the DOCKER-USER chain of iptables: Docker must keep
 # its iptables backend, the nftables one has no such chain.
+# Docker refuses userns-remap with its containerd image store: it keeps its own overlay2 storage, and its
+# default bridge, which the builds use under userns-remap. The containers of Nebula that read what root
+# alone may read (Traefik and the socket of Docker) leave it with userns_mode: host.
 docker_daemon_config:
   ip: 127.0.0.1
   firewall-backend: iptables
+  userns-remap: "{{ docker_userns_user }}"
+  features:
+    containerd-snapshotter: false
 
 # Second lock (ADR 0006): loads the DOCKER-USER rules before Docker starts.
 docker_lock_service: nebula-docker-lock.service

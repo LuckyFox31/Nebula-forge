@@ -33,7 +33,8 @@ backup_paths:
   - "{{ claude_home }}/.claude"
   - "{{ claude_home }}/.claude.json"
   - "{{ first_light_marker }}"
-backup_docker_volumes_dir: /var/lib/docker/volumes
+# Under userns-remap, in the folder of its range (docker role).
+backup_docker_volumes_dir: "{{ docker_volumes_dir }}"
 
 # Left out of the backup, wherever they are: dependencies and build caches, rebuilt from the Proto
 # itself. Directories tagged as caches (CACHEDIR.TAG, as cargo does) are left out too. An absolute

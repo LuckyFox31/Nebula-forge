@@ -1,0 +1,54 @@
+---
+# A bridge of Docker is named after its network, br-<the first 12 characters of its id>, docker0 aside. Docker
+# leaves the bridges and the iptables rules of the networks it no longer knows: those of before userns-remap,
+# whose data root it left. One that holds the subnet of a network of now steals its replies: the tunnel
+# connector, on the proxy network, would no longer reach Cloudflare. They go, rules first.
+- name: Read the networks of Docker
+  ansible.builtin.command: docker network ls --no-trunc --quiet
+  register: docker_network_ids
+  changed_when: false
+  check_mode: false
+
+- name: Read the bridges of the server
+  ansible.builtin.command: ip -brief link show type bridge
+  register: docker_bridges
+  changed_when: false
+  check_mode: false
+
+- name: Note the bridges of the networks Docker no longer knows
+  ansible.builtin.set_fact:
+    docker_stale_bridges: >-
+      {{ docker_bridges.stdout_lines | map('split') | map('first') | map('regex_replace', '@.*$', '')
+         | select('match', '^br-[0-9a-f]{12}$')
+         | reject('in', docker_network_ids.stdout_lines | map('regex_replace', '^(.{12}).*$', 'br-\1') | list)
+         | list }}
+
+- name: Remove the bridges of the networks Docker no longer knows, and their rules
+  when: docker_stale_bridges | length > 0
+  block:
+    - name: Read the iptables rules, in IPv4 and IPv6
+      ansible.builtin.command: "{{ item.tool }} -t {{ item.table }} -S"
+      loop:
+        - {tool: iptables, table: filter}
+        - {tool: iptables, table: nat}
+        - {tool: ip6tables, table: filter}
+        - {tool: ip6tables, table: nat}
+      register: docker_rules
+      changed_when: false
+      check_mode: false
+
+    - name: Remove the rules of those bridges
+      vars:
+        docker_stale_pattern: "(^| )({{ docker_stale_bridges | join('|') }})( |$)"
+      ansible.builtin.command: "{{ item.0.item.tool }} -t {{ item.0.item.table }} {{ item.1 | regex_replace('^-A ', '-D ') }}"
+      loop: >-
+        {{ docker_rules.results | subelements('stdout_lines')
+           | selectattr('1', 'match', '-A ') | selectattr('1', 'search', docker_stale_pattern) | list }}
+      loop_control:
+        label: "{{ item.0.item.tool }} -t {{ item.0.item.table }} {{ item.1 }}"
+      changed_when: true
+
+    - name: Remove those bridges
+      ansible.builtin.command: "ip link delete {{ item }}"
+      loop: "{{ docker_stale_bridges }}"
+      changed_when: true

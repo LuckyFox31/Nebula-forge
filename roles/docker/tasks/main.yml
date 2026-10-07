@@ -6,8 +6,15 @@
 - name: Install Docker from its official repository
   ansible.builtin.import_tasks: install.yml
 
-- name: Keep the published ports on loopback
+- name: Give the root of the containers an unprivileged user of the server
+  ansible.builtin.import_tasks: userns.yml
+
+- name: Keep the published ports on loopback, and the root of the containers unprivileged
   ansible.builtin.import_tasks: daemon.yml
 
 - name: Create the proxy network and let dev drive Docker
   ansible.builtin.import_tasks: access.yml
+
+- name: Remove what the networks Docker no longer knows left
+  ansible.builtin.import_tasks: stale.yml
+  when: docker_available
