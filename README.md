@@ -154,7 +154,11 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    through the Configurations: the skills of Matt Pocock installed globally, a Skill of another
    repository on a single Proto, used in its session, then updated after it was modified in place,
    the global CLAUDE.md, an MCP server with its token, used once its session is restarted, and
-   permissions.defaultMode, locked.
+   permissions.defaultMode, locked. Last, `scripts/wizard-phone-isolation.sh` moves a Nebula
+   installed before the network isolation of the Protos to it: it applies Ansible, runs
+   `nebula proto migrate` and shows its report, checks that a second run of Ansible changes nothing
+   and that the verification passes, then that a Preview, its hot reload and a Guest work from your
+   phone as before.
 
 While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
 (`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets

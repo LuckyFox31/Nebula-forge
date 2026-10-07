@@ -73,6 +73,9 @@
     # Two Protos made by hand, exposed by the CLI, each on its own network (ADR 0024): the first never
     # reaches the second. Deleted by the CLI at the end, with their networks.
     verify_isolation_protos: [nebula-verify-isolation-a, nebula-verify-isolation-b]
+    # A Proto made by hand whose compose file the guard refuses (ADR 0025): never launched, deleted at the end.
+    verify_guard_proto: nebula-verify-guard
+    verify_guard_dir: "{{ nebula_cli_protos_dir }}/{{ verify_guard_proto }}"
     # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
     verify_pulsar_proto: nebula-verify-pulsar
     verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
@@ -2994,6 +2997,145 @@
             fail_msg: >-
               the networks of {{ verify_isolation_protos | join(' and ') }} remain after nebula proto delete:
               {{ verify_isolation_cleanup.results | map(attribute='stderr') | select | list }}
+            quiet: true
+
+    # --- The guard of the compose files (ADR 0025) ---------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the guard
+      ansible.builtin.stat:
+        path: "{{ verify_guard_dir }}"
+      become: true
+      register: verify_guard_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the guard
+      ansible.builtin.assert:
+        that: not verify_guard_existing.stat.exists
+        fail_msg: "{{ verify_guard_dir }} exists: remove it before running the verification"
+        quiet: true
+
+    # nebula proto expose reads the compose file before anything: a privileged service that mounts the
+    # socket of Docker is refused with status 5, a line per refusal, and an entry in Activity; nothing
+    # is launched, written or connected.
+    - name: Check that nebula proto expose refuses a compose file that would give a container root on the server
+      become: true
+      become_user: "{{ claude_user }}"
+      # nebula proto delete stops the Claude session of the Proto, a user unit of dev.
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        - name: Create the test Proto of the guard for dev
+          ansible.builtin.file:
+            path: "{{ verify_guard_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the privileged compose file of the test Proto of the guard for dev
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+                  privileged: true
+                  volumes:
+                    - /var/run/docker.sock:/var/run/docker.sock
+            dest: "{{ verify_guard_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        # In milliseconds, as Activity writes its entries: the refusal is the entry written after it.
+        # Python rather than date: the coreutils of Ubuntu 26.04 are rewritten in Rust.
+        - name: Read the time of the server before the refusal
+          ansible.builtin.command:
+            argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
+          register: verify_guard_since
+          changed_when: false
+
+        - name: As dev, try to expose the privileged service of the test Proto of the guard
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, expose, "{{ verify_guard_proto }}", web]
+          register: verify_guard_expose
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, look for the containers, the network and the override of the test Proto of the guard
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, container, ls, --all, --quiet, --filter, "label=com.docker.compose.project={{ verify_guard_proto }}"]
+            - [docker, network, ls, --quiet, --filter, "name=^proto-{{ verify_guard_proto }}$"]
+            - [find, "{{ verify_guard_dir }}", -maxdepth, "1", -name, compose.override.yml]
+          register: verify_guard_leftover
+          changed_when: false
+
+        - name: As dev, read the entries of Activity on the test Proto of the guard since the refusal
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sqlite3, sys
+                db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT action, proto, service, origin, result, error FROM activity"
+                                  " WHERE proto = ? AND at >= ? ORDER BY at", sys.argv[2:])
+                print(json.dumps([dict(row) for row in rows]))
+              - "{{ nebula_cli_activity_file }}"
+              - "{{ verify_guard_proto }}"
+              - "{{ verify_guard_since.stdout }}"
+          register: verify_guard_activity
+          changed_when: false
+
+        - name: Assert that nebula proto expose refuses the compose file, says why, launches nothing and writes Activity
+          vars:
+            verify_guard_entries: "{{ verify_guard_activity.stdout | from_json }}"
+            verify_guard_entry: "{{ verify_guard_entries | first | default({}) }}"
+          ansible.builtin.assert:
+            that:
+              - verify_guard_expose.rc == 5
+              - "'web: privileged: gives the container root on the server; remove it' in verify_guard_expose.stderr"
+              - "verify_guard_expose.stderr is search('web: volumes: /var/run/docker.sock: mounts .*the socket of Docker')"
+              - verify_guard_leftover.results | map(attribute='stdout') | select | list == []
+              - verify_guard_entries | length == 1
+              - verify_guard_entry.action == 'expose'
+              - verify_guard_entry.service == 'web'
+              - verify_guard_entry.origin == 'cli'
+              - verify_guard_entry.result == 'failed'
+              - "'web: privileged:' in verify_guard_entry.error"
+            fail_msg: >-
+              nebula proto expose must refuse a privileged compose file with status 5, say why, launch
+              nothing and write the refusal in Activity (site.yml --tags nebula_cli): it exits with
+              {{ verify_guard_expose.rc }} and prints {{ verify_guard_expose.stdout }}
+              {{ verify_guard_expose.stderr }}; left behind:
+              {{ verify_guard_leftover.results | map(attribute='stdout') | select | list }}; Activity holds
+              {{ verify_guard_entries }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the guard
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_guard_proto }}"]
+          register: verify_guard_cleanup
+          changed_when: verify_guard_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the test Proto of the guard is gone
+          ansible.builtin.stat:
+            path: "{{ verify_guard_dir }}"
+          become: true
+          become_user: root
+          register: verify_guard_gone
+
+        - name: Assert that nebula proto delete removed the test Proto of the guard
+          ansible.builtin.assert:
+            that: not verify_guard_gone.stat.exists
+            fail_msg: "{{ verify_guard_dir }} remains after nebula proto delete: {{ verify_guard_cleanup.stderr }}"
             quiet: true
 
     # --- First Light (ADR 0001, exception) -----------------------------------
