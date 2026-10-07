@@ -1672,31 +1672,20 @@
 
     # The firewall opens code-server and the Observatory to the network of the services of the
     # Devices alone, which Traefik alone joins (ADR 0024): a container of the proxy network does not
-    # reach them directly. Control check: from the network namespace of Traefik, they answer.
+    # reach them directly. Control check: from the network namespace of Traefik, they answer. Traefik runs out of
+    # userns-remap: a container joins its network namespace only out of it too.
     - name: As dev, ask code-server and the Observatory directly, from a container of the proxy network and from Traefik
       ansible.builtin.command:
-        argv:
-          - docker
-          - run
-          - --rm
-          - --network={{ item.0.network }}
-          - "{{ verify_docker_test_image }}"
-          - curl
-          - --silent
-          - --output
-          - /dev/null
-          - --max-time
-          - "5"
-          - --write-out
-          - "%{http_code}"
-          - --request
-          - "{{ item.1.method }}"
-          - "http://{{ verify_devices_address }}:{{ item.1.port }}{{ item.1.path }}"
+        argv: >-
+          {{ ['docker', 'run', '--rm', '--network=' ~ item.0.network] + item.0.options
+             + [verify_docker_test_image, 'curl', '--silent', '--output', '/dev/null', '--max-time', '5',
+                '--write-out', '%{http_code}', '--request', item.1.method,
+                'http://' ~ verify_devices_address ~ ':' ~ item.1.port ~ item.1.path] }}
       become: true
       become_user: dev
       loop: >-
-        {{ [{'name': 'the proxy network', 'network': docker_proxy_network},
-            {'name': 'Traefik', 'network': 'container:' ~ traefik_container}]
+        {{ [{'name': 'the proxy network', 'network': docker_proxy_network, 'options': []},
+            {'name': 'Traefik', 'network': 'container:' ~ traefik_container, 'options': ['--userns=host']}]
            | product(verify_devices_direct) | list }}
       loop_control:
         label: "{{ item.1.name }} from {{ item.0.name }}"
