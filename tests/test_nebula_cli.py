@@ -1502,6 +1502,18 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(f"docker compose up --detach --no-deps web @ {folder.resolve()}", self.calls())
         self.assertIn("Migrated: shop", result.stdout)
 
+    def test_migrate_resumes_a_migration_stopped_before_the_network_of_the_proto(self):
+        self.add_proxy_proto("shop")
+        failure = "Error response from daemon: Pool overlaps with other one on this address space"
+        result = self.migrate(FAKE_RUNNING="web", FAKE_NETWORK_FAILS=failure)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"shop: could not create the network proto-shop of shop: {failure}", result.stdout)
+        self.assertEqual([call for call in self.compose_calls() if " up " in call], [])
+        result = self.migrate(FAKE_RUNNING="web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {"proto-shop": ["traefik", "shop-web-1"]})
+        self.assertIn("Migrated: shop", result.stdout)
+
     def test_migrate_reports_a_proto_it_cannot_migrate_and_goes_on_with_the_others(self):
         folder = self.add_compose_proto("blog")
         (folder / "compose.override.yml").write_text("services:\n  web:\n    labels: [a=b]\n")
@@ -1552,7 +1564,22 @@ class NebulaCliTest(unittest.TestCase):
         result = self.migrate(FAKE_COMPOSE_UNREADABLE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("lab: Docker Compose cannot read the Proto lab", result.stdout)
+        self.assertIn("The guard would refuse no compose file of a Proto it could read", result.stdout)
         self.assertTrue(lab.is_dir())
+
+    def test_migrate_never_takes_a_failure_of_docker_for_a_proto_already_migrated(self):
+        self.add_proxy_proto("shop")
+        failure = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"
+        bin_dir = self.root / "bin"
+        (bin_dir / "real-docker").write_text((bin_dir / "docker").read_text())
+        (bin_dir / "real-docker").chmod(0o755)
+        (bin_dir / "docker").write_text(
+            f'#!/bin/sh\n[ "$1 $2 $3" = "compose ps --quiet" ] && echo "{failure}" >&2 && exit 1\n'
+            f'exec "{bin_dir / "real-docker"}" "$@"\n')
+        result = self.migrate(FAKE_RUNNING="web")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"shop: could not read the containers of web: {failure}", result.stdout)
+        self.assertNotIn("Already on the network", result.stdout)
 
     # --- proto unexpose -------------------------------------------------------
 
