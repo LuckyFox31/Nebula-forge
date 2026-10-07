@@ -7,7 +7,7 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Restart the Nursery
+  notify: Restart the Claude sessions
 
 - name: Create the drop-in directory of the Nursery
   ansible.builtin.file:

@@ -3,6 +3,8 @@
 #   systemctl --user enable --now claude-rc@<Proto>
 # Its sessions work in the folder of the Proto itself (same-dir): the Preview shows their changes
 # live. Settings come from ~/.claude/settings.json, not from flags (ADR 0012 for the trust).
+# Claude Code is the one of the folder of the platform, which the session cannot change: it runs the
+# version current at its start.
 [Unit]
 Description=Claude Remote Control for %i
 # Never give up: a network outage or an update of Claude must not leave the Proto without Claude.

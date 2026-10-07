@@ -16,9 +16,10 @@ devtools_node_key: /etc/apt/keyrings/nodesource.asc
 
 # System libraries Playwright needs to run Chromium, the browser of Claude's tooling: the "tools"
 # and "chromium" lists of the Playwright version below for ubuntu26.04, the ones
-# "playwright install-deps chromium" would install. Update them with the version, from
-# lib/coreBundle.js of the playwright-core package. The verification launches a browser with this
-# version: a missing library shows there.
+# "playwright install-deps chromium" would install, from lib/coreBundle.js of the playwright-core
+# package. The browsers themselves follow the latest Playwright (platform_tools role): the
+# verification asks that Playwright whether a library is missing, and launches its browser. When one
+# is, take the lists and the version again.
 devtools_playwright_version: 1.63.0
 devtools_playwright_packages:
   # tools

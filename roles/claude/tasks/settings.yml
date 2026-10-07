@@ -28,7 +28,7 @@
     group: "{{ claude_user }}"
     mode: "0600"
   when: claude_settings_wanted != claude_settings_current
-  notify: Restart the Nursery
+  notify: Restart the Claude sessions
 
 - name: Create the folder of the Protos
   ansible.builtin.file:

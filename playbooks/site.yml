@@ -4,8 +4,9 @@
 # It needs the bootstrap first (ops and the WireGuard server), the Cloudflare configuration
 # (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
 # Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
-# --tags traefik, --tags code_server, --tags cloudflared, --tags devtools, --tags claude,
-# --tags nebula_cli, --tags observatory, --tags first_light, --tags monitoring, --tags backup.
+# --tags traefik, --tags code_server, --tags cloudflared, --tags devtools, --tags platform_tools,
+# --tags claude, --tags nebula_cli, --tags observatory, --tags first_light, --tags monitoring,
+# --tags backup.
 #
 # First Light, the example Proto, is created once, by the first run after Claude is logged in, and
 # never again (ADR 0001, exception).
@@ -69,6 +70,9 @@
       tags: cloudflared
     - role: devtools
       tags: devtools
+    # After devtools (npm), before claude, which runs its Claude Code.
+    - role: platform_tools
+      tags: platform_tools
     - role: claude
       tags: claude
     - role: nebula_cli

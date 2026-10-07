@@ -292,7 +292,7 @@ root on the server: never put production secrets on it.
 | Path | Content |
 |---|---|
 | `playbooks/` | `bootstrap.yml` (first run, fresh server), `cloudflare.yml` (Cloudflare API, from the Mac), `site.yml` (full configuration), `verify.yml` (checks, changes nothing lasting) |
-| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `traefik`, `cloudflare`, `cloudflared`, `devtools`, `code_server`, `claude`, `nebula_cli`, `observatory`, `first_light`, `monitoring`, `backup` |
+| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `traefik`, `cloudflare`, `cloudflared`, `devtools`, `code_server`, `platform_tools`, `claude`, `nebula_cli`, `observatory`, `first_light`, `monitoring`, `backup` |
 | `observatory/` | the Observatory: Vue 3 interface and Hono server in TypeScript, built on the server by the `observatory` role. Its tests (Vitest), types and build run in a container: `scripts/observatory-npm.sh run check`; `run demo` shows it on the Mac with sample data. See `observatory/README.md` |
 | `scripts/` | the installation wizards and their helpers |
 | `inventory.example/` | every setting of an installation, commented |

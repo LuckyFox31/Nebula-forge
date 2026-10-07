@@ -199,11 +199,12 @@ CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
 INVENTORY="$CONFIG/inventory"
 cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
 
-# The settings of the claude role (the same paths Ansible uses).
-role_default() { sed -n "s/^$1: //p" roles/claude/defaults/main.yml; }
-CLAUDE_USER=$(role_default claude_user)
-CLAUDE_BIN="/home/$CLAUDE_USER/.local/bin/claude"
-NURSERY=$(role_default claude_nursery_name)
+# The settings of the claude and platform_tools roles (the same paths Ansible uses).
+role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
+CLAUDE_USER=$(role_default claude claude_user)
+# Claude Code of the platform, on the PATH (platform_tools role).
+CLAUDE_BIN=$(role_default platform_tools platform_tools_claude_command)
+NURSERY=$(role_default claude claude_nursery_name)
 SSH=(ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 SERVER=ops@10.8.0.1
 
@@ -216,10 +217,10 @@ except ValueError: sys.exit(1)
 sys.exit(0 if status.get("loggedIn") and status.get("authMethod") == "claude.ai" else 1)'
 }
 
-# apply: the main playbook, limited to Claude, the nebula CLI and First Light, which waits for the
-# login.
+# apply: the main playbook, limited to the tools of the platform, Claude, the nebula CLI and First Light,
+# which waits for the login.
 apply() {
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags claude,nebula_cli,first_light; then
+  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags platform_tools,claude,nebula_cli,first_light; then
     warn "The playbook failed: is the WireGuard tunnel active? Read the error above."
     exit 1
   fi
@@ -247,13 +248,15 @@ pause "Press Enter to continue"
 
 # ── Install ──────────────────────────────────────────────────────────────
 stage "Claude Code and its settings on the server (Ansible)"
-say "The main playbook, limited to Claude, the nebula CLI and First Light, goes through WireGuard:"
-step "Claude Code, by its native installer, in the home of $CLAUDE_USER;"
+say "The main playbook, limited to the tools of the platform, Claude, the nebula CLI and First Light, goes"
+say "through WireGuard:"
+step "Claude Code and the browsers of Playwright, in a folder of the platform $CLAUDE_USER cannot change,"
+say "    kept up to date by a timer;"
 step "its settings, and the trust of the folder of the Protos, without any dialog (ADR 0012);"
 step "the service of the $NURSERY, which waits for the login."
 step "${BOLD}First Light${RESET}, the example Proto, waits for the login too."
 say ""
-if ! confirm "Run ansible-playbook site.yml --tags claude,nebula_cli,first_light now?"; then
+if ! confirm "Run ansible-playbook site.yml --tags platform_tools,claude,nebula_cli,first_light now?"; then
   warn "Run the wizard again when ready."; exit 1
 fi
 apply

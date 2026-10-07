@@ -1,8 +1,9 @@
 ---
 # Checks the observable behaviour of a Nebula server, from the Mac.
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
-# then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, a
-# Playwright it installs in a temporary directory then removes, sessions of the Observatory it
+# then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, the
+# browsers of Playwright of the platform it launches as dev, also through Playwright MCP (kept in the
+# cache of npm of dev), sessions of the Observatory it
 # opens then closes, actions of the Observatory on a Proto that does not exist, on the test Proto of
 # the Previews, on the Nursery and on the Claude session of First Light, which it stops then starts
 # again, a test Proto it creates through the Observatory, with its repository and its Claude session,
@@ -33,6 +34,7 @@
     - ../roles/cloudflare/defaults/main.yml
     - ../roles/code_server/defaults/main.yml
     - ../roles/devtools/defaults/main.yml
+    - ../roles/platform_tools/defaults/main.yml
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
     - ../roles/observatory/defaults/main.yml
@@ -1743,102 +1745,163 @@
           {{ verify_devtools.results | map(attribute='stderr') | select | list }}
         quiet: true
 
-    # Playwright and a headless Chromium go to a temporary directory of dev, removed whatever happens.
-    - name: Check that Playwright launches a browser
+    # The Playwright of the platform and its browsers (platform_tools role), as a session of dev runs them.
+    - name: As dev, ask the Playwright of the platform whether a system library of Chromium is missing
+      ansible.builtin.command: >-
+        {{ platform_tools_playwright_dir }}/package/node_modules/.bin/playwright install-deps --dry-run chromium
+      become: true
+      become_user: dev
+      register: verify_playwright_deps
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that no system library of Chromium is missing
+      ansible.builtin.assert:
+        that: verify_playwright_deps.rc == 0
+        fail_msg: >-
+          {{ verify_playwright_deps.stdout }} {{ verify_playwright_deps.stderr }}: add them to
+          devtools_playwright_packages (devtools role)
+        quiet: true
+
+    - name: As dev, launch the Chromium of the platform
+      ansible.builtin.command:
+        argv:
+          - node
+          - --eval
+          - >-
+            require('{{ platform_tools_playwright_dir }}/package/node_modules/playwright').chromium.launch()
+            .then(async browser => { const page = await browser.newPage();
+            await page.setContent('<title>Nebula</title>'); console.log(await page.title()); await browser.close(); })
+        chdir: /tmp
+      environment:
+        PLAYWRIGHT_BROWSERS_PATH: "{{ platform_tools_playwright_browsers_path }}"
+      become: true
+      become_user: dev
+      register: verify_playwright_launch
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that Chromium opened a page
+      ansible.builtin.assert:
+        that: verify_playwright_launch.stdout == 'Nebula'
+        fail_msg: "Chromium did not open a page: {{ verify_playwright_launch.stdout }} {{ verify_playwright_launch.stderr }}"
+        quiet: true
+
+    # Chromium runs on the server, which Traefik refuses (ADR 0017): it opens the Observatory
+    # where Traefik reaches it, on the network of the services of the Devices. Without a session,
+    # the interface sends to its login page, drawn by Vue once the API answered.
+    - name: As dev, open the Observatory in Chromium
+      ansible.builtin.command:
+        argv:
+          - node
+          - --eval
+          - >-
+            require('{{ platform_tools_playwright_dir }}/package/node_modules/playwright').chromium.launch()
+            .then(async browser => {
+            const page = await browser.newPage();
+            await page.goto('http://{{ verify_devices_address }}:{{ observatory_port }}/');
+            const password = page.locator('input#password');
+            await password.waitFor({ timeout: 15000 });
+            console.log(new URL(page.url()).pathname + ' ' + await password.getAttribute('autocomplete'));
+            await browser.close(); })
+        chdir: /tmp
+      environment:
+        PLAYWRIGHT_BROWSERS_PATH: "{{ platform_tools_playwright_browsers_path }}"
+      become: true
+      become_user: dev
+      register: verify_observatory_page
+      changed_when: false
+
+    - name: Assert that the Observatory shows its login page in Chromium
+      ansible.builtin.assert:
+        that: verify_observatory_page.stdout == '/login current-password'
+        fail_msg: "Chromium did not get the login page of the Observatory: {{ verify_observatory_page.stdout }} {{ verify_observatory_page.stderr }}"
+        quiet: true
+
+    # The way Claude checks the Preview of a Proto: Playwright MCP, at its latest version, whose Playwright
+    # may expect another revision of Chromium than the platform's. It gets the environment the settings of
+    # Claude give each session, and works in a temporary directory of dev, removed whatever happens; npx
+    # keeps the package in the cache of npm of dev, as a session would.
+    - name: Check that Playwright MCP opens the Observatory with the Chromium of the platform
       block:
-        - name: As dev, create a temporary directory for Playwright
+        - name: As dev, create a temporary directory for Playwright MCP
           ansible.builtin.tempfile:
             state: directory
-            prefix: nebula-verify-playwright.
+            prefix: nebula-verify-mcp.
           become: true
-          become_user: dev
-          register: verify_playwright_dir
+          become_user: "{{ claude_user }}"
+          register: verify_mcp_dir
 
-        - name: As dev, install Playwright in the temporary directory
-          ansible.builtin.command: >-
-            npm install --prefix {{ verify_playwright_dir.path }} --no-save --no-package-lock
-            --no-audit --no-fund playwright@{{ devtools_playwright_version }}
+        # Speaks to the server over stdio as Claude does: initialize, then browser_navigate.
+        - name: As dev, write a client of Playwright MCP
+          ansible.builtin.copy:
+            dest: "{{ verify_mcp_dir.path }}/client.js"
+            mode: "0600"
+            content: |
+              const { spawn } = require('child_process');
+              const server = spawn('npx', ['-y', '@playwright/mcp@latest', '--isolated'], { stdio: ['pipe', 'pipe', 'inherit'] });
+              const send = (message) => server.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+              const timer = setTimeout(() => { console.log('no answer from Playwright MCP'); server.kill(); process.exit(1); }, 180000);
+              let buffer = '';
+              server.stdout.on('data', (data) => {
+                buffer += data;
+                let end;
+                while ((end = buffer.indexOf('\n')) >= 0) {
+                  const line = buffer.slice(0, end).trim();
+                  buffer = buffer.slice(end + 1);
+                  if (!line) continue;
+                  const message = JSON.parse(line);
+                  if (message.id === 1) {
+                    send({ method: 'notifications/initialized' });
+                    send({ id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: process.argv[2] } } });
+                  } else if (message.id === 2) {
+                    const failed = !message.result || message.result.isError;
+                    console.log(JSON.stringify(message.result || message.error));
+                    clearTimeout(timer);
+                    server.kill();
+                    process.exit(failed ? 1 : 0);
+                  }
+                }
+              });
+              send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
+                clientInfo: { name: 'nebula-verify', version: '1' } } });
           become: true
-          become_user: dev
-          changed_when: true
+          become_user: "{{ claude_user }}"
 
-        # Simulated with apt-get: exits with an error and lists the libraries that are missing.
-        - name: As dev, ask Playwright whether a system library of Chromium is missing
-          ansible.builtin.command: >-
-            {{ verify_playwright_dir.path }}/node_modules/.bin/playwright install-deps --dry-run chromium
-          become: true
-          become_user: dev
-          register: verify_playwright_deps
-          changed_when: false
-          failed_when: false
-
-        - name: Assert that no system library of Chromium is missing
-          ansible.builtin.assert:
-            that: verify_playwright_deps.rc == 0
-            fail_msg: "{{ verify_playwright_deps.stdout }} {{ verify_playwright_deps.stderr }}"
-            quiet: true
-
-        - name: As dev, download a headless Chromium and launch it
-          ansible.builtin.command: "{{ item }}"
-          args:
-            chdir: "{{ verify_playwright_dir.path }}"
-          environment:
-            PLAYWRIGHT_BROWSERS_PATH: "{{ verify_playwright_dir.path }}/browsers"
-          become: true
-          become_user: dev
-          loop:
-            - node_modules/.bin/playwright install --only-shell chromium
-            - >-
-              node --eval "require('playwright').chromium.launch().then(async browser => {
-              const page = await browser.newPage(); await page.setContent('<title>Nebula</title>');
-              console.log(await page.title()); await browser.close(); })"
-          register: verify_playwright_launch
-          changed_when: true
-
-        - name: Assert that Chromium opened a page
-          ansible.builtin.assert:
-            that: verify_playwright_launch.results[1].stdout == 'Nebula'
-            fail_msg: "Chromium did not open a page: {{ verify_playwright_launch.results[1].stdout }}"
-            quiet: true
-
-        # Chromium runs on the server, which Traefik refuses (ADR 0017): it opens the Observatory
-        # where Traefik reaches it, on the network of the services of the Devices. Without a session,
-        # the interface sends to its login page, drawn by Vue once the API answered.
-        - name: As dev, open the Observatory in Chromium
+        - name: As dev, open the Observatory through Playwright MCP
           ansible.builtin.command:
             argv:
               - node
-              - --eval
-              - >-
-                require('playwright').chromium.launch().then(async browser => {
-                const page = await browser.newPage();
-                await page.goto('http://{{ verify_devices_address }}:{{ observatory_port }}/');
-                const password = page.locator('input#password');
-                await password.waitFor({ timeout: 15000 });
-                console.log(new URL(page.url()).pathname + ' ' + await password.getAttribute('autocomplete'));
-                await browser.close(); })
-            chdir: "{{ verify_playwright_dir.path }}"
-          environment:
-            PLAYWRIGHT_BROWSERS_PATH: "{{ verify_playwright_dir.path }}/browsers"
+              - client.js
+              - "http://{{ verify_devices_address }}:{{ observatory_port }}/"
+            chdir: "{{ verify_mcp_dir.path }}"
+          environment: "{{ claude_settings.env }}"
           become: true
-          become_user: dev
-          register: verify_observatory_page
+          become_user: "{{ claude_user }}"
+          register: verify_mcp_page
           changed_when: false
+          failed_when: false
 
-        - name: Assert that the Observatory shows its login page in Chromium
+        - name: Assert that Playwright MCP opened the Observatory
+          vars:
+            verify_mcp_url: "Page URL: http://{{ verify_devices_address }}:{{ observatory_port }}/"
           ansible.builtin.assert:
-            that: verify_observatory_page.stdout == '/login current-password'
-            fail_msg: "Chromium did not get the login page of the Observatory: {{ verify_observatory_page.stdout }} {{ verify_observatory_page.stderr }}"
+            that:
+              - verify_mcp_page.rc == 0
+              - verify_mcp_url in verify_mcp_page.stdout
+            fail_msg: >-
+              Playwright MCP did not open the Observatory with {{ platform_tools_playwright_chromium }}:
+              {{ verify_mcp_page.stdout }} {{ verify_mcp_page.stderr }}
             quiet: true
 
       always:
-        - name: As dev, remove the temporary directory of Playwright
+        - name: As dev, remove the temporary directory of Playwright MCP
           ansible.builtin.file:
-            path: "{{ verify_playwright_dir.path }}"
+            path: "{{ verify_mcp_dir.path }}"
             state: absent
           become: true
-          become_user: dev
-          when: verify_playwright_dir.path is defined
+          become_user: "{{ claude_user }}"
+          when: verify_mcp_dir.path is defined
 
     - name: As dev, read the GitHub account gh is logged in with
       ansible.builtin.command: gh api user --jq .login
@@ -1966,17 +2029,78 @@
           {{ verify_claude.results | map(attribute='stderr') | select | list }}
         quiet: true
 
-    - name: Read the binary of Claude Code
+    # --- Claude Code and Playwright of the platform (platform_tools role) ----
+
+    - name: Read the binary of Claude Code, the browsers of Playwright, and the own copies of dev
       ansible.builtin.stat:
-        path: "{{ claude_binary }}"
+        path: "{{ item }}"
         follow: true
       become: true
-      register: verify_claude_binary
+      loop: "{{ [claude_binary, platform_tools_playwright_browsers_path] + claude_native_install_paths }}"
+      register: verify_platform_tools
 
-    - name: Assert that the binary of Claude Code belongs to dev, installed in its home
+    - name: Assert that Claude Code and the browsers belong to the platform, and that dev has no Claude Code of its own
+      vars:
+        verify_platform_owners: "{{ verify_platform_tools.results[:2] | map(attribute='stat.pw_name', default='') | list }}"
+        verify_own_copies: "{{ verify_platform_tools.results[2:] | selectattr('stat.exists') | map(attribute='item') | list }}"
       ansible.builtin.assert:
-        that: verify_claude_binary.stat.pw_name | default('') == claude_user
-        fail_msg: "{{ claude_binary }} belongs to {{ verify_claude_binary.stat.pw_name | default('nobody') }}"
+        that:
+          - verify_platform_owners == [platform_tools_user, platform_tools_user]
+          - verify_own_copies == []
+        fail_msg: >-
+          {{ claude_binary }} and {{ platform_tools_playwright_browsers_path }} belong to {{ verify_platform_owners }},
+          not to {{ platform_tools_user }} (site.yml --tags platform_tools); copies left: {{ verify_own_copies }}
+          (site.yml --tags claude)
+        quiet: true
+
+    # Each attempt fails without changing anything; one that passes leaves a file removed below.
+    - name: As dev, try to change Claude Code and the browsers of the platform
+      ansible.builtin.command:
+        argv: [sh, -c, "{{ item }}"]
+      become: true
+      become_user: "{{ claude_user }}"
+      loop:
+        - ': >> "$(readlink -f {{ claude_binary }})"'
+        - "touch {{ platform_tools_claude_dir }}/nebula-verify"
+        - "touch {{ platform_tools_claude_dir }}/versions/nebula-verify"
+        - "touch {{ platform_tools_playwright_browsers_path }}/nebula-verify"
+      register: verify_platform_writes
+      changed_when: false
+      failed_when: false
+
+    - name: Remove what an attempt of dev may have written
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      become: true
+      loop:
+        - "{{ platform_tools_claude_dir }}/nebula-verify"
+        - "{{ platform_tools_claude_dir }}/versions/nebula-verify"
+        - "{{ platform_tools_playwright_browsers_path }}/nebula-verify"
+      when: verify_platform_writes.results | selectattr('rc', 'equalto', 0) | list | length > 0
+
+    - name: Assert that dev cannot change Claude Code nor the browsers of the platform
+      ansible.builtin.assert:
+        that: verify_platform_writes.results | selectattr('rc', 'equalto', 0) | list == []
+        fail_msg: >-
+          dev changed the tools of the platform with:
+          {{ verify_platform_writes.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
+        quiet: true
+
+    - name: Read the state of the timer that updates the tools
+      ansible.builtin.systemd_service:
+        name: "{{ platform_tools_unit }}.timer"
+      become: true
+      register: verify_platform_tools_timer
+
+    - name: Assert that a timer keeps Claude Code and Playwright up to date
+      ansible.builtin.assert:
+        that:
+          - verify_platform_tools_timer.status.ActiveState | default('') == 'active'
+          - verify_platform_tools_timer.status.UnitFileState | default('') == 'enabled'
+        fail_msg: >-
+          {{ platform_tools_unit }}.timer is {{ verify_platform_tools_timer.status.UnitFileState | default('missing') }}
+          and {{ verify_platform_tools_timer.status.ActiveState | default('missing') }}: site.yml --tags platform_tools
         quiet: true
 
     - name: Read the settings and the global configuration of Claude
@@ -1988,13 +2112,14 @@
         - "{{ claude_home }}/.claude.json"
       register: verify_claude_config
 
-    - name: Assert that Claude starts in auto mode and trusts the folder of the Protos
+    - name: Assert that Claude starts in auto mode, never updates itself, finds the browsers, and trusts the folder of the Protos
       vars:
         verify_claude_settings: "{{ verify_claude_config.results[0].content | b64decode | from_json }}"
         verify_claude_global: "{{ verify_claude_config.results[1].content | b64decode | from_json }}"
       ansible.builtin.assert:
         that:
           - verify_claude_settings.permissions.defaultMode | default('') == claude_settings.permissions.defaultMode
+          - verify_claude_settings.env | default({}) | combine(claude_settings.env) == verify_claude_settings.env | default({})
           - verify_claude_global.projects[claude_protos_dir].hasTrustDialogAccepted | default(false)
           - verify_claude_global.remoteDialogSeen | default(false)
         fail_msg: >-
@@ -2050,6 +2175,24 @@
         fail_msg: >-
           the Nursery runs as {{ verify_nursery_process.stat.pw_name | default('?') }} in
           {{ verify_nursery_process.stat.lnk_source | default('?') }}
+        quiet: true
+
+    - name: Read the binary the process of the Nursery runs
+      ansible.builtin.stat:
+        path: "/proc/{{ verify_nursery.status.MainPID }}/exe"
+      become: true
+      register: verify_nursery_binary
+
+    # The current version, or the previous one the platform keeps when the timer updated it since the start.
+    - name: Assert that the Nursery runs the Claude Code of the platform
+      vars:
+        verify_nursery_exe: "{{ verify_nursery_binary.stat.lnk_source | default('?') }}"
+      ansible.builtin.assert:
+        that:
+          - verify_nursery_exe is match(platform_tools_claude_dir ~ '/versions/[^/]+$')
+        fail_msg: >-
+          the Nursery runs {{ verify_nursery_exe }}, not a Claude Code of {{ platform_tools_claude_dir }}/versions:
+          apply site.yml --tags claude, which restarts the sessions
         quiet: true
 
     # The screen Remote Control redraws every second stays out of the journal: the process of the

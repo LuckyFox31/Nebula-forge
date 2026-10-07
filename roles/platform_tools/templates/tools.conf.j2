@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Settings of nebula-tools-update ({{ platform_tools_binary }}), run by {{ platform_tools_unit }}.timer.
+[tools]
+# Claude Code: versions/<version>, and claude, the link to the current one.
+claude_dir = {{ platform_tools_claude_dir }}
+claude_releases = {{ platform_tools_claude_releases }}
+claude_channel = {{ platform_tools_claude_channel }}
+claude_platform = linux-{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'x64' }}
+# Playwright: packages/<version>, package, the link to the current one, and the browsers.
+playwright_dir = {{ platform_tools_playwright_dir }}
+playwright_registry = {{ platform_tools_playwright_registry }}
+playwright_browsers = {{ platform_tools_playwright_browsers | join(' ') }}
+npm = {{ platform_tools_npm }}
