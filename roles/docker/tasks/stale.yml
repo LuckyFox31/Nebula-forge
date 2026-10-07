@@ -37,12 +37,13 @@
       changed_when: false
       check_mode: false
 
+    # The loop is computed before the when of the block: without a stale bridge, the rules were not read.
     - name: Remove the rules of those bridges
       vars:
         docker_stale_pattern: "(^| )({{ docker_stale_bridges | join('|') }})( |$)"
       ansible.builtin.command: "{{ item.0.item.tool }} -t {{ item.0.item.table }} {{ item.1 | regex_replace('^-A ', '-D ') }}"
       loop: >-
-        {{ docker_rules.results | subelements('stdout_lines')
+        {{ docker_rules.results | subelements('stdout_lines', skip_missing=true)
            | selectattr('1', 'match', '-A ') | selectattr('1', 'search', docker_stale_pattern) | list }}
       loop_control:
         label: "{{ item.0.item.tool }} -t {{ item.0.item.table }} {{ item.1 }}"
