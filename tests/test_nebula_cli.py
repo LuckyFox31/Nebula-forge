@@ -373,7 +373,8 @@ case "$1 $2" in
 esac
 """
 
-# docker run: runs the command of the container in place, its folders being mounted at the same path,
+# docker run: refuses an option of find that the find of busybox lacks, as the container would; then runs
+# the command of the container in place, its folders being mounted at the same path,
 # with chown and stat of the container: the owners it gives are kept in the JSON file FAKE_OWNERS, files of
 # the tests never change hands. With --userns host, as root of the server, nothing stops it: write
 # permission is given back to its folders first. Fails as Docker does when FAKE_DOCKER_RUN_FAILS is set.
@@ -393,6 +394,21 @@ while not args[index].startswith("busybox:"):
     if args[index] == "--userns":
         host = args[index + 1] == "host"
     index += 2 if args[index] in ("--volume", "--userns", "--network", "--security-opt", "--cap-drop", "--cap-add") else 1
+# The options of find of busybox 1.37 (find --help), the test of $SHIFT included.
+BUSYBOX_FIND = {"-H", "-L", "-follow", "-xdev", "-maxdepth", "-mindepth", "-depth", "-a", "-o", "-name", "-iname",
+                "-path", "-ipath", "-regex", "-type", "-executable", "-perm", "-mtime", "-atime", "-ctime", "-mmin",
+                "-amin", "-cmin", "-newer", "-inum", "-samefile", "-user", "-group", "-size", "-links", "-empty",
+                "-prune", "-print", "-print0", "-exec", "-ok", "-delete", "-quit"}
+for script in args[index + 1:]:
+    for line in script.splitlines():
+        words = line.split()
+        if "find" in words:
+            options = [word for word in words[words.index("find"):words.index("-exec") if "-exec" in words else None]
+                       if word.startswith("-")]
+            unknown = [option for option in options if option not in BUSYBOX_FIND]
+            if unknown:
+                print(f"find: unrecognized: {unknown[0]}", file=sys.stderr)
+                sys.exit(1)
 if host:
     for path in mounts:
         subprocess.run(["chmod", "-R", "u+w", path])

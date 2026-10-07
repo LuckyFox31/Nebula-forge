@@ -466,7 +466,7 @@ if [ -n "$6" ] && [ "$(stat -c %u:%g "$1")" = "$2:$2" ]; then exit 3; fi
 if [ "$5" = shift ]; then
   find "$1" -depth -exec sh -c "$SHIFT" sh "$2" "$3" "$4" {} +
 else
-  find "$1" -depth -uid 0 -exec chown -h "$3:$4" {} +
+  find "$1" -depth -user 0 -exec chown -h "$3:$4" {} +
 fi
 """
 ALREADY_GIVEN_STATUS = 3
