@@ -1,0 +1,24 @@
+---
+# userns-remap: Docker maps the root of the containers to the first id of the range of this user in
+# /etc/subuid and /etc/subgid. A system user, without login nor home: no process ever runs as it. useradd
+# gives no range to a system user: the range is written here, the same on every server.
+- name: Create the user of the range of the containers
+  ansible.builtin.user:
+    name: "{{ docker_userns_user }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Give it its range of user and group ids
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    regexp: "^{{ docker_userns_user }}:"
+    line: "{{ docker_userns_user }}:{{ docker_userns_uid }}:{{ docker_userns_size }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - /etc/subuid
+    - /etc/subgid
+  notify: Restart Docker

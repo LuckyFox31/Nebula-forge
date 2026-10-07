@@ -28,3 +28,9 @@ managed_settings = {{ nebula_cli_managed_settings | to_json }}
 mcp_tokens_file = {{ nebula_cli_mcp_tokens_file }}
 # Activity, the journal of the Observatory: nebula writes in it the compose files its guard refuses.
 activity_file = {{ nebula_cli_activity_file }}
+# userns-remap (docker role): the root of the containers owns the folders of the Protos; nebula writes in them
+# through throwaway containers.
+userns_uid = {{ docker_userns_uid }}
+userns_gid = {{ docker_userns_uid }}
+# Where Docker kept its volumes before userns-remap: nebula proto migrate moves them.
+docker_data_root = {{ docker_data_root }}

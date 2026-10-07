@@ -181,8 +181,9 @@ fi
 # the containers of the Proto from its fake-ps.json, and "compose ps" alone FAKE_RUNNING, the
 # running services; "compose logs" prints FAKE_LOGS, the lines of the service; "compose up",
 # "compose stop", "compose down" (with --project-name too) and "compose logs" fail with the message of FAKE_COMPOSE_FAILS when
-# it is set; "run" with "--volume <folder>:/proto" empties the folder, as a container running as root
-# would; "volume ls" prints FAKE_VOLUMES, the volumes of the project it filters on, and "compose
+# it is set; "run" runs the command of the container in place, see FAKE_DOCKER_RUN;
+# "volume create" creates a volume in FAKE_DOCKER_ROOT, as Docker under userns-remap does, with its labels in its
+# labels file, or fails with FAKE_VOLUME_CREATE_FAILS, and "volume inspect" prints where its data is; "volume ls" prints FAKE_VOLUMES, the volumes of the project it filters on, and "compose
 # config" prints the name of the project in JSON. For the disk of Docker: "volume ls --format" prints
 # FAKE_VOLUME_LIST, a volume and its compose project per line; "container ls" prints FAKE_CONTAINERS,
 # a container, its state and its mounts per line; "system df" prints FAKE_DF, and "system df -v"
@@ -293,13 +294,27 @@ case "$1 $2" in
     exit 0 ;;
 esac
 if [ "$1" = "run" ]; then
-  for argument in "$@"; do
-    case "$argument" in
-      *:/proto) folder="${argument%:/proto}" ;;
-    esac
-  done
-  chmod -R u+w "$folder" && find "$folder" -mindepth 1 -delete
-  exit $?
+  exec "$(dirname "$0")/fake-docker-run" "$@"
+fi
+if [ "$1 $2" = "volume inspect" ]; then
+  if [ -d "$FAKE_DOCKER_ROOT/400000.400000/volumes/$last" ]; then
+    echo "$FAKE_DOCKER_ROOT/400000.400000/volumes/$last/_data"
+    exit 0
+  fi
+  echo "Error response from daemon: get $last: no such volume" >&2
+  exit 1
+fi
+if [ "$1 $2" = "volume create" ]; then
+  if [ -n "$FAKE_VOLUME_CREATE_FAILS" ]; then
+    echo "$FAKE_VOLUME_CREATE_FAILS" >&2
+    exit 1
+  fi
+  mkdir -p "$FAKE_DOCKER_ROOT/400000.400000/volumes/$last/_data"
+  shift 2
+  for argument; do [ "$argument" = --label ] || [ "$argument" = "$last" ] || echo "$argument"; done \
+    > "$FAKE_DOCKER_ROOT/400000.400000/volumes/$last/labels"
+  echo "$last"
+  exit 0
 fi
 case "$1 $2" in
   "compose up"|"compose stop"|"compose down"|"compose logs")
@@ -356,6 +371,61 @@ case "$1 $2" in
     fi
     for service in $FAKE_RUNNING; do echo "$service"; done ;;
 esac
+"""
+
+# docker run: runs the command of the container in place, its folders being mounted at the same path,
+# with chown and stat of the container: the owners it gives are kept in the JSON file FAKE_OWNERS, files of
+# the tests never change hands. With --userns host, as root of the server, nothing stops it: write
+# permission is given back to its folders first. Fails as Docker does when FAKE_DOCKER_RUN_FAILS is set.
+FAKE_DOCKER_RUN = """\
+#!PYTHON
+import os, pathlib, subprocess, sys
+args = sys.argv[2:]
+if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
+    print(os.environ["FAKE_DOCKER_RUN_FAILS"], file=sys.stderr)
+    sys.exit(125)
+mounts, host, index = [], False, 0
+while not args[index].startswith("busybox:"):
+    if args[index] == "--volume":
+        source, _, target = args[index + 1].partition(":")
+        assert source == target, f"{source} is not mounted at the same path"
+        mounts.append(source)
+    if args[index] == "--userns":
+        host = args[index + 1] == "host"
+    index += 2 if args[index] in ("--volume", "--userns", "--network", "--security-opt", "--cap-drop", "--cap-add") else 1
+if host:
+    for path in mounts:
+        subprocess.run(["chmod", "-R", "u+w", path])
+shims = pathlib.Path(__file__).parent / "container"
+environment = {**os.environ, "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}"}
+sys.exit(subprocess.run(args[index + 1:], env=environment).returncode)
+"""
+
+# chown and stat of the containers: "chown -h <uid>:<gid> <path>..." notes the owners in FAKE_OWNERS, and
+# "stat -c %u:%g <path>" prints them, else the real ones.
+FAKE_CONTAINER_CHOWN = """\
+#!PYTHON
+import json, os, pathlib, sys
+args = [arg for arg in sys.argv[1:] if arg != "-h"]
+path = pathlib.Path(os.environ["FAKE_OWNERS"])
+owners = json.loads(path.read_text()) if path.exists() else {}
+owners.update({os.path.abspath(file): args[0] for file in args[1:]})
+path.write_text(json.dumps(owners))
+"""
+FAKE_CONTAINER_STAT = """\
+#!PYTHON
+import json, os, pathlib, sys
+assert sys.argv[1:3] == ["-c", "%u:%g"], sys.argv
+path = pathlib.Path(os.environ["FAKE_OWNERS"])
+owners = json.loads(path.read_text()) if path.exists() else {}
+real = os.lstat(sys.argv[3])
+print(owners.get(os.path.abspath(sys.argv[3]), f"{real.st_uid}:{real.st_gid}"))
+"""
+
+# setfacl: logs its arguments.
+FAKE_SETFACL = """\
+#!/bin/sh
+echo "setfacl $*" >> "$FAKE_LOG"
 """
 
 # git: "-C <folder> remote get-url origin" prints the remote FAKE_GIT_REMOTES gives the folder, as
@@ -584,6 +654,10 @@ def compose_config(**services):
     return json.dumps({"name": "proto", "services": services})
 
 
+# The root of the containers under userns-remap, as Ansible configures it (docker role).
+USERNS_UID = 400000
+REMAPPED = f"{USERNS_UID}:{USERNS_UID}"
+
 # The exit status of a command whose compose file the guard refuses.
 COMPOSE_REFUSED_STATUS = 5
 
@@ -606,8 +680,11 @@ class NebulaCliTest(unittest.TestCase):
         bin_dir.mkdir()
         fake_git = FAKE_GIT.replace("REAL_GIT", shutil.which("git"))
         for name, script in (("gh", FAKE_GH), ("systemctl", FAKE_SYSTEMCTL), ("docker", FAKE_DOCKER),
-                             ("git", fake_git), ("systemd-analyze", FAKE_SYSTEMD_ANALYZE)):
-            (bin_dir / name).write_text(script)
+                             ("git", fake_git), ("systemd-analyze", FAKE_SYSTEMD_ANALYZE), ("setfacl", FAKE_SETFACL),
+                             ("fake-docker-run", FAKE_DOCKER_RUN), ("container/chown", FAKE_CONTAINER_CHOWN),
+                             ("container/stat", FAKE_CONTAINER_STAT)):
+            (bin_dir / name).parent.mkdir(exist_ok=True)
+            (bin_dir / name).write_text(script.replace("PYTHON", sys.executable))
             (bin_dir / name).chmod(0o755)
         (bin_dir / "fake-gh-pr").write_text(FAKE_GH_PR.replace("PYTHON", sys.executable))
         (bin_dir / "fake-gh-pr").chmod(0o755)
@@ -630,6 +707,8 @@ class NebulaCliTest(unittest.TestCase):
         self.mcp_tokens = self.home / ".config/nebula/mcp.env"
         self.activity = self.home / ".local/state/nebula-observatory/activity.db"
         self.activity.parent.mkdir(parents=True)
+        self.docker_root = self.root / "docker"
+        self.owners = self.root / "owners.json"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
@@ -639,6 +718,7 @@ class NebulaCliTest(unittest.TestCase):
             f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
             f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
+            f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -650,6 +730,8 @@ class NebulaCliTest(unittest.TestCase):
             "FAKE_CLAUDE_CALLS": str(self.claude_calls),
             "FAKE_GH_REMOTES": str(self.root / "remotes"),
             "FAKE_GH_PRS": str(self.prs),
+            "FAKE_DOCKER_ROOT": str(self.docker_root),
+            "FAKE_OWNERS": str(self.owners),
             # The temporary clones of nebula skill: none is left behind.
             "TMPDIR": str(self.root / "tmp"),
             **GIT_IDENTITY,
@@ -794,7 +876,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "-C", folder, "remote"], capture_output=True, text=True).stdout, "")
         self.assertFalse([call for call in self.calls() if call.startswith("gh ")])
         self.assertTrue(self.claude_config()["projects"][os.path.realpath(folder)]["hasTrustDialogAccepted"])
-        self.assertEqual(self.calls(), ["systemctl --user enable --now claude-rc@demo.service"])
+        # Its folder given to the containers apart, nothing but its session.
+        self.assertEqual([call for call in self.calls() if call.startswith("systemctl ")],
+                         ["systemctl --user enable --now claude-rc@demo.service"])
         self.assertIn("local", result.stdout)
 
     def test_creates_a_local_proto_even_if_github_has_a_repository_of_that_name(self):
@@ -1604,6 +1688,206 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"shop: could not read the containers of web: {failure}", result.stdout)
         self.assertNotIn("Already on the network", result.stdout)
+
+    # --- userns-remap: the folders of the Protos belong to the root of the containers ---------------
+
+    def owner(self, path):
+        """The owner the containers gave the file, as uid:gid; None if none did."""
+        owners = json.loads(self.owners.read_text()) if self.owners.exists() else {}
+        return owners.get(os.path.abspath(path))
+
+    def container_runs(self):
+        return [call.split(" @ ")[0] for call in self.calls() if call.startswith("docker run ")]
+
+    def add_old_volume(self, name, files=None):
+        """A volume of Docker before userns-remap, in its data root, with these files."""
+        volume = self.docker_root / "volumes" / name
+        (volume / "_data").mkdir(parents=True)
+        for path, text in (files or {}).items():
+            (volume / "_data" / path).parent.mkdir(parents=True, exist_ok=True)
+            (volume / "_data" / path).write_text(text)
+        return volume
+
+    def remapped_volume(self, name):
+        return self.docker_root / f"{REMAPPED.replace(':', '.')}" / "volumes" / name
+
+    def shifted(self):
+        """The owner of the files of the tests, shifted as userns-remap does."""
+        return f"{os.getuid() + USERNS_UID}:{os.getgid() + USERNS_UID}"
+
+    def test_writes_the_override_through_a_throwaway_container_for_the_owner_of_the_folder(self):
+        folder = self.add_compose_proto("shop")
+        self.owners.write_text(json.dumps({os.path.abspath(folder): REMAPPED}))
+        result = self.expose("shop", "web", "--port", "80")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Without network, with the capabilities to write and give files only, its folder alone mounted, at
+        # the same path.
+        runs = self.container_runs()
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--rm --interactive --network none --userns host --security-opt no-new-privileges "
+                      "--cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER "
+                      f"--volume {folder}:{folder} busybox:", runs[0])
+        # The override belongs to the owner of the folder, as what the containers write there.
+        given = {path: owner for path, owner in json.loads(self.owners.read_text()).items() if path != os.path.abspath(folder)}
+        self.assertEqual(set(given.values()), {REMAPPED})
+        self.assertIn("traefik.enable=true", self.labels("shop"))
+        self.assertIn("/compose.override.yml", (folder / ".git/info/exclude").read_text().splitlines())
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         [".git", "compose.override.yml", "docker-compose.yml"])
+
+    def test_removes_the_override_with_the_last_preview_as_the_root_of_the_containers(self):
+        folder = self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        result = self.nebula("proto", "unexpose", "shop", "web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((folder / "compose.override.yml").exists())
+        self.assertEqual(len(self.container_runs()), 1)
+        # Excluded once, whatever the Previews that come and go.
+        self.expose("shop", "web", "--port", "80")
+        self.assertEqual((folder / ".git/info/exclude").read_text().splitlines().count("/compose.override.yml"), 1)
+
+    def test_writes_no_override_when_its_container_fails(self):
+        folder = self.add_compose_proto("shop")
+        result = self.expose("shop", "web", "--port", "80", FAKE_DOCKER_RUN_FAILS="Cannot connect to the Docker daemon")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not write {folder / 'compose.override.yml'}: Cannot connect", result.stderr)
+        self.assertFalse((folder / "compose.override.yml").exists())
+
+    def test_gives_a_created_proto_to_the_root_of_the_containers_before_its_session(self):
+        result = self.nebula("proto", "create", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        folder = self.protos / "demo"
+        self.assertEqual(self.owner(folder), REMAPPED)
+        self.assertEqual(self.owner(folder / ".git"), REMAPPED)
+        # Through dev, which alone sets the ACLs that keep it open to dev, then to that root.
+        runs = self.container_runs()
+        self.assertEqual(len(runs), 2)
+        self.assertTrue(all(f"--volume {folder}:{folder}" in run for run in runs))
+        calls = self.calls()
+        access = f"setfacl -R -P -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX {folder}"
+        default = f"setfacl -m d:u:{os.getuid()}:rwx,d:u:{USERNS_UID}:rwx,d:m::rwx {folder} {folder / '.git'}"
+        self.assertLess(calls.index(access), calls.index("systemctl --user enable --now claude-rc@demo.service"))
+        self.assertIn(default, calls)
+        self.assertIn(f"Gave {folder} to the containers", result.stdout)
+
+    def test_gives_a_local_proto_to_the_root_of_the_containers(self):
+        result = self.nebula("proto", "create", "--local", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.owner(self.protos / "demo" / ".git" / "HEAD"), REMAPPED)
+
+    def test_says_how_to_finish_a_creation_whose_folder_cannot_be_given(self):
+        result = self.nebula("proto", "create", "--local", "demo", FAKE_DOCKER_RUN_FAILS="Cannot connect to the Docker daemon")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not give", result.stderr)
+        self.assertIn("nebula proto migrate gives it to them", result.stderr)
+        self.assertNotIn("enable", "\n".join(self.calls()))
+
+    def test_migrate_moves_a_volume_of_before_userns_remap_with_its_data_and_its_owners_shifted(self):
+        self.add_compose_proto("shop")
+        self.add_old_volume("shop_db", {"pg/rows": "kept"})
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        volume = self.remapped_volume("shop_db")
+        self.assertEqual((volume / "_data/pg/rows").read_text(), "kept")
+        self.assertFalse((self.docker_root / "volumes" / "shop_db").exists())
+        # Its Proto finds it again: the labels Docker Compose gives it.
+        self.assertEqual((volume / "labels").read_text().split(),
+                         ["com.docker.compose.project=shop", "com.docker.compose.volume=db"])
+        for path in ("", "pg", "pg/rows"):
+            self.assertEqual(self.owner(volume / "_data" / path), self.shifted(), path)
+        self.assertIn("Moved to the storage of userns-remap, their data kept: shop_db", result.stdout)
+
+    def test_migrate_moves_a_volume_of_no_compose_project_without_labels(self):
+        self.add_old_volume("cache", {"entry": "x"})
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.remapped_volume("cache") / "labels").read_text(), "")
+        self.assertEqual((self.remapped_volume("cache") / "_data/entry").read_text(), "x")
+
+    def test_migrate_a_second_time_moves_no_volume(self):
+        self.add_old_volume("shop_db", {"rows": "kept"})
+        self.assertEqual(self.migrate().returncode, 0)
+        owners = self.owners.read_text()
+        self.log.write_text("")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Moved", result.stdout)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker volume")])
+        self.assertEqual(self.owners.read_text(), owners)
+
+    def test_migrate_finishes_the_move_an_interrupted_run_left(self):
+        # Moved, its owners not shifted yet: the folder of before stays, empty.
+        (self.docker_root / "volumes" / "shop_db").mkdir(parents=True)
+        (self.remapped_volume("shop_db") / "_data").mkdir(parents=True)
+        (self.remapped_volume("shop_db") / "_data" / "rows").write_text("kept")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.owner(self.remapped_volume("shop_db") / "_data" / "rows"), self.shifted())
+        self.assertFalse((self.docker_root / "volumes" / "shop_db").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("docker volume create")])
+
+    def test_migrate_never_shifts_the_owners_of_a_volume_twice(self):
+        self.add_old_volume("shop_db", {"rows": "kept"})
+        rows = self.remapped_volume("shop_db") / "_data" / "rows"
+        self.owners.write_text(json.dumps({os.path.abspath(rows): self.shifted()}))
+        # Its data moved and partly shifted by an interrupted run.
+        (self.remapped_volume("shop_db") / "_data").parent.mkdir(parents=True)
+        (self.docker_root / "volumes" / "shop_db" / "_data").rename(self.remapped_volume("shop_db") / "_data")
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual(self.owner(rows), self.shifted())
+
+    def test_migrate_keeps_both_when_the_volume_already_holds_data_under_userns_remap(self):
+        self.add_old_volume("shop_db", {"rows": "before"})
+        (self.remapped_volume("shop_db") / "_data").mkdir(parents=True)
+        (self.remapped_volume("shop_db") / "_data" / "rows").write_text("after")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((self.docker_root / "volumes/shop_db/_data/rows").read_text(), "before")
+        self.assertEqual((self.remapped_volume("shop_db") / "_data/rows").read_text(), "after")
+        self.assertIn("shop_db: its volume under userns-remap already holds data: both are kept", result.stdout)
+        self.assertIn("Volumes left to move:", result.stdout)
+
+    def test_migrate_leaves_the_anonymous_volumes_where_they_are(self):
+        anonymous = "a" * 64
+        self.add_old_volume(anonymous, {"x": "y"})
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.docker_root / "volumes" / anonymous / "_data" / "x").exists())
+        self.assertFalse(self.remapped_volume(anonymous).exists())
+        self.assertIn("1 anonymous volumes, of containers that are gone", result.stdout)
+
+    def test_migrate_reports_a_volume_docker_cannot_create(self):
+        self.add_old_volume("shop_db", {"rows": "kept"})
+        result = self.migrate(FAKE_VOLUME_CREATE_FAILS="no space left on device")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop_db: could not create it under userns-remap: no space left on device", result.stdout)
+        self.assertTrue((self.docker_root / "volumes/shop_db/_data/rows").exists())
+
+    def test_migrate_gives_each_proto_to_the_root_of_the_containers_once(self):
+        shop = self.add_compose_proto("shop")
+        blog = self.add_proto("blog")
+        (shop / "src").mkdir()
+        (shop / "src" / "app.js").write_text("app")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (shop, shop / "src", shop / "src" / "app.js", blog, blog / ".git"):
+            self.assertEqual(self.owner(path), REMAPPED, path)
+        self.assertIn(f"setfacl -R -P -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX {shop}", self.calls())
+        self.assertIn("Given to the root of the containers (userns-remap): blog, shop", result.stdout)
+        self.assertIn("nebula proto start", result.stdout)
+        self.log.write_text("")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Given", result.stdout)
+        self.assertFalse([call for call in self.calls() if call.startswith("setfacl")])
+
+    def test_migrate_reports_a_proto_it_cannot_give_and_goes_on(self):
+        self.add_proto("blog")
+        result = self.migrate(FAKE_DOCKER_RUN_FAILS="Cannot connect to the Docker daemon")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("blog: could not give", result.stdout)
+        self.assertIn("Could not read the volumes of before userns-remap", result.stdout)
 
     # --- proto unexpose -------------------------------------------------------
 
@@ -2455,11 +2739,11 @@ class NebulaCliTest(unittest.TestCase):
         result = self.delete("shop")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(folder.exists())
-        # A throwaway container, without network, empties the folder; dev then removes it.
+        # A throwaway container of root of the server, without network, empties the folder; dev then removes it.
         runs = [call for call in self.calls() if call.startswith("docker run ")]
         self.assertEqual(len(runs), 1)
-        self.assertIn("--rm --network none", runs[0])
-        self.assertIn(f"--volume {folder}:/proto", runs[0])
+        self.assertIn("--rm --interactive --network none --userns host", runs[0])
+        self.assertIn(f"--volume {folder}:{folder}", runs[0])
 
     def test_refuses_to_delete_a_proto_that_does_not_exist(self):
         self.add_proto("shop")

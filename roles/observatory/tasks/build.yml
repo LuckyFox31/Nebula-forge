@@ -65,12 +65,14 @@
         state: absent
       when: docker_available | default(true)
 
+    # Out of userns-remap: it writes the build into a folder of root.
     - name: Build the Observatory with npm ci --ignore-scripts
       community.docker.docker_container:
         name: nebula-observatory-build
         image: "{{ observatory_build_image }}"
         detach: false
         cleanup: true
+        userns_mode: host
         volumes:
           - "{{ observatory_source_dir }}:/src:ro"
           - "{{ observatory_app_dir }}:/out"
