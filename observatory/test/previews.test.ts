@@ -125,7 +125,7 @@ describe("exposing a Preview", () => {
       entry: { action: "expose", proto: "shop", service: "web", result: "succeeded", error: null },
     });
     // With "=": even a subdomain that starts with a dash reaches the CLI as a value, not an option.
-    expect(fake.calls()).toEqual(["proto expose --no-input --subdomain=store --port=8080 -- shop web"]);
+    expect(fake.calls()).toEqual(["proto expose --no-input --origin=observatory --subdomain=store --port=8080 -- shop web"]);
   });
 
   it("gives the message of the CLI as is when it refuses the subdomain, and writes it in Activity", async () => {
@@ -143,10 +143,21 @@ describe("exposing a Preview", () => {
     });
   });
 
+  it("gives the refusal of the guard of the compose file as is, a line per refusal", async () => {
+    const session = await signIn();
+    const refusal =
+      "the compose file of shop is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n" +
+      "  web: networks: edge: joins proxy, a network that is not of the Proto; remove it: the services of a compose file share its default network, and nebula proto expose connects a service to Traefik";
+    fake.setFailure(refusal, 5);
+    const response = await expose(session, { subdomain: "shop", port: 80 });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: refusal, entry: { action: "expose", origin: "observatory", error: refusal } });
+  });
+
   it("leaves the rules of subdomains and ports to the CLI", async () => {
     const session = await signIn();
     await expose(session, { subdomain: "-Store", port: 70000 });
-    expect(fake.calls()).toEqual(["proto expose --no-input --subdomain=-Store --port=70000 -- shop web"]);
+    expect(fake.calls()).toEqual(["proto expose --no-input --origin=observatory --subdomain=-Store --port=70000 -- shop web"]);
   });
 
   it("needs a subdomain and a whole port number", async () => {
@@ -180,7 +191,7 @@ describe("removing a Preview", () => {
     expect(await response.json()).toMatchObject({
       entry: { action: "unexpose", proto: "shop", service: "web", result: "succeeded" },
     });
-    expect(fake.calls()).toEqual(["proto unexpose -- shop web"]);
+    expect(fake.calls()).toEqual(["proto unexpose --origin=observatory -- shop web"]);
   });
 
   it("gives the message of the CLI as is when it fails", async () => {

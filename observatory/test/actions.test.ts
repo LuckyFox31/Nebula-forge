@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
@@ -98,7 +99,7 @@ describe("actions on the containers of a Proto", () => {
       });
     }
     // After "--": whatever the name, the CLI reads it as a name, never as an option.
-    expect(fake.calls()).toEqual(["proto start -- shop", "proto stop -- shop", "proto restart -- shop"]);
+    expect(fake.calls()).toEqual(["proto start --origin=observatory -- shop", "proto stop -- shop", "proto restart --origin=observatory -- shop"]);
   });
 
   it("restart a single service of a Proto", async () => {
@@ -106,7 +107,23 @@ describe("actions on the containers of a Proto", () => {
     const response = await act("shop/services/web/restart", session);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ entry: { action: "restart", proto: "shop", service: "web" } });
-    expect(fake.calls()).toEqual(["proto restart -- shop web"]);
+    expect(fake.calls()).toEqual(["proto restart --origin=observatory -- shop web"]);
+  });
+
+  it("give the refusal of the guard of the compose file as is, a line per refusal, and write it in Activity once", async () => {
+    const session = await signIn();
+    const refusal = [
+      "the compose file of shop is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:",
+      "  web: privileged: gives the container root on the server; remove it",
+      "  db: volumes: /var/run/docker.sock: mounts /var/run/docker.sock, the socket of Docker: the container would drive Docker, and so be root on the server; remove this mount",
+    ].join("\n");
+    fake.setFailure(refusal, 5);
+    for (const path of ["shop/start", "shop/restart", "shop/services/web/restart"]) {
+      const response = await act(path, session);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: refusal, entry: { proto: "shop", origin: "observatory", result: "failed", error: refusal } });
+    }
+    expect((await entries(session)).map((entry) => entry.error)).toEqual([refusal, refusal, refusal]);
   });
 
   it("give the message of the CLI as is when it fails", async () => {
@@ -132,7 +149,7 @@ describe("actions on the containers of a Proto", () => {
     expect(second.status).toBe(409);
     expect(await second.json()).toEqual({ error: "An action is already running on shop: wait for it to end." });
     expect(other.status).toBe(200);
-    expect(fake.calls().sort()).toEqual(["proto restart -- shop", "proto stop -- blog"]);
+    expect(fake.calls().sort()).toEqual(["proto restart --origin=observatory -- shop", "proto stop -- blog"]);
 
     // Once it ended, the Proto takes actions again.
     fake.setDelay(0);
@@ -166,6 +183,7 @@ describe("Activity", () => {
         action: "restart",
         proto: "shop",
         service: "api",
+        origin: "observatory",
         result: "failed",
         error: "shop has no service 'api': its services are web",
       },
@@ -175,9 +193,32 @@ describe("Activity", () => {
         action: "start",
         proto: "shop",
         service: null,
+        origin: "observatory",
         result: "succeeded",
         error: null,
       },
+    ]);
+  });
+
+  it("lists the refusals the nebula CLI wrote in it, with their origin", async () => {
+    const session = await signIn();
+    await act("shop/start", session);
+    // As the CLI writes the refusal of its guard asked from a Claude session, in the same journal.
+    const message = "the compose file of blog is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  web: privileged: gives the container root on the server; remove it";
+    const db = new DatabaseSync(join(directory, "activity.db"));
+    db.prepare("INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, 'failed', ?)").run(
+      clock + 1000,
+      "start",
+      "blog",
+      null,
+      "cli",
+      message,
+    );
+    db.close();
+
+    expect((await entries(session)).map(({ action, proto, origin, error }) => ({ action, proto, origin, error }))).toEqual([
+      { action: "start", proto: "blog", origin: "cli", error: message },
+      { action: "start", proto: "shop", origin: "observatory", error: null },
     ]);
   });
 

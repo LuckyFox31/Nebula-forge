@@ -231,8 +231,9 @@ describe("the journal of an earlier Observatory", () => {
     const earlier = openActivityStore(path);
     earlier.record({ at: 2000, action: "volume-prune", proto: null, service: null, volumes: ["old_db"], result: "succeeded", error: null });
     expect(earlier.list(3000)).toEqual([
-      { id: 2, at: 2000, action: "volume-prune", proto: null, service: null, volumes: ["old_db"], result: "succeeded", error: null },
-      { id: 1, at: 1000, action: "stop", proto: "shop", service: null, result: "succeeded", error: null },
+      { id: 2, at: 2000, action: "volume-prune", proto: null, service: null, volumes: ["old_db"], origin: "observatory", result: "succeeded", error: null },
+      // Written before the origin was: the Observatory, the only one that wrote then.
+      { id: 1, at: 1000, action: "stop", proto: "shop", service: null, origin: "observatory", result: "succeeded", error: null },
     ]);
     earlier.close();
   });

@@ -14,7 +14,8 @@ import { api, errorMessage } from "@/lib/api";
 import { formatMoment, formatRelative } from "@/lib/format";
 import { ICONS } from "@/lib/icons";
 
-// Every action of the Observatory of the last 90 days, newest first, filtered in the browser by
+// Every action of the Observatory of the last 90 days, and each refusal of the guard of the compose
+// files the CLI wrote, newest first, each with where it was asked from, filtered in the browser by
 // Proto, action and result; the message of a failure unfolds.
 const { t } = useI18n();
 const entries = ref<ActivityEntry[] | null>(null);
@@ -158,7 +159,10 @@ onMounted(load);
                   <time :datetime="new Date(entry.at).toISOString()" :title="formatMoment(entry.at)">{{ formatMoment(entry.at) }}</time>
                   <span class="block text-xs text-muted-foreground">{{ formatRelative(entry.at, now) }}</span>
                 </TableCell>
-                <TableCell class="align-top font-medium whitespace-normal">{{ actionLabel(entry) }}</TableCell>
+                <TableCell class="align-top font-medium whitespace-normal">
+                  {{ actionLabel(entry) }}
+                  <span class="block text-xs font-normal text-muted-foreground">{{ t(`activity.origins.${entry.origin}`) }}</span>
+                </TableCell>
                 <TableCell class="align-top">
                   <div class="flex items-center gap-2">
                     <StateBadge :state="entry.result" :label="entry.result === 'succeeded' ? t('activity.succeeded') : t('activity.failed')" />

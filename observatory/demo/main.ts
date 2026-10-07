@@ -44,7 +44,7 @@ function digest(password: string): string {
 
 const store = openStore(join(directory, "observatory.db"));
 const activity = openActivityStore(join(directory, "activity.db"));
-// Some past actions, a failed one among them, so that Activity is not empty.
+// Some past actions, failed ones among them, one asked from the CLI, so that Activity is not empty.
 const now = Date.now();
 const past = [
   { at: now - 26 * HOUR, action: "create", proto: "notes", service: null, result: "succeeded", error: null },
@@ -55,6 +55,8 @@ const past = [
   { at: now - 3 * HOUR, action: "stop", proto: "blog", service: null, result: "succeeded", error: null },
   { at: now - 150 * MINUTE, action: "sharing-mfa-on", proto: "shop", service: null, result: "succeeded", error: null },
   { at: now - 2 * HOUR, action: "restart", proto: "atlas", service: "tiles", result: "failed", error: "could not restart atlas: service \"tiles\" exited with code 137" },
+  // Asked from the Claude session of atlas: the CLI wrote the refusal of its guard itself.
+  { at: now - 90 * MINUTE, action: "start", proto: "atlas", service: null, origin: "cli", result: "failed", error: "the compose file of atlas is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  tiles: privileged: gives the container root on the server; remove it\n  tiles: volumes: /var/run/docker.sock: mounts /var/run/docker.sock, the socket of Docker: the container would drive Docker, and so be root on the server; remove this mount" },
   { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
   { at: now - 30 * MINUTE, action: "skill-add", proto: null, service: null, skills: ["grilling", "tdd"], source: "mattpocock/skills", result: "succeeded", error: null },
   { at: now - 20 * MINUTE, action: "skill-add", proto: "shop", service: null, skills: ["deploy-stellar"], source: "nebula-protos/house-skills", result: "succeeded", error: null },

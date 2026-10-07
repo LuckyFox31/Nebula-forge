@@ -38,6 +38,18 @@ alone: a Proto never reaches the containers of another one. Two services that mu
 belong in the same `docker-compose.yml`; a Proto reaches another one only by the URL of its Preview,
 through Cloudflare Access, like anyone.
 
+Before `nebula proto expose`, `unexpose`, `start` and `restart` launch the compose file of a Proto,
+nebula refuses what would give a container root on the server or reach out of the Proto:
+`privileged`, `cap_add`, `devices`, `device_cgroup_rules`, `network_mode`, `pid`, `ipc`, `uts`,
+`userns_mode` or `cgroup` set to `host` or to another container, the `security_opt` that turn off
+seccomp, AppArmor or `no-new-privileges`, a mount of `docker.sock` or of a path out of the folder of
+the Proto (symbolic links followed), a volume or a network that is not of the Proto (`external`, or
+named by `name:`), and the project `name` of another Proto.
+It then exits with status 5 and prints one line per refusal: the service, the key, why, and the fix.
+Apply the fix in the compose file yourself, then run the command again; never work around the refusal
+(another override, `docker compose` by hand). Mounts in the folder of the Proto (`./src:/app`), named
+volumes, published ports, `build`, `user`, `env_file`, `healthcheck` and `depends_on` are fine.
+
 To delete a Proto, and only when the user asks for it by its name, run `nebula proto delete <proto>`:
 it stops its Claude session and removes its Pulsars, its containers, its Previews and its folder;
 its volumes, with the data they hold, stay unless the user asks to erase them too (`--volumes`).

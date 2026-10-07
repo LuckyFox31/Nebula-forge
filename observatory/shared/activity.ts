@@ -212,10 +212,23 @@ export function actionKey(target: ActionTarget): string {
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;
 }
 
+/**
+ * Who asked for an action: the Observatory, which writes its own actions in Activity, a terminal or a
+ * Claude session through the nebula CLI (cli), or the Eyepiece. The CLI writes the refusals of its
+ * guard of the compose files, asked from anywhere but the Observatory.
+ */
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece"] as const;
+export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
+
+/** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */
+export const OBSERVATORY_ORIGIN_OPTION = "--origin=observatory";
+
 export interface ActivityEntry extends ActionTarget {
   id: number;
   /** When the action was asked, in milliseconds since the epoch. */
   at: number;
+  /** Who asked for it; observatory for the entries written before the origin was. */
+  origin: ActivityOrigin;
   result: "succeeded" | "failed";
   /** The message of the CLI when it failed; null otherwise. */
   error: string | null;

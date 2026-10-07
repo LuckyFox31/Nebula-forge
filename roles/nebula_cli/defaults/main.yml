@@ -49,3 +49,8 @@ nebula_cli_managed_settings: "{{ claude_settings }}"
 # systemd, readable by dev alone, that the Claude sessions (claude role) and the Pulses load. Never backed
 # up (backup role): after a restore, each MCP server that needs one shows "token missing".
 nebula_cli_mcp_tokens_file: "{{ claude_mcp_tokens_file }}"
+
+# Activity, the journal of the Observatory (observatory role), which creates it and its columns: nebula
+# writes in it each compose file its guard refuses to launch, unless the Observatory asked, which writes
+# its own actions there itself. Never backed up, like the rest of the state of the Observatory.
+nebula_cli_activity_file: "{{ observatory_state_dir }}/activity.db"
