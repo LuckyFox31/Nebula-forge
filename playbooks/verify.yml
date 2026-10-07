@@ -1883,10 +1883,12 @@
           failed_when: false
 
         - name: Assert that Playwright MCP opened the Observatory
+          vars:
+            verify_mcp_url: "Page URL: http://{{ verify_devices_address }}:{{ observatory_port }}/"
           ansible.builtin.assert:
             that:
               - verify_mcp_page.rc == 0
-              - verify_mcp_page.stdout is search('Page URL: http://' ~ verify_devices_address ~ ':' ~ observatory_port ~ '/')
+              - verify_mcp_url in verify_mcp_page.stdout
             fail_msg: >-
               Playwright MCP did not open the Observatory with {{ platform_tools_playwright_chromium }}:
               {{ verify_mcp_page.stdout }} {{ verify_mcp_page.stderr }}
