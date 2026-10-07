@@ -1765,7 +1765,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(len(runs), 2)
         self.assertTrue(all(f"--volume {folder}:{folder}" in run for run in runs))
         calls = self.calls()
-        access = f"setfacl -R -P -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX {folder}"
+        access = f"setfacl -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX {folder} {folder / '.git'}"
         default = f"setfacl -m d:u:{os.getuid()}:rwx,d:u:{USERNS_UID}:rwx,d:m::rwx {folder} {folder / '.git'}"
         self.assertLess(calls.index(access), calls.index("systemctl --user enable --now claude-rc@demo.service"))
         self.assertIn(default, calls)
@@ -1873,7 +1873,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for path in (shop, shop / "src", shop / "src" / "app.js", blog, blog / ".git"):
             self.assertEqual(self.owner(path), REMAPPED, path)
-        self.assertIn(f"setfacl -R -P -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX {shop}", self.calls())
+        access = [call for call in self.calls() if call.startswith(f"setfacl -m u:{os.getuid()}:rwX,u:{USERNS_UID}:rwX,m::rwX ")]
+        self.assertIn(str(shop / "src" / "app.js"), " ".join(access))
         self.assertIn("Given to the root of the containers (userns-remap): blog, shop", result.stdout)
         self.assertIn("nebula proto start", result.stdout)
         self.log.write_text("")
@@ -1881,6 +1882,16 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Given", result.stdout)
         self.assertFalse([call for call in self.calls() if call.startswith("setfacl")])
+
+    def test_migrate_shifts_the_files_of_another_user_of_the_containers_as_userns_remap_does(self):
+        shop = self.add_compose_proto("shop")
+        (shop / "data").mkdir()
+        (shop / "data" / "rows").write_text("written by the user 999 of a container")
+        self.owners.write_text(json.dumps({os.path.abspath(shop / "data" / "rows"): "999:999"}))
+        self.assertEqual(self.migrate().returncode, 0)
+        # Its container, as 999, writes it still; what dev wrote goes to the root of the containers.
+        self.assertEqual(self.owner(shop / "data" / "rows"), f"{USERNS_UID + 999}:{USERNS_UID + 999}")
+        self.assertEqual(self.owner(shop / "docker-compose.yml"), REMAPPED)
 
     def test_migrate_reports_a_proto_it_cannot_give_and_goes_on(self):
         self.add_proto("blog")

@@ -3245,7 +3245,8 @@
 
     # Docker left the volumes of before userns-remap in its data root, where it no longer sees them: nebula
     # proto migrate moves them into the storage of userns-remap, their owners shifted, and gives the folder
-    # of each Proto to the root of the containers, open to dev through ACLs.
+    # of each Proto to the root of the containers, open to dev through ACLs. The real migration, of every Proto:
+    # it changes nothing once the wizard of the phase ran it.
     - name: Check that a volume of before userns-remap survives the migration
       become: true
       become_user: "{{ claude_user }}"
@@ -7122,6 +7123,30 @@
               (site.yml --tags backup): {{ verify_backup_volume_listing.stdout_lines }}
             quiet: true
 
+        - name: Restore the data of the volume of the test Proto from the latest snapshot
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: nebula-verify-restore-
+          register: verify_backup_restore_dir
+
+        - name: Restore the file of the volume of the test Proto into a temporary directory
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, restore, latest, --tag, "{{ backup_tag }}",
+                   --target, "{{ verify_backup_restore_dir.path }}",
+                   --include, "{{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data/kept.txt"]
+          changed_when: false
+
+        - name: Read the restored file of the volume
+          ansible.builtin.slurp:
+            src: "{{ verify_backup_restore_dir.path }}{{ docker_volumes_dir }}/{{ verify_backup_volume }}/_data/kept.txt"
+          register: verify_backup_volume_restored
+
+        - name: Assert that the volume comes back from the snapshot
+          ansible.builtin.assert:
+            that: verify_backup_volume_restored.content | b64decode == 'kept\n'
+            fail_msg: "The file of the volume restored from the latest snapshot differs: {{ verify_backup_volume_restored.content | b64decode }}"
+            quiet: true
+
         - name: List the folder of the Pulsars in the latest snapshot
           ansible.builtin.command:
             argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest, "{{ nebula_cli_pulsars_dir }}"]
@@ -7154,6 +7179,12 @@
           ansible.builtin.file:
             path: "{{ verify_backup_dir }}"
             state: absent
+
+        - name: Remove the temporary directory of the restoration
+          ansible.builtin.file:
+            path: "{{ verify_backup_restore_dir.path }}"
+            state: absent
+          when: verify_backup_restore_dir.path is defined
 
         - name: As dev, remove the volume of the test Proto of the backup
           ansible.builtin.command:
