@@ -219,6 +219,7 @@ DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
 TRAEFIK=$(role_default traefik traefik_container)
+NEBULA=$(role_default nebula_cli nebula_cli_binary)
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 SERVER=ops@10.8.0.1
 
@@ -380,7 +381,6 @@ site_unchanged() {
 for tool in ssh curl tar python3 ansible-playbook ansible-vault; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
-NEBULA=$(role_default nebula_cli nebula_cli_binary)
 
 TOTAL_STAGES=9
 
@@ -473,15 +473,17 @@ while :; do
     MIGRATED=held
     break
   fi
-  warn "A Proto is left to migrate: read the lines under Left to migrate above."
+  warn "A Proto is left to migrate: read the lines under Left to migrate above. An exposed Proto"
+  warn "whose compose file the guard refuses is never recreated: the phase waits for its fix."
   note "A compose file the guard refuses is fixed in its Proto: ask Claude in the session of that"
   note "Proto to fix each line, or edit it in code-server."
   confirm "Run nebula proto migrate again?" || break
 done
-if [[ "$REPORT" == *"The guard would refuse the compose file of"* ]]; then
+if [[ "$MIGRATED" == held && "$REPORT" == *"The guard would refuse the compose file of"* ]]; then
   say ""
-  warn "The guard refuses the compose files listed above: nebula will not launch them (expose, start,"
-  warn "restart) until they are fixed. Fix them now, or later: the phase does not wait for them."
+  warn "The guard refuses the compose files listed above, of Protos without a Preview: nebula will"
+  warn "not launch them (expose, start, restart) until they are fixed. Fix them now, or later: the"
+  warn "phase does not wait for them. An exposed Proto refused stays left to migrate, above."
 fi
 pause "Press Enter to continue"
 

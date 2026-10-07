@@ -11,7 +11,8 @@
 # deleting the repository, all the Pulsars it pauses then resumes through the Observatory (a Pulse
 # of another Proto due meanwhile is skipped, and noted), notifications of test Pulses sent to the
 # phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
-# end, then removed with the Proto and their objects in Access (nineteen more entries in Activity,
+# end, then removed with the Proto and their objects in Access, a test Proto whose privileged compose
+# file nebula proto expose refuses, then deleted (twenty more entries in Activity,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
 # own checks.
@@ -3050,7 +3051,6 @@
           become_user: root
 
         # In milliseconds, as Activity writes its entries: the refusal is the entry written after it.
-        # Python rather than date: the coreutils of Ubuntu 26.04 are rewritten in Rust.
         - name: Read the time of the server before the refusal
           ansible.builtin.command:
             argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
