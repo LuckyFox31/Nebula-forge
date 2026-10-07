@@ -14,3 +14,18 @@
   when:
     - claude_logged_in | default(false)
     - claude_nursery_start is not changed
+
+# Every running session, the Nursery and each Proto: they read the unit, the settings and Claude Code
+# again. A stopped one stays stopped (try-restart): Ansible never starts a Proto (ADR 0001).
+- name: Restart the Claude sessions
+  ansible.builtin.command:
+    argv:
+      - bash
+      - -c
+      - systemctl --user daemon-reload && systemctl --user try-restart 'claude-rc@*.service'
+  become: true
+  become_user: "{{ claude_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  changed_when: true
+  when: claude_uid | default('') | length > 0

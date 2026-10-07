@@ -1,5 +1,5 @@
 ---
-# The libraries only: the browsers themselves are downloaded by Playwright, as dev, into its cache.
+# The libraries only: the browsers live in the folder of the platform (platform_tools role).
 - name: Install the system libraries of Playwright for Chromium
   ansible.builtin.apt:
     name: "{{ devtools_playwright_packages }}"

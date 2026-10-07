@@ -1,5 +1,5 @@
 ---
-- name: Install Claude Code under dev
+- name: Use the Claude Code of the platform
   ansible.builtin.import_tasks: install.yml
 
 - name: Deploy the settings of Claude and trust the folder of the Protos

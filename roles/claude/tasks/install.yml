@@ -1,38 +1,16 @@
 ---
-# Once installed, Claude Code updates itself, as dev: Ansible never reinstalls it.
+# Claude Code comes from the folder of the platform (platform_tools role): the copy the native installer
+# put in the home of dev, which updated itself there, goes away. The sessions that ran it start again
+# with the one of the platform.
+- name: Remove the own Claude Code of dev
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ claude_own_copies }}"
+  notify: Restart the Claude sessions
+
+# On a fresh server in --check mode, the platform has not installed it yet.
 - name: Check whether Claude Code is installed
   ansible.builtin.stat:
     path: "{{ claude_binary }}"
   register: claude_binary_installed
-
-- name: Install Claude Code with the native installer, as dev
-  when: not claude_binary_installed.stat.exists
-  block:
-    - name: Create the download directory of Nebula
-      ansible.builtin.file:
-        path: "{{ claude_download_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-
-    - name: Download the native installer of Claude Code
-      ansible.builtin.get_url:
-        url: "{{ claude_installer_url }}"
-        dest: "{{ claude_download_dir }}/claude-install.sh"
-        owner: root
-        group: root
-        mode: "0755"
-      register: claude_installer
-
-    # It checks the binary it downloads against the checksum of Anthropic's manifest, and puts
-    # everything in the home of dev. In --check mode, the installer was not downloaded yet.
-    - name: As dev, run the native installer of Claude Code
-      ansible.builtin.command:
-        argv:
-          - bash
-          - "{{ claude_download_dir }}/claude-install.sh"
-        creates: "{{ claude_binary }}"
-      become: true
-      become_user: "{{ claude_user }}"
-      when: not (ansible_check_mode and claude_installer is changed)
