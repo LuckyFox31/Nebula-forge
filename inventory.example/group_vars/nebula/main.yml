@@ -18,6 +18,10 @@ nebula_email: you@example.com
 # the repositories of the Protos there. scripts/wizard-github.sh walks you through creating it.
 nebula_github_org: my-protos
 
+# Id of the GitHub App of the server, installed on nebula_github_org, on all its repositories (ADR 0028).
+# scripts/wizard-github.sh creates it in one click, then sets this id and its private key below.
+nebula_github_app_id: 123456
+
 # --- Server ----------------------------------------------------------------
 
 # Public IP address of the server: the bootstrap connects to it, the Devices reach
@@ -127,16 +131,15 @@ nebula_code_server_password: "{{ vault_code_server_password }}"
 # scripts/wizard-observatory.sh walks you through it.
 nebula_observatory_password: "{{ vault_observatory_password }}"
 
-# Fine-grained GitHub token of dev, whose resource owner is nebula_github_org: it reaches the
-# repositories of that organization only, never your personal ones (ADR 0011). It lives on the
-# server. Repository access: All repositories. Repository permissions:
-#   Administration > Read and write (to create the repositories of the Protos)
-#   Contents > Read and write
-#   Issues > Read and write
-#   Pull requests > Read and write
-#   Workflows > Read and write
+# Private key of the GitHub App of the server (ADR 0028). It lives on the server, readable by the
+# platform only, never by an enclosure: with it, the platform creates the repository of each Proto, and
+# gives each enclosure a token of the repository of its Proto alone, valid one hour. The App reaches
+# the repositories of nebula_github_org only, never your personal ones. Its repository permissions,
+# set by scripts/wizard-github.sh:
+#   Administration > Read and write (to create the repositories of the Protos, by the platform alone)
+#   Contents, Issues, Pull requests, Workflows > Read and write
 #   Metadata > Read-only (added by GitHub)
-nebula_github_token: "{{ vault_github_token }}"
+nebula_github_app_private_key: "{{ vault_github_app_private_key }}"
 
 # ntfy topic the server sends its alerts to, on ntfy.sh: a disk fuller than 80 %, and a daily health
 # ping. Subscribe to it in the ntfy app of your phone. It lives on the server, readable by root only

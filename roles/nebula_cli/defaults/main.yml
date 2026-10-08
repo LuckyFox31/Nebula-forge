@@ -6,6 +6,13 @@ nebula_cli_binary: /usr/local/bin/nebula
 # The folder of the Protos, the one the Nursery is opened on (claude_protos_dir of the claude role).
 nebula_cli_protos_dir: /home/dev/protos
 
+# GitHub goes through the GitHub App of the platform, installed on the organization of the Protos (ADR 0028): the
+# CLI signs with its private key, which Ansible puts here, readable by root and dev, the platform, never mounted in
+# an enclosure nor backed up: it comes back from the Vault. With it, the CLI creates the repositories of the Protos,
+# and makes the token of the repository of a Proto its enclosure asks the warden for.
+nebula_cli_github_app_key: /etc/nebula/github-app.pem
+nebula_cli_github_api: https://api.github.com
+
 # nebula proto expose puts a Preview on <subdomain>.<domain>, on the network of its Proto, to which it
 # connects the container of Traefik (traefik_container of the traefik role); never on the proxy network
 # (ADR 0024). Ansible never connects Traefik to the network of a Proto (ADR 0001).

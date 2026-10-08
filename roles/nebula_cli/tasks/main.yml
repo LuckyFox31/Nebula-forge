@@ -1,10 +1,16 @@
 ---
-- name: Check that the organization of the Protos is set
+- name: Check that the organization of the Protos and its GitHub App are set
   ansible.builtin.assert:
     that:
       - nebula_github_org is defined
       - nebula_github_org | length > 0
-    fail_msg: "nebula_github_org must be set: scripts/wizard-github.sh walks you through it."
+      - nebula_github_app_id is defined
+      - nebula_github_app_id | string is match('^[0-9]+$')
+      - nebula_github_app_private_key is defined
+      - nebula_github_app_private_key is search('-----BEGIN (RSA )?PRIVATE KEY-----')
+    fail_msg: >-
+      nebula_github_org, nebula_github_app_id and vault_github_app_private_key must be set:
+      scripts/wizard-github.sh creates the GitHub App and sets them.
     quiet: true
 
 - name: Install the nebula CLI
@@ -30,6 +36,17 @@
     owner: root
     group: root
     mode: "0644"
+
+# Readable by dev, the platform, which writes nothing there; never by the root of the containers nor an enclosure,
+# which mounts nothing of /etc/nebula (ADR 0028).
+- name: Put the private key of the GitHub App
+  ansible.builtin.copy:
+    content: "{{ nebula_github_app_private_key | trim }}\n"
+    dest: "{{ nebula_cli_github_app_key }}"
+    owner: root
+    group: "{{ nebula_cli_user }}"
+    mode: "0640"
+  no_log: true
 
 # Claude reads it at the start of every session of the Nursery: it learns there how to create a
 # Proto. Owned by root: the Nursery reads it, but does not rewrite it.
