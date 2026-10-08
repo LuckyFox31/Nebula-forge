@@ -68,7 +68,8 @@ the secrets encrypted by Ansible Vault and the Vault password in the macOS Keych
   the wizard creates a wildcard record on it.
 - **Cloudflare Zero Trust**, free plan (the wizard walks you through turning it on).
 - **A GitHub account**. Nebula asks you to create a GitHub organization dedicated to your Protos
-  (free): the server only gets a token for that organization, never for your personal repositories.
+  (free), and creates a GitHub App there in one click: the server reaches that organization only, never
+  your personal repositories, and the session of each Proto only the repository of its Proto.
 - **A Claude subscription** (Pro or Max). Remote Control needs a claude.ai login: an API key does not
   do.
 - **An S3-compatible object storage** for the backups. The wizard walks you through OVHcloud Object
@@ -123,7 +124,7 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
       | *(base system)* | `site.yml` limited to the base roles: users, firewall, SSH moved to WireGuard, Docker |
       | `scripts/wizard-cloudflare.sh` | Zero Trust, Cloudflare tokens, tunnel, wildcard DNS and Access |
       | `scripts/wizard-code-server.sh` | DNS token of Traefik, password of code-server |
-      | `scripts/wizard-github.sh` | organization of the Protos and its fine-grained token, development tools |
+      | `scripts/wizard-github.sh` | organization of the Protos and its GitHub App, development tools |
       | `scripts/wizard-claude.sh` | Claude Code on the server, its claude.ai login, the Nursery and First Light |
       | `scripts/wizard-observatory.sh` | password of the Observatory, its build on the server, first login |
       | `scripts/wizard-monitoring.sh` | ntfy topic of the alerts, subscription on your phone, test alert |
@@ -191,6 +192,8 @@ becomes your Nebula again.
   nebula proto delete <proto> [--volumes]         # session, Pulsars, containers, Previews and folder; volumes
                                                   # only with --volumes; its GitHub repository stays
   nebula session start|stop|restart <proto>       # its Claude session; nursery: the Nursery, never stopped
+  nebula github token [<proto>]                   # a token of the GitHub App, one hour: the repository of the
+                                                  # Proto alone, or the whole organization without one
   nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
                                                   # volume; --dry-run: the space it would free, in JSON
   nebula volume list [--json]                     # the volumes, their Proto, size and status (used, orphan)
@@ -281,8 +284,9 @@ writes for you (commit it with the rest). The wizard copies it into your configu
 and fills it in with you.
 
 Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
-token, a GitHub token scoped to the organization of the Protos, the ntfy topic and the backup
-credentials. One is wider: the Access token of the Observatory, which invites Guests on the Previews.
+token, the private key of the GitHub App of the organization of the Protos (readable by the platform,
+never by the enclosure of a Proto, which only gets a one-hour token of its own repository), the ntfy
+topic and the backup credentials. One is wider: the Access token of the Observatory, which invites Guests on the Previews.
 Cloudflare scopes it to the whole account, so prefer a Cloudflare account dedicated to Nebula;
 `verify.yml` checks that the Access settings of `cloudflare.yml` are intact. The passwords of code-server and of the Observatory never reach it: only their
 digests do, readable by `dev` only. The Cloudflare administrator token and the Vault password never
