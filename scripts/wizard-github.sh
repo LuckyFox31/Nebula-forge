@@ -294,15 +294,15 @@ app_jwt() {
   printf '%s.%s' "$signed" "$(printf '%s' "$signed" | openssl dgst -sha256 -sign <(printf '%s\n' "$APP_KEY") | b64url)"
 }
 
-# app_get PATH: the body of GET PATH on the GitHub API as the GitHub App; its status in APP_STATUS.
-# The JWT goes through stdin, never on the command line.
+# app_get PATH: GET PATH on the GitHub API as the GitHub App: its body in APP_BODY, its status in APP_STATUS.
+# Never called in $(...), which would keep them in a subshell. The JWT goes through stdin, never on the command line.
 app_get() {
   local answer
   answer=$(printf 'Authorization: Bearer %s' "$(app_jwt)" \
     | curl --silent --max-time 15 --header @- --header 'Accept: application/vnd.github+json' \
         --write-out '\n%{http_code}' "$API/$1") || answer=$'\n000'
   APP_STATUS=${answer##*$'\n'}
-  printf '%s' "${answer%$'\n'*}"
+  APP_BODY=${answer%$'\n'*}
 }
 
 # json EXPRESSION: evaluates EXPRESSION in Python on the JSON of stdin, d; prints its value.
@@ -448,11 +448,13 @@ stage "GitHub App of the server, its key in the Vault"
 APP_ID=$(inv nebula_github_app_id)
 APP_KEY=$(vault_value vault_github_app_private_key)
 CREATE=true
+OLD_APP=""
 if [[ "$APP_ID" =~ ^[0-9]+$ && "$APP_KEY" == *"PRIVATE KEY"* ]]; then
-  APP=$(app_get app)
+  app_get app
   if [[ "$APP_STATUS" == "200" ]]; then
+    OLD_APP=$(json 'd["slug"]' <<< "$APP_BODY")
     printf '  %s✓%s The GitHub App %s exists, and its key in the Vault is valid.\n' "$GREEN" "$RESET" \
-      "$BOLD$(json 'd["slug"]' <<< "$APP")$RESET"
+      "$BOLD$OLD_APP$RESET"
     confirm "Replace it with a new one (its key lost, or leaked)?" || CREATE=false
   else
     warn "GitHub refuses the GitHub App $APP_ID with the key of the Vault ($APP_STATUS): a new one is needed."
@@ -472,19 +474,25 @@ if [[ "$CREATE" == true ]]; then
   export SECRET_VALUE="$APP_KEY"
   vault_set vault_github_app_private_key
   unset SECRET_VALUE
-  if [[ -n "${APP:-}" && "$APP_STATUS" == "200" ]]; then
-    warn "Delete the old App, $(json 'd["slug"]' <<< "$APP"), in the settings of $ORG (opening them now):"
+  if [[ -n "$OLD_APP" ]]; then
+    warn "Delete the old App, $OLD_APP, in the settings of $ORG (opening them now):"
     open_url "https://github.com/organizations/$ORG/settings/apps"
   fi
 fi
 main_reference github_app_private_key
-SLUG=$(app_get app | json 'd["slug"]')
+app_get app
+if [[ "$APP_STATUS" != "200" ]]; then
+  warn "GitHub refuses the GitHub App $APP_ID with the key of the Vault ($APP_STATUS): run the wizard again."
+  exit 1
+fi
+SLUG=$(json 'd["slug"]' <<< "$APP_BODY")
 pause "Press Enter to continue"
 
 # ── Installation ─────────────────────────────────────────────────────────
 stage "Install the App on $ORG, on all its repositories"
 while :; do
-  INSTALLATION=$(app_get "orgs/$ORG/installation")
+  app_get "orgs/$ORG/installation"
+  INSTALLATION=$APP_BODY
   if [[ "$APP_STATUS" == "200" && "$(json 'd["repository_selection"]' <<< "$INSTALLATION")" == "all" ]]; then
     printf '  %s✓%s The App is installed on %s, on all its repositories.\n' "$GREEN" "$RESET" "$ORG"
     break
