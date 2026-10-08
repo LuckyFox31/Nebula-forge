@@ -5,7 +5,7 @@
 # (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
 # Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
 # --tags traefik, --tags code_server, --tags cloudflared, --tags devtools, --tags platform_tools,
-# --tags claude, --tags nebula_cli, --tags observatory, --tags first_light, --tags monitoring,
+# --tags claude, --tags nebula_cli, --tags warden, --tags observatory, --tags first_light, --tags monitoring,
 # --tags backup.
 #
 # First Light, the example Proto, is created once, by the first run after Claude is logged in, and
@@ -77,6 +77,9 @@
       tags: claude
     - role: nebula_cli
       tags: nebula_cli
+    # After claude (lingering of dev) and nebula_cli (the folder of the Protos, Activity).
+    - role: warden
+      tags: warden
     # After traefik (its middleware of the Devices), claude (lingering of dev) and nebula_cli,
     # which the Observatory calls.
     - role: observatory

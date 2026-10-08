@@ -44,12 +44,19 @@ docker_volumes_dir: "{{ docker_remapped_root }}/volumes"
 # Docker refuses userns-remap with its containerd image store: it keeps its own overlay2 storage, and its
 # default bridge, which the builds use under userns-remap. The containers of Nebula that read what root
 # alone may read (Traefik and the socket of Docker) leave it with userns_mode: host.
+# The builds of BuildKit carry their options where the warden cannot read them (ADR 0026): Docker itself
+# refuses them the network of the server and the extended rights (security.insecure), which no build of
+# Nebula uses.
 docker_daemon_config:
   ip: 127.0.0.1
   firewall-backend: iptables
   userns-remap: "{{ docker_userns_user }}"
   features:
     containerd-snapshotter: false
+  builder:
+    entitlements:
+      network-host: false
+      security-insecure: false
 
 # Second lock (ADR 0006): loads the DOCKER-USER rules before Docker starts.
 docker_lock_service: nebula-docker-lock.service

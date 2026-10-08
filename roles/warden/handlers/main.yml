@@ -1,0 +1,13 @@
+---
+# Not when this run just started it: it already runs the new warden, settings and unit.
+- name: Restart the warden
+  ansible.builtin.systemd_service:
+    name: "{{ warden_service }}"
+    scope: user
+    state: restarted
+    daemon_reload: true
+  become: true
+  become_user: "{{ warden_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  when: warden_start is not changed

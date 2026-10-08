@@ -30,7 +30,8 @@ type Verb =
   | "update"
   | "overwrite"
   | "add"
-  | "uninstall";
+  | "uninstall"
+  | "docker";
 
 const VERBS: Record<ActivityAction, Verb> = {
   start: "start",
@@ -79,6 +80,7 @@ const VERBS: Record<ActivityAction, Verb> = {
   "config-plugin-disable": "disable",
   "config-plugin-update": "update",
   "config-plugin-uninstall": "uninstall",
+  docker: "docker",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>

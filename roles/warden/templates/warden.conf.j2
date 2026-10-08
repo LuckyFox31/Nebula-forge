@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Settings of the warden ({{ warden_binary }}, ADR 0026).
+[warden]
+# One folder per Proto: the warden opens a socket of Docker for each, and follows mounts into it.
+protos_dir = {{ warden_protos_dir }}
+# <sockets_dir>/<proto>/docker.sock: the socket of Docker of each Proto.
+sockets_dir = {{ warden_sockets_dir }}
+# The Docker of the server, to which the warden relays what it lets through.
+docker_socket = {{ warden_docker_socket }}
+# Activity, the journal of the Observatory: the warden writes in it each request it refuses.
+activity_file = {{ warden_activity_file }}
+# How often, in seconds, it looks for the Protos created or deleted.
+scan_interval = {{ warden_scan_interval }}

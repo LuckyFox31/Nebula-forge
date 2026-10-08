@@ -222,6 +222,26 @@ describe("Activity", () => {
     ]);
   });
 
+  it("lists the requests of a Proto to its Docker that the warden refused, with their origin", async () => {
+    const session = await signIn();
+    // As the warden writes the refusal of a request docker compose sent from a Claude session (ADR 0026).
+    const message = "the container blog-web-1 of blog is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  web: privileged: gives the container root on the server; remove it";
+    const db = new DatabaseSync(join(directory, "activity.db"));
+    db.prepare("INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, 'failed', ?)").run(
+      clock + 1000,
+      "docker",
+      "blog",
+      "web",
+      "docker",
+      message,
+    );
+    db.close();
+
+    expect((await entries(session)).map(({ action, proto, service, origin, result, error }) => ({ action, proto, service, origin, result, error }))).toEqual([
+      { action: "docker", proto: "blog", service: "web", origin: "docker", result: "failed", error: message },
+    ]);
+  });
+
   it("keeps the actions of the last 90 days only", async () => {
     let session = await signIn();
     await act("shop/start", session);
