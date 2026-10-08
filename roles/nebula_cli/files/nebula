@@ -45,8 +45,11 @@
     nebula github token [<proto>] [--json]
                                  print a token of the GitHub App of the platform, valid one hour: limited to
                                  the repository of the Proto, <organization>/<proto>, to push, pull and open
-                                 pull requests there, never to create or delete a repository; or with every
-                                 permission of the App on the whole organization without one (ADR 0028)
+                                 pull requests there, never to create or delete a repository; or on the whole
+                                 organization without one, read only (ADR 0028)
+    nebula github token --admin [--json]
+                                 the same on the whole organization with every permission of the App, creating
+                                 and deleting repositories included: for the platform alone
     nebula docker clean          remove the images no container uses, the stopped containers and the
                                  build cache; never a volume
     nebula docker clean --dry-run
@@ -696,7 +699,7 @@ def create_github_repository(name, folder, config):
         raise NebulaError(
             f"could not clone {repository} into {folder}: {result.stderr.strip()}\n"
             f"The repository now exists on GitHub: delete it before trying again "
-            f"(GH_TOKEN=$(nebula github token) gh repo delete {repository})"
+            f"(GH_TOKEN=$(nebula github token --admin) gh repo delete {repository})"
         )
     print(f"Cloned it into {folder}")
 
@@ -802,8 +805,13 @@ def proto_github_token(proto, config):
     return {**token, "repository": f"{config['github_org']}/{proto}"}
 
 
-def print_github_token(proto, as_json, config):
-    token = proto_github_token(proto, config) if proto else github_token(config)
+def print_github_token(proto, admin, as_json, config):
+    """The token of a Proto; else, on the whole organization, read only, or with every permission of the App when
+    asked (--admin): the verification and the wizards create and delete test repositories with it."""
+    if proto:
+        token = proto_github_token(proto, config)
+    else:
+        token = github_token(config, permissions=None if admin else READ_PERMISSIONS)
     print(json.dumps(token) if as_json else token["token"])
 
 
@@ -5227,9 +5235,12 @@ def parse_arguments():
     github_actions = github.add_subparsers(dest="action", required=True)
     token_parser = github_actions.add_parser(
         "token", help="print a token of the GitHub App, valid one hour: limited to the repository of a Proto, or on "
-                      "the whole organization of the Protos without one",
+                      "the whole organization of the Protos without one, read only unless --admin",
     )
     token_parser.add_argument("proto", nargs="?", help="a Proto: the token reaches its repository alone")
+    token_parser.add_argument("--admin", action="store_true",
+                              help="without a Proto: every permission of the App, creating and deleting repositories "
+                                   "included; for the platform alone")
     token_parser.add_argument("--json", action="store_true",
                               help='print {"token", "expires_at", "repository"} in JSON, repository with a Proto only')
     docker = commands.add_parser("docker", help="free the disk of Docker, never touching a volume")
@@ -5551,6 +5562,8 @@ def parse_arguments():
             setattr(arguments, field, pulsar)
     if arguments.command == "skill" and arguments.action == "update" and (arguments.source is None) == (not arguments.names):
         skill_update_parser.error("give the Skills to update, or --source and no Skill")
+    if arguments.command == "github" and arguments.admin and arguments.proto:
+        token_parser.error("--admin is for the whole organization: give no Proto with it")
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
     ):
@@ -5626,7 +5639,7 @@ def main():
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "github":
-            print_github_token(arguments.proto, arguments.json, config)
+            print_github_token(arguments.proto, arguments.admin, arguments.json, config)
         elif arguments.command == "docker":
             docker_clean(arguments.dry_run)
         elif arguments.command == "volume" and arguments.action == "list":

@@ -1075,11 +1075,25 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.stdout, "ghs_shop_1\n")
         self.assertEqual(self.github.token_requests()[0]["repositories"], ["shop"])
 
-    def test_github_token_without_a_proto_reaches_the_whole_organization(self):
+    def test_github_token_without_a_proto_reads_the_whole_organization(self):
         result = self.nebula("github", "token")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "ghs_org_1\n")
+        self.assertEqual(self.github.token_requests(), [{"permissions": {"contents": "read"}}])
+
+    def test_github_token_admin_has_every_permission_of_the_app_on_the_organization(self):
+        # Only when asked: the verification and the wizards create and delete test repositories with it.
+        result = self.nebula("github", "token", "--admin", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"token": "ghs_org_1", "expires_at": "2099-01-01T00:00:00Z"})
         self.assertEqual(self.github.token_requests(), [{}])
+
+    def test_github_token_admin_is_never_limited_to_a_proto(self):
+        self.add_proto("shop")
+        result = self.nebula("github", "token", "--admin", "shop")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--admin", result.stderr)
+        self.assertEqual(self.github.requests, [])
 
     def test_github_token_is_asked_with_a_jwt_signed_by_the_key_of_the_app(self):
         self.add_proto("shop")

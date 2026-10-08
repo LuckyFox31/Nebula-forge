@@ -257,9 +257,10 @@ RESULTS=()   # one line per promise checked, shown at the end
 
 # as_dev COMMAND: runs COMMAND on the server as dev, with its systemd user manager in reach.
 as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV env XDG_RUNTIME_DIR=/run/user/\$(id -u $DEV) $1"; }
-# as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos (ADR 0028), which
-# git asks gh for too; ARGUMENTS hold no single quote.
-as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token) && GH_TOKEN=\$token exec gh $1'"; }
+# as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos, every permission
+# of the App (ADR 0028): this run creates and deletes its test repository. git asks gh for it too; ARGUMENTS hold no
+# single quote.
+as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token --admin) && GH_TOKEN=\$token exec gh $1'"; }
 # write_as_dev PATH: writes the input to PATH on the server, as dev.
 write_as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV tee $1 >/dev/null"; }
 # as_dev_script SCRIPT ARGUMENTS...: runs the bash SCRIPT on the server as dev, with ARGUMENTS.
@@ -372,8 +373,9 @@ set -e
 mode=$1 repository=$2 description=$3 name=$4 word=$5
 work=$(mktemp -d)
 trap '"'"'rm -rf "$work"'"'"' EXIT
-# A token of the GitHub App on the organization (ADR 0028): gh reads it, and git asks gh for it.
-GH_TOKEN=$(nebula github token)
+# A token of the GitHub App on the organization, every permission of the App (ADR 0028): this run creates its test
+# repository. gh reads it, and git asks gh for it.
+GH_TOKEN=$(nebula github token --admin)
 export GH_TOKEN
 if [ "$mode" = create ]; then
   gh api --method POST "orgs/${repository%%/*}/repos" -f "name=${repository#*/}" -F private=true \
