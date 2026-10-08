@@ -36,6 +36,9 @@
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
     nebula session restart <proto>
                                  restart it
+    nebula session run <proto>   run the Claude session of a Proto in its enclosure until it ends, as
+                                 claude-rc@<proto> does: Remote Control under the name of the Proto, in a
+                                 hardened container that only sees its folder (ADR 0027)
     nebula docker clean          remove the images no container uses, the stopped containers and the
                                  build cache; never a volume
     nebula docker clean --dry-run
@@ -393,6 +396,12 @@ def load_config():
             "userns_uid": int(section["userns_uid"]),
             "userns_gid": int(section["userns_gid"]),
             "docker_data_root": pathlib.Path(section["docker_data_root"]),
+            "enclosure_image": section["enclosure_image"],
+            "enclosure_container": section["enclosure_container"],
+            "enclosures_dir": pathlib.Path(section["enclosures_dir"]),
+            "enclosure_managed_settings": pathlib.Path(section["enclosure_managed_settings"]),
+            "platform_tools_dir": pathlib.Path(section["platform_tools_dir"]),
+            "warden_wait": float(section.get("warden_wait", "30")),
             "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
@@ -1675,7 +1684,37 @@ def migrate(config):
               *lines, sep="\n")
     if not refused:
         print("The guard would refuse no compose file of a Proto" + (" it could read" if unread else ""))
-    return 1 if left or volumes_left else 0
+    sessions_left = migrate_sessions(config)
+    return 1 if left or volumes_left or sessions_left else 0
+
+
+def migrate_sessions(config):
+    """Gives each Proto the home of its enclosure, with the history its sessions left in the home of dev, then starts
+    again in its enclosure each session that still runs on the server. A stopped session starts in its enclosure
+    when it starts again. Returns whether a session is left to move."""
+    dev_config = read_dev_claude_config()
+    moved, left = [], []
+    for folder in proto_folders(config["protos_dir"]):
+        proto = folder.name
+        if not NAME_PATTERN.fullmatch(proto) or proto == NURSERY:
+            continue
+        try:
+            prepare_enclosure_home(proto, folder, config, dev_config)
+        except NebulaError as error:
+            left.append(f"  {proto}: {error}")
+            continue
+        if session_state(proto) != "active" or enclosure_running(proto, config):
+            continue
+        result = run("systemctl", "--user", "restart", session_unit(proto))
+        if result.returncode != 0:
+            left.append(f"  {proto}: could not restart its Claude session in its enclosure: {result.stderr.strip()}")
+            continue
+        moved.append(proto)
+    if moved:
+        print(f"Moved into their enclosures: {', '.join(moved)}")
+    if left:
+        print("Sessions left to move into their enclosures:", *left, sep="\n")
+    return bool(left)
 
 
 def logs(proto, service, tail, follow, config):
@@ -1711,6 +1750,303 @@ def session_action(action, name, config):
     if result.returncode != 0:
         raise NebulaError(f"could not {action} {subject}: {result.stderr.strip()}")
     print(f"{SESSION_DONE[action]} {subject}")
+
+
+# --- The enclosure of a Proto (ADR 0027) -----------------------------------------------------------------
+#
+# The Claude session of a Proto runs in its enclosure: a container of the image of the enclosures, root only in
+# its namespace of users (userns-remap: the root of the containers on the server), with the powers to manage the
+# files of its Proto and no other, no new privileges, its root file system read only, /tmp and /run in memory. It
+# sees the folder of its Proto at its own path, and nothing else of the Protos; its home, a folder of the platform
+# kept from one start to the next and backed up; the Claude Code of the platform, the global configuration of
+# Claude and the managed settings that lock defaultMode, read only; the login of Claude, which it renews; and the
+# socket of Docker the warden opens for its Proto, as its Docker.
+
+# What the enclosure may do as root of its namespace: give, write and remove the files of its Proto, whoever of its
+# containers wrote them, and stop its own processes. Nothing else.
+ENCLOSURE_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL")
+# The socket of Docker of a Proto, opened by the warden in its runtime folder (warden role), and where the
+# enclosure finds it.
+WARDEN_SOCKETS = "nebula-warden"
+WARDEN_SOCKET = "docker.sock"
+ENCLOSURE_WARDEN_DIR = "/run/nebula-warden"
+# Claude Code reads its managed settings there, above every other setting.
+ENCLOSURE_MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json"
+# The global configuration of Claude, in the home of dev: mounted read only into each enclosure when it exists.
+# Skills, plugins and Mods live there with their paths in the home of dev, which the enclosure keeps.
+GLOBAL_CLAUDE_FILES = (".claude/settings.json", ".claude/CLAUDE.md", ".claude/skills", ".claude/plugins",
+                       ".claude/agents", ".claude/commands", ".claude/output-styles")
+# git and gh of dev, read only, until each enclosure gets a token of its own repository (#145): the same token as
+# the sessions of dev had, the organization of the Protos.
+GLOBAL_GIT_FILES = (".gitconfig", ".config/gh")
+# The login of Claude, shared by every session: an enclosure renews it in place.
+CLAUDE_LOGIN = ".claude/.credentials.json"
+# The label of the enclosure of a Proto, and of its network.
+ENCLOSURE_LABEL = "nebula.enclosure"
+ENCLOSURE_NETWORK = "nebula-enclosure-{proto}"
+# What the platform enforces in the ~/.claude.json of each enclosure, at each start: the trust of the folder of its
+# Proto, the confirmation of Remote Control, and the global MCP servers, those of dev (ADR 0022). What Claude knows
+# of the account of dev is taken at the first start, with the history of the Proto: of the other Protos, nothing.
+ACCOUNT_KEYS = ("oauthAccount",)
+FOREIGN_KEYS = ("projects", "githubRepoPaths", "mcpServers")
+# What a session of the Proto left in the home of dev before its enclosure: taken into its home at its first start.
+SESSION_FOLDERS = (".claude/file-history", ".claude/session-env")
+SESSION_FILES = ".claude/todos"
+CLAUDE_HISTORY = ".claude/history.jsonl"
+
+
+def enclosure_name(proto, config):
+    return config["enclosure_container"].format(proto=proto)
+
+
+def enclosure_home(proto, config):
+    return config["enclosures_dir"] / proto
+
+
+def claude_project_key(folder):
+    """The name of the folder of Claude for the conversations of a project: its path, every character but letters
+    and digits as a dash."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def warden_socket_dir(proto, config):
+    """The folder of the socket of Docker the warden opens for the Proto, once it is there."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    folder = pathlib.Path(runtime) / WARDEN_SOCKETS / proto
+    deadline = time.monotonic() + config["warden_wait"]
+    while not (folder / WARDEN_SOCKET).exists():
+        if time.monotonic() > deadline:
+            raise NebulaError(f"the warden has no socket of Docker for {proto} in {folder}: is nebula-warden "
+                              "running? systemctl --user status nebula-warden")
+        time.sleep(0.1)
+    return folder
+
+
+def read_dev_claude_config():
+    path = pathlib.Path.home() / ".claude.json"
+    try:
+        config = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read {path}: {error}") from None
+    return config if isinstance(config, dict) else {}
+
+
+def enclosure_claude_config(current, folder, dev_config):
+    """The ~/.claude.json of the enclosure: what Claude wrote there, with the keys of the platform."""
+    config = dict(current)
+    for key in ACCOUNT_KEYS:
+        if key in dev_config:
+            config[key] = dev_config[key]
+    config["remoteDialogSeen"] = True
+    config["mcpServers"] = dev_config.get("mcpServers") or {}
+    projects = config["projects"] = dict(config.get("projects") or {})
+    projects[str(folder)] = {**(projects.get(str(folder)) or {}), "hasTrustDialogAccepted": True}
+    return config
+
+
+def seed_enclosure_home(staging, folder, dev_config):
+    """Fills the home of a new enclosure with what the sessions of the Proto left in the home of dev: its
+    conversations, their files and todos, its lines of the history of prompts, and the ~/.claude.json of dev
+    without what it knows of the other Protos."""
+    dev_home = pathlib.Path.home()
+    key = claude_project_key(folder)
+    projects = dev_home / ".claude" / "projects" / key
+    sessions = []
+    if projects.is_dir():
+        shutil.copytree(projects, staging / ".claude" / "projects" / key, symlinks=True)
+        sessions = [path.stem for path in projects.glob("*.jsonl")]
+    for session in sessions:
+        for parent in SESSION_FOLDERS:
+            source = dev_home / parent / session
+            if source.is_dir():
+                shutil.copytree(source, staging / parent / session, symlinks=True)
+        for todo in (dev_home / SESSION_FILES).glob(f"{session}*.json"):
+            (staging / SESSION_FILES).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(todo, staging / SESSION_FILES / todo.name)
+    try:
+        lines = (dev_home / CLAUDE_HISTORY).read_text().splitlines()
+    except OSError:
+        lines = []
+    kept = []
+    for line in lines:
+        try:
+            if json.loads(line).get("project") == str(folder):
+                kept.append(line)
+        except (ValueError, AttributeError):
+            continue
+    if kept:
+        (staging / CLAUDE_HISTORY).parent.mkdir(parents=True, exist_ok=True)
+        (staging / CLAUDE_HISTORY).write_text("\n".join(kept) + "\n")
+    seed = {key: value for key, value in dev_config.items() if key not in FOREIGN_KEYS}
+    project = (dev_config.get("projects") or {}).get(str(folder))
+    if isinstance(project, dict):
+        seed["projects"] = {str(folder): project}
+    config = enclosure_claude_config(seed, folder, dev_config)
+    (staging / ".claude.json").write_text(json.dumps(config, indent=2) + "\n")
+    (staging / ".claude.json").chmod(0o600)
+
+
+# Puts the home of a new enclosure ($1) in place ($2), then gives it to the root of the containers ($3: its id).
+GIVE_HOME_SCRIPT = """\
+mv "$1" "$2"
+find "$2" -exec chown -h "$3:$3" {} +
+chmod 700 "$2"
+"""
+# Gives the home of an enclosure ($1) to the root of the containers ($3) when an interrupted start left it to dev,
+# then prints its ~/.claude.json ($2).
+READ_HOME_SCRIPT = """\
+if [ "$(stat -c %u:%g "$1")" != "$3:$3" ]; then
+  find "$1" -exec chown -h "$3:$3" {} +
+  chmod 700 "$1"
+fi
+if [ -f "$2" ]; then cat "$2"; fi
+"""
+# Replaces the ~/.claude.json of an enclosure ($1) with what comes on the input, its owner the root of the
+# containers ($2).
+WRITE_HOME_CONFIG_SCRIPT = """\
+cat > "$1.nebula"
+chown "$2:$2" "$1.nebula"
+chmod 600 "$1.nebula"
+mv "$1.nebula" "$1"
+"""
+
+
+def prepare_enclosure_home(proto, folder, config, dev_config=None):
+    """Gives the enclosure its home, with the history of its Proto at its first start, and the keys of the platform
+    in its ~/.claude.json at each one. Returns whether the home was created."""
+    home = enclosure_home(proto, config)
+    dev_config = read_dev_claude_config() if dev_config is None else dev_config
+    created = not home.exists()
+    try:
+        if created:
+            config["enclosures_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+            staging = config["enclosures_dir"] / f".{proto}.new"
+            if staging.exists():
+                erase_folder(staging)
+            staging.mkdir(mode=0o700)
+            seed_enclosure_home(staging, folder, dev_config)
+            result = in_container(GIVE_HOME_SCRIPT, staging, home, config["userns_uid"], mounts=[config["enclosures_dir"]])
+        else:
+            path = home / ".claude.json"
+            result = in_container(READ_HOME_SCRIPT, home, path, config["userns_uid"], mounts=[home])
+            if result.returncode == 0:
+                try:
+                    current = json.loads(result.stdout) if result.stdout.strip() else {}
+                except ValueError:
+                    current = {}
+                wanted = enclosure_claude_config(current if isinstance(current, dict) else {}, folder, dev_config)
+                if wanted != current:
+                    result = in_container(WRITE_HOME_CONFIG_SCRIPT, path, config["userns_uid"], mounts=[home],
+                                          input=json.dumps(wanted, indent=2) + "\n")
+    except OSError as error:
+        raise NebulaError(f"could not give the enclosure of {proto} its home {home}: {error}") from None
+    if result.returncode != 0:
+        raise NebulaError(f"could not give the enclosure of {proto} its home {home}: {result.stderr.strip()}")
+    return created
+
+
+def share_with_enclosures(config):
+    """Opens the global configuration of Claude, and git and gh of dev, to the root of the containers in read, and the
+    login of Claude in write: Claude and gh write them for dev alone. Returns the mounts of the enclosure."""
+    dev_home = pathlib.Path.home()
+    read = [dev_home / name for name in GLOBAL_CLAUDE_FILES + GLOBAL_GIT_FILES if (dev_home / name).exists()]
+    login = dev_home / CLAUDE_LOGIN
+    commands = []
+    if read:
+        commands.append(("setfacl", "--recursive", "--modify", f"u:{config['userns_uid']}:rX", *map(str, read)))
+    if login.is_file():
+        commands.append(("setfacl", "--modify", f"u:{config['userns_uid']}:rw", str(login)))
+    for command in commands:
+        try:
+            result = run(*command)
+        except OSError as error:
+            raise NebulaError(f"could not open the configuration of Claude to the enclosures: {error}") from None
+        if result.returncode != 0:
+            raise NebulaError(f"could not open the configuration of Claude to the enclosures: {result.stderr.strip()}")
+    mounts = [mount_option(path, path, read_only=True) for path in read]
+    if login.is_file():
+        mounts.append(mount_option(login, login))
+    return mounts
+
+
+def mount_option(source, target, read_only=False):
+    """A mount of the enclosure: a path that does not exist is refused by Docker, never created."""
+    return f"type=bind,src={source},dst={target}" + (",readonly" if read_only else "")
+
+
+def enclosure_options(proto, folder, socket_dir, mounts, tokens, config):
+    home = pathlib.Path.home()
+    options = ["--rm", "--name", enclosure_name(proto, config), "--hostname", proto, "--init",
+               "--label", f"{ENCLOSURE_LABEL}={proto}", "--network", ENCLOSURE_NETWORK.format(proto=proto),
+               "--cap-drop", "ALL"]
+    options += [option for capability in ENCLOSURE_CAPABILITIES for option in ("--cap-add", capability)]
+    options += ["--security-opt", "no-new-privileges", "--read-only",
+                "--tmpfs", "/tmp:rw,exec,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev",
+                # Remote Control redraws its screen on its output every second: never kept by Docker.
+                "--log-driver", "none"]
+    for mount in [mount_option(enclosure_home(proto, config), home), mount_option(folder, folder),
+                  mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
+                  mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
+                  mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
+        options += ["--mount", mount]
+    options += ["--env", f"HOME={home}", "--env", f"DOCKER_HOST=unix://{ENCLOSURE_WARDEN_DIR}/{WARDEN_SOCKET}"]
+    # By name: Docker takes their values from its own environment, never from its command line.
+    for name in sorted(tokens):
+        options += ["--env", name]
+    options += ["--workdir", str(folder)]
+    return options
+
+
+def run_enclosure(proto, config):
+    """Runs the Claude session of a Proto in its enclosure until it ends, as claude-rc@<proto> does: Remote Control
+    under the name of the Proto, its sessions in the folder of the Proto (same-dir)."""
+    if proto == NURSERY:
+        raise NebulaError("the Nursery runs on the server, out of an enclosure, until it becomes a counter (#147)")
+    folder = existing_proto(proto, config)
+    socket_dir = warden_socket_dir(proto, config)
+    prepare_enclosure_home(proto, folder, config)
+    mounts = share_with_enclosures(config)
+    tokens = read_tokens(config)
+    name = enclosure_name(proto, config)
+    # What a session that ended badly left: docker start would refuse a second container of that name.
+    run("docker", "rm", "--force", name)
+    network = ENCLOSURE_NETWORK.format(proto=proto)
+    if not docker_network_exists(network):
+        result = run("docker", "network", "create", "--label", f"{ENCLOSURE_LABEL}={proto}", network)
+        if result.returncode != 0 and not docker_network_exists(network):
+            raise NebulaError(f"could not create the network of the enclosure of {proto}: {result.stderr.strip()}")
+    command = [config["claude"], "remote-control", "--name", proto, "--spawn", "same-dir"]
+    environment = {**os.environ, **tokens}
+    result = subprocess.run(["docker", "create", *enclosure_options(proto, folder, socket_dir, mounts, tokens, config),
+                             config["enclosure_image"], *command], capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        raise NebulaError(f"could not create the enclosure of {proto}: {result.stderr.strip()}")
+    # Claude reaches the containers of its Proto by their names, already running ones included; the warden joins
+    # it to those started later.
+    result = run("docker", "network", "ls", "--quiet", "--filter", f"label={PROJECT_LABEL}={proto}")
+    for project_network in result.stdout.split() if result.returncode == 0 else []:
+        run("docker", "network", "connect", project_network, name)
+    sys.stdout.flush()
+    os.execvp("docker", ["docker", "start", "--attach", name])
+
+
+def remove_enclosure(proto, config):
+    """Removes the home of the enclosure of a deleted Proto, its history with it, and its network."""
+    home = enclosure_home(proto, config)
+    if home.exists():
+        erase_folder(home)
+    network = ENCLOSURE_NETWORK.format(proto=proto)
+    if docker_network_exists(network):
+        result = run("docker", "network", "rm", network)
+        if result.returncode != 0:
+            raise NebulaError(f"could not remove the network of the enclosure of {proto}: {result.stderr.strip()}")
+
+
+def enclosure_running(proto, config):
+    result = run("docker", "container", "inspect", "--format", "{{.State.Running}}", enclosure_name(proto, config))
+    return result.returncode == 0 and result.stdout.strip() == "true"
 
 
 def delete(name, volumes, config):
@@ -1758,6 +2094,7 @@ def delete(name, volumes, config):
     with previews_lock(config), skills_lock(config):
         erase_folder(folder)
         forget_proto_skills(name, config)
+    remove_enclosure(name, config)
     forget_proto_tokens(config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
@@ -4672,6 +5009,10 @@ def parse_arguments():
     ):
         session_parser = session_actions.add_parser(action, help=help_text)
         session_parser.add_argument("proto", help=f"a Proto, or {NURSERY} for the Nursery")
+    session_run_parser = session_actions.add_parser(
+        "run", help="run the Claude session of a Proto in its enclosure until it ends, as claude-rc@<proto> does",
+    )
+    session_run_parser.add_argument("proto")
     docker = commands.add_parser("docker", help="free the disk of Docker, never touching a volume")
     docker_actions = docker.add_subparsers(dest="action", required=True)
     clean_parser = docker_actions.add_parser(
@@ -5061,6 +5402,8 @@ def main():
             change_plugin(arguments.plugin_action, arguments.plugin, arguments.proto, config)
         elif arguments.command == "config":
             write_config(arguments.file, arguments.proto, arguments.expect, sys.stdin.read(), config)
+        elif arguments.command == "session" and arguments.action == "run":
+            run_enclosure(arguments.proto, config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "docker":
