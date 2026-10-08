@@ -9,21 +9,13 @@
     mode: "0644"
   notify: Restart the Claude sessions
 
-- name: Create the drop-in directory of the Nursery
+# The Nursery runs in its enclosure, as the session of a Proto, by the unit template itself: nebula session run
+# nursery starts it as a counter, which sees no Proto (ADR 0029). The drop-in that ran it on the server, as dev, on
+# the folder of the Protos, goes.
+- name: Remove the drop-in that ran the Nursery out of an enclosure
   ansible.builtin.file:
     path: "{{ claude_rc_unit_dir }}/{{ claude_nursery_service }}.d"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Open the Nursery on the folder of the Protos
-  ansible.builtin.template:
-    src: nursery.conf.j2
-    dest: "{{ claude_rc_unit_dir }}/{{ claude_nursery_service }}.d/nebula.conf"
-    owner: root
-    group: root
-    mode: "0644"
+    state: absent
   notify: Restart the Nursery
 
 # Shared with the observatory role, which runs another service of dev.

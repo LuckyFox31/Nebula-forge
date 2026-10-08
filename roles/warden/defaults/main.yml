@@ -3,7 +3,8 @@
 # docker compose pointed at the socket of a Proto works on the Compose project of that Proto only, and the
 # warden refuses what would give a container root on the server or reach out of the Proto. Next to it, a socket of
 # commands: the nebula of the enclosure (enclosure role) sends it its arguments, and the warden runs with the nebula
-# CLI what the Claude session may ask, on its Proto alone (ADR 0027).
+# CLI what the Claude session may ask, on its Proto alone (ADR 0027). The Nursery has a socket of commands alone,
+# <sockets>/nursery/commands.sock, by which it creates and lists the Protos, and nothing else (ADR 0029).
 warden_binary: /usr/local/bin/nebula-warden
 # Its settings: a path written in the warden itself.
 warden_config: /etc/nebula/warden.conf

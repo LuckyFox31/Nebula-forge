@@ -50,5 +50,5 @@ L'enceinte :
 - **Transitoire**, jusqu'aux tickets suivants de la phase 14 :
   - git et gh de `dev` étaient montés en lecture seule, avec le token de l'organisation, jusqu'à la GitHub App (#145) : depuis l'ADR 0028, seuls les réglages de git de `dev` (`.gitconfig`) sont montés, et git et gh demandent au gardien le jeton limité au dépôt du Proto ;
   - chaque enceinte reçoit tous les tokens MCP, par leur nom, jamais sur la ligne de commande (jusqu'à #146) ;
-  - la Nursery tourne encore sous `dev`, sur le dossier des Protos (jusqu'à #147) ;
+  - la Nursery tournait encore sous `dev`, sur le dossier des Protos, jusqu'à #147 : depuis l'ADR 0029, elle tourne dans sa propre enceinte, en guichet qui crée et liste les Protos sans les voir ;
   - les Pulses et code-server tournent encore sous `dev` (#149, #150), qui garde l'accès aux Protos par des ACL.

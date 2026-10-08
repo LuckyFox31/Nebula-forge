@@ -845,6 +845,7 @@ class NebulaCliTest(unittest.TestCase):
         self.managed_settings = self.root / "etc/managed-settings.json"
         self.tools = self.root / "opt/nebula-tools"
         self.runtime = self.root / "run"
+        self.nursery_instructions = self.root / "etc/nursery/CLAUDE.md"
         self.github = FakeGitHubApi()
         threading.Thread(target=self.github.serve_forever, daemon=True).start()
         self.addCleanup(self.github.server_close)
@@ -867,6 +868,7 @@ class NebulaCliTest(unittest.TestCase):
             f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
+            f"nursery_name = Nursery\nnursery_instructions = {self.nursery_instructions}\n"
             f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
         )
         self.env = {
@@ -3096,9 +3098,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("docker network create --label nebula.enclosure=shop nebula-enclosure-shop", calls)
         self.assertEqual(calls[-1], "docker start --attach nebula-enclosure-shop")
 
-    def test_runs_no_enclosure_for_the_nursery_nor_for_what_is_not_a_proto(self):
+    def test_runs_no_enclosure_for_what_is_not_a_proto(self):
         self.add_proto("shop")
-        for name in ("nursery", "ghost", "..", "-x"):
+        for name in ("ghost", "..", "-x", "Nursery"):
             with self.subTest(name=name):
                 result = self.nebula("session", "run", "--", name)
                 self.assertEqual(result.returncode, 1)
@@ -3268,6 +3270,107 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("could not give the enclosure of shop its home", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(self.home_of("shop").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
+
+    # --- session run: the enclosure of the Nursery (ADR 0029) --------------------------
+
+    def run_nursery(self, **env):
+        """The Nursery in its enclosure, once the warden opened its socket of commands."""
+        socket_path = self.runtime / "nebula-warden" / "nursery" / "commands.sock"
+        socket_path.parent.mkdir(parents=True, exist_ok=True)
+        socket_path.touch()
+        self.nursery_instructions.parent.mkdir(parents=True, exist_ok=True)
+        if not self.nursery_instructions.exists():
+            self.nursery_instructions.write_text("# Nursery\n")
+        return self.nebula("session", "run", "nursery", **env)
+
+    def test_runs_the_nursery_in_a_hardened_enclosure_that_sees_no_proto(self):
+        shop = self.add_proto("shop")
+        result = self.run_nursery()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = self.docker_create()
+        image = arguments.index(ENCLOSURE_IMAGE)
+        options, command = arguments[:image], arguments[image + 1:]
+        # Remote Control under the name of the Nursery, in its empty work folder.
+        self.assertEqual(command, [str(self.claude), "remote-control", "--name", "Nursery", "--spawn", "same-dir"])
+        work = self.home / "nursery"
+        self.assertEqual(self.options(options, "--workdir"), [str(work)])
+        self.assertEqual(self.options(options, "--name"), ["nebula-enclosure-nursery"])
+        self.assertEqual(self.options(options, "--network"), ["nebula-enclosure-nursery"])
+        self.assertNotIn("--userns", options)
+        self.assertNotIn("--privileged", options)
+        # No file of a Proto to manage: no capability at all.
+        self.assertEqual(self.options(options, "--cap-drop"), ["ALL"])
+        self.assertEqual(self.options(options, "--cap-add"), [])
+        self.assertEqual(self.options(options, "--security-opt"), ["no-new-privileges"])
+        self.assertIn("--read-only", options)
+        mounts = self.mounts(options)
+        self.assertEqual(mounts[str(self.home)], (str(self.home_of("nursery")), False))
+        self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "nursery"), False))
+        self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
+        self.assertEqual(mounts["/etc/claude-code/managed-settings.json"], (str(self.managed_settings), True))
+        # Neither a Proto, nor the folder of the Protos, nor Docker, nor git of GitHub.
+        for target, (source, _) in mounts.items():
+            self.assertFalse(pathlib.Path(source).is_relative_to(self.protos), (target, source))
+        self.assertNotIn(str(shop), mounts)
+        environment = self.options(options, "--env")
+        self.assertFalse([value for value in environment if value.startswith(("DOCKER_HOST=", "GIT_CONFIG_"))],
+                         environment)
+        # Its work folder, empty, in its home, given to the root of the containers.
+        self.assertTrue((self.home_of("nursery") / "nursery").is_dir())
+        self.assertEqual(list((self.home_of("nursery") / "nursery").iterdir()), [])
+        self.assertEqual(self.owner(self.home_of("nursery") / "nursery"), REMAPPED)
+        config = json.loads((self.home_of("nursery") / ".claude.json").read_text())
+        self.assertEqual(list(config["projects"]), [str(work)])
+        self.assertTrue(config["projects"][str(work)]["hasTrustDialogAccepted"])
+        self.assertTrue(config["remoteDialogSeen"])
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
+        self.assertIn("docker network create --label nebula.enclosure=nursery nebula-enclosure-nursery", calls)
+        self.assertFalse([call for call in calls if call.startswith(("docker network ls", "docker network connect"))])
+        self.assertEqual(calls[-1], "docker start --attach nebula-enclosure-nursery")
+
+    def test_tells_the_nursery_how_to_create_a_proto_read_only(self):
+        self.assertEqual(self.run_nursery().returncode, 0)
+        mounts = self.mounts(self.docker_create())
+        self.assertEqual(mounts[str(self.home / "nursery" / "CLAUDE.md")], (str(self.nursery_instructions), True))
+
+    def test_never_runs_the_nursery_without_its_instructions(self):
+        socket_path = self.runtime / "nebula-warden" / "nursery" / "commands.sock"
+        socket_path.parent.mkdir(parents=True)
+        socket_path.touch()
+        result = self.nebula("session", "run", "nursery")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the instructions of the Nursery are missing", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
+
+    def test_gives_the_nursery_the_global_tokens_alone(self):
+        self.add_proto("shop")
+        self.mcp_tokens.parent.mkdir(parents=True, exist_ok=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="global"\n')
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_SHOP="shop only"\n')
+        result = self.run_nursery()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([option for option in self.options(self.docker_create(), "--env")
+                          if option.startswith("NEBULA_MCP_")], ["NEBULA_MCP_DOCS"])
+        self.assertNotIn("shop only", (self.root / "enclosure.env").read_text())
+
+    def test_gives_back_its_work_folder_to_a_nursery_that_lost_it(self):
+        self.assertEqual(self.run_nursery().returncode, 0)
+        erase = self.home_of("nursery") / "nursery"
+        erase.rmdir()
+        owners = json.loads(self.owners.read_text())
+        del owners[os.path.abspath(erase)]
+        self.owners.write_text(json.dumps(owners))
+        self.log.write_text("")
+        self.assertEqual(self.run_nursery().returncode, 0)
+        self.assertTrue(erase.is_dir())
+        self.assertEqual(self.owner(erase), REMAPPED)
+
+    def test_waits_for_the_socket_of_commands_of_the_nursery_and_fails_clearly_without_it(self):
+        result = self.nebula("session", "run", "nursery")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the warden has no socket of commands for the Nursery", result.stderr)
         self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
 
     # --- proto delete -----------------------------------------------------------

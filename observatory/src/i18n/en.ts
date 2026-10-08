@@ -250,6 +250,7 @@ const en = {
       eyepiece: "From the Eyepiece",
       docker: "Through Docker",
       session: "From its Claude session",
+      nursery: "From the Nursery",
     },
     guest: "Guest",
     filterProto: "Proto",

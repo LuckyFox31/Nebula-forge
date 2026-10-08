@@ -33,15 +33,15 @@ claude_settings:
 
 # One Remote Control server per Proto (claude-rc@<Proto>), plus the Nursery (claude-rc@nursery),
 # as user units of dev, which linger to start with the server. "nursery" is therefore not a name
-# for a Proto.
+# for a Proto. Each runs in its enclosure; the Nursery under this name in the Claude app (ADR 0029).
 claude_rc_unit_dir: /etc/systemd/user
 claude_nursery_instance: nursery
 claude_nursery_service: "claude-rc@{{ claude_nursery_instance }}.service"
 claude_nursery_name: Nursery
 
 # The global tokens of the MCP servers (ADR 0022): written by nebula config mcp, readable by dev alone, never
-# backed up. The Nursery loads it as its environment, when it exists; nebula session run gives them to each
-# enclosure, with those of its Proto alone: a server refers to a token by ${NEBULA_MCP_...}, never by its value.
+# backed up. nebula session run gives them to each enclosure, with those of its Proto alone, and to the Nursery
+# without any of a Proto: a server refers to a token by ${NEBULA_MCP_...}, never by its value.
 claude_mcp_tokens_file: "{{ claude_home }}/.config/nebula/mcp.env"
 
 # The Claude session of a Proto runs in its enclosure (ADR 0027): claude-rc@<Proto> runs nebula session run,

@@ -1,9 +1,10 @@
 ---
-# The nebula CLI manages the Protos (ADR 0001): it runs as dev, from the Nursery or a terminal.
+# The nebula CLI manages the Protos (ADR 0001): it runs as dev, from a terminal, the Observatory, or the warden for an
+# enclosure (the Nursery and the session of each Proto).
 # It reads its settings from /etc/nebula/nebula.conf, a path written in the CLI itself.
 nebula_cli_binary: /usr/local/bin/nebula
 
-# The folder of the Protos, the one the Nursery is opened on (claude_protos_dir of the claude role).
+# The folder of the Protos (claude_protos_dir of the claude role).
 nebula_cli_protos_dir: /home/dev/protos
 
 # GitHub goes through the GitHub App of the platform, installed on the organization of the Protos (ADR 0028): the
@@ -73,3 +74,8 @@ nebula_cli_enclosure_container: nebula-enclosure-{proto}
 nebula_cli_enclosures_dir: /home/dev/.local/share/nebula/enclosures
 nebula_cli_enclosure_managed_settings: "{{ claude_managed_settings_file }}"
 nebula_cli_platform_tools_dir: "{{ platform_tools_dir }}"
+
+# The Nursery runs in its enclosure too, a counter that sees no Proto (ADR 0029): under this name in the Claude app,
+# in an empty work folder of its home, where these instructions, written by Ansible, are mounted read only.
+nebula_cli_nursery_name: "{{ claude_nursery_name }}"
+nebula_cli_nursery_instructions: /etc/nebula/nursery/CLAUDE.md

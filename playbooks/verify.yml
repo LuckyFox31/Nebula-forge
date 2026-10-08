@@ -106,6 +106,11 @@
     verify_enclosure_a_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_a) }}"
     verify_enclosure_b_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_b) }}"
     verify_enclosure_secret: only for the enclosure of B
+    # The enclosure of the Nursery, and the Proto it creates, deleted at the end (ADR 0029).
+    verify_nursery_enclosure: "{{ nebula_cli_enclosure_container | replace('{proto}', claude_nursery_instance) }}"
+    verify_nursery_proto: nebula-verify-nursery
+    verify_nursery_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_nursery_proto }}"
+    verify_nursery_proto_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_nursery_proto) }}"
     # Two Protos of GitHub, created by nebula proto create with the GitHub App, each with its session in its
     # enclosure (ADR 0028); deleted at the end, with their repositories.
     verify_github_a: nebula-verify-github-a
@@ -2219,38 +2224,58 @@
           {{ verify_claude_linger.stat.exists }}
         quiet: true
 
-    - name: Read the owner and the folder of the process of the Nursery
-      ansible.builtin.stat:
-        path: "/proc/{{ verify_nursery.status.MainPID }}/cwd"
+    # The Nursery is a counter (ADR 0029): its enclosure mounts no Proto, nor the folder of the Protos, and has no
+    # Docker; its work folder is an empty folder of its home.
+    - name: As dev, wait for the enclosure of the Nursery to run, and read it as Docker runs it
+      ansible.builtin.command:
+        argv: [docker, container, inspect, "{{ verify_nursery_enclosure }}"]
       become: true
-      register: verify_nursery_process
+      become_user: "{{ claude_user }}"
+      register: verify_nursery_inspect
+      until: >-
+        verify_nursery_inspect.rc == 0 and (verify_nursery_inspect.stdout | from_json)[0].State.Running
+      retries: 30
+      delay: 2
+      changed_when: false
 
-    - name: Assert that the Nursery runs as dev in the folder of the Protos
-      ansible.builtin.assert:
-        that:
-          - verify_nursery_process.stat.pw_name | default('') == claude_user
-          - verify_nursery_process.stat.lnk_source | default('') == claude_protos_dir
-        fail_msg: >-
-          the Nursery runs as {{ verify_nursery_process.stat.pw_name | default('?') }} in
-          {{ verify_nursery_process.stat.lnk_source | default('?') }}
-        quiet: true
+    - name: Read the user of the server the Nursery runs as, and the process of Claude in its enclosure
+      ansible.builtin.command:
+        argv: [ps, -o, "uid=", -o, "pid=", --ppid, "{{ (verify_nursery_inspect.stdout | from_json)[0].State.Pid }}"]
+      register: verify_nursery_process
+      changed_when: false
 
     - name: Read the binary the process of the Nursery runs
       ansible.builtin.stat:
-        path: "/proc/{{ verify_nursery.status.MainPID }}/exe"
+        path: "/proc/{{ (verify_nursery_process.stdout_lines | first | default('0 0')).split() | last }}/exe"
       become: true
       register: verify_nursery_binary
 
     # The current version, or the previous one the platform keeps when the timer updated it since the start.
-    - name: Assert that the Nursery runs the Claude Code of the platform
+    - name: Assert that the Nursery runs hardened in its enclosure, sees no Proto, and runs the Claude Code of the platform
       vars:
+        verify_nursery_container: "{{ (verify_nursery_inspect.stdout | from_json)[0] }}"
+        verify_nursery_sources: "{{ verify_nursery_container.Mounts | map(attribute='Source') | list }}"
         verify_nursery_exe: "{{ verify_nursery_binary.stat.lnk_source | default('?') }}"
       ansible.builtin.assert:
         that:
+          - (verify_nursery_process.stdout_lines | first | default('')).split() | first == docker_userns_uid | string
+          - verify_nursery_container.Config.WorkingDir == claude_home ~ '/nursery'
+          - verify_nursery_sources | select('match', nebula_cli_protos_dir ~ '(/|$)') | list == []
+          - verify_nursery_sources | select('search', 'docker\\.sock$') | list == []
+          - verify_nursery_container.Config.Env | select('match', 'DOCKER_HOST=') | list == []
+          - not verify_nursery_container.HostConfig.Privileged
+          - verify_nursery_container.HostConfig.UsernsMode == ''
+          - verify_nursery_container.HostConfig.ReadonlyRootfs
+          - verify_nursery_container.HostConfig.CapDrop == ['ALL']
+          - verify_nursery_container.HostConfig.CapAdd | default([], true) == []
+          - verify_nursery_container.HostConfig.SecurityOpt == ['no-new-privileges']
           - verify_nursery_exe is match(platform_tools_claude_dir ~ '/versions/[^/]+$')
         fail_msg: >-
-          the Nursery runs {{ verify_nursery_exe }}, not a Claude Code of {{ platform_tools_claude_dir }}/versions:
-          apply site.yml --tags claude, which restarts the sessions
+          the Nursery runs as {{ verify_nursery_process.stdout | trim }} (expected {{ docker_userns_uid }}), in
+          {{ verify_nursery_container.Config.WorkingDir }}, with the mounts {{ verify_nursery_sources }} and
+          {{ verify_nursery_container.HostConfig | to_json }}, and runs {{ verify_nursery_exe }}, not a Claude Code
+          of {{ platform_tools_claude_dir }}/versions: apply site.yml --tags claude,nebula_cli,warden, which
+          restarts it
         quiet: true
 
     # The screen Remote Control redraws every second stays out of the journal: the process of the
@@ -3959,6 +3984,142 @@
             fail_msg: >-
               {{ verify_enclosure_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
               remains after nebula proto delete: {{ verify_enclosure_cleanup.results | map(attribute='stderr') | list }}
+            quiet: true
+
+    # --- The Nursery, a counter (ADR 0029) ------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the Nursery
+      ansible.builtin.stat:
+        path: "{{ verify_nursery_proto_dir }}"
+      become: true
+      register: verify_nursery_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the Nursery
+      ansible.builtin.assert:
+        that: not verify_nursery_existing.stat.exists
+        fail_msg: "{{ verify_nursery_proto_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    # From the enclosure of the Nursery, a local Proto is created and listed: it gets its folder, its enclosure and
+    # its Claude session. Its folder, the other Protos, Docker and the rest of nebula stay out of reach. Deleted at
+    # the end, with its enclosure.
+    - name: Check that the Nursery creates and lists the Protos, and sees into none
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        - name: From the enclosure of the Nursery, create a test Proto, then list the Protos
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', verify_nursery_enclosure, 'nebula', 'proto'] + item }}"
+          loop:
+            - [create, --local, "{{ verify_nursery_proto }}"]
+            - [list]
+            - [list, --json]
+          loop_control:
+            label: "{{ item | join(' ') }}"
+          register: verify_nursery_commands
+          changed_when: item[0] == 'create'
+          failed_when: false
+
+        - name: Wait for the enclosure of the test Proto of the Nursery to run
+          ansible.builtin.command:
+            argv: [docker, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ verify_nursery_proto_name }}"]
+          register: verify_nursery_proto_running
+          until: verify_nursery_proto_running.stdout == 'true'
+          retries: 30
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: Read the Claude session of the test Proto of the Nursery
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_nursery_proto }}.service"
+            scope: user
+          register: verify_nursery_proto_session
+
+        - name: From the enclosure of the Nursery, try to read the test Proto, the folder of the Protos and Docker, and to change its instructions
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_nursery_enclosure }}", sh, -c, "{{ item }}"]
+          loop:
+            - ls -a {{ verify_nursery_proto_dir }}
+            - ls {{ nebula_cli_protos_dir }}
+            - docker container ls
+            - echo changed >> {{ claude_home }}/nursery/CLAUDE.md
+            - ls -A {{ claude_home }}/nursery
+          register: verify_nursery_refused
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of the Nursery, ask nebula for the test Proto and for a token of GitHub
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', verify_nursery_enclosure, 'nebula'] + item }}"
+          loop:
+            - [proto, show, "{{ verify_nursery_proto }}"]
+            - [proto, start, "{{ verify_nursery_proto }}"]
+            - [github, token]
+          loop_control:
+            label: "{{ item | join(' ') }}"
+          register: verify_nursery_commands_refused
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the Nursery creates and lists a Proto, and reaches nothing of it
+          vars:
+            verify_nursery_listed: "{{ (verify_nursery_commands.results[2].stdout or '{}') | from_json }}"
+            verify_nursery_refused_rc: "{{ verify_nursery_refused.results | map(attribute='rc') | list }}"
+          ansible.builtin.assert:
+            that:
+              - verify_nursery_commands.results | map(attribute='rc') | list == [0, 0, 0]
+              - verify_nursery_commands.results[1].stdout is search('^' ~ verify_nursery_proto ~ ' ', multiline=true)
+              - verify_nursery_listed.protos | default([]) | map(attribute='name') | select('equalto', verify_nursery_proto) | list | length == 1
+              - verify_nursery_proto_running.stdout == 'true'
+              - verify_nursery_proto_session.status.ActiveState | default('') == 'active'
+              - verify_nursery_proto_session.status.UnitFileState | default('') == 'enabled'
+              - verify_nursery_refused_rc[:4] | select('equalto', 0) | list == []
+              - verify_nursery_refused.results[4].rc == 0
+              - verify_nursery_refused.results[4].stdout_lines | reject('equalto', 'CLAUDE.md') | list == []
+              - verify_nursery_commands_refused.results | map(attribute='rc') | list == [6, 6, 6]
+              - "'refused in the Nursery' in verify_nursery_commands_refused.results[0].stderr"
+            fail_msg: >-
+              nebula proto create, list and list --json from the Nursery:
+              {{ verify_nursery_commands.results | map(attribute='rc') | list }}
+              {{ verify_nursery_commands.results | map(attribute='stdout') | list }}
+              {{ verify_nursery_commands.results | map(attribute='stderr') | list }}; the enclosure of the test Proto
+              runs: {{ verify_nursery_proto_running.stdout }}; its session is
+              {{ verify_nursery_proto_session.status.ActiveState | default('missing') }} and
+              {{ verify_nursery_proto_session.status.UnitFileState | default('missing') }}; reading the test Proto, the
+              folder of the Protos, Docker, writing its instructions and listing the work folder: {{ verify_nursery_refused_rc }}
+              {{ verify_nursery_refused.results | map(attribute='stdout') | list }}; nebula proto show, start and
+              github token: {{ verify_nursery_commands_refused.results | map(attribute='rc') | list }}
+              {{ verify_nursery_commands_refused.results | map(attribute='stderr') | list }}
+              (site.yml --tags claude,nebula_cli,warden)
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the Nursery and its enclosure
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_nursery_proto }}", --volumes]
+          register: verify_nursery_cleanup
+          changed_when: verify_nursery_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the test Proto of the Nursery is gone, its home with it
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_nursery_proto_dir }}"
+            - "{{ nebula_cli_enclosures_dir }}/{{ verify_nursery_proto }}"
+          register: verify_nursery_gone
+
+        - name: Assert that the test Proto of the Nursery is gone
+          ansible.builtin.assert:
+            that: verify_nursery_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_nursery_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+              remains after nebula proto delete: {{ verify_nursery_cleanup.stderr | default('') }}
             quiet: true
 
     # --- The GitHub App: a token of the repository of its Proto alone (ADR 0028) ------
