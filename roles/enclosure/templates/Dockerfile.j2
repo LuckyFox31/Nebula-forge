@@ -1,5 +1,5 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
-# The image of the enclosures (ADR 0027). Its tag is the digest of this file: changed, it is built again.
+# The image of the enclosures (ADR 0027). Its tag is the digest of this file and of nebula: changed, it is built again.
 FROM {{ enclosure_base_image }}
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -37,5 +37,8 @@ RUN apt-get update; \
     rm -rf /var/lib/apt/lists/* /tmp/code-server.deb
 
 RUN ln -s {{ enclosure_claude_binary }} /usr/local/bin/claude
+# nebula in the enclosure, executable in the build context: it only asks the warden, by the socket of commands of
+# the Proto.
+COPY nebula /usr/local/bin/nebula
 
 ENV LANG=C.UTF-8

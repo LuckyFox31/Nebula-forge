@@ -178,7 +178,7 @@ const en = {
     title: "Activity",
     sortNewest: "Sort by time, newest first",
     sortOldest: "Sort by time, oldest first",
-    description: "Every action of the Observatory, and each compose file or request to Docker refused to a Proto, kept 90 days.",
+    description: "Every action of the Observatory or of the Claude session of a Proto, and each compose file, request to Docker or command refused to a Proto, kept 90 days.",
     label: "{verb} {subject}",
     done: "{action}: done",
     verbs: {
@@ -208,6 +208,7 @@ const en = {
       add: "Add",
       uninstall: "Uninstall",
       docker: "Use Docker on",
+      nebula: "Use nebula on",
     },
     subjects: {
       service: "{service} of {proto}",
@@ -248,6 +249,7 @@ const en = {
       cli: "From the CLI",
       eyepiece: "From the Eyepiece",
       docker: "Through Docker",
+      session: "From its Claude session",
     },
     guest: "Guest",
     filterProto: "Proto",

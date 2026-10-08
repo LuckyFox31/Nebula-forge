@@ -6,6 +6,9 @@
                                  the same with a local git repository, without GitHub
     nebula proto list            list the Protos, their Previews and the state of their Claude session
     nebula proto list --json     the same in JSON, with their services: see nebula proto list --help
+    nebula proto show <proto> [--json]
+                                 print the state of a Proto, its services, Previews and Claude session; in
+                                 JSON, as an entry of nebula proto list --json
     nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input] [--origin O]
                                  expose a service of a Proto as a Preview, on a subdomain
     nebula proto expose <proto> <service> --propose
@@ -145,8 +148,8 @@ another container, the security_opt that turn off seccomp, AppArmor or no-new-pr
 docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
 that is not of the Proto, the project name of another Proto. It prints one line per refusal (service, key, why, fix),
 exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
-origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, which writes its
-own actions in Activity itself).
+origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session when the
+warden relays the command of an enclosure, each of which writes its own actions in Activity itself).
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -237,11 +240,17 @@ PROTO_LABEL = "nebula.proto"
 # The networks of a container, as docker container inspect prints them with this format.
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
-# Who asks nebula for an action, as Activity names it: a terminal or a Claude session (cli), the
-# Eyepiece, or the Observatory, which writes its own actions in Activity itself.
-ORIGINS = ("cli", "eyepiece", "observatory")
+# Who asks nebula for an action, as Activity names it: a terminal (cli), the Eyepiece, the Observatory, or the
+# Claude session of a Proto from its enclosure, through the warden (session). The Observatory and the warden write
+# the actions they ask for in Activity themselves, refused or not.
+ORIGINS = ("cli", "eyepiece", "observatory", "session")
 DEFAULT_ORIGIN = "cli"
-OBSERVATORY_ORIGIN = "observatory"
+# The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
+# of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
+# enclosure joins the networks of the containers it starts. The rest of Docker (Traefik, the networks of the Previews,
+# the throwaway containers of nebula) stays the platform's.
+COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
+SELF_RECORDING_ORIGINS = ("observatory", "session")
 # The namespaces a container may share with the server (host) or another container (container:<name>):
 # the guard of the compose files lets a service share them only with a service of its own compose file.
 NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "userns_mode": "users",
@@ -422,7 +431,10 @@ def managed_settings(text, path):
 
 
 def run(*command, cwd=None, input=None):
-    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input)
+    environment = None
+    if command[:2] == ("docker", "compose") and (host := os.environ.get(COMPOSE_HOST_VARIABLE)):
+        environment = {**os.environ, "DOCKER_HOST": host}
+    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input, env=environment)
 
 
 def write_atomically(path, text, mode):
@@ -772,6 +784,25 @@ def describe_proto(folder, config):
     }
 
 
+def show_proto(name, as_json, config):
+    proto = describe_proto(existing_proto(name, config), config)
+    if as_json:
+        print(json.dumps(proto, indent=2))
+        return
+    print(f"{proto['name']}: {proto['status']}, in {proto['path']}")
+    for service in proto["services"]:
+        health = f" ({service['health']})" if service["health"] else ""
+        print(f"  {service['name']}: {service['state']}{health}")
+    if proto["error"]:
+        print(f"  {proto['error']}")
+    for preview in proto["previews"]:
+        target = f"{preview['service']}:{preview['port']}" if preview["service"] else "a route nebula did not generate"
+        print(f"Preview: {preview['url']} -> {target}")
+    print(f"Claude session: {proto['session']}")
+    if proto["github"]:
+        print(f"GitHub: {proto['github']}")
+
+
 def list_protos_json(config):
     protos = [describe_proto(folder, config) for folder in proto_folders(config["protos_dir"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
@@ -1031,7 +1062,8 @@ def compose_refusals(folder, compose, config):
 
 def check_compose(folder, compose, action, service, origin, config):
     """The guard of the compose files: refuses to launch one that would give a container root on the
-    server, or reach out of the Proto, and writes the refusal in Activity, unless the Observatory asked."""
+    server, or reach out of the Proto, and writes the refusal in Activity, unless the Observatory or the warden
+    asked, which write it themselves."""
     lines = compose_refusals(folder, compose, config)
     if not lines:
         return
@@ -1040,7 +1072,7 @@ def check_compose(folder, compose, action, service, origin, config):
         "reach out of the Proto. Fix each line in the compose file, then try again:",
         *lines,
     ])
-    if origin != OBSERVATORY_ORIGIN:
+    if origin not in SELF_RECORDING_ORIGINS:
         record_refusal(folder.name, action, service, origin, message, config)
     raise ComposeRefused(message)
 
@@ -4939,6 +4971,13 @@ def parse_arguments():
     list_parser.add_argument(
         "--json", action="store_true", help="print them in JSON, with their services: format below",
     )
+    show_parser = actions.add_parser(
+        "show", help="print the state of a Proto, its services, Previews and Claude session",
+    )
+    show_parser.add_argument("proto")
+    show_parser.add_argument(
+        "--json", action="store_true", help="print it in JSON, as an entry of nebula proto list --json",
+    )
     expose_parser = actions.add_parser(
         "expose", help="expose a service of a Proto as a Preview, behind Cloudflare Access",
         epilog=PROPOSE_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -5434,6 +5473,8 @@ def main():
             delete(arguments.proto, arguments.volumes, config)
         elif arguments.action == "migrate":
             return migrate(config)
+        elif arguments.action == "show":
+            show_proto(arguments.proto, arguments.json, config)
         elif arguments.json:
             list_protos_json(config)
         else:

@@ -4,6 +4,8 @@ The warden runs as a command, with its settings in a temporary folder; the Docke
 daemon on a socket of its own, which answers like Docker just enough for docker compose and records what it
 receives. The requests sent to the warden are those docker compose sends, their bodies included; when the
 docker CLI and its compose plugin are installed, a few tests run docker compose itself against the warden.
+The commands of an enclosure go to its socket of commands through the nebula of the enclosure itself
+(roles/enclosure/files/nebula), and the warden runs them with a fake nebula CLI, which records its arguments.
 
 Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
@@ -30,6 +32,7 @@ import unittest
 import urllib.parse
 
 WARDEN = pathlib.Path(__file__).parent.parent / "roles/warden/files/nebula-warden"
+CLIENT = pathlib.Path(__file__).parent.parent / "roles/enclosure/files/nebula"
 API = "/v1.54"
 PROJECT = "com.docker.compose.project"
 SERVICE = "com.docker.compose.service"
@@ -383,6 +386,26 @@ class WardenTest(unittest.TestCase):
         threading.Thread(target=self.docker.serve_forever, daemon=True).start()
         self.addCleanup(self.docker.server_close)
         self.addCleanup(self.docker.shutdown)
+        # The nebula CLI of the platform: records its arguments, one JSON array per line, and answers as
+        # nebula-answer.json says, if there.
+        self.cli_calls = self.root / "nebula-calls"
+        self.cli_answer = self.root / "nebula-answer.json"
+        fake_cli = self.root / "nebula"
+        fake_cli.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys, time
+            with open({str(self.cli_calls)!r}, "a") as calls:
+                calls.write(json.dumps(sys.argv[1:]) + "\\n")
+            with open({str(self.cli_calls)!r} + ".compose", "a") as hosts:
+                hosts.write(os.environ.get("NEBULA_COMPOSE_HOST", "") + "\\n")
+            answer = pathlib.Path({str(self.cli_answer)!r})
+            answer = json.loads(answer.read_text()) if answer.exists() else {{}}
+            time.sleep(answer.get("sleep", 0))
+            sys.stdout.write(answer.get("stdout", ""))
+            sys.stderr.write(answer.get("stderr", ""))
+            sys.exit(answer.get("status", 0))
+        """))
+        fake_cli.chmod(0o755)
         config = self.root / "warden.conf"
         config.write_text(textwrap.dedent(f"""\
             [warden]
@@ -392,12 +415,15 @@ class WardenTest(unittest.TestCase):
             activity_file = {self.activity}
             scan_interval = 0.1
             enclosure_container = nebula-enclosure-{{proto}}
+            nebula_cli = {fake_cli}
+            command_timeout = 3
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop_warden)
         for proto in self.PROTOS:
-            self.wait_for(lambda proto=proto: self.socket(proto).exists(), f"the socket of {proto}")
+            self.wait_for(lambda proto=proto: self.socket(proto).exists() and self.commands_socket(proto).exists(),
+                          f"the sockets of {proto}")
 
     def stop_warden(self):
         self.warden.terminate()
@@ -416,6 +442,9 @@ class WardenTest(unittest.TestCase):
 
     def socket(self, proto):
         return self.sockets_dir / proto / "docker.sock"
+
+    def commands_socket(self, proto):
+        return self.sockets_dir / proto / "commands.sock"
 
     def request(self, method, path, body=None, proto="shop", headers=None):
         """A request to the socket of a Proto: its status and its body, as JSON when it is."""
@@ -991,6 +1020,196 @@ class CreationPolicy(ProtoObjects):
         self.assertRefused("DELETE", "/images/shop-admin-web", says=["is not of the Proto shop"])
         self.docker.add_image("shop-api", {PROJECT: "shop"})
         self.assertRefused("DELETE", "/images/shop-api?force=1", says=["with force is refused"])
+
+class Commands(WardenTest):
+    """The socket of commands of the enclosure of a Proto, as the nebula of the enclosure reaches it."""
+
+    def nebula(self, *arguments, proto="shop"):
+        """nebula in the enclosure of a Proto: its status, output and errors."""
+        return subprocess.run([sys.executable, str(CLIENT), *arguments], capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL,
+                              env={**os.environ, "NEBULA_COMMANDS_SOCKET": str(self.commands_socket(proto))})
+
+    def cli_called(self):
+        """What the warden asked of the nebula CLI of the platform."""
+        if not self.cli_calls.exists():
+            return []
+        return [json.loads(line) for line in self.cli_calls.read_text().splitlines()]
+
+    def answer_with(self, **answer):
+        self.cli_answer.write_text(json.dumps(answer))
+
+    def assertCommandRefused(self, *arguments, says=(), proto="shop"):
+        result = self.nebula(*arguments, proto=proto)
+        self.assertEqual(result.returncode, 6, result)
+        for text in says:
+            self.assertIn(text, result.stderr)
+        self.assertEqual(self.cli_called(), [], f"nebula {' '.join(arguments)} must not reach the CLI")
+        return result.stderr
+
+    def test_relays_each_command_of_the_session_to_the_cli_on_its_proto(self):
+        cases = (
+            (("proto", "show", "shop"), ["proto", "show", "--", "shop"]),
+            (("proto", "show", "shop", "--json"), ["proto", "show", "--json", "--", "shop"]),
+            (("proto", "start", "shop"), ["proto", "start", "--origin=session", "--", "shop"]),
+            (("proto", "stop", "shop"), ["proto", "stop", "--", "shop"]),
+            (("proto", "restart", "shop"), ["proto", "restart", "--origin=session", "--", "shop"]),
+            (("proto", "restart", "shop", "web"), ["proto", "restart", "--origin=session", "--", "shop", "web"]),
+            (("proto", "expose", "shop", "web"),
+             ["proto", "expose", "--no-input", "--origin=session", "--", "shop", "web"]),
+            (("proto", "expose", "shop", "web", "--subdomain=-shop", "--port", "8080"),
+             ["proto", "expose", "--no-input", "--origin=session", "--subdomain=-shop", "--port=8080", "--", "shop", "web"]),
+            (("proto", "expose", "shop", "web", "--propose"), ["proto", "expose", "--propose", "--", "shop", "web"]),
+            (("proto", "unexpose", "shop", "web"), ["proto", "unexpose", "--origin=session", "--", "shop", "web"]),
+        )
+        for arguments, relayed in cases:
+            with self.subTest(arguments=arguments):
+                self.cli_calls.unlink(missing_ok=True)
+                result = self.nebula(*arguments)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(self.cli_called(), [relayed])
+
+    def test_has_the_cli_launch_the_compose_file_through_the_socket_of_docker_of_the_proto(self):
+        # docker compose, run by nebula for the enclosure, meets the policy of the warden as in the enclosure itself.
+        self.nebula("proto", "start", "shop")
+        self.nebula("proto", "expose", "blog", "web", proto="blog")
+        hosts = pathlib.Path(f"{self.cli_calls}.compose").read_text().splitlines()
+        self.assertEqual(hosts, [f"unix://{self.socket('shop')}", f"unix://{self.socket('blog')}"])
+
+    def test_gives_back_the_output_errors_and_status_of_the_cli(self):
+        self.answer_with(stdout='{"name": "shop"}\n', stderr="nebula: a warning\n", status=0)
+        result = self.nebula("proto", "show", "shop", "--json")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '{"name": "shop"}\n', "nebula: a warning\n"))
+        self.answer_with(stderr="nebula: error: the compose file of shop is refused\n", status=5)
+        result = self.nebula("proto", "start", "shop")
+        self.assertEqual((result.returncode, result.stderr), (5, "nebula: error: the compose file of shop is refused\n"))
+
+    def test_writes_each_action_of_the_session_in_activity_and_never_a_reading(self):
+        self.nebula("proto", "show", "shop", "--json")
+        self.nebula("proto", "expose", "shop", "web", "--propose")
+        self.nebula("proto", "expose", "shop", "web", "--port", "80")
+        self.nebula("proto", "restart", "shop", "web")
+        self.answer_with(stderr="nebula: error: the compose file of shop is refused: it would give a container root\n",
+                         status=5)
+        self.nebula("proto", "start", "shop")
+        self.assertEqual(self.activity_entries(), [
+            ("expose", "shop", "web", "session", "succeeded", None),
+            ("restart", "shop", "web", "session", "succeeded", None),
+            # The message as the CLI prints it, without its prefix, as the Observatory keeps it.
+            ("start", "shop", None, "session", "failed", "the compose file of shop is refused: it would give a container root"),
+        ])
+
+    def test_refuses_a_command_on_another_proto(self):
+        for arguments in (("proto", "start", "blog"), ("proto", "show", "blog"), ("proto", "expose", "blog", "web"),
+                          ("proto", "unexpose", "--", "blog", "web")):
+            with self.subTest(arguments=arguments):
+                message = self.assertCommandRefused(*arguments, says=["acts on shop alone", "blog"])
+        self.assertIn("nebula proto unexpose blog web", message)
+        self.assertEqual({entry[:5] for entry in self.activity_entries()},
+                         {("nebula", "shop", None, "session", "failed")})
+
+    def test_refuses_what_the_platform_alone_does_with_a_clear_message(self):
+        for arguments, says in (
+            (("guests", "write", "--expect", "none"), "the Guests are managed from the Observatory"),
+            (("config", "show", "--global"), "the configuration of Claude"),
+            (("config", "mcp", "set", "linear", "--proto", "shop", "--expect", "none"), "the configuration of Claude"),
+            (("skill", "add", "mattpocock/skills", "--skill", "tdd", "--proto", "shop"), "Skills"),
+            (("pulsar", "create", "shop", "nightly", "--shell", "true", "--schedule", "daily"), "the Pulsars"),
+            (("pulsar", "pause-all"), "the Pulsars"),
+            (("pulse", "list"), "the Pulsars"),
+            (("proto", "delete", "shop", "--volumes"), "deleted from the Observatory"),
+            (("proto", "create", "evil"), "the Nursery"),
+            (("proto", "list", "--json"), "the Nursery"),
+            (("proto", "logs", "shop", "web"), "docker compose logs"),
+            (("proto", "migrate"), "the platform"),
+            (("session", "restart", "shop"), "the Claude sessions"),
+            (("docker", "clean"), "docker compose down"),
+            (("volume", "delete", "blog_data"), "docker compose down"),
+            (("activity", "record", "--action", "start"), "nebula offers nothing else here"),
+            (("proto", "rename", "shop", "evil"), "nebula offers nothing else here"),
+        ):
+            with self.subTest(arguments=arguments):
+                message = self.assertCommandRefused(*arguments, says=[says, "refused in the enclosure of shop",
+                                                                      "proto show, start, stop, restart, expose, unexpose"])
+                self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
+        self.assertEqual(len(self.activity_entries()), 17)
+        self.assertEqual({entry[:5] for entry in self.activity_entries()},
+                         {("nebula", "shop", None, "session", "failed")})
+
+    def test_knows_the_proto_by_its_socket(self):
+        self.assertEqual(self.nebula("proto", "start", "blog", proto="blog").returncode, 0)
+        self.assertEqual(self.cli_called(), [["proto", "start", "--origin=session", "--", "blog"]])
+        self.cli_calls.unlink()
+        self.assertCommandRefused("proto", "start", "shop", proto="blog", says=["acts on blog alone"])
+        self.assertEqual(self.activity_entries()[0][:5], ("start", "blog", None, "session", "succeeded"))
+
+    def test_passes_no_option_the_session_does_not_offer(self):
+        for arguments in (("proto", "start", "shop", "--origin", "observatory"), ("proto", "expose", "shop", "web", "--ask"),
+                          ("proto", "stop"), ("proto", "show", "shop", "extra"), ("proto", "show", "-shop"),
+                          ("proto", "expose", "shop", "web", "--port", "http")):
+            with self.subTest(arguments=arguments):
+                result = self.nebula(*arguments)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("usage: nebula", result.stderr)
+        self.assertEqual(self.cli_called(), [])
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_explains_what_the_enclosure_offers(self):
+        for arguments in ((), ("--help",), ("proto", "--help"), ("proto", "expose", "--help")):
+            with self.subTest(arguments=arguments):
+                result = self.nebula(*arguments)
+                self.assertEqual(result.returncode, 0 if arguments else 2, result)
+                self.assertIn("usage: nebula", result.stdout + result.stderr)
+        result = self.nebula("--help")
+        self.assertIn("in the enclosure of shop", result.stdout)
+        self.assertIn("expose", result.stdout)
+        self.assertNotIn("guests", result.stdout)
+        self.assertEqual(self.cli_called(), [])
+
+    def test_stops_a_command_that_runs_too_long(self):
+        self.answer_with(sleep=10)
+        started = time.monotonic()
+        result = self.nebula("proto", "start", "shop")
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("took longer than 3 seconds", result.stderr)
+        self.assertEqual(self.activity_entries()[0][:5], ("start", "shop", None, "session", "failed"))
+
+    def test_answers_a_request_it_cannot_read_with_an_error(self):
+        for request in (b"not json\n", b'{"arguments": "proto"}\n', b'{"arguments": [1]}\n', b"x" * 70000 + b"\n"):
+            with self.subTest(request=request[:20]):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.connect(str(self.commands_socket("shop")))
+                    client.sendall(request)
+                    client.shutdown(socket.SHUT_WR)
+                    answer = json.loads(client.makefile("rb").readline())
+                self.assertEqual(answer["status"], 2)
+                self.assertIn("cannot read the request", answer["stderr"])
+        self.assertEqual(self.cli_called(), [])
+
+    def test_drops_a_caller_that_never_sends_its_request(self):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(self.commands_socket("shop")))
+            client.settimeout(15)
+            started = time.monotonic()
+            answer = json.loads(client.makefile("rb").readline())
+            self.assertLess(time.monotonic() - started, 12)
+        self.assertEqual(answer["status"], 2)
+        self.assertIn("cannot read the request", answer["stderr"])
+        self.assertEqual(self.nebula("proto", "show", "shop").returncode, 0)
+
+    def test_says_so_when_the_warden_does_not_answer(self):
+        self.stop_warden()
+        result = self.nebula("proto", "show", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the warden does not answer", result.stderr)
+
+    def test_opens_the_socket_of_commands_to_the_root_of_the_containers(self):
+        self.assertEqual(oct(self.commands_socket("shop").stat().st_mode & 0o777), "0o666")
+        (self.protos_dir / "late").mkdir()
+        self.wait_for(lambda: self.commands_socket("late").exists(), "the socket of commands of late")
+        shutil.rmtree(self.protos_dir / "late")
+        self.wait_for(lambda: not (self.sockets_dir / "late").exists(), "the end of the sockets of late")
 
 
 def compose_installed():

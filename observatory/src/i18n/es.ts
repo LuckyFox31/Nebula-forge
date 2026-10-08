@@ -176,7 +176,7 @@ const es: Messages = {
     title: "Actividad",
     sortNewest: "Ordenar por fecha, el más reciente primero",
     sortOldest: "Ordenar por fecha, el más antiguo primero",
-    description: "Cada acción del Observatory, y cada compose o petición a Docker rechazados a un Proto, guardados 90 días.",
+    description: "Cada acción del Observatory o de la sesión de Claude de un Proto, y cada compose, petición a Docker o comando rechazados a un Proto, guardados 90 días.",
     label: "{verb} {subject}",
     done: "{action}: hecho",
     verbs: {
@@ -206,6 +206,7 @@ const es: Messages = {
       add: "Añadir",
       uninstall: "Desinstalar",
       docker: "Usar Docker en",
+      nebula: "Usar nebula en",
     },
     subjects: {
       service: "{service} de {proto}",
@@ -246,6 +247,7 @@ const es: Messages = {
       cli: "Desde la CLI",
       eyepiece: "Desde el Eyepiece",
       docker: "Por Docker",
+      session: "Desde su sesión de Claude",
     },
     guest: "Invitado",
     filterProto: "Proto",

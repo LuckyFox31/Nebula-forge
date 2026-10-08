@@ -1,7 +1,9 @@
 ---
 # The warden (ADR 0026): a filtering proxy of the API of Docker, one socket per Proto, as a user unit of dev.
 # docker compose pointed at the socket of a Proto works on the Compose project of that Proto only, and the
-# warden refuses what would give a container root on the server or reach out of the Proto.
+# warden refuses what would give a container root on the server or reach out of the Proto. Next to it, a socket of
+# commands: the nebula of the enclosure (enclosure role) sends it its arguments, and the warden runs with the nebula
+# CLI what the Claude session may ask, on its Proto alone (ADR 0027).
 warden_binary: /usr/local/bin/nebula-warden
 # Its settings: a path written in the warden itself.
 warden_config: /etc/nebula/warden.conf
@@ -10,9 +12,9 @@ warden_user: "{{ claude_user }}"
 warden_unit_dir: /etc/systemd/user
 warden_service: nebula-warden.service
 
-# A socket per folder of the Proto in this folder, <proto>/docker.sock: the runtime directory of the unit,
-# in that of dev (claude_runtime_dir, set by the claude role). The folder of a Proto is the one an enclosure
-# mounts, never the socket alone: the warden creates the socket again at each start.
+# A pair of sockets per folder of the Proto in this folder, <proto>/docker.sock and <proto>/commands.sock: the
+# runtime directory of the unit, in that of dev (claude_runtime_dir, set by the claude role). The folder of a Proto
+# is the one an enclosure mounts, never the sockets alone: the warden creates them again at each start.
 warden_sockets_dir: "{{ claude_runtime_dir }}/nebula-warden"
 # The Docker of the server, which the warden alone reaches for the Protos.
 warden_docker_socket: /var/run/docker.sock
@@ -25,3 +27,7 @@ warden_activity_file: "{{ nebula_cli_activity_file }}"
 # The container the Claude session of a Proto runs in (nebula session run), {proto} its name: the warden joins
 # it to the networks of the project of the Proto, so that Claude reaches its containers.
 warden_enclosure_container: "{{ nebula_cli_enclosure_container }}"
+# The nebula CLI of the platform (nebula_cli role), which runs the commands of the enclosures as dev, and how long
+# one may run, in seconds, before the warden stops it: a start may pull images.
+warden_nebula_cli: "{{ nebula_cli_binary }}"
+warden_command_timeout: 900
