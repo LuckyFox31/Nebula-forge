@@ -3699,7 +3699,7 @@
             dest: "{{ item.dest }}"
             mode: "0644"
           loop:
-            # deps writes node_modules as the user 1000 of its container, not the root of the enclosure.
+            # deps leaves node_modules to the user 1000 of its containers, not to the root of the enclosure.
             - dest: "{{ verify_enclosure_a_dir }}/compose.yaml"
               content: |
                 services:
@@ -3707,10 +3707,9 @@
                     image: {{ verify_docker_test_image }}
                   deps:
                     image: {{ verify_docker_test_image }}
-                    user: "1000:1000"
                     working_dir: /app
                     volumes: [./:/app]
-                    command: [sh, -c, "mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js && sleep 3600"]
+                    command: [sh, -c, "mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js && chown -R 1000:1000 node_modules && sleep 3600"]
             - dest: "{{ verify_enclosure_b_dir }}/compose.yaml"
               content: |
                 services:
