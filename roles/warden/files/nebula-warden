@@ -39,13 +39,19 @@ names; and takes it out of a network of the project before Docker removes it.
 
 Ports published and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
-creation policy refuses, that a Privileged Proto lifts it. It is written in Activity, the journal of the
-Observatory, with the origin docker.
+creation policy refuses, that a Privileged Proto lifts it, and how to ask for one. It is written in Activity, the
+journal of the Observatory, with the origin docker.
+
+A Privileged Proto (ADR 0030), as nebula writes it in the state file the warden reads at each creation, has no
+creation policy: what its project creates is relayed as asked, and a container that asks for what Docker refuses in
+the users of userns-remap (privileged, the network or the processes of the server, a mount of the socket of Docker)
+runs in the users of the server, unless it chooses its own. Its socket still reaches its own project alone.
 
 The nebula of the enclosure of a Proto (enclosure role) only sends its arguments to the socket of commands of the
 Proto: the warden knows the Proto, and the role of the caller, by the socket, and runs with the nebula CLI of the
 platform what that role may ask, on that Proto alone. The Claude session of a Proto (role session) may show its
-Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them, and get the
+Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them, ask for its
+Proto to become a Privileged Proto (nebula privileged request, with its reason), and get the
 token of the GitHub App limited to the repository of its Proto (nebula github token), as git and gh of the enclosure
 ask for it: the CLI makes it, the warden keeps it until ten minutes before it ends (ADR 0028). Anything else is
 refused with exit status 6 and a message that says why: another Proto or its repository, the Guests, the
@@ -56,9 +62,11 @@ of the warden, as in the enclosure, and the enclosure joins the networks of the 
 
 The Nursery, in its own enclosure, is a counter (ADR 0029): it has a socket of commands, and no socket of Docker. Its
 nebula (role nursery) may create a Proto, which the CLI makes whole (its repository by the GitHub App, its folder, its
-enclosure and its Claude session), and list the Protos; anything else is refused with exit status 6, the state of a
+enclosure and its Claude session), list the Protos, and ask for one to become a Privileged Proto; the owner alone
+approves, refuses, grants and revokes one, from the Observatory. Anything else is refused with exit status 6, the state of a
 Proto, the token of a repository and the actions on a Proto included: the Nursery never sees into a Proto. Each
-creation and each refusal is written in Activity, with the origin nursery; the list is not.
+creation, request and refusal is written in Activity, with the origin nursery, a request with its reason; the list is
+not.
 
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.
@@ -122,7 +130,14 @@ REFUSED_STATUS = 6
 USAGE_STATUS = 2
 # What the session asks for, all of it on its Proto: nebula proto <action> <proto>..., and nebula github token.
 SESSION_ACTIONS = ("show", "start", "stop", "restart", "expose", "unexpose")
-OFFERED = "proto " + ", ".join(SESSION_ACTIONS) + " and github token"
+OFFERED = "proto " + ", ".join(SESSION_ACTIONS) + ", privileged request and github token"
+# A request to make a Proto a Privileged Proto (ADR 0030): the session asks it for its Proto, the Nursery for any, and
+# the owner alone decides; the CLI keeps it, and the warden writes it in Activity with its reason.
+PRIVILEGED_REQUEST = ("privileged", "request")
+PRIVILEGED_ACTION = "privileged-request"
+REASON_LIMIT = 500
+PRIVILEGED_REASON = ("the owner of Nebula approves, refuses, grants and revokes a Privileged Proto from the Observatory "
+                     "alone, with the password; nebula privileged request <proto> --reason '<why>' asks for one")
 # The token of the GitHub App limited to the repository of the Proto (ADR 0028), which git and gh of the enclosure
 # ask for: the CLI makes it, the warden keeps it until this many seconds before it ends, then asks for another.
 GITHUB_TOKEN = ("github", "token")
@@ -152,7 +167,7 @@ PLATFORM_PROTO_ACTIONS = {
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
-NURSERY_OFFERED = "proto create and proto list"
+NURSERY_OFFERED = "proto create, proto list and privileged request"
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
 NURSERY_GITHUB_REASON = "the Nursery has no repository: the platform creates that of each new Proto"
@@ -173,8 +188,11 @@ NAMESPACES = (("PidMode", "pid", "processes"), ("IpcMode", "ipc", "shared memory
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
 
-PRIVILEGED_NOTE = ("If the Proto truly needs it, ask the owner of Nebula to make it a Privileged Proto, which "
-                   "lifts these restrictions.")
+PRIVILEGED_NOTE = ("If {proto} truly needs it, ask for a Privileged Proto, which lifts these restrictions: nebula "
+                   "privileged request {proto} --reason '<why>'; the owner of Nebula approves it from the Observatory.")
+# What Docker refuses to a container in the users of userns-remap: a container of a Privileged Proto that asks for it runs
+# in the users of the server, as before userns-remap, unless it chooses its own (ADR 0030).
+USERNS_HOST = "host"
 
 # What the warden reads at once: a request or a response it rewrites, a line of their head.
 MAX_BODY = 16 * 1024 * 1024
@@ -215,6 +233,7 @@ def load_config():
             "enclosure_container": section["enclosure_container"],
             "nebula_cli": section["nebula_cli"],
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
+            "privileged_file": pathlib.Path(section["privileged_file"]),
         }
     except KeyError as missing:
         sys.exit(f"nebula-warden: {path} lacks {missing} in its [warden] section")
@@ -408,6 +427,20 @@ class Scope:
 
     def owns(self, item):
         return labels_of(item).get(PROJECT_LABEL) == self.proto
+
+    def privileged(self):
+        """Whether the Proto is a Privileged Proto (ADR 0030), as nebula writes it in its state file: read at each
+        creation, so that a grant or a revocation counts at once. A state the warden cannot read makes no Proto
+        privileged."""
+        path = self.config["privileged_file"]
+        try:
+            privileged = json.loads(path.read_text())["privileged"]
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            log(f"{self.proto}: cannot read the Privileged Protos in {path}, so none is: {error}")
+            return False
+        return isinstance(privileged, dict) and self.proto in privileged
 
     def container(self, ref):
         """The container, None when Docker knows none of that name; refused when it is of another project."""
@@ -622,7 +655,7 @@ def refused_creation(what, name, proto, lines):
         f"the {what} {name} of {proto} is refused: it would give a container root on the server, or reach out of "
         "the Proto. Fix each line in the compose file, then try again:",
         *[f"  {where}: {key}: {reason}; {fix}" for where, key, reason, fix in lines],
-        PRIVILEGED_NOTE,
+        PRIVILEGED_NOTE.format(proto=proto),
     ])
 
 
@@ -757,6 +790,15 @@ def events(exchange, match):
     exchange.query = scoped_filters(exchange.query, exchange.scope.proto)
 
 
+def needs_host_users(host):
+    """Whether Docker would refuse the container in the users of userns-remap: privileged, the network or the
+    processes of the server, or the socket of Docker, which the root of the containers cannot open."""
+    binds = [str(bind).split(":")[0] for bind in host.get("Binds") or []]
+    binds += [str(mount.get("Source") or "") for mount in host.get("Mounts") or [] if mount.get("Type") == "bind"]
+    return (bool(host.get("Privileged")) or host.get("NetworkMode") == "host" or host.get("PidMode") == "host"
+            or any(os.path.basename(source) == "docker.sock" for source in binds))
+
+
 def create_container(exchange, match):
     scope = exchange.scope
     body = exchange.json_body()
@@ -764,6 +806,12 @@ def create_container(exchange, match):
     service = labels.get(SERVICE_LABEL)
     name = exchange.query.get("name", [""])[-1] or service or "without a name"
     project_refusal("container", name, labels, scope.proto)
+    if scope.privileged():
+        host = body.get("HostConfig") or {}
+        if not host.get("UsernsMode") and needs_host_users(host):
+            body["HostConfig"] = {**host, "UsernsMode": USERNS_HOST}
+            exchange.body = json.dumps(body).encode()
+        return
     lines = [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
     if lines:
         raise Refusal(refused_creation("container", name, scope.proto, lines), service)
@@ -772,7 +820,7 @@ def create_container(exchange, match):
 def create_exec(exchange, match):
     scope = exchange.scope
     container = scope.container(urllib.parse.unquote(match["id"]))
-    if exchange.json_body().get("Privileged"):
+    if exchange.json_body().get("Privileged") and not scope.privileged():
         service = labels_of(container or {}).get(SERVICE_LABEL) or match["id"]
         raise Refusal(refused_creation("command", f"in {match['id']}", scope.proto, [
             (service, "exec --privileged", "gives the command root on the server", "run it without --privileged"),
@@ -786,6 +834,8 @@ def create_network(exchange, match):
     name = body.get("Name") or "without a name"
     project_refusal("network", name, labels, scope.proto)
     name_refusal("network", name, scope.proto)
+    if scope.privileged():
+        return
     where = labels.get(NETWORK_LABEL) or name
     lines = []
     if body.get("Driver") not in (None, "", "bridge"):
@@ -815,19 +865,21 @@ def create_volume(exchange, match):
     name = body.get("Name") or "without a name"
     project_refusal("volume", name, labels, scope.proto)
     name_refusal("volume", name, scope.proto)
+    if scope.privileged():
+        return
     if refusal := scope.driver_refusal(body.get("Driver"), body.get("DriverOpts")):
         raise Refusal(refused_creation("volume", name, scope.proto, [(labels.get(VOLUME_LABEL) or name, "driver_opts", *refusal)]))
 
 
 def pull(exchange, match):
-    if exchange.query.get("fromSrc"):
+    if exchange.query.get("fromSrc") and not exchange.scope.privileged():
         raise Refusal("importing an image from a file or an address is refused: Docker would fetch it from the server. "
                       "Pull it from a registry instead (image: in the compose file, or docker pull).")
 
 
 def build(exchange, match):
     mode = exchange.query.get("networkmode", [""])[-1]
-    if mode == "host" or mode.startswith("container:"):
+    if (mode == "host" or mode.startswith("container:")) and not exchange.scope.privileged():
         raise Refusal(refused_creation("build", "of an image", exchange.scope.proto, [
             ("build", "network", f"gives the build the network of the {'server' if mode == 'host' else 'container ' + mode[len('container:'):]}",
              "remove network: from the build in the compose file, or the --network option"),
@@ -1037,16 +1089,18 @@ def record_refusal(proto, service, message, config):
     record(proto, ACTIVITY_ACTION, service, ACTIVITY_ORIGIN, message, config)
 
 
-def record(proto, action, service, origin, error, config):
-    """Writes an action in Activity, failed with its error, or succeeded without: the journal of the Observatory,
-    which creates it and its columns. A journal that cannot be written changes nothing of the action."""
+def record(proto, action, service, origin, error, config, reason=None):
+    """Writes an action in Activity, failed with its error, or succeeded without, with the reason of a request for a
+    Privileged Proto: the journal of the Observatory, which creates it and its columns. A journal that cannot be
+    written changes nothing of the action."""
     path = config["activity_file"]
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO activity (at, action, proto, service, origin, result, error, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(time.time() * 1000), action, proto, service, origin, "succeeded" if error is None else "failed",
-                 error),
+                 error, reason),
             )
     except sqlite3.Error as error:
         log(f"could not write {action} of {proto} in Activity ({path}): {error}")
@@ -1092,7 +1146,7 @@ def session_parser(proto):
                     "alone. The rest (the other Protos, the Guests, the configuration of Claude, the Skills, the "
                     "Pulsars) is done from the Observatory.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,github}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,privileged,github}")
     actions = commands.add_parser("proto", help=f"show {proto}, start, stop or restart it, expose its Previews")
     actions = actions.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", help="print the state of the Proto, its services, Previews and Claude session")
@@ -1115,10 +1169,41 @@ def session_parser(proto):
     unexpose = actions.add_parser("unexpose", help="stop exposing a service")
     unexpose.add_argument("proto")
     unexpose.add_argument("service")
+    add_privileged_request(commands, f"ask for {proto} to become a Privileged Proto, which the owner approves or "
+                                     "refuses from the Observatory")
     github = commands.add_parser("github", help=f"GitHub, on the repository of {proto} alone")
     github.add_subparsers(dest="action", required=True).add_parser(
         "token", help=f"print a token of the repository of {proto}, valid one hour, as git and gh ask for it")
     return parser, expose
+
+
+def reason_text(value):
+    """The reason of a request, as Activity keeps it: one line, not empty, of REASON_LIMIT characters at most, as the
+    CLI checks it too; refused before anything is written."""
+    value = value.strip()
+    if not value or len(value) > REASON_LIMIT or any(ord(character) < 32 or ord(character) == 127 for character in value):
+        raise argparse.ArgumentTypeError(f"give the reason in one line of 1 to {REASON_LIMIT} characters")
+    return value
+
+
+def add_privileged_request(commands, help_text):
+    privileged = commands.add_parser("privileged", help=help_text).add_subparsers(dest="action", required=True)
+    request = privileged.add_parser("request", help="ask for a Privileged Proto, which lifts the creation policy of its "
+                                                    "Docker, on its own project")
+    request.add_argument("proto")
+    request.add_argument("--reason", required=True, type=reason_text,
+                         help=f"why it needs it, one line of {REASON_LIMIT} characters at most")
+
+
+def privileged_reason(words):
+    """Why a command of nebula privileged is refused in an enclosure; None for a request."""
+    return None if tuple(words[:2]) == PRIVILEGED_REQUEST else PRIVILEGED_REASON
+
+
+def privileged_command(asked, origin):
+    """The command of the CLI for a request of a Privileged Proto, the action Activity notes, its Proto and its reason."""
+    return (["privileged", "request", f"--origin={origin}", f"--reason={asked.reason}", "--", asked.proto],
+            PRIVILEGED_ACTION, asked.proto, None, asked.reason)
 
 
 def platform_reason(proto, arguments):
@@ -1129,6 +1214,8 @@ def platform_reason(proto, arguments):
         return None
     if words[0] == "github":
         return None if tuple(words) == GITHUB_TOKEN else GITHUB_REASON.format(proto=proto)
+    if words[0] == "privileged":
+        return privileged_reason(words)
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in SESSION_ACTIONS:
@@ -1138,8 +1225,8 @@ def platform_reason(proto, arguments):
 
 def session_command(proto, arguments):
     """The command of the nebula CLI that the session of the Proto asks for, its options before -- and its names
-    after, the action Activity notes (None for a reading), the Proto and the service it is on; raises Answer for
-    anything else."""
+    after, the action Activity notes (None for a reading), the Proto and the service it is on, and the reason of a
+    request; raises Answer for anything else."""
     reason = platform_reason(proto, arguments)
     if reason is not None:
         raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the enclosure of {proto}: "
@@ -1147,26 +1234,28 @@ def session_command(proto, arguments):
     parser, expose = session_parser(proto)
     asked = parser.parse_args(arguments)
     if asked.command == "github":
-        return GITHUB_TOKEN, None, proto, None
+        return GITHUB_TOKEN, None, proto, None, None
     service = getattr(asked, "service", None)
     names = [asked.proto, *([service] if service else [])]
     if asked.proto != proto:
-        raise Answer(REFUSED_STATUS, stderr=f"the enclosure of {proto} acts on {proto} alone: nebula proto "
+        raise Answer(REFUSED_STATUS, stderr=f"the enclosure of {proto} acts on {proto} alone: nebula {asked.command} "
                                             f"{asked.action} {shlex.join(names)} is refused.")
+    if asked.command == "privileged":
+        return privileged_command(asked, SESSION_ROLE)
     action = asked.action
     if action == "show":
-        return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, proto, None
+        return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, proto, None, None
     if action == "expose" and asked.propose:
         if asked.subdomain is not None or asked.port is not None:
             expose.error("--propose proposes the subdomain and the port: give neither --subdomain nor --port")
-        return ["proto", "expose", "--propose", "--", *names], None, proto, None
+        return ["proto", "expose", "--propose", "--", *names], None, proto, None, None
     options = [] if action == "stop" else [ORIGIN_OPTION]
     if action == "expose":
         # Nobody answers a question in an enclosure: without --port, the service declares its port, or nebula says so.
         options = ["--no-input", *options]
         options += [f"--subdomain={asked.subdomain}"] if asked.subdomain is not None else []
         options += [f"--port={asked.port}"] if asked.port is not None else []
-    return ["proto", action, *options, "--", *names], action, proto, service
+    return ["proto", action, *options, "--", *names], action, proto, service, None
 
 
 def nursery_parser():
@@ -1176,7 +1265,7 @@ def nursery_parser():
         description="nebula in the Nursery: it creates the Protos and lists them, and never sees into one. The work "
                     "on a Proto goes on in its own Claude session; the rest is done from the Observatory.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,privileged}")
     actions = commands.add_parser("proto", help="create a Proto, or list them").add_subparsers(dest="action",
                                                                                                required=True)
     create = actions.add_parser("create", help="create a Proto: its repository on GitHub, its folder, its enclosure "
@@ -1185,6 +1274,8 @@ def nursery_parser():
     create.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
     listing = actions.add_parser("list", help="list the Protos, their Previews and their Claude session")
     listing.add_argument("--json", action="store_true", help="print them in JSON")
+    add_privileged_request(commands, "ask for a Proto to become a Privileged Proto, which the owner approves or "
+                                     "refuses from the Observatory")
     return parser
 
 
@@ -1196,6 +1287,8 @@ def nursery_reason(arguments):
         return None
     if words[0] == "github":
         return NURSERY_GITHUB_REASON
+    if words[0] == "privileged":
+        return privileged_reason(words)
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in NURSERY_ACTIONS:
@@ -1211,9 +1304,12 @@ def nursery_command(_, arguments):
         raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Nursery: {reason}. "
                                             f"Here, nebula offers {NURSERY_OFFERED}: nebula --help.")
     asked = nursery_parser().parse_args(arguments)
+    if asked.command == "privileged":
+        return privileged_command(asked, NURSERY_ROLE)
     if asked.action == "list":
-        return ["proto", "list", *(["--json"] if asked.json else [])], None, None, None
-    return ["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None
+        return ["proto", "list", *(["--json"] if asked.json else [])], None, None, None, None
+    return (["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None,
+            None)
 
 
 class Role:
@@ -1267,7 +1363,7 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.connection.settimeout(REQUEST_TIMEOUT)
             arguments = self.read_request()
             self.connection.settimeout(None)
-            command, action, proto, service = server.role.command(server.proto, arguments)
+            command, action, proto, service, reason = server.role.command(server.proto, arguments)
             if command == GITHUB_TOKEN:
                 self.reply(*server.github_token())
                 return
@@ -1282,7 +1378,7 @@ class CommandConnection(socketserver.StreamRequestHandler):
         status, stdout, stderr = run_cli(server.proto, command, server.config)
         if action is not None:
             error = None if status == 0 else failure_message(status, stdout, stderr)
-            record(proto, action, service, server.role.name, error, server.config)
+            record(proto, action, service, server.role.name, error, server.config, reason)
         self.reply(status, stdout, stderr)
 
     def read_request(self):

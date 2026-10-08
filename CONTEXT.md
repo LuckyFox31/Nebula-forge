@@ -19,7 +19,7 @@ La session Claude permanente depuis laquelle on fait naître de nouveaux Protos 
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
-Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la session Claude d'un Proto depuis son enceinte, des compose que la CLI a refusé de lancer, d'où que vienne la demande, des requêtes qu'un Proto a faites à Docker et des commandes qu'une enceinte a demandées, que le gardien a refusées (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
+Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la session Claude d'un Proto depuis son enceinte, des compose que la CLI a refusé de lancer, d'où que vienne la demande, des requêtes qu'un Proto a faites à Docker et des commandes qu'une enceinte a demandées, que le gardien a refusées, des demandes de Privileged Proto et des décisions du propriétaire (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
 **Eyepiece** (oculaire) :
@@ -39,6 +39,10 @@ _À éviter_ : Appareil, client, machine, poste
 **Proto** (de *protostar*, protoétoile) :
 Une application, un site ou un script en cours de développement sur Nebula avec Claude. Un Proto est sa propre frontière : il n'atteint jamais un autre Proto en interne, seulement par son URL publique, par Cloudflare et Access, comme n'importe qui (ADR 0024). Sa session Claude tourne dans son enceinte, un conteneur durci qui ne voit que son dossier et n'a pour Docker que son propre projet (ADR 0027).
 _À éviter_ : projet, prototype, app
+
+**Privileged Proto** :
+Un Proto dont le Docker n'a plus de politique de création, en tout ou rien, sur son propre projet : conteneurs privilégiés, réseau du serveur, Docker dans Docker, comme avant les enceintes. Demandé depuis sa session, la Nursery ou la CLI, avec une raison ; approuvé, refusé ou révoqué par le propriétaire seul, dans l'Observatory après ressaisie du mot de passe, ou en SSH. Signalé partout, parce qu'il affaiblit l'isolation de Nebula (ADR 0030). Nom de la plateforme, gardé en anglais.
+_À éviter_ : Proto privilégié, mode root, Proto non cloisonné
 
 **Stellar** :
 Le déploiement en production d'un Proto, hors de Nebula. Le Proto continue d'exister et d'évoluer sur Nebula ; un même dépôt peut être à la fois Proto et Stellar.

@@ -14,7 +14,10 @@
 # phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
 # end, then removed with the Proto and their objects in Access, a test Proto whose privileged compose
 # file nebula proto expose refuses, then deleted, a test Proto started through the warden, whose privileged
-# compose file and actions on a test container of another project it refuses, both then removed (twenty-four more entries in Activity, or a few more,
+# compose file and actions on a test container of another project it refuses, both then removed, a test Proto
+# whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
+# with the password, then refuses again once the Observatory revoked it, then deleted (twenty-four more entries in
+# Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
 # own checks.
@@ -98,6 +101,11 @@
     verify_warden_dir: "{{ nebula_cli_protos_dir }}/{{ verify_warden_proto }}"
     # A container of another Compose project, started straight on the Docker of the server.
     verify_warden_other: nebula-verify-warden-other
+    # A test Proto whose privileged compose file the warden refuses, then lets through once the Observatory approved
+    # its request with the password, then refuses again once revoked (ADR 0030); deleted at the end.
+    verify_privileged_proto: nebula-verify-privileged
+    verify_privileged_dir: "{{ nebula_cli_protos_dir }}/{{ verify_privileged_proto }}"
+    verify_privileged_reason: verify.yml checks the Privileged Proto
     # Two local Protos, each with its Claude session in its enclosure (ADR 0027), deleted at the end.
     verify_enclosure_a: nebula-verify-enclosure-a
     verify_enclosure_b: nebula-verify-enclosure-b
@@ -3721,6 +3729,320 @@
             fail_msg: >-
               {{ verify_warden_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
               remains after nebula proto delete: {{ verify_warden_down.stderr }} {{ verify_warden_cleanup.stderr }}
+            quiet: true
+
+    # --- The Privileged Proto (ADR 0030) -----------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the Privileged Proto
+      ansible.builtin.stat:
+        path: "{{ verify_privileged_dir }}"
+      become: true
+      register: verify_privileged_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the Privileged Proto
+      ansible.builtin.assert:
+        that: not verify_privileged_existing.stat.exists
+        fail_msg: "{{ verify_privileged_dir }} exists: remove it before running the verification"
+        quiet: true
+
+    # A privileged compose file is refused through the warden; its request, made from a terminal, waits for the
+    # owner; the Observatory refuses to approve it with a wrong password, approves it with the right one, and the
+    # same compose file then runs, out of userns-remap, which Docker requires of a privileged container. Revoked from
+    # the Observatory, the Proto loses its containers, and the compose file is refused again. Activity holds each step.
+    - name: Check that a Privileged Proto is approved and revoked from the Observatory alone, with the password
+      become: true
+      become_user: "{{ claude_user }}"
+      vars:
+        verify_privileged_socket: "{{ warden_sockets_dir }}/{{ verify_privileged_proto }}/docker.sock"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+        DOCKER_HOST: "unix://{{ verify_privileged_socket }}"
+      block:
+        - name: Create the test Proto of the Privileged Proto for dev
+          ansible.builtin.file:
+            path: "{{ verify_privileged_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the privileged compose file of the test Proto of the Privileged Proto
+          ansible.builtin.copy:
+            content: |
+              services:
+                root:
+                  image: {{ verify_docker_test_image }}
+                  privileged: true
+            dest: "{{ verify_privileged_dir }}/compose.yaml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: Wait for the socket of the test Proto of the Privileged Proto
+          ansible.builtin.wait_for:
+            path: "{{ verify_privileged_socket }}"
+            timeout: 30
+
+        - name: In milliseconds, as Activity writes its entries, read the time of the server before the Privileged Proto
+          ansible.builtin.command:
+            argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
+          register: verify_privileged_since
+          changed_when: false
+
+        - name: Through the warden, try the privileged compose file before any approval
+          ansible.builtin.command:
+            argv: [docker, compose, up, --detach]
+            chdir: "{{ verify_privileged_dir }}"
+          register: verify_privileged_before
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, ask for the test Proto to become a Privileged Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, request, --reason, "{{ verify_privileged_reason }}", --,
+                   "{{ verify_privileged_proto }}"]
+          register: verify_privileged_request
+          changed_when: verify_privileged_request.rc == 0
+
+        - name: From the Mac, log in to the Observatory to decide on the request
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_privileged_login
+          no_log: true
+
+        - name: Decide on the request from the Observatory, then use and revoke the Privileged Proto
+          vars:
+            verify_privileged_headers:
+              Cookie: "{{ verify_privileged_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_privileged_login.json.csrfToken }}"
+          block:
+            - name: From the Mac, read the request of the test Proto in the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos"
+                headers: "{{ verify_privileged_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_privileged_listed
+
+            - name: From the Mac, try to approve the request with a wrong password
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/approve"
+                method: POST
+                headers: "{{ verify_privileged_headers }}"
+                body_format: json
+                body:
+                  password: "{{ nebula_observatory_password }}, but wrong"
+                status_code: [403]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_privileged_wrong
+              no_log: true
+
+            - name: Through the warden, try the privileged compose file after the wrong password
+              ansible.builtin.command:
+                argv: [docker, compose, up, --detach]
+                chdir: "{{ verify_privileged_dir }}"
+              register: verify_privileged_still
+              changed_when: false
+              failed_when: false
+
+            - name: From the Mac, approve the request with the password of the Vault
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/approve"
+                method: POST
+                headers: "{{ verify_privileged_headers }}"
+                body_format: json
+                body:
+                  password: "{{ nebula_observatory_password }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_privileged_approved
+              no_log: true
+
+            - name: Through the warden, start the privileged compose file of the Privileged Proto
+              ansible.builtin.command:
+                argv: [docker, compose, up, --detach, --wait]
+                chdir: "{{ verify_privileged_dir }}"
+              register: verify_privileged_up
+              changed_when: verify_privileged_up.rc == 0
+              failed_when: false
+
+            - name: Read whether its container is privileged, and out of userns-remap
+              ansible.builtin.command:
+                argv: [docker, container, inspect, --format,
+                       "{{ '{{' }}.HostConfig.Privileged{{ '}}' }} {{ '{{' }}.HostConfig.UsernsMode{{ '}}' }}",
+                       "{{ verify_privileged_proto }}-root-1"]
+              register: verify_privileged_container
+              changed_when: false
+              failed_when: false
+
+            - name: From the Mac, revoke the Privileged Proto with the password of the Vault
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/revoke"
+                method: POST
+                headers: "{{ verify_privileged_headers }}"
+                body_format: json
+                body:
+                  password: "{{ nebula_observatory_password }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_privileged_revoked
+              no_log: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after the Privileged Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers:
+                  Cookie: "{{ verify_privileged_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+                  X-CSRF-Token: "{{ verify_privileged_login.json.csrfToken }}"
+                status_code: [204]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+              when: verify_privileged_login.json.csrfToken is defined
+
+        - name: Through the warden, list the containers left once revoked, then try the privileged compose file again
+          ansible.builtin.command:
+            argv: "{{ item }}"
+            chdir: "{{ verify_privileged_dir }}"
+          loop:
+            - [docker, compose, ps, --all, --quiet]
+            - [docker, compose, up, --detach]
+          register: verify_privileged_after
+          changed_when: false
+          failed_when: false
+
+        - name: Read the entries of Activity on the test Proto of the Privileged Proto
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sqlite3, sys
+                db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT action, origin, result, reason FROM activity"
+                                  " WHERE proto = ? AND at >= ? ORDER BY at, id", sys.argv[2:])
+                print(json.dumps([dict(row) for row in rows]))
+              - "{{ warden_activity_file }}"
+              - "{{ verify_privileged_proto }}"
+              - "{{ verify_privileged_since.stdout }}"
+          register: verify_privileged_activity
+          changed_when: false
+
+        - name: Assert that a privileged compose file runs only between the approval and the revocation
+          vars:
+            verify_privileged_entries: "{{ verify_privileged_activity.stdout | from_json }}"
+            verify_privileged_decisions: >-
+              {{ verify_privileged_entries | rejectattr('action', 'equalto', 'docker') | list }}
+            verify_privileged_shown: >-
+              {{ verify_privileged_listed.json.protos | selectattr('name', 'equalto', verify_privileged_proto) | first }}
+          ansible.builtin.assert:
+            that:
+              - verify_privileged_before.rc != 0
+              - "'root: privileged: gives the container root on the server; remove it' in verify_privileged_before.stderr"
+              - "'nebula privileged request ' ~ verify_privileged_proto in verify_privileged_before.stderr"
+              - verify_privileged_shown.privileged is false
+              - verify_privileged_shown.privileged_request.reason == verify_privileged_reason
+              - verify_privileged_shown.privileged_request.origin == 'cli'
+              - verify_privileged_wrong.json.error == 'Wrong password.'
+              - verify_privileged_still.rc != 0
+              - verify_privileged_up.rc == 0
+              - verify_privileged_container.stdout == 'true host'
+              - verify_privileged_after.results[0].stdout_lines == []
+              - verify_privileged_after.results[1].rc != 0
+              - "'root: privileged:' in verify_privileged_after.results[1].stderr"
+              - verify_privileged_decisions | map(attribute='action') | list == ['privileged-request', 'privileged-approve', 'privileged-revoke']
+              - verify_privileged_decisions | map(attribute='origin') | list == ['cli', 'observatory', 'observatory']
+              - verify_privileged_decisions | map(attribute='result') | unique | list == ['succeeded']
+              - verify_privileged_decisions[0].reason == verify_privileged_reason
+              - verify_privileged_decisions[1].reason == verify_privileged_reason
+              # The refusals of the warden, before the approval and after the revocation.
+              - verify_privileged_entries | selectattr('action', 'equalto', 'docker') | list | length >= 3
+            fail_msg: >-
+              the warden must refuse a privileged compose file until the Observatory approves the request with the
+              password, then let it run out of userns-remap, and refuse it again once revoked (site.yml --tags
+              nebula_cli,warden,observatory). Before: {{ verify_privileged_before.rc }}
+              {{ verify_privileged_before.stderr | truncate(400) }}; after the wrong password:
+              {{ verify_privileged_still.rc }}; approved: {{ verify_privileged_up.rc }} {{ verify_privileged_up.stderr }}
+              {{ verify_privileged_container.stdout }} {{ verify_privileged_container.stderr }}; revoked:
+              {{ verify_privileged_after.results | map(attribute='stdout') | list }}
+              {{ verify_privileged_after.results | map(attribute='stderr') | list }}; Activity holds
+              {{ verify_privileged_activity.stdout }}
+            quiet: true
+
+      always:
+        - name: Remove the containers of the test Proto of the Privileged Proto, straight on the Docker of the server
+          ansible.builtin.command:
+            argv: [docker, compose, down, --volumes]
+            chdir: "{{ verify_privileged_dir }}"
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_privileged_down
+          changed_when: verify_privileged_down.rc == 0
+          failed_when: false
+
+        - name: As dev, delete the test Proto of the Privileged Proto, its privilege and its request with it
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_privileged_proto }}", --volumes]
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_privileged_cleanup
+          changed_when: verify_privileged_cleanup.rc == 0
+          failed_when: false
+
+        - name: As dev, read the Privileged Protos once the test Proto is deleted
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, list, --json]
+          register: verify_privileged_left
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the test Proto of the Privileged Proto is gone, its privilege and its request with it
+          vars:
+            verify_privileged_state: "{{ verify_privileged_left.stdout | default('{}', true) | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_privileged_cleanup.rc == 0
+              - verify_privileged_proto not in (verify_privileged_state.privileged | default([]) | map(attribute='proto'))
+              - verify_privileged_proto not in (verify_privileged_state.requests | default([]) | map(attribute='proto'))
+            fail_msg: >-
+              {{ verify_privileged_dir }} remains, or what Nebula knows of its privilege, after nebula proto delete:
+              {{ verify_privileged_cleanup.stderr }} {{ verify_privileged_left.stdout }} {{ verify_privileged_left.stderr }}
             quiet: true
 
     # --- The enclosures of the Protos (ADR 0027) --------------------------------

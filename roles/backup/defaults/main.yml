@@ -21,7 +21,7 @@ backup_cache_dir: /var/cache/nebula-backup
 # (observatory role: the sync recreates their Access objects from it), the configuration of Claude
 # (claude role) with the global Skills, what Nebula knows of the Skills (nebula_cli role, ADR 0021),
 # the homes of the enclosures, with the history of the sessions of each Proto (nebula_cli role, ADR 0027),
-# and the mark that First Light was created once
+# the Privileged Protos and their requests (nebula_cli role, ADR 0030), and the mark that First Light was created once
 # (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
 # The reports of the Pulses are not: they only tell what happened. The data of the named Docker
 # volumes is added at every run, but for anonymous volumes and volumes named after an exclusion
@@ -31,6 +31,7 @@ backup_paths:
   - "{{ nebula_cli_pulsars_dir }}"
   - "{{ nebula_cli_guests_file }}"
   - "{{ nebula_cli_skills_file }}"
+  - "{{ nebula_cli_privileged_file }}"
   - "{{ claude_home }}/.claude"
   - "{{ claude_home }}/.claude.json"
   - "{{ nebula_cli_enclosures_dir }}"

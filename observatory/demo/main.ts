@@ -48,6 +48,9 @@ const activity = openActivityStore(join(directory, "activity.db"));
 const now = Date.now();
 const past = [
   { at: now - 26 * HOUR, action: "create", proto: "notes", service: null, result: "succeeded", error: null },
+  // notes asked from its Claude session to become a Privileged Proto (the warden wrote it), and the owner approved it.
+  { at: now - 25 * HOUR, action: "privileged-request", proto: "notes", service: null, origin: "session", reason: "its app runs the code of its users in containers of their own: Docker in Docker", result: "succeeded", error: null },
+  { at: now - 24 * HOUR, action: "privileged-approve", proto: "notes", service: null, reason: "its app runs the code of its users in containers of their own: Docker in Docker", result: "succeeded", error: null },
   { at: now - 20 * HOUR, action: "expose", proto: "shop", service: "api", result: "succeeded", error: null },
   { at: now - 7 * HOUR, action: "pulsar-create", proto: "shop", service: null, pulsar: "deps-update", result: "succeeded", error: null },
   { at: now - 5 * HOUR, action: "volume-delete", proto: null, service: null, volumes: ["atlas_pgdata"], result: "failed", error: "atlas_pgdata is used by the running container atlas-db-1: stop its Proto, then delete it" },
@@ -58,13 +61,15 @@ const past = [
   // Asked by the Claude session of atlas from its enclosure: the warden wrote it, the refusal of the guard of the CLI included.
   { at: now - 90 * MINUTE, action: "start", proto: "atlas", service: null, origin: "session", result: "failed", error: "the compose file of atlas is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  tiles: privileged: gives the container root on the server; remove it\n  tiles: volumes: /var/run/docker.sock: mounts /var/run/docker.sock, the socket of Docker: the container would drive Docker, and so be root on the server; remove this mount" },
   // Asked by docker compose in the Claude session of atlas: the warden wrote the refusal itself.
-  { at: now - 60 * MINUTE, action: "docker", proto: "atlas", service: "tiles", origin: "docker", result: "failed", error: "the container atlas-tiles-1 of atlas is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  tiles: network_mode: puts the container on the network of the server; remove it: the services of a compose file share its default network\nIf the Proto truly needs it, ask the owner of Nebula to make it a Privileged Proto, which lifts these restrictions." },
+  { at: now - 60 * MINUTE, action: "docker", proto: "atlas", service: "tiles", origin: "docker", result: "failed", error: "the container atlas-tiles-1 of atlas is refused: it would give a container root on the server, or reach out of the Proto. Fix each line in the compose file, then try again:\n  tiles: network_mode: puts the container on the network of the server; remove it: the services of a compose file share its default network\nIf atlas truly needs it, ask for a Privileged Proto, which lifts these restrictions: nebula privileged request atlas --reason '<why>'; the owner of Nebula approves it from the Observatory." },
   { at: now - 50 * MINUTE, action: "expose", proto: "atlas", service: "tiles", origin: "session", result: "succeeded", error: null },
   // Asked by the Claude session of atlas from its enclosure, on another Proto: the warden refused it.
   { at: now - 45 * MINUTE, action: "nebula", proto: "atlas", service: null, origin: "session", result: "failed", error: "the enclosure of atlas acts on atlas alone: nebula proto stop shop is refused." },
   // Asked by the Nursery from its enclosure: the warden wrote the creation, and refused it the inside of a Proto.
   { at: now - 44 * MINUTE, action: "create", proto: "sketch", service: null, origin: "nursery", result: "succeeded", error: null },
   { at: now - 43 * MINUTE, action: "nebula", proto: null, service: null, origin: "nursery", result: "failed", error: "nebula proto show shop is refused in the Nursery: the Nursery creates and lists the Protos, and never sees into one: the Claude session of a Proto acts on it, from its enclosure. Here, nebula offers proto create and proto list: nebula --help." },
+  // Then the session of atlas asked for a Privileged Proto: the request waits for the owner.
+  { at: now - 42 * MINUTE, action: "privileged-request", proto: "atlas", service: null, origin: "session", reason: "tiles renders the maps with Docker in Docker, which needs a privileged container", result: "succeeded", error: null },
   { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
   { at: now - 30 * MINUTE, action: "skill-add", proto: null, service: null, skills: ["grilling", "tdd"], source: "mattpocock/skills", result: "succeeded", error: null },
   { at: now - 20 * MINUTE, action: "skill-add", proto: "shop", service: null, skills: ["deploy-stellar"], source: "nebula-protos/house-skills", result: "succeeded", error: null },

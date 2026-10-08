@@ -48,6 +48,11 @@ nebula_cli_guests_sync_unit: nebula-guests-sync
 # a Skill.
 nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
 
+# The Privileged Protos (ADR 0030): which Protos have the rights of Docker whole on their own project, and the requests
+# to make a Proto one, waiting for the owner. Written by nebula alone, readable by dev alone, read by the warden at each
+# creation of a Proto, never mounted in an enclosure, and backed up (backup role).
+nebula_cli_privileged_file: /home/dev/.config/nebula/privileged.json
+
 # The configuration of Claude (ADR 0021): nebula config writes the CLAUDE.md and the settings.json of
 # dev, global or of a Proto, for the Observatory. It never changes what the claude role enforces in
 # ~/.claude/settings.json (claude_settings), and merges it into each write.

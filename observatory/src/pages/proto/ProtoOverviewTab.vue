@@ -6,6 +6,7 @@ import { ChevronRight, Trash2 } from "@lucide/vue";
 import type { Proto } from "../../../shared/protos";
 import MetricChart from "@/components/MetricChart.vue";
 import KpiTile from "@/components/overview/KpiTile.vue";
+import PrivilegedCard from "@/components/privileged/PrivilegedCard.vue";
 import DeleteProtoDialog from "@/components/protos/DeleteProtoDialog.vue";
 import RangePicker from "@/components/RangePicker.vue";
 import SessionControl from "@/components/SessionControl.vue";
@@ -117,6 +118,8 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
         </CardHeader>
         <CardContent><SessionControl :name="proto.name" :session="proto.session" :restart-needed="proto.restartNeeded" :badge="false" full /></CardContent>
       </Card>
+
+      <PrivilegedCard :proto="proto" />
 
       <Card class="gap-2 card-elevated">
         <CardHeader class="flex items-center justify-between">
