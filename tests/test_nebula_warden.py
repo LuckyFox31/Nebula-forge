@@ -393,8 +393,8 @@ class WardenTest(unittest.TestCase):
             scan_interval = 0.1
             enclosure_container = nebula-enclosure-{{proto}}
         """))
-        self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env={**os.environ, "NEBULA_WARDEN_CONFIG": str(config)},
-                                       stderr=subprocess.PIPE, text=True)
+        self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
+        self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop_warden)
         for proto in self.PROTOS:
             self.wait_for(lambda proto=proto: self.socket(proto).exists(), f"the socket of {proto}")
@@ -649,6 +649,16 @@ class Sockets(WardenTest):
         self.assertEqual(oct(self.socket("notes").stat().st_mode & 0o777), "0o666")
         shutil.rmtree(self.protos_dir / "notes")
         self.wait_for(lambda: not (self.sockets_dir / "notes").exists(), "the end of the socket of notes")
+
+    def test_keeps_the_folder_of_a_socket_across_a_restart_for_the_enclosure_that_mounts_it(self):
+        folder = self.sockets_dir / "shop"
+        before = folder.stat().st_ino
+        self.stop_warden()
+        self.assertEqual(folder.stat().st_ino, before)
+        self.warden = subprocess.Popen(self.warden.args, env=self.warden_env, stderr=subprocess.PIPE, text=True)
+        self.wait_for(lambda: self.socket("shop").exists(), "the socket of shop again")
+        self.assertEqual(folder.stat().st_ino, before)
+        self.assertEqual(self.request("GET", f"{API}/_ping")[0], 200)
 
     def test_gives_no_socket_to_the_nursery_nor_to_what_is_not_a_proto(self):
         (self.protos_dir / "nursery").mkdir()

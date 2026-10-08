@@ -992,14 +992,17 @@ class Warden:
         self.sockets[proto] = server
         log(f"{proto}: socket of Docker at {path}")
 
-    def close(self, proto):
+    def close(self, proto, gone=True):
+        """Closes the socket of a Proto. Its folder goes with the Proto only: the enclosure of the Proto mounts it,
+        and finds the socket the warden opens there again once restarted."""
         server = self.sockets.pop(proto)
         server.shutdown()
         server.server_close()
         folder = self.config["sockets_dir"] / proto
         (folder / SOCKET_NAME).unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            folder.rmdir()
+        if gone:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
         log(f"{proto}: socket closed")
 
     def scan(self):
@@ -1018,7 +1021,7 @@ class Warden:
             self.scan()
             self.stopping.wait(self.config["scan_interval"])
         for proto in list(self.sockets):
-            self.close(proto)
+            self.close(proto, gone=False)
 
 
 def main():

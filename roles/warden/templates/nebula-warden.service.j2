@@ -11,10 +11,12 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 ExecStart={{ warden_binary }}
-# The sockets live as long as the warden: emptied at each start, the folder kept open to the root of
-# the containers, who connects from the enclosure of a Proto.
+# The sockets live as long as the warden, the folder kept open to the root of the containers, who connects from
+# the enclosure of a Proto. The folders of the sockets stay across a restart: each enclosure mounts the folder of
+# its Proto, and finds its socket there again.
 RuntimeDirectory={{ warden_sockets_dir | basename }}
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Restart=always
 RestartSec=2
 
