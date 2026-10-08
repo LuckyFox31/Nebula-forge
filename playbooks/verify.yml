@@ -3678,7 +3678,8 @@
 
     # Two local Protos, A and B, each with its Claude session in its enclosure. From the enclosure of A, docker
     # compose works on A, and Claude removes the node_modules a container of A wrote as another user; the folder
-    # of B, its containers and the token of Cloudflare of the Guests are out of reach. Both are deleted at the end.
+    # of B, its containers and the token of Cloudflare of the Guests are out of reach. The nebula of the enclosure
+    # exposes a Preview of A through the warden, and is refused B and the Guests. Both are deleted at the end.
     - name: Check that the session of a Proto runs in its enclosure, and reaches nothing out of its Proto
       become: true
       become_user: "{{ claude_user }}"
@@ -3782,6 +3783,32 @@
           changed_when: false
           failed_when: false
 
+        - name: From the enclosure of A, expose a Preview of A with nebula, read it, then stop exposing it
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', verify_enclosure_a_name, 'nebula', 'proto', item[0], verify_enclosure_a] + item[1:] }}"
+          loop:
+            - [show]
+            - [expose, web, --port, "80"]
+            - [show, --json]
+            - [unexpose, web]
+          loop_control:
+            label: "{{ item | join(' ') }}"
+          register: verify_enclosure_commands
+          changed_when: true
+          failed_when: false
+
+        - name: From the enclosure of A, ask nebula to stop B and to invite a Guest
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', verify_enclosure_a_name, 'nebula'] + item }}"
+          loop:
+            - [proto, stop, "{{ verify_enclosure_b }}"]
+            - [guests, write, --expect, none]
+          loop_control:
+            label: "{{ item | join(' ') }}"
+          register: verify_enclosure_commands_refused
+          changed_when: false
+          failed_when: false
+
         - name: From the enclosure of A, try to reach B, its containers, the secrets of the platform and the root file system
           ansible.builtin.command:
             argv: [docker, exec, "{{ verify_enclosure_a_name }}", sh, -c, "{{ item }}"]
@@ -3811,6 +3838,7 @@
             verify_enclosure_host: "{{ (verify_enclosure_inspect.stdout | from_json)[0].HostConfig }}"
             verify_enclosure_works_rc: "{{ verify_enclosure_works.results | map(attribute='rc') | list }}"
             verify_enclosure_refused_rc: "{{ verify_enclosure_refused.results | map(attribute='rc') | list }}"
+            verify_enclosure_commands_rc: "{{ verify_enclosure_commands.results | map(attribute='rc') | list }}"
           ansible.builtin.assert:
             that:
               - verify_enclosure_uid.stdout | trim == docker_userns_uid | string
@@ -3835,6 +3863,12 @@
               - "'is not of the Proto ' ~ verify_enclosure_a in verify_enclosure_refused.results[3].stderr"
               - verify_enclosure_refused_rc[4:] | select('equalto', 0) | list == []
               - verify_enclosure_b_running.stdout_lines | length == 1
+              - verify_enclosure_commands_rc == [0, 0, 0, 0]
+              - "verify_enclosure_commands.results[0].stdout is search('^' ~ verify_enclosure_a ~ ': ')"
+              - "((verify_enclosure_commands.results[2].stdout or '{}') | from_json).get('previews', []) | map(attribute='service') | list == ['web']"
+              - verify_enclosure_commands_refused.results | map(attribute='rc') | list == [6, 6]
+              - "'acts on ' ~ verify_enclosure_a ~ ' alone' in verify_enclosure_commands_refused.results[0].stderr"
+              - "'the Guests are managed from the Observatory' in verify_enclosure_commands_refused.results[1].stderr"
             fail_msg: >-
               the enclosure of {{ verify_enclosure_a }} runs as {{ verify_enclosure_uid.stdout | trim }} on the server
               (expected {{ docker_userns_uid }}) with {{ verify_enclosure_host | to_json }}; docker compose up from
@@ -3847,7 +3881,12 @@
               the containers, stopping B, the token of the Guests, the DNS token, the managed settings and the root
               file system: {{ verify_enclosure_refused_rc }}
               {{ verify_enclosure_refused.results | map(attribute='stdout') | list }}; the containers of B running:
-              {{ verify_enclosure_b_running.stdout_lines }} (site.yml --tags enclosure,claude,nebula_cli,warden)
+              {{ verify_enclosure_b_running.stdout_lines }}; nebula proto show, expose, show --json and unexpose of
+              A: {{ verify_enclosure_commands_rc }} {{ verify_enclosure_commands.results | map(attribute='stdout') | list }}
+              {{ verify_enclosure_commands.results | map(attribute='stderr') | list }}; nebula proto stop of B and
+              nebula guests write: {{ verify_enclosure_commands_refused.results | map(attribute='rc') | list }}
+              {{ verify_enclosure_commands_refused.results | map(attribute='stderr') | list }}
+              (site.yml --tags enclosure,claude,nebula_cli,warden)
             quiet: true
 
       always:
