@@ -152,6 +152,22 @@ describe("changing the MCP servers", () => {
     expect(entries()).toMatchObject([{ action: "config-mcp-add", proto: null, mcp: "github", result: "succeeded" }]);
   });
 
+  it("adds a server of a Proto with its token, given to the CLI at the level of that Proto alone", async () => {
+    const session = await signIn();
+    const response = await post("/configurations/protos/shop/mcp", session, {
+      name: "github",
+      server: GITHUB,
+      tokens: { NEBULA_MCP_GITHUB: SECRET },
+      expect: "none",
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain(SECRET);
+    expect(fake.calls()).toEqual(["config mcp set --proto=shop --expect=none --new -- github"]);
+    expect(JSON.parse(fake.mcpWritten()!)).toEqual({ server: GITHUB, tokens: { NEBULA_MCP_GITHUB: SECRET } });
+    expect(entries()).toMatchObject([{ action: "config-mcp-add", proto: "shop", mcp: "github", result: "succeeded" }]);
+    expect(JSON.stringify(entries())).not.toContain(SECRET);
+  });
+
   it("edits a server of a Proto, removing its token, and flags its session alone", async () => {
     const session = await signIn();
     const response = await post("/configurations/protos/shop/mcp/github", session, {

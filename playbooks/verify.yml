@@ -160,13 +160,21 @@
     verify_config_proto: nebula-verify-config
     verify_config_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_config_proto }}"
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
-    # through the Observatory a test MCP server whose fake token goes to the tokens file; its session,
-    # restarted, has it in its environment; a backup leaves the file out; then the Proto is deleted, and
-    # the token with it. On a Proto of its own: the files and the sessions of the owner stay untouched.
+    # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
+    # restarted, has it in its environment, with the fake token of a global test server; the session of a
+    # second test Proto has the global one alone; a backup leaves the files out; then the Protos are deleted,
+    # their tokens with them, and the global server removed. On Protos of their own: the files and the
+    # sessions of the owner stay untouched.
     verify_mcp_proto: nebula-verify-mcp
     verify_mcp_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_mcp_proto }}"
+    verify_mcp_other: nebula-verify-mcp-other
+    verify_mcp_other_dir: "{{ nebula_cli_protos_dir }}/{{ verify_mcp_other }}"
     verify_mcp_server: nebula-verify
     verify_mcp_token_name: NEBULA_MCP_NEBULA_VERIFY
+    verify_mcp_tokens_file: "{{ nebula_cli_mcp_tokens_dir }}/{{ verify_mcp_proto }}.env"
+    verify_mcp_global_server: nebula-verify-global
+    # Neither name is part of the other: the checks look for each in a file or an environment that holds both.
+    verify_mcp_global_token_name: NEBULA_MCP_NEBULA_GLOBAL_CHECK
     # The plugins of Claude (ADR 0021): a test repository of GitHub holds a marketplace with a plugin and its
     # Skill, pinned on a tag; nebula config plugin adds it globally through claude plugin, over HTTPS (no
     # SSH key on the server), installs the plugin, disables it, uninstalls it, removes the marketplace, then
@@ -6985,33 +6993,71 @@
 
     # --- MCP servers and their tokens (ADR 0022) -------------------------------
 
-    - name: Read whether a Proto has the name of the test Proto of the MCP servers
+    - name: Read whether a Proto has the name of a test Proto of the MCP servers
       ansible.builtin.stat:
-        path: "{{ verify_mcp_proto_dir }}"
+        path: "{{ item }}"
       become: true
+      loop: ["{{ verify_mcp_proto_dir }}", "{{ verify_mcp_other_dir }}"]
       register: verify_mcp_existing
 
-    - name: Assert that the test Proto of the MCP servers does not exist
+    - name: Read the global MCP servers before the global test server
+      ansible.builtin.command:
+        argv: ["{{ nebula_cli_binary }}", config, mcp, show, --global]
+      become: true
+      become_user: "{{ claude_user }}"
+      register: verify_mcp_global_before
+      changed_when: false
+
+    - name: Assert that the test Protos and the global test server of the MCP servers do not exist
       ansible.builtin.assert:
-        that: not verify_mcp_existing.stat.exists
-        fail_msg: "{{ verify_mcp_proto_dir }} exists: remove that Proto before running the verification"
+        that:
+          - verify_mcp_existing.results | selectattr('stat.exists') | list == []
+          - >-
+            (verify_mcp_global_before.stdout | from_json).servers | selectattr('name', 'equalto', verify_mcp_global_server)
+            | list == []
+        fail_msg: >-
+          {{ verify_mcp_existing.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }} exists, or
+          the global MCP server {{ verify_mcp_global_server }}: remove them before running the verification
         quiet: true
 
-    # A fresh fake token at each run: never a real one, and never the one of a run before.
-    - name: Draw the fake token of the test MCP server
+    # Fresh fake tokens at each run: never a real one, and never the one of a run before.
+    - name: Draw the fake tokens of the test MCP servers
       ansible.builtin.set_fact:
         verify_mcp_token: "fake-{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+        verify_mcp_global_token: "fake-{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
       no_log: true
 
-    - name: Check that a token of an MCP server stays apart, reaches a restarted session, and never the backup
+    - name: Check that a token of an MCP server stays apart, reaches a restarted session of its Proto alone, and never the backup
       become: true
       become_user: "{{ claude_user }}"
       environment:
         XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
       block:
-        - name: As dev, create the local test Proto of the MCP servers, with its Claude session
+        # A server that starts nothing, with its fake token, for every session: the enclosures get the global tokens.
+        - name: As dev, add the global test MCP server with its fake token
           ansible.builtin.command:
-            argv: ["{{ nebula_cli_binary }}", proto, create, --local, --, "{{ verify_mcp_proto }}"]
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - config
+              - mcp
+              - set
+              - --global
+              - --expect={{ (verify_mcp_global_before.stdout | from_json).sha256 }}
+              - --new
+              - --
+              - "{{ verify_mcp_global_server }}"
+            stdin: >-
+              {{ {'server': {'type': 'stdio', 'command': 'true',
+                             'env': {'NEBULA_VERIFY_TOKEN': '${' ~ verify_mcp_global_token_name ~ '}'}},
+                  'tokens': {verify_mcp_global_token_name: verify_mcp_global_token}} | to_json }}
+          register: verify_mcp_global_added
+          changed_when: true
+          no_log: true
+
+        - name: As dev, create the local test Protos of the MCP servers, with their Claude sessions
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, --, "{{ item }}"]
+          loop: ["{{ verify_mcp_proto }}", "{{ verify_mcp_other }}"]
           register: verify_mcp_proto_created
           changed_when: true
 
@@ -7137,10 +7183,14 @@
               no_log: true
               when: verify_mcp_login.json.csrfToken is defined
 
-        - name: Read the .mcp.json of the test Proto, the tokens file and the approval of the server
+        - name: Read the .mcp.json of the test Proto, its tokens file, the approval of the server and the global tokens file
           ansible.builtin.slurp:
             src: "{{ item }}"
-          loop: ["{{ verify_mcp_proto_dir }}/.mcp.json", "{{ nebula_cli_mcp_tokens_file }}", "{{ verify_mcp_proto_dir }}/.claude/settings.local.json"]
+          loop:
+            - "{{ verify_mcp_proto_dir }}/.mcp.json"
+            - "{{ verify_mcp_tokens_file }}"
+            - "{{ verify_mcp_proto_dir }}/.claude/settings.local.json"
+            - "{{ nebula_cli_mcp_tokens_file }}"
           become: true
           become_user: root
           register: verify_mcp_files
@@ -7153,17 +7203,24 @@
           changed_when: false
           failed_when: false
 
-        - name: Read who may read the tokens file
+        - name: Read who may read the tokens file of the test Proto
           ansible.builtin.stat:
-            path: "{{ nebula_cli_mcp_tokens_file }}"
+            path: "{{ verify_mcp_tokens_file }}"
           become: true
           become_user: root
           register: verify_mcp_tokens_stat
 
-        # The session runs in its enclosure (ADR 0027), which gets the tokens by name from nebula session run.
-        - name: Read the environment of the restarted session of the test Proto, in its enclosure
+        # Started once the token of the first test Proto is set: it would get it now, were it given to every enclosure.
+        - name: As dev, restart the Claude session of the second test Proto
           ansible.builtin.command:
-            argv: [docker, exec, "{{ nebula_cli_enclosure_container | replace('{proto}', verify_mcp_proto) }}", env]
+            argv: ["{{ nebula_cli_binary }}", session, restart, "{{ verify_mcp_other }}"]
+          changed_when: true
+
+        # The session runs in its enclosure (ADR 0027), which gets the tokens by name from nebula session run.
+        - name: Read the environment of the restarted sessions of the test Protos, in their enclosures
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ nebula_cli_enclosure_container | replace('{proto}', item) }}", env]
+          loop: ["{{ verify_mcp_proto }}", "{{ verify_mcp_other }}"]
           register: verify_mcp_environ
           until: verify_mcp_environ.rc == 0
           retries: 15
@@ -7171,11 +7228,13 @@
           changed_when: false
           no_log: true
 
-        - name: Assert that the token is in the tokens file alone, readable by dev alone, and in the environment of the session
+        - name: Assert that the token is in the tokens file of its Proto alone, readable by dev alone, and in the environment of its session alone
           vars:
             verify_mcp_project: "{{ verify_mcp_files.results[0].content | b64decode }}"
             verify_mcp_tokens: "{{ verify_mcp_files.results[1].content | b64decode }}"
+            verify_mcp_global_tokens: "{{ verify_mcp_files.results[3].content | b64decode }}"
             verify_mcp_variable: "{{ verify_mcp_token_name }}={{ verify_mcp_token }}"
+            verify_mcp_global_variable: "{{ verify_mcp_global_token_name }}={{ verify_mcp_global_token }}"
           ansible.builtin.assert:
             that:
               - (verify_mcp_project | from_json).mcpServers[verify_mcp_server].env.NEBULA_VERIFY_TOKEN == '${' ~ verify_mcp_token_name ~ '}'
@@ -7188,25 +7247,33 @@
               - (verify_mcp_token_name ~ '="' ~ verify_mcp_token ~ '"') in verify_mcp_tokens.splitlines()
               - verify_mcp_tokens_stat.stat.pw_name == claude_user
               - verify_mcp_tokens_stat.stat.mode == '0600'
-              - verify_mcp_variable in verify_mcp_environ.stdout_lines
+              - verify_mcp_token_name not in verify_mcp_global_tokens
+              - (verify_mcp_global_token_name ~ '="' ~ verify_mcp_global_token ~ '"') in verify_mcp_global_tokens.splitlines()
+              - verify_mcp_variable in verify_mcp_environ.results[0].stdout_lines
+              - verify_mcp_global_variable in verify_mcp_environ.results[0].stdout_lines
+              - verify_mcp_token_name not in verify_mcp_environ.results[1].stdout
+              - verify_mcp_token not in verify_mcp_environ.results[1].stdout
+              - verify_mcp_global_variable in verify_mcp_environ.results[1].stdout_lines
             fail_msg: >-
-              the token is not where it belongs: in {{ nebula_cli_mcp_tokens_file }} alone
+              the token is not where it belongs: in {{ verify_mcp_tokens_file }} alone, never in
+              {{ nebula_cli_mcp_tokens_file }}, which holds the global test token
               ({{ verify_mcp_tokens_stat.stat.pw_name | default('missing') }}, {{ verify_mcp_tokens_stat.stat.mode | default('') }};
               expected {{ claude_user }}, 0600), referred to as {{ '${' ~ verify_mcp_token_name ~ '}' }} in
               {{ verify_mcp_proto_dir }}/.mcp.json, and in the environment of the enclosure of {{ verify_mcp_proto }} once
-              restarted (nebula session run), the server approved in .claude/settings.local.json of the
-              Proto, which git ignores (check-ignore: {{ verify_mcp_ignored.rc }})
+              restarted (nebula session run), with the global test token, never in that of {{ verify_mcp_other }},
+              which has the global test token alone; the server approved in .claude/settings.local.json of the
+              Proto, which git ignores (check-ignore: {{ verify_mcp_ignored.rc }}) (the tokens are hidden from this message)
             quiet: true
 
-        # The very service the timer starts, while the tokens file holds the test token.
-        - name: Back up now, the test token in the tokens file
+        # The very service the timer starts, while the tokens files hold the test tokens.
+        - name: Back up now, the test tokens in the tokens files
           ansible.builtin.command:  # noqa: command-instead-of-module (waits for a run already started by the timer, the module does not)
             cmd: systemctl start {{ backup_unit }}.service
           become: true
           become_user: root
           changed_when: true
 
-        - name: List the folder of the tokens file in the latest snapshot
+        - name: List the folder of the tokens files in the latest snapshot
           ansible.builtin.command:
             argv: ["{{ backup_binary }}", restic, ls, --tag, "{{ backup_tag }}", latest, "{{ nebula_cli_mcp_tokens_file | dirname }}"]
           become: true
@@ -7214,44 +7281,72 @@
           register: verify_mcp_backup
           changed_when: false
 
-        - name: Assert that the backup leaves the tokens file out
+        - name: Assert that the backup leaves the tokens files out
           ansible.builtin.assert:
             that:
               - nebula_cli_mcp_tokens_file not in verify_mcp_backup.stdout_lines
+              - nebula_cli_mcp_tokens_dir not in verify_mcp_backup.stdout_lines
+              - verify_mcp_tokens_file not in verify_mcp_backup.stdout_lines
               - nebula_cli_skills_file in verify_mcp_backup.stdout_lines
             fail_msg: >-
-              the latest snapshot should hold {{ nebula_cli_skills_file }}, never {{ nebula_cli_mcp_tokens_file }}:
-              {{ verify_mcp_backup.stdout_lines }}
+              the latest snapshot should hold {{ nebula_cli_skills_file }}, never {{ nebula_cli_mcp_tokens_file }}
+              nor {{ nebula_cli_mcp_tokens_dir }}: {{ verify_mcp_backup.stdout_lines }}
             quiet: true
 
-        - name: As dev, delete the test Proto of the MCP servers
+        - name: As dev, delete the test Protos of the MCP servers
           ansible.builtin.command:
-            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_mcp_proto }}"]
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}"]
+          loop: ["{{ verify_mcp_proto }}", "{{ verify_mcp_other }}"]
           changed_when: true
 
-        - name: Read the tokens file once the test Proto is deleted
-          ansible.builtin.slurp:
-            src: "{{ nebula_cli_mcp_tokens_file }}"
+        - name: Read whether the tokens file of the test Proto is gone with it
+          ansible.builtin.stat:
+            path: "{{ verify_mcp_tokens_file }}"
           become: true
           become_user: root
           register: verify_mcp_tokens_after
-          no_log: true
 
-        - name: Assert that the deletion of the test Proto removed the token only its server used
+        - name: Assert that the deletion of the test Proto removed its tokens
           ansible.builtin.assert:
-            that: verify_mcp_token_name not in (verify_mcp_tokens_after.content | b64decode)
-            fail_msg: "{{ nebula_cli_mcp_tokens_file }} still holds {{ verify_mcp_token_name }}"
+            that: not verify_mcp_tokens_after.stat.exists
+            fail_msg: "{{ verify_mcp_tokens_file }} remains once {{ verify_mcp_proto }} is deleted"
             quiet: true
 
       always:
-        - name: As dev, delete the test Proto of the MCP servers, whatever happened
+        - name: As dev, delete the test Protos of the MCP servers, whatever happened
           ansible.builtin.command:
-            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_mcp_proto }}"]
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}"]
+          loop: ["{{ verify_mcp_proto }}", "{{ verify_mcp_other }}"]
           register: verify_mcp_cleanup
           changed_when: verify_mcp_cleanup.rc == 0
           # Already deleted above when the check went to its end: then it refuses, and changes nothing.
           failed_when: false
           when: verify_mcp_proto_created is defined
+
+        - name: As dev, read the global MCP servers to remove the global test server
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", config, mcp, show, --global]
+          register: verify_mcp_global_after
+          changed_when: false
+          when: verify_mcp_global_added is defined
+
+        - name: As dev, remove the global test MCP server, and its token with it
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - config
+              - mcp
+              - remove
+              - --global
+              - --expect={{ (verify_mcp_global_after.stdout | from_json).sha256 }}
+              - --
+              - "{{ verify_mcp_global_server }}"
+          changed_when: true
+          when:
+            - verify_mcp_global_added is defined
+            - >-
+              (verify_mcp_global_after.stdout | from_json).servers | selectattr('name', 'equalto', verify_mcp_global_server)
+              | list != []
 
     # --- Plugins of Claude (ADR 0021) -------------------------------------------
 

@@ -2,7 +2,22 @@
 
 Un serveur MCP ajouté depuis l'Observatory (`nebula config mcp`, ADR 0021), en global ou sur un Proto, a souvent besoin d'un token : un token GitHub, une clé d'API, un en-tête `Authorization`. Les sessions Claude et les Pulsars `claude` ne peuvent s'en servir que si le token est sur le serveur. C'est un nouveau secret, et la règle 6 de `CLAUDE.md` exige un ADR. Ce token n'est pas un secret de Nebula : il est saisi par l'utilisateur, pour un service qu'il choisit, et reste de sa responsabilité (portée, durée, révocation).
 
-Nous rangeons chaque token dans un fichier d'environnement de Nebula, `~/.config/nebula/mcp.env` de `dev` (mode 0600, dossier 0700), écrit par la CLI seule. La configuration MCP (`mcpServers` de `~/.claude.json`, `.mcp.json` d'un Proto) n'y fait référence que par `${NEBULA_MCP_…}`, que Claude Code remplace au démarrage du serveur MCP. Les unités `claude-rc@` et celles des Pulses chargent ce fichier (`EnvironmentFile=-`, facultatif). Il est exclu des sauvegardes.
+Nous rangeons chaque token dans un fichier d'environnement de Nebula de `dev` (mode 0600, dossier 0700), écrit par la CLI seule. La configuration MCP (`mcpServers` de `~/.claude.json`, `.mcp.json` d'un Proto) n'y fait référence que par `${NEBULA_MCP_…}`, que Claude Code remplace au démarrage du serveur MCP. Ces fichiers sont exclus des sauvegardes.
+
+**Révisé avec les enceintes (ADR 0027)** : il y a un fichier par portée, celle du serveur MCP qui référence le token.
+
+- Le token d'un serveur global va dans `~/.config/nebula/mcp.env`. La Nursery le charge (`EnvironmentFile=-`, facultatif), et chaque enceinte et chaque Pulse le reçoivent.
+- Le token d'un serveur d'un Proto va dans `~/.config/nebula/mcp/<proto>.env`. Seuls l'enceinte de ce Proto et ses Pulses le reçoivent, jamais un autre Proto ni la Nursery.
+
+`nebula session run` passe à l'enceinte les tokens globaux puis ceux de son Proto, par leur nom (`docker create --env NOM`), jamais leur valeur en argument ; à nom égal, le token du Proto l'emporte. L'unité d'un Pulse charge les tokens globaux, et le runner ajoute ceux du Proto à l'environnement de la commande. Un serveur d'un Proto qui référence un token global le trouve donc, et `nebula config mcp show` le dit présent. L'inverse n'est jamais vrai.
+
+`nebula config mcp` et l'Observatory écrivent le token dans le fichier de la portée du serveur. Un token qu'aucun serveur de sa portée ne référence plus est retiré de ce fichier. La suppression d'un Proto supprime son fichier, pour qu'un Proto créé plus tard sous le même nom ne le retrouve pas. `nebula proto migrate` sépare les tokens du fichier unique d'avant :
+
+- un token référencé par `~/.claude.json` reste global ;
+- un token référencé seulement par le `.mcp.json` d'un ou plusieurs Protos va dans le fichier de chacun, sans remplacer un token que le Proto a déjà sous ce nom ;
+- un token que plus rien ne référence est retiré.
+
+Tant qu'un de ces fichiers ne se lit pas, la migration ne déplace rien.
 
 ## Considered Options
 
@@ -15,6 +30,7 @@ Nous rangeons chaque token dans un fichier d'environnement de Nebula, `~/.config
 
 - Un token n'est jamais renvoyé, ni par la CLI ni par l'API de l'Observatory : seule sa présence se voit. On peut le remplacer ou le retirer. Il arrive à la CLI par son entrée standard, jamais en argument.
 - Un token qu'aucun serveur MCP ne référence plus (serveur retiré, Proto supprimé, variable renommée) est retiré du fichier.
-- Toutes les sessions et tous les Pulses, `shell` compris, ont tous les tokens dans leur environnement, comme `dev` a déjà le token GitHub des Protos. Une session ou un Pulsar détourné par un prompt injecté peut les lire : ne saisir que des tokens limités au strict nécessaire. Nous n'ajoutons pas de politique qui empêcherait les Pulsars d'utiliser les MCP à token (hors du périmètre du milestone).
+- Toutes les sessions et tous les Pulses avaient tous les tokens dans leur environnement. Révisé avec les enceintes : chaque session et chaque Pulse d'un Proto, `shell` compris, ont les tokens globaux et ceux de leur Proto ; la Nursery, les globaux seulement. Une session ou un Pulsar détourné par un prompt injecté peut lire les tokens qu'il a : ne saisir que des tokens limités au strict nécessaire, et en global seulement ceux qui doivent servir partout. Tant que la Nursery, les Pulses et code-server tournent sous `dev` (#147, #149, #150), ils peuvent encore lire les fichiers de tokens de tous les Protos ; seule l'enceinte ne les monte pas. Nous n'ajoutons pas de politique qui empêcherait les Pulsars d'utiliser les MCP à token (hors du périmètre du milestone).
+- Un serveur global qui référence le même nom qu'un token d'un Proto ne le trouve jamais : l'Observatory affiche « token manquant » sur le serveur global. Si le serveur global qui portait un token est retiré, le token part avec lui, même quand un serveur d'un Proto le référençait aussi. Ce serveur affiche alors « token manquant », et on saisit le token sur le Proto.
 - Une session lit un nouveau token à son redémarrage : l'Observatory affiche « redémarrage nécessaire », sans jamais redémarrer lui-même.
 - Rien n'empêche d'écrire une valeur secrète en clair dans un champ de la configuration MCP : l'Observatory propose le token à la place, mais la CLI ne peut pas reconnaître un secret.

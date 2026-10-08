@@ -1,13 +1,14 @@
 // Shared by the server and the interface: the MCP servers of Claude of a level (ADR 0022), as nebula
 // config mcp show gives them (nebula config mcp --help). Their tokens are never part of them: a server
-// refers to a token by ${NEBULA_MCP_...}, whose value is in the tokens file of Nebula alone.
+// refers to a token by ${NEBULA_MCP_...}, whose value is in a tokens file of Nebula alone, of the same level:
+// the global one, which every enclosure gets, or that of the Proto, which its enclosure alone gets.
 
 /** A variable a server references, ${VAR} without a default. */
 export interface McpVariable {
   name: string;
-  /** Whether it is a token of Nebula (NEBULA_MCP_...), in the tokens file. */
+  /** Whether it is a token of Nebula (NEBULA_MCP_...), in a tokens file. */
   token: boolean;
-  /** Whether it has a value: in the tokens file, or else in the environment. Never the value itself. */
+  /** Whether it has a value: in the tokens file of its level, or of a Proto in the global one too; or else in the environment. Never the value itself. */
   present: boolean;
 }
 
@@ -42,6 +43,7 @@ export interface McpConfig {
   /** Of a Proto: whether its .mcp.json is committed as it is on disk; null for the global level. */
   committed: boolean | null;
   servers: McpServer[];
+  /** Where the tokens of the level are: the global file, or that of the Proto. */
   tokens_file: string;
 }
 

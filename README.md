@@ -251,8 +251,10 @@ becomes your Nebula again.
                                                   # token is missing; never a token
   nebula config mcp set <name> --global|--proto <proto> --expect <sha256|none>
                                                   # add or replace an MCP server read as JSON on stdin;
-                                                  # its tokens go to ~/.config/nebula/mcp.env, never
-                                                  # backed up, referred to as ${NEBULA_MCP_...}
+                                                  # its tokens go to ~/.config/nebula/mcp.env, or of a
+                                                  # Proto to ~/.config/nebula/mcp/<proto>.env, for its
+                                                  # enclosure alone; never backed up, referred to as
+                                                  # ${NEBULA_MCP_...}
   nebula config mcp remove <name> --global|--proto <proto> --expect <sha256>
   nebula config plugin show --global|--proto <proto>
                                                   # the marketplaces and plugins of a level, in JSON, and

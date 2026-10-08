@@ -597,6 +597,8 @@ const en = {
     everywhere: "The global MCP servers are in ~/.claude.json, read by every Claude session: the Nursery, each Proto, those created later, and the Pulsars, which run unattended.",
     onProto: "The MCP servers of this Proto are written into its .mcp.json. Nebula never commits it: its Pulsars see them only once you commit and push it.",
     tokensApart: "A token is never written in the configuration, which refers to it as {example}: it is kept apart on the server, readable by dev alone, never backed up, and never shown again once saved.",
+    tokensGlobal: "A global token reaches the Nursery and the enclosure of every Proto.",
+    tokensProto: "A token of this Proto reaches its enclosure alone, never that of another Proto; its servers find the global tokens too.",
     title: "MCP servers",
     add: "Add a server",
     empty: "No global MCP server yet.",

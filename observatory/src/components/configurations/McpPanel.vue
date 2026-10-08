@@ -79,6 +79,7 @@ onMounted(() => store.load(props.proto));
       <div class="grid gap-1">
         <p>{{ t(proto === null ? "mcp.everywhere" : "mcp.onProto") }}</p>
         <p class="text-muted-foreground">{{ t("mcp.tokensApart", { example: TOKEN_EXAMPLE }) }}</p>
+        <p class="text-muted-foreground">{{ t(proto === null ? "mcp.tokensGlobal" : "mcp.tokensProto") }}</p>
       </div>
     </div>
 

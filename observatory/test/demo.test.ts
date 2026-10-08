@@ -258,6 +258,35 @@ describe("demo nebula CLI", () => {
     expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
   });
 
+  it("keeps the tokens of each level apart: a Proto finds the global ones, never those of another Proto", async () => {
+    const server = (token: string) => ({ type: "http", url: "https://mcp.example.com/mcp", headers: { Authorization: `Bearer \${${token}}` } });
+    const level = async (path: string) => (await json<{ mcp: McpConfig }>(`/api/configurations/${path}/mcp`)).mcp;
+    const missing = async (path: string, name: string) => (await level(path)).servers.find((entry) => entry.name === name)?.missing;
+    const add = async (path: string, name: string, token: string, value?: string) =>
+      (await request(`/api/configurations/${path}/mcp`, {
+        method: "POST",
+        body: { name, server: server(token), tokens: value === undefined ? {} : { [token]: value }, expect: (await level(path)).sha256 },
+      })).status;
+
+    expect((await level("global")).tokens_file).toBe("/home/dev/.config/nebula/mcp.env");
+    expect((await level("protos/shop")).tokens_file).toBe("/home/dev/.config/nebula/mcp/shop.env");
+    expect(await add("protos/shop", "tracker", "NEBULA_MCP_TRACKER", "shop-secret")).toBe(200);
+    expect(await missing("protos/shop", "tracker")).toBe(false);
+    expect(await add("protos/blog", "tracker", "NEBULA_MCP_TRACKER")).toBe(200);
+    expect(await missing("protos/blog", "tracker")).toBe(true);
+    expect(await add("global", "tracker", "NEBULA_MCP_TRACKER")).toBe(200);
+    expect(await missing("global", "tracker")).toBe(true);
+
+    expect(await add("global", "docs", "NEBULA_MCP_DOCS", "global-secret")).toBe(200);
+    expect(await add("protos/blog", "docs", "NEBULA_MCP_DOCS")).toBe(200);
+    expect(await missing("protos/blog", "docs")).toBe(false);
+    // Removing the server of a Proto never takes the token of another level.
+    const shop = await level("protos/shop");
+    expect((await request("/api/configurations/protos/shop/mcp/tracker/remove", { method: "POST", body: { expect: shop.sha256 } })).status).toBe(200);
+    expect(await missing("protos/blog", "docs")).toBe(false);
+    expect(await missing("global", "tracker")).toBe(true);
+  });
+
   it("adds marketplaces and installs, disables, updates and uninstalls plugins, warning of the Skills copied twice", async () => {
     let { plugins } = await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins");
     expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);

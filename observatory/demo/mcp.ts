@@ -4,13 +4,16 @@ import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
 // The MCP servers of the demo, as nebula config mcp shows and changes them (ADR 0022): global or of a
-// Proto, their tokens apart, never shown, with the same checks and refusals.
+// Proto, their tokens apart in a file of the same level, never shown, with the same checks and refusals.
 
 /** The servers of each level: "" for the global one, else the name of the Proto; absent without any. */
 export type DemoMcp = Record<string, Record<string, McpServerConfig>>;
 
+/** The tokens of each level by name, keyed as the servers: the global ones, which every enclosure gets, and those of each Proto. */
+export type DemoTokens = Record<string, Record<string, string>>;
+
 /** The servers the demo starts with: a global one whose token is missing, as after a restore, and one of shop. */
-export function seedMcp(): { mcp: DemoMcp; tokens: Record<string, string> } {
+export function seedMcp(): { mcp: DemoMcp; tokens: DemoTokens } {
   return {
     mcp: {
       "": {
@@ -25,7 +28,7 @@ export function seedMcp(): { mcp: DemoMcp; tokens: Record<string, string> } {
         },
       },
     },
-    tokens: { NEBULA_MCP_SHOP_DATABASE_URL: "postgres://demo:demo@localhost:5432/shop" },
+    tokens: { shop: { NEBULA_MCP_SHOP_DATABASE_URL: "postgres://demo:demo@localhost:5432/shop" } },
   };
 }
 
@@ -33,6 +36,8 @@ export function seedMcp(): { mcp: DemoMcp; tokens: Record<string, string> } {
 export function showMcp(state: DemoState, proto: string | null): McpConfig {
   checkProto(state, proto);
   const servers = state.mcp[proto ?? ""];
+  // A server of a Proto finds the global tokens too, as its enclosure gets them; a global one never those of a Proto.
+  const tokens = { ...state.tokens[""], ...(proto === null ? {} : state.tokens[proto]) };
   return {
     level: proto === null ? "global" : "proto",
     proto,
@@ -44,11 +49,11 @@ export function showMcp(state: DemoState, proto: string | null): McpConfig {
       const variables = referencedVariables(config).map((variable) => ({
         name: variable,
         token: TOKEN_NAME.test(variable),
-        present: TOKEN_NAME.test(variable) ? variable in state.tokens : variable === "HOME",
+        present: TOKEN_NAME.test(variable) ? variable in tokens : variable === "HOME",
       }));
       return { name, config, variables, missing: variables.some((variable) => !variable.present) };
     }),
-    tokens_file: "/home/dev/.config/nebula/mcp.env",
+    tokens_file: proto === null ? "/home/dev/.config/nebula/mcp.env" : `/home/dev/.config/nebula/mcp/${proto}.env`,
   };
 }
 
@@ -79,27 +84,30 @@ export function changeMcp(state: DemoState, proto: string | null, name: string, 
     servers[name] = server;
   }
   state.mcp[level] = servers;
+  const levelTokens = { ...state.tokens[level] };
   for (const [token, value] of Object.entries(tokens)) {
-    if (value === null) delete state.tokens[token];
-    else state.tokens[token] = value;
+    if (value === null) delete levelTokens[token];
+    else levelTokens[token] = value;
   }
-  forgetTokens(state);
+  state.tokens[level] = levelTokens;
+  forgetTokens(state, level);
   const done = server === null ? `Removed the MCP server ${name} from ${path}` : `Wrote the MCP server ${name} in ${path}`;
   return proto === null
     ? `${done}: every Claude session reads it once restarted, the Nursery and the Pulsars included\n`
     : `${done}, not committed: the session of ${proto} reads it once restarted, its Pulsars once committed and pushed\n`;
 }
 
-/** After the deletion of a Proto: its servers go with its folder, and the tokens only they referenced. */
+/** After the deletion of a Proto: its servers go with its folder, and its tokens. */
 export function forgetProtoMcp(state: DemoState, proto: string) {
   delete state.mcp[proto];
-  forgetTokens(state);
+  delete state.tokens[proto];
 }
 
-/** The tokens no server references any more go. */
-function forgetTokens(state: DemoState) {
-  const referenced = new Set(Object.values(state.mcp).flatMap((servers) => referencedVariables(servers)));
-  for (const token of Object.keys(state.tokens)) if (!referenced.has(token)) delete state.tokens[token];
+/** The tokens of a level no server of that level references any more go. */
+function forgetTokens(state: DemoState, level: string) {
+  const referenced = new Set(referencedVariables(state.mcp[level] ?? {}));
+  const tokens = state.tokens[level] ?? {};
+  for (const token of Object.keys(tokens)) if (!referenced.has(token)) delete tokens[token];
 }
 
 function checkServer(name: string, server: unknown): McpServerConfig {

@@ -8,7 +8,8 @@ Description=Nebula: a Pulse of the Pulsar %i
 
 [Service]
 Type=oneshot
-# The tokens of the MCP servers (ADR 0022), if any: a claude Pulsar uses the MCP servers as the sessions do.
+# The global tokens of the MCP servers (ADR 0022), if any: a claude Pulsar uses the MCP servers as the sessions do.
+# The runner adds those of its Proto alone.
 EnvironmentFile=-{{ nebula_cli_mcp_tokens_file }}
 ExecStart={{ nebula_cli_binary }} pulse run %i
 # The runner stops the Pulse at the maximum duration of its Pulsar.
