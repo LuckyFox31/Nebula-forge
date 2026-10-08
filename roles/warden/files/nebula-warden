@@ -12,7 +12,8 @@ and refuses everything else:
 
 - what is not on its list of the endpoints of the API (swarm, plugins, prunes, docker save and load, tag,
   push, update, commit...);
-- a container, a network or a volume created without the label com.docker.compose.project=<proto>;
+- a container, a network or a volume created without the label com.docker.compose.project=<proto>, and a network
+  or a volume not named <proto>_<key> as Docker Compose names them, which could take the name of another Proto;
 - inspecting, stopping, removing, exec, logs, attach and the rest on a container, a network or a volume of
   another project: the lists and the events only show those of the project, and the network
   proto-<proto> of its Previews;
@@ -64,8 +65,10 @@ PROJECT_LABEL = "com.docker.compose.project"
 SERVICE_LABEL = "com.docker.compose.service"
 NETWORK_LABEL = "com.docker.compose.network"
 VOLUME_LABEL = "com.docker.compose.volume"
-# The network of the Previews of a Proto, created by nebula proto expose (ADR 0024): its compose override names it.
+# The network of the Previews of a Proto, created by nebula proto expose with the label of its Proto (ADR 0024):
+# its compose override names it.
 PROTO_NETWORK = "proto-{proto}"
+PROTO_LABEL = "nebula.proto"
 
 # How Activity names what the warden refused, and where the request came from.
 ACTIVITY_ACTION = "docker"
@@ -321,7 +324,8 @@ class Scope:
         return container
 
     def network_owned(self, network):
-        return self.owns(network) or network.get("Name") == PROTO_NETWORK.format(proto=self.proto)
+        previews = network.get("Name") == PROTO_NETWORK.format(proto=self.proto) and labels_of(network).get(PROTO_LABEL) == self.proto
+        return self.owns(network) or previews
 
     def network(self, ref):
         network = self.docker("GET", f"/networks/{urllib.parse.quote(ref, safe='')}")
@@ -512,6 +516,15 @@ def project_refusal(what, name, labels, proto):
                   "file, and the -p option or COMPOSE_PROJECT_NAME.", labels.get(SERVICE_LABEL))
 
 
+def name_refusal(what, name, proto):
+    """Refuses a network or a volume named out of the Proto: Docker Compose names them <project>_<key>, and a
+    name of another Proto (blog_default, proto-blog) would be taken from it."""
+    if not name.startswith(f"{proto}_"):
+        raise Refusal(f"the {what} {name} of {proto} is refused: its name is not of the Proto, and could be that of "
+                      f"another Proto. Docker Compose names it {proto}_<key>: remove name: from the {what} in the "
+                      "compose file.")
+
+
 def scoped_filters(query, proto):
     """The filters of a list or of the events, the label of the project of the Proto added: Docker keeps what
     matches every label filter."""
@@ -632,6 +645,7 @@ def create_network(exchange, match):
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("network", name, labels, scope.proto)
+    name_refusal("network", name, scope.proto)
     where = labels.get(NETWORK_LABEL) or name
     lines = []
     if body.get("Driver") not in (None, "", "bridge"):
@@ -660,6 +674,7 @@ def create_volume(exchange, match):
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("volume", name, labels, scope.proto)
+    name_refusal("volume", name, scope.proto)
     if refusal := scope.driver_refusal(body.get("Driver"), body.get("DriverOpts")):
         raise Refusal(refused_creation("volume", name, scope.proto, [(labels.get(VOLUME_LABEL) or name, "driver_opts", *refusal)]))
 
@@ -685,11 +700,12 @@ def delete_image(exchange, match):
     image = scope.docker("GET", f"/images/{urllib.parse.quote(name, safe='/:@')}/json")
     if image is None:
         return
-    tags = image.get("RepoTags") or []
-    built_here = scope.owns(image) or (tags and all(tag.startswith(f"{scope.proto}-") for tag in tags))
-    if not built_here or exchange.query.get("force", [""])[-1] in ("1", "true", "True"):
-        raise Refusal(f"the image {name} is not of the Proto {scope.proto}: only the images it built are its own, "
-                      "and they are removed without force. docker compose down --rmi local removes them.")
+    if not scope.owns(image):
+        raise Refusal(f"the image {name} is not of the Proto {scope.proto}: only the images docker compose built for it "
+                      "are its own. docker compose down --rmi local removes them.")
+    if exchange.query.get("force", [""])[-1] in ("1", "true", "True"):
+        raise Refusal(f"removing the image {name} with force is refused: it would untag it while a container of "
+                      "another project uses it. Remove it without --force once its containers are removed.")
 
 
 # (methods, path, check, whether the check reads the body). The path has no version of the API.
@@ -770,14 +786,17 @@ class Connection(socketserver.StreamRequestHandler):
         url = urllib.parse.urlsplit(target)
         versioned = VERSIONED_PATH.fullmatch(url.path)
         path = versioned[2] if versioned else url.path
+        # Docker decodes the path before it routes it: a segment that would decode to another path is refused.
+        decoded = [urllib.parse.unquote(segment) for segment in path.split("/")]
+        ambiguous = any(segment in (".", "..") or "/" in segment for segment in decoded)
         keep = version == "HTTP/1.1" and (head.get("Connection") or "").lower() != "close"
         scope = self.server.scope
-        found = route(method, path)
+        found = None if ambiguous else route(method, path)
         exchange = Exchange(method, path, urllib.parse.parse_qs(url.query, keep_blank_values=True), scope)
         try:
             if found is None:
                 raise Refusal(f"the Docker of the Proto {scope.proto} does not offer {method} {path}: only what docker "
-                              "compose and the usual docker commands use (ps, logs, exec, build, pull, run, inspect, cp, "
+                              "compose and the usual docker commands use (ps, logs, exec, build, pull, inspect, cp, "
                               "down -v), on the containers, networks and volumes of the Proto.")
             check, needs_body, match = found
             if needs_body:

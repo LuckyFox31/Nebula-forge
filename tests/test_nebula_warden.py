@@ -725,6 +725,27 @@ class Scope(ProtoObjects):
         self.assertRefused("POST", "/networks/create", compose_network("blog"), says=["would be of the Compose project blog"])
         self.assertRefused("POST", "/volumes/create", {"Name": "loose2", "Labels": {}}, says=[f"has no label {PROJECT}=shop"])
 
+    def test_refuses_a_network_or_a_volume_named_out_of_the_proto(self):
+        # Created first, they would be taken by blog: its default network, its volume, the network of its Previews.
+        for path, body in (("/networks/create", compose_network("shop", Name="blog_default")),
+                           ("/networks/create", compose_network("shop", Name="proto-blog")),
+                           ("/networks/create", compose_network("shop", Name="proto-shop")),
+                           ("/volumes/create", compose_volume("shop", Name="blog_data")),
+                           ("/volumes/create", compose_volume("shop", Name="data"))):
+            with self.subTest(name=body["Name"]):
+                self.assertRefused("POST", path, body, says=["its name is not of the Proto", "shop_<key>"])
+
+    def test_reaches_the_network_of_the_previews_of_the_proto_only_as_nebula_created_it(self):
+        self.docker.add_network("proto-shop", {PROJECT: "blog"})
+        self.assertRelayed("GET", f"/networks/{self.previews}", 200)
+        status, networks = self.request("GET", f"{API}/networks")
+        self.assertEqual(sorted(network["Id"] for network in networks if network["Name"] == "proto-shop"), [self.previews])
+
+    def test_refuses_a_path_that_docker_would_decode_into_another(self):
+        for path in (f"/containers/{self.shop_web}%2F..%2F..%2Fswarm/json", "/containers/%2E%2E/json", f"/networks/x%2Fy"):
+            with self.subTest(path=path):
+                self.assertRefused("GET", path, says=["does not offer"])
+
     def test_writes_each_refusal_in_activity(self):
         message = self.assertRefused("POST", f"/containers/{self.blog_web}/stop")
         self.assertEqual(self.activity_entries(), [("docker", "shop", None, "docker", "failed", message)])
@@ -878,8 +899,11 @@ class CreationPolicy(ProtoObjects):
         self.assertRelayed("DELETE", "/images/shop-web", 200)
         self.assertRefused("DELETE", "/images/blog-web", says=["the image blog-web is not of the Proto shop"])
         self.assertRefused("DELETE", "/images/busybox:1.37", says=["is not of the Proto shop"])
-        self.docker.add_image("shop-api")
-        self.assertRefused("DELETE", "/images/shop-api?force=1", says=["removed without force"])
+        # Named like an image of shop, built by the Proto shop-admin.
+        self.docker.add_image("shop-admin-web", {PROJECT: "shop-admin"})
+        self.assertRefused("DELETE", "/images/shop-admin-web", says=["is not of the Proto shop"])
+        self.docker.add_image("shop-api", {PROJECT: "shop"})
+        self.assertRefused("DELETE", "/images/shop-api?force=1", says=["with force is refused"])
 
 
 def compose_installed():
