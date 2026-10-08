@@ -184,10 +184,11 @@ finish() {
 
 
 
-# Human steps of GitHub: the organization of the Protos, a fine-grained token limited to it in the
-# Vault, gh and the development tools on the server, verification. Run it from the Mac, connected
-# to the WireGuard VPN, after scripts/wizard-code-server.sh, at any time: it keeps what is already
-# done. Run it again to replace an expired token.
+# Human steps of GitHub: the organization of the Protos, the GitHub App of the server, created in one
+# click from a manifest and installed on that organization, its private key in the Vault, the
+# fine-grained token of before removed, then the server and the verification (ADR 0028). Run it from
+# the Mac, connected to the WireGuard VPN, after scripts/wizard-code-server.sh, at any time: it keeps
+# what is already done.
 #
 #   scripts/wizard-github.sh
 #
@@ -201,15 +202,20 @@ MAIN="$INVENTORY/group_vars/nebula/main.yml"
 VAULT="$INVENTORY/group_vars/nebula/vault.yml"
 cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
 
+API="https://api.github.com"
+# What the App may do on the repositories of the organization: the platform alone creates them
+# (Administration); the token of a Proto pushes, pulls and opens pull requests and issues on its own.
+PERMISSIONS='{"administration":"write","contents":"write","issues":"write","pull_requests":"write","workflows":"write","metadata":"read"}'
+
 # Reads a value of main.yml (python3 and PyYAML come with Ansible); empty when missing.
 inv() { python3 -c 'import sys,yaml; print((yaml.safe_load(open(sys.argv[1])) or {}).get(sys.argv[2]) or "")' "$MAIN" "$1"; }
 
-# vault_has KEY REGEX: does the Vault hold KEY with a value matching REGEX? Never shows it.
-vault_has() {
-  ansible-vault view "$VAULT" 2>/dev/null | KEY="$1" RE="$2" python3 -c '
-import os, re, sys, yaml
-value = str((yaml.safe_load(sys.stdin) or {}).get(os.environ["KEY"], ""))
-sys.exit(0 if re.match(os.environ["RE"], value) and "REPLACE_WITH" not in value else 1)'
+# vault_value KEY: prints the value of KEY in the Vault, empty when missing or a placeholder. Never on disk.
+vault_value() {
+  ansible-vault view "$VAULT" 2>/dev/null | KEY="$1" python3 -c '
+import os, sys, yaml
+value = str((yaml.safe_load(sys.stdin) or {}).get(os.environ["KEY"]) or "")
+print("" if "REPLACE_WITH" in value else value)'
 }
 
 # vault_set KEY: writes the value of $SECRET_VALUE as KEY in the Vault (replaced, or added at the
@@ -226,11 +232,36 @@ sys.stdout.write(text)' | ansible-vault encrypt --output "$VAULT.new" - >/dev/nu
   printf '  %s✓ wrote%s %s → Vault (encrypted)\n' "$GREEN" "$RESET" "$1"
 }
 
+# vault_unset KEY: removes KEY from the Vault, with the comment lines just above it.
+vault_unset() {
+  ansible-vault view "$VAULT" | KEY="$1" python3 -c '
+import os, re, sys
+key, text = os.environ["KEY"], sys.stdin.read()
+sys.stdout.write(re.sub("(?m)^(?:#.*\n)*" + re.escape(key) + ":.*\n?", "", text))' \
+    | ansible-vault encrypt --output "$VAULT.new" - >/dev/null
+  mv "$VAULT.new" "$VAULT"
+  printf '  %s✓ removed%s %s → Vault (encrypted)\n' "$GREEN" "$RESET" "$1"
+}
+
 # main_reference NAME: adds "nebula_NAME: {{ vault_NAME }}" to main.yml when missing.
 main_reference() {
   if grep -qE "^nebula_$1:" "$MAIN"; then return; fi
   printf '\nnebula_%s: "{{ vault_%s }}"\n' "$1" "$1" >> "$MAIN"
   printf '  %s✓ wrote%s nebula_%s → %s\n' "$GREEN" "$RESET" "$1" "$MAIN"
+}
+
+# main_has NAME: does main.yml set nebula_NAME?
+main_has() { grep -qE "^nebula_$1:" "$MAIN"; }
+
+# main_unset NAME: removes "nebula_NAME: ..." from main.yml, with the comment lines just above it.
+main_unset() {
+  main_has "$1" || return 0
+  KEY="nebula_$1" python3 -c '
+import os, re, sys
+path = sys.argv[1]
+text = open(path).read()
+open(path, "w").write(re.sub("(?m)\n*^(?:#.*\n)*" + re.escape(os.environ["KEY"]) + ":.*\n?", "\n", text))' "$MAIN"
+  printf '  %s✓ removed%s nebula_%s → %s\n' "$GREEN" "$RESET" "$1" "$MAIN"
 }
 
 # main_set NAME VALUE: sets "NAME: VALUE" in main.yml (replaced, or added at the end).
@@ -245,35 +276,131 @@ open(path, "w").write(text)' "$MAIN"
   printf '  %s✓ wrote%s %s → %s\n' "$GREEN" "$RESET" "$1" "$MAIN"
 }
 
-# github_status PATH: HTTP status of the GitHub API for PATH, with the token in $SECRET_VALUE when
-# set. The token goes through stdin, never on the command line.
+# github_status PATH: HTTP status of the GitHub API for PATH, without authentication.
 github_status() {
-  if [[ -n "${SECRET_VALUE:-}" ]]; then
-    printf 'Authorization: Bearer %s' "$SECRET_VALUE" \
-      | curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 --header @- \
-          "https://api.github.com/$1" || true
-  else
-    curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 \
-      "https://api.github.com/$1" || true
+  curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 "$API/$1" || true
+}
+
+# b64url: the standard input in base64url, without padding, as a JWT wants it.
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# app_jwt: the JWT of the GitHub App $APP_ID, signed with its private key $APP_KEY by openssl: the key
+# goes through a pipe, never on disk.
+app_jwt() {
+  local now signed
+  now=$(date +%s)
+  signed="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url).$(printf '{"iat":%d,"exp":%d,"iss":%s}' \
+    $((now - 60)) $((now + 540)) "$APP_ID" | b64url)"
+  printf '%s.%s' "$signed" "$(printf '%s' "$signed" | openssl dgst -sha256 -sign <(printf '%s\n' "$APP_KEY") | b64url)"
+}
+
+# app_get PATH: GET PATH on the GitHub API as the GitHub App: its body in APP_BODY, its status in APP_STATUS.
+# Never called in $(...), which would keep them in a subshell. The JWT goes through stdin, never on the command line.
+app_get() {
+  local answer
+  answer=$(printf 'Authorization: Bearer %s' "$(app_jwt)" \
+    | curl --silent --max-time 15 --header @- --header 'Accept: application/vnd.github+json' \
+        --write-out '\n%{http_code}' "$API/$1") || answer=$'\n000'
+  APP_STATUS=${answer##*$'\n'}
+  APP_BODY=${answer%$'\n'*}
+}
+
+# json EXPRESSION: evaluates EXPRESSION in Python on the JSON of stdin, d; prints its value.
+json() { python3 -c 'import json, sys; d = json.load(sys.stdin); v = eval(sys.argv[1]); print(v if v is not None else "")' "$1"; }
+
+# create_app: the GitHub App, from a manifest, in the organization: a page of this Mac sends the
+# manifest to GitHub, which comes back to it with a code once you click "Create"; the code gives the
+# id and the private key of the App. Sets APP_ID and APP_KEY.
+create_app() {
+  local code answer
+  code=$(ORG="$ORG" PERMISSIONS="$PERMISSIONS" python3 - <<'PY'
+import html, http.server, json, os, secrets, sys, threading, urllib.parse, webbrowser
+
+org, state = os.environ["ORG"], secrets.token_urlsafe(24)
+result = {}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *arguments):
+        pass
+
+    def page(self, body):
+        data = f"<!doctype html><meta charset=utf-8><title>Nebula</title><body style='font-family:sans-serif'>{body}".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        if url.path == "/":
+            manifest = {
+                "name": f"Nebula {org}"[:34],
+                "url": "https://github.com/LuckyFox31/Nebula-forge",
+                "hook_attributes": {"url": "https://github.com/LuckyFox31/Nebula-forge", "active": False},
+                "redirect_url": f"http://127.0.0.1:{self.server.server_address[1]}/created",
+                "public": False,
+                "default_permissions": json.loads(os.environ["PERMISSIONS"]),
+                "default_events": [],
+            }
+            action = f"https://github.com/organizations/{urllib.parse.quote(org)}/settings/apps/new?state={state}"
+            self.page(f"<form id=f method=post action='{html.escape(action)}'>"
+                      f"<input type=hidden name=manifest value='{html.escape(json.dumps(manifest))}'>"
+                      "<p>Sending the manifest of the GitHub App of Nebula to GitHub…</p>"
+                      "<button>Continue on GitHub</button></form><script>document.getElementById('f').submit()</script>")
+        elif url.path == "/created" and query.get("state") == [state] and query.get("code"):
+            result["code"] = query["code"][0]
+            self.page("<p>The GitHub App is created. Go back to the terminal.</p>")
+            threading.Thread(target=self.server.shutdown).start()
+        else:
+            self.send_error(404)
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+start = f"http://127.0.0.1:{server.server_address[1]}/"
+print(f"  ↗ opening {start}", file=sys.stderr)
+webbrowser.open(start)
+timer = threading.Timer(15 * 60, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever()
+if "code" not in result:
+    sys.exit("no answer from GitHub within 15 minutes")
+print(result["code"])
+PY
+) || return 1
+  answer=$(curl --silent --max-time 30 --request POST --header 'Accept: application/vnd.github+json' \
+    "$API/app-manifests/$code/conversions") || return 1
+  APP_ID=$(json 'd.get("id")' <<< "$answer")
+  APP_KEY=$(json 'd.get("pem")' <<< "$answer")
+  if [[ ! "$APP_ID" =~ ^[0-9]+$ || "$APP_KEY" != *"PRIVATE KEY"* ]]; then
+    warn "GitHub gave no GitHub App: $(json 'd.get("message")' <<< "$answer" 2>/dev/null)"
+    return 1
   fi
 }
 
-for tool in ansible-playbook ansible-vault python3 curl; do
+for tool in ansible-playbook ansible-vault python3 curl openssl; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
 
-TOTAL_STAGES=6
+TOTAL_STAGES=8
 
-banner "Nebula · GitHub access limited to the Protos"
+banner "Nebula · GitHub App of the Protos"
 
 # ── What and why ─────────────────────────────────────────────────────────
 stage "What we are about to do"
-say "Claude creates the repositories of the Protos on GitHub, pushes to them and opens PRs, from"
-say "the server. It does so with a GitHub access that is limited on purpose:"
+say "Each Proto has its repository on GitHub. Claude pushes to it and opens PRs from its"
+say "enclosure, with a GitHub access that is limited on purpose (ADR 0028):"
 step "a ${BOLD}GitHub organization${RESET} dedicated to the Protos, which you own;"
-step "a ${BOLD}fine-grained token${RESET} whose owner is that organization: it reaches its repositories,"
-say "    and never your personal ones, nor nebula-forge. It goes to the server (ADR 0011);"
-step "no SSH key on the server: git goes through gh, in HTTPS."
+step "a ${BOLD}GitHub App${RESET} of Nebula, created in one click on that organization, and installed"
+say "    there: it reaches its repositories, never your personal ones, nor nebula-forge;"
+step "its ${BOLD}private key${RESET} in the Vault, then on the server, readable by the platform only;"
+step "each enclosure gets a token of ${BOLD}the repository of its Proto alone${RESET}, valid one hour:"
+say "    git push, git pull and gh work there, and nowhere else; no token creates or deletes a"
+say "    repository but the platform's own, when it creates a Proto;"
+step "no SSH key and no long-lived token on the server: the fine-grained token of before goes."
 say ""
 say "The server also gets its development tools: git, gh, Node LTS and the libraries Playwright"
 say "needs to run a browser."
@@ -316,52 +443,97 @@ else
 fi
 pause "Press Enter to continue"
 
-# ── Token ────────────────────────────────────────────────────────────────
-stage "Fine-grained token of the server, in the Vault"
-KEEP_TOKEN=false
-if vault_has vault_github_token '^github_pat_[A-Za-z0-9_]{20,}$'; then
-  printf '  %s✓%s The Vault already holds a fine-grained GitHub token.\n' "$GREEN" "$RESET"
-  confirm "Replace it (expired, or to change its permissions)?" || KEEP_TOKEN=true
+# ── GitHub App ───────────────────────────────────────────────────────────
+stage "GitHub App of the server, its key in the Vault"
+APP_ID=$(inv nebula_github_app_id)
+APP_KEY=$(vault_value vault_github_app_private_key)
+CREATE=true
+OLD_APP=""
+if [[ "$APP_ID" =~ ^[0-9]+$ && "$APP_KEY" == *"PRIVATE KEY"* ]]; then
+  app_get app
+  if [[ "$APP_STATUS" == "200" ]]; then
+    OLD_APP=$(json 'd["slug"]' <<< "$APP_BODY")
+    printf '  %s✓%s The GitHub App %s exists, and its key in the Vault is valid.\n' "$GREEN" "$RESET" \
+      "$BOLD$OLD_APP$RESET"
+    confirm "Replace it with a new one (its key lost, or leaked)?" || CREATE=false
+  else
+    warn "GitHub refuses the GitHub App $APP_ID with the key of the Vault ($APP_STATUS): a new one is needed."
+  fi
 fi
-if [[ "$KEEP_TOKEN" == false ]]; then
-  say "First, let the organization accept fine-grained tokens (opening its settings now):"
-  open_url "https://github.com/organizations/$ORG/settings/personal-access-tokens"
-  step "\"Fine-grained personal access tokens\": ${BOLD}Allow access via fine-grained personal access tokens${RESET}."
-  step "Approval: either choice works; if approval is required, you approve your own request below."
-  step "Save."
-  pause "Press Enter once saved"
+if [[ "$CREATE" == true ]]; then
+  say "A page of this Mac sends the manifest of the App to GitHub (opening it now):"
+  step "check that the App is created in ${BOLD}$ORG${RESET}; change its name if GitHub says it is taken;"
+  step "click ${BOLD}Create GitHub App for $ORG${RESET}: GitHub comes back to the page of this Mac."
+  note "Its permissions, on the repositories only: Administration, Contents, Issues, Pull requests and"
+  note "Workflows in read and write; no webhook, no event."
   say ""
-  say "Then create the token (opening the form now, pre-filled when GitHub supports it):"
-  open_url "https://github.com/settings/personal-access-tokens/new?name=Nebula+server&description=Claude+on+the+Nebula+server%2C+Protos+only&target_name=$ORG&administration=write&contents=write&issues=write&pull_requests=write&workflows=write"
-  step "Token name: Nebula server."
-  step "Resource owner: ${BOLD}$ORG${RESET}, never your personal account."
-  step "Expiration: the longest your organization allows; run this wizard again to renew it."
-  step "Repository access: ${BOLD}All repositories${RESET} (the repositories of the Protos to come)."
-  step "Repository permissions, ${BOLD}Read and write${RESET}: Administration, Contents, Issues,"
-  say "    Pull requests, Workflows. Metadata stays Read-only. Nothing else, no organization permission."
-  step "\"Generate token\", then copy it (github_pat_...)."
-  warn "If GitHub says the token is pending approval, open the organization settings,"
-  warn "\"Personal access tokens\" → \"Pending requests\", and approve it."
-  say ""
-  while :; do
-    SECRET_VALUE=""
-    ask_secret SECRET_VALUE "Paste the token (hidden):"
-    SECRET_VALUE="${SECRET_VALUE//[[:space:]]/}"
-    if [[ ! "$SECRET_VALUE" =~ ^github_pat_[A-Za-z0-9_]{20,}$ ]]; then
-      warn "This is not a fine-grained token (github_pat_...). Try again."
-      continue
-    fi
-    # The organization's private repositories are only listed with a token it accepted.
-    status=$(github_status "orgs/$ORG/repos?type=private&per_page=1")
-    if [[ "$status" == "200" ]]; then break; fi
-    warn "GitHub answers $status with this token: is it approved, with $ORG as resource owner?"
-    confirm "Keep it anyway?" && break
+  until create_app; do
+    confirm "Try again?" || { warn "Run the wizard again when ready."; exit 1; }
   done
-  export SECRET_VALUE
-  vault_set vault_github_token
+  main_set nebula_github_app_id "$APP_ID"
+  export SECRET_VALUE="$APP_KEY"
+  vault_set vault_github_app_private_key
   unset SECRET_VALUE
+  if [[ -n "$OLD_APP" ]]; then
+    warn "Delete the old App, $OLD_APP, in the settings of $ORG (opening them now):"
+    open_url "https://github.com/organizations/$ORG/settings/apps"
+  fi
 fi
-main_reference github_token
+main_reference github_app_private_key
+app_get app
+if [[ "$APP_STATUS" != "200" ]]; then
+  warn "GitHub refuses the GitHub App $APP_ID with the key of the Vault ($APP_STATUS): run the wizard again."
+  exit 1
+fi
+SLUG=$(json 'd["slug"]' <<< "$APP_BODY")
+pause "Press Enter to continue"
+
+# ── Installation ─────────────────────────────────────────────────────────
+stage "Install the App on $ORG, on all its repositories"
+while :; do
+  app_get "orgs/$ORG/installation"
+  INSTALLATION=$APP_BODY
+  if [[ "$APP_STATUS" == "200" && "$(json 'd["repository_selection"]' <<< "$INSTALLATION")" == "all" ]]; then
+    printf '  %s✓%s The App is installed on %s, on all its repositories.\n' "$GREEN" "$RESET" "$ORG"
+    break
+  fi
+  if [[ "$APP_STATUS" == "200" ]]; then
+    warn "The App reaches only some repositories of $ORG: the Protos to come would be out of its reach."
+    say "Choose ${BOLD}All repositories${RESET}, then Save (opening its settings now):"
+    open_url "https://github.com/organizations/$ORG/settings/installations/$(json 'd["id"]' <<< "$INSTALLATION")"
+  else
+    say "Install it (opening the page now):"
+    open_url "https://github.com/apps/$SLUG/installations/new"
+    step "Choose the organization ${BOLD}$ORG${RESET}, never your personal account."
+    step "Repository access: ${BOLD}All repositories${RESET}, then Install."
+  fi
+  pause "Press Enter once done"
+done
+say ""
+say "The session of a Proto may push a workflow of GitHub Actions to its repository: it runs on the"
+say "machines of GitHub, out of its enclosure, and reads the Actions secrets of its repository and of"
+say "the organization. Keep ${BOLD}no Actions secret at the level of $ORG${RESET} (opening the page now):"
+open_url "https://github.com/organizations/$ORG/settings/secrets/actions"
+step "Organization secrets: none. Remove any you find, or move it to the repository that needs it."
+note "To cap the minutes of Actions a workflow may spend, see the Actions settings of $ORG."
+pause "Press Enter to continue"
+
+# ── Token of before ──────────────────────────────────────────────────────
+stage "Remove the fine-grained token of before"
+OLD_TOKEN=$(vault_value vault_github_token)
+if [[ -n "$OLD_TOKEN" ]] || main_has github_token; then
+  say "The server used a fine-grained token of $ORG (ADR 0011): the App replaces it."
+  [[ -n "$OLD_TOKEN" ]] && vault_unset vault_github_token
+  main_unset github_token
+  say ""
+  say "Delete it on GitHub too (opening your tokens now): ${BOLD}Nebula server${RESET}, then Delete."
+  open_url "https://github.com/settings/personal-access-tokens"
+  note "The organization may then refuse fine-grained tokens, in its settings, Personal access tokens."
+  note "The server forgets it at the next stage."
+else
+  printf '  %s✓%s No fine-grained token of before in the configuration.\n' "$GREEN" "$RESET"
+fi
+unset OLD_TOKEN
 pause "Press Enter to continue"
 
 # ── Save the configuration ───────────────────────────────────────────────
@@ -374,22 +546,35 @@ say ""
 note "vault.yml stays encrypted: git never sees its content."
 if confirm "Commit in the configuration repository (no push)?"; then
   git -C "$CONFIG" add "$MAIN" "$VAULT"
-  git -C "$CONFIG" commit -q -m "🔧 Ajoute l'organisation des Protos et le token GitHub du serveur" \
+  git -C "$CONFIG" commit -q -m "🔧 Configure la GitHub App de l'organisation des Protos" \
     && printf '  %s✓ committed%s in %s\n' "$GREEN" "$RESET" "$CONFIG" \
     || note "nothing to commit"
 fi
 pause "Press Enter to continue"
 
 # ── Server ───────────────────────────────────────────────────────────────
+# During the installation, the CLI, the warden and the enclosures come later (scripts/wizard-claude.sh);
+# alone, on a server already installed, the whole main playbook takes the App up.
+if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  TAGS=(--tags base,devtools)
+  WHAT="site.yml --tags base,devtools"
+else
+  TAGS=()
+  WHAT="site.yml"
+fi
 stage "Development tools and GitHub access on the server (Ansible)"
-say "The main playbook, limited to the devtools role, goes through WireGuard:"
-step "git, gh, Node $(sed -n 's/^devtools_node_major: //p' roles/devtools/defaults/main.yml) LTS and the libraries of Playwright;"
-step "gh logged in as dev with the token, and git using gh for GitHub."
+say "The main playbook goes through WireGuard:"
+step "git, gh, openssl, Node $(sed -n 's/^devtools_node_major: //p' roles/devtools/defaults/main.yml) LTS and the libraries of Playwright;"
+step "the login of gh of the token of before removed: dev is logged in to GitHub nowhere;"
+if [[ -z "${NEBULA_INSTALL_WIZARD:-}" ]]; then
+  step "the key of the App readable by the platform only, the CLI and the warden that give each"
+  say "    enclosure the token of its repository, and the enclosures restarted on their new image."
+fi
 say ""
-if ! confirm "Run ansible-playbook site.yml --tags devtools now?"; then
+if ! confirm "Run ansible-playbook $WHAT now?"; then
   warn "Run the wizard again when ready."; exit 1
 fi
-if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml --tags devtools; then
+if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml ${TAGS[@]+"${TAGS[@]}"}; then
   warn "The playbook failed: is the WireGuard tunnel active? Read the error above."
   exit 1
 fi
@@ -405,8 +590,10 @@ if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
 fi
 say "The verification playbook checks what was promised, among the rest:"
 step "git, gh, Node LTS are installed, and Playwright launches a browser;"
-step "as dev, gh creates a test repository in $ORG, then deletes it;"
-step "as dev, gh sees neither your configuration repository nor any private repository outside $ORG;"
+step "dev is logged in to GitHub nowhere, and the App reaches the repositories of $ORG only;"
+step "a test repository created in $ORG by the platform, then deleted;"
+step "from the enclosure of a test Proto, a push to its repository passes, and one to the repository"
+say "    of another test Proto fails;"
 step "no SSH private key is on the server."
 note "Keep the WireGuard tunnel active on the Mac during this test (a few minutes)."
 say ""

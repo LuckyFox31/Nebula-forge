@@ -32,9 +32,9 @@ vault_code_server_password: "REPLACE_WITH_THE_CODE_SERVER_PASSWORD"
 # generate one.
 vault_observatory_password: "REPLACE_WITH_THE_OBSERVATORY_PASSWORD"
 
-# Fine-grained GitHub token of dev (github_pat_..., see its permissions in main.yml). It goes to
-# the server. scripts/wizard-github.sh walks you through creating it.
-vault_github_token: "REPLACE_WITH_THE_GITHUB_TOKEN"
+# Private key of the GitHub App of the server, as GitHub gives it (-----BEGIN RSA PRIVATE KEY-----...).
+# It goes to the server. scripts/wizard-github.sh creates the App and writes its key here.
+vault_github_app_private_key: "REPLACE_WITH_THE_PRIVATE_KEY_OF_THE_GITHUB_APP"
 
 # ntfy topic of the alerts sent to your phone: 32 random letters, digits, - or _, generated on the
 # Mac with:

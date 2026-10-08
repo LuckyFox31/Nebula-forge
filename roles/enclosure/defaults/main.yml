@@ -4,16 +4,22 @@
 # platform (platform_tools role): Claude stays up to date without a new image.
 enclosure_image_name: nebula-enclosure
 # Pinned on purpose: bump the digest by hand, with the rest of the image. The tag of the image is the digest of its
-# Dockerfile and of the nebula of the enclosure: Ansible builds it again only when one of them changes, and the
+# Dockerfile and of the commands of the enclosure: Ansible builds it again only when one of them changes, and the
 # sessions restart on the new one.
 enclosure_base_image: ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
 enclosure_dockerfile_template: "{{ playbook_dir }}/../roles/enclosure/templates/Dockerfile.j2"
-# The nebula of the enclosure: it sends its arguments to the socket of commands of the warden, which runs what the
-# session may ask with the nebula CLI of the platform (warden role, ADR 0027).
-enclosure_nebula_client: "{{ playbook_dir }}/../roles/enclosure/files/nebula"
+# The commands of the enclosure, in its build context: nebula sends its arguments to the socket of commands of the
+# warden, which runs what the session may ask with the nebula CLI of the platform (warden role, ADR 0027); gh and the
+# credential helper of git ask it for the token of the repository of the Proto (ADR 0028).
+enclosure_files_dir: "{{ playbook_dir }}/../roles/enclosure/files"
+enclosure_commands:
+  - nebula
+  - gh
+  - git-credential-nebula
 enclosure_image: >-
   {{ enclosure_image_name }}:{{ ((lookup('ansible.builtin.template', enclosure_dockerfile_template)
-  ~ lookup('ansible.builtin.file', enclosure_nebula_client)) | hash('sha256'))[:12] }}
+  ~ lookup('ansible.builtin.file', *(enclosure_commands | map('regex_replace', '^', enclosure_files_dir ~ '/'))))
+  | hash('sha256'))[:12] }}
 # The build context, a folder of root.
 enclosure_build_dir: /var/lib/nebula/enclosure
 

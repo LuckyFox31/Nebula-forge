@@ -42,6 +42,14 @@
     nebula session run <proto>   run the Claude session of a Proto in its enclosure until it ends, as
                                  claude-rc@<proto> does: Remote Control under the name of the Proto, in a
                                  hardened container that only sees its folder (ADR 0027)
+    nebula github token [<proto>] [--json]
+                                 print a token of the GitHub App of the platform, valid one hour: limited to
+                                 the repository of the Proto, <organization>/<proto>, to push, pull and open
+                                 pull requests there, never to create or delete a repository; or on the whole
+                                 organization without one, read only: contents, pull requests, issues (ADR 0028)
+    nebula github token --admin [--json]
+                                 the same on the whole organization with every permission of the App, creating
+                                 and deleting repositories included: for the platform alone
     nebula docker clean          remove the images no container uses, the stopped containers and the
                                  build cache; never a volume
     nebula docker clean --dry-run
@@ -161,6 +169,7 @@ Only the Python standard library is used.
 """
 
 import argparse
+import base64
 import configparser
 import contextlib
 import datetime
@@ -178,7 +187,9 @@ import sys
 import tempfile
 import time
 import typing
+import urllib.error
 import urllib.parse
+import urllib.request
 
 CONFIG_FILE = "/etc/nebula/nebula.conf"
 
@@ -204,6 +215,26 @@ HOST_RULE = re.compile(r"Host\(`([^`]+)`\)")
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 # A remote of git on GitHub, over HTTPS or SSH: its owner and repository.
 GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?")
+# GitHub, through the GitHub App of the platform, installed on the organization of the Protos (ADR 0028): nebula
+# signs a JWT with its private key, then asks for a token of its installation, valid one hour. The token of a
+# Proto reaches the repository of that Proto alone, named after it, with what git push, git pull and gh do there:
+# never creating nor deleting a repository. The platform asks for the others, on the whole organization, with
+# only the permissions it needs.
+GITHUB_API = "https://api.github.com"
+GITHUB_API_VERSION = "2022-11-28"
+PROTO_PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"}
+CREATE_PERMISSIONS = {"administration": "write", "contents": "read"}
+READ_PERMISSIONS = {"contents": "read"}
+# nebula github token without a Proto: what a script of the platform reads, never a write.
+ORGANIZATION_READ_PERMISSIONS = {"contents": "read", "pull_requests": "read", "issues": "read"}
+# GitHub refuses a JWT of more than 10 minutes, or issued in its future: it is dated a minute back.
+JWT_LIFETIME = 9 * 60
+JWT_CLOCK_DRIFT = 60
+GITHUB_TIMEOUT = 30
+# git asks this helper for the credentials of GitHub: the token in GH_TOKEN, which gh reads too. The helpers of git
+# set elsewhere are emptied first: none of them runs with the token.
+GITHUB_HOST_HELPER = "credential.https://github.com.helper"
+GIT_CREDENTIAL_HELPER = '!f() { test "$1" = get || exit 0; printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'
 # Docker runs with userns-remap: the root of the containers is an unprivileged user of the server, which
 # owns the folders of the Protos. nebula writes in them through throwaway containers of this image, which
 # only needs sh, cat, find, chown, stat and mv, as root of the server with no other folder mounted: the
@@ -411,6 +442,9 @@ def load_config():
             "enclosure_managed_settings": pathlib.Path(section["enclosure_managed_settings"]),
             "platform_tools_dir": pathlib.Path(section["platform_tools_dir"]),
             "warden_wait": float(section.get("warden_wait", "30")),
+            "github_app_id": section["github_app_id"],
+            "github_app_key": pathlib.Path(section["github_app_key"]),
+            "github_api": section.get("github_api", GITHUB_API).rstrip("/"),
             "managed_settings": managed_settings(section["managed_settings"], path),
         }
     except KeyError as missing:
@@ -430,10 +464,11 @@ def managed_settings(text, path):
     return settings
 
 
-def run(*command, cwd=None, input=None):
-    environment = None
+def run(*command, cwd=None, input=None, env=None):
+    """Runs a command, its output read; in the environment given, or that of nebula."""
+    environment = env
     if command[:2] == ("docker", "compose") and (host := os.environ.get(COMPOSE_HOST_VARIABLE)):
-        environment = {**os.environ, "DOCKER_HOST": host}
+        environment = {**(env or os.environ), "DOCKER_HOST": host}
     return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input, env=environment)
 
 
@@ -647,23 +682,139 @@ def create_local_repository(folder):
 
 
 def create_github_repository(name, folder, config):
-    repository = f"{config['github_org']}/{name}"
-    if run("gh", "repo", "view", repository).returncode == 0:
+    """The repository of a new Proto, created by the platform with a token of the GitHub App on the organization:
+    no enclosure ever holds a token that creates or deletes a repository (ADR 0028)."""
+    org = config["github_org"]
+    repository = f"{org}/{name}"
+    environment = github_environment(github_token(config, permissions=CREATE_PERMISSIONS)["token"])
+    if run("gh", "repo", "view", repository, env=environment).returncode == 0:
         raise NebulaError(f"the repository {repository} already exists on GitHub")
 
-    result = run("gh", "repo", "create", repository, "--private")
+    result = run("gh", "api", "--method", "POST", f"orgs/{org}/repos", "-f", f"name={name}", "-F", "private=true",
+                 env=environment)
     if result.returncode != 0:
         raise NebulaError(f"could not create the repository {repository}: {result.stderr.strip()}")
     print(f"Created the private repository {repository}")
 
-    result = run("gh", "repo", "clone", repository, str(folder))
+    result = run("gh", "repo", "clone", repository, str(folder), env=environment)
     if result.returncode != 0:
         raise NebulaError(
             f"could not clone {repository} into {folder}: {result.stderr.strip()}\n"
             f"The repository now exists on GitHub: delete it before trying again "
-            f"(gh repo delete {repository})"
+            f"(GH_TOKEN=$(nebula github token --admin) gh repo delete {repository})"
         )
     print(f"Cloned it into {folder}")
+
+
+def base64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def app_jwt(config):
+    """The JWT the GitHub App signs with its private key, RS256, by openssl: the standard library of Python signs
+    nothing."""
+    now = int(time.time())
+    app_id = config["github_app_id"]
+    claims = {"iat": now - JWT_CLOCK_DRIFT, "exp": now + JWT_LIFETIME, "iss": int(app_id) if app_id.isdigit() else app_id}
+    signed = ".".join(base64url(json.dumps(part, separators=(",", ":")).encode())
+                      for part in ({"alg": "RS256", "typ": "JWT"}, claims))
+    key = config["github_app_key"]
+    try:
+        result = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=signed.encode(),
+                                capture_output=True)
+    except OSError as error:
+        raise NebulaError(f"cannot sign with the key of the GitHub App: {error}") from None
+    if result.returncode != 0 or not result.stdout:
+        raise NebulaError(f"cannot sign with the key of the GitHub App {key}: "
+                          f"{result.stderr.decode(errors='replace').strip()}")
+    return f"{signed}.{base64url(result.stdout)}"
+
+
+class GitHubRefusal(NebulaError):
+    """What the API of GitHub refused, with its status."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def app_request(method, path, jwt, config, body=None):
+    """A request of the GitHub App to the API of GitHub: its answer, as JSON."""
+    request = urllib.request.Request(
+        config["github_api"] + path, method=method, data=None if body is None else json.dumps(body).encode(),
+        headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {jwt}",
+                 "X-GitHub-Api-Version": GITHUB_API_VERSION, "User-Agent": "nebula",
+                 **({} if body is None else {"Content-Type": "application/json"})},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            message = json.loads(error.read()).get("message") or error.reason
+        except (ValueError, AttributeError, OSError):
+            message = error.reason
+        raise GitHubRefusal(error.code, f"{message} (HTTP {error.code})") from None
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise NebulaError(f"GitHub does not answer {method} {path}: {getattr(error, 'reason', error)}") from None
+
+
+def github_token(config, repository=None, permissions=None):
+    """A token of the installation of the GitHub App on the organization of the Protos, valid one hour: limited to
+    one of its repositories (its name) when given, with these permissions, or all those of the App. Returns
+    {"token", "expires_at"}."""
+    org = config["github_org"]
+    jwt = app_jwt(config)
+    try:
+        installation = app_request("GET", f"/orgs/{urllib.parse.quote(org)}/installation", jwt, config)["id"]
+    except GitHubRefusal as error:
+        if error.status == 404:
+            raise NebulaError(f"the GitHub App is not installed on {org}: scripts/wizard-github.sh installs it, "
+                              "on all its repositories") from None
+        raise NebulaError(f"GitHub refuses the GitHub App: {error}") from None
+    except (KeyError, TypeError):
+        raise NebulaError(f"GitHub gives no installation of the GitHub App on {org}") from None
+    body = {**({"repositories": [repository]} if repository else {}),
+            **({"permissions": permissions} if permissions else {})}
+    try:
+        answer = app_request("POST", f"/app/installations/{installation}/access_tokens", jwt, config, body)
+    except GitHubRefusal as error:
+        if repository and error.status == 422:
+            raise NebulaError(f"the GitHub App reaches no repository {org}/{repository}: GitHub says {error}") from None
+        raise NebulaError(f"GitHub refuses a token to the GitHub App: {error}") from None
+    if not isinstance(answer, dict) or not all(isinstance(answer.get(key), str) for key in ("token", "expires_at")):
+        raise NebulaError("GitHub gave the GitHub App no token")
+    return {"token": answer["token"], "expires_at": answer["expires_at"]}
+
+
+def github_environment(token, *git_settings):
+    """The environment of gh and git with a token of the GitHub App: gh reads it in GH_TOKEN, git asks for it
+    through its credential helper, and none of them asks a question. Never on a command line: ps shows those."""
+    settings = [(GITHUB_HOST_HELPER, ""), (GITHUB_HOST_HELPER, GIT_CREDENTIAL_HELPER), *git_settings]
+    environment = {**os.environ, "GH_TOKEN": token, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1",
+                   "GIT_CONFIG_COUNT": str(len(settings))}
+    for index, (key, value) in enumerate(settings):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    return environment
+
+
+def proto_github_token(proto, config):
+    """The token of the repository of a Proto, <organization>/<proto>, where nebula proto create made it: named
+    after the Proto, never after what its folder says, which its enclosure writes."""
+    existing_proto(proto, config)
+    token = github_token(config, repository=proto, permissions=PROTO_PERMISSIONS)
+    return {**token, "repository": f"{config['github_org']}/{proto}"}
+
+
+def print_github_token(proto, admin, as_json, config):
+    """The token of a Proto; else, on the whole organization, read only, or with every permission of the App when
+    asked (--admin): the verification and the wizards create and delete test repositories with it."""
+    if proto:
+        token = proto_github_token(proto, config)
+    else:
+        token = github_token(config, permissions=None if admin else ORGANIZATION_READ_PERMISSIONS)
+    print(json.dumps(token) if as_json else token["token"])
 
 
 def list_protos(config):
@@ -768,6 +919,14 @@ def github_name(folder):
 def github_repository(folder):
     name = github_name(folder)
     return f"https://github.com/{name}" if name else None
+
+
+def proto_repository(proto, folder, config):
+    """The repository of a Proto that its Pulses push to: <organization>/<proto>, where nebula proto create made it,
+    when its origin is there; None otherwise. The GitHub App reaches no other (ADR 0028)."""
+    name = github_name(folder)
+    repository = f"{config['github_org']}/{proto}"
+    return repository if name is not None and name.lower() == repository.lower() else None
 
 
 def describe_proto(folder, config):
@@ -1803,9 +1962,12 @@ ENCLOSURE_MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json"
 # Skills, plugins and Mods live there with their paths in the home of dev, which the enclosure keeps.
 GLOBAL_CLAUDE_FILES = (".claude/settings.json", ".claude/CLAUDE.md", ".claude/skills", ".claude/plugins",
                        ".claude/agents", ".claude/commands", ".claude/output-styles")
-# git and gh of dev, read only, until each enclosure gets a token of its own repository (#145): the same token as
-# the sessions of dev had, the organization of the Protos.
-GLOBAL_GIT_FILES = (".gitconfig", ".config/gh")
+# The settings of git of dev, read only: who commits. Never what gh of dev keeps: the enclosure gets the token of the
+# repository of its Proto from the warden (ADR 0028).
+GLOBAL_GIT_FILES = (".gitconfig",)
+# git in the enclosure asks git-credential-nebula of its image for the credentials of GitHub, which asks the warden:
+# set by the environment, it comes after every file of settings of git, whose helpers it empties first.
+ENCLOSURE_GIT_SETTINGS = ((GITHUB_HOST_HELPER, ""), (GITHUB_HOST_HELPER, "nebula"))
 # The login of Claude, shared by every session: an enclosure renews it in place.
 CLAUDE_LOGIN = ".claude/.credentials.json"
 # The label of the enclosure of a Proto, and of its network.
@@ -1977,8 +2139,8 @@ def prepare_enclosure_home(proto, folder, config, dev_config=None):
 
 
 def share_with_enclosures(config):
-    """Opens the global configuration of Claude, and git and gh of dev, to the root of the containers in read, and the
-    login of Claude in write: Claude and gh write them for dev alone. Returns the mounts of the enclosure."""
+    """Opens the global configuration of Claude, and the settings of git of dev, to the root of the containers in read,
+    and the login of Claude in write: Claude writes them for dev alone. Returns the mounts of the enclosure."""
     dev_home = pathlib.Path.home()
     read = [dev_home / name for name in GLOBAL_CLAUDE_FILES + GLOBAL_GIT_FILES if (dev_home / name).exists()]
     login = dev_home / CLAUDE_LOGIN
@@ -2020,7 +2182,10 @@ def enclosure_options(proto, folder, socket_dir, mounts, tokens, config):
                   mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
                   mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
         options += ["--mount", mount]
-    options += ["--env", f"HOME={home}", "--env", f"DOCKER_HOST=unix://{ENCLOSURE_WARDEN_DIR}/{WARDEN_SOCKET}"]
+    options += ["--env", f"HOME={home}", "--env", f"DOCKER_HOST=unix://{ENCLOSURE_WARDEN_DIR}/{WARDEN_SOCKET}",
+                "--env", f"GIT_CONFIG_COUNT={len(ENCLOSURE_GIT_SETTINGS)}"]
+    for index, (key, value) in enumerate(ENCLOSURE_GIT_SETTINGS):
+        options += ["--env", f"GIT_CONFIG_KEY_{index}={key}", "--env", f"GIT_CONFIG_VALUE_{index}={value}"]
     # By name: Docker takes their values from its own environment, never from its command line.
     for name in sorted(tokens):
         options += ["--env", name]
@@ -2598,8 +2763,8 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
             "model": model, "enabled": True}
 
 
-def check_modify(pulsar, folder):
-    if pulsar["modify"] and not github_name(folder):
+def check_modify(pulsar, folder, config):
+    if pulsar["modify"] and not proto_repository(folder.name, folder, config):
         raise NebulaError(
             f"{folder.name} has no repository on GitHub: a Pulsar that may modify proposes its changes there, "
             "as a draft pull request; give it without --modify"
@@ -2615,7 +2780,7 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
     folder = existing_proto(proto, config)
     check_pulsar_name(name)
     pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify)
-    check_modify(pulsar, folder)
+    check_modify(pulsar, folder, config)
     next_elapse = check_schedule(schedule)
     with pulsars_lock(config):
         # Again under the lock: a deletion of the Proto may have ended while it was awaited.
@@ -2706,7 +2871,7 @@ def edit_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, mo
         pulsar = new_pulsar(name, kind, text, schedule, current["timeout"] if timeout is None else timeout,
                             max_turns, model, current["modify"] if modify is None else modify)
         pulsar["enabled"] = current["enabled"]
-        check_modify(pulsar, folder)
+        check_modify(pulsar, folder, config)
         next_elapse = check_schedule(schedule)
         write_pulsars(proto, [pulsar if other["name"] == name else other for other in pulsars], config)
         try:
@@ -2905,12 +3070,23 @@ def remove_pulse_leftovers(proto, name, config):
     erase_folder(clone)
 
 
-def clone_proto(folder, clone, repository):
+def pulse_environment(proto, config):
+    """gh and git of the runner with a token of the GitHub App limited to the repository of the Proto (ADR 0028),
+    asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it in its environment; until
+    it runs in an enclosure of its own (#149), it runs as dev, which reads the key of the App."""
+    return github_environment(proto_github_token(proto, config)["token"])
+
+
+def clone_proto(proto, folder, clone, repository, config):
     """Clones the Proto into the clone: from its repository on GitHub, its default branch as pushed;
     else from its folder, its current branch as committed. Returns why it could not, or None."""
     clone.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if repository:
-        result = run("gh", "repo", "clone", repository, str(clone))
+        try:
+            environment = pulse_environment(proto, config)
+        except NebulaError as error:
+            return f"nebula: could not clone {repository}: {error}"
+        result = run("gh", "repo", "clone", repository, str(clone), env=environment)
     else:
         result = run("git", "clone", "--quiet", "--", str(folder), str(clone))
     if result.returncode != 0:
@@ -2927,10 +3103,11 @@ def pulsar_branch(name):
     return PULSAR_BRANCH.format(pulsar=name)
 
 
-def git_in(clone, *arguments):
+def git_in(clone, *arguments, env=None):
     """git in the clone, as the runner: none of the hooks nor the monitor the Pulse may have set in it
     runs."""
-    return run("git", "-C", str(clone), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *arguments)
+    return run("git", "-C", str(clone), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *arguments,
+               env=env)
 
 
 def prepare_clone(folder, clone):
@@ -2957,14 +3134,14 @@ def prepare_clone(folder, clone):
         push_url=git_in(clone, "config", "--get", "remote.origin.url").stdout.strip(),
         env_copied=env_copied,
         # The runner commits and pushes with it, not with what the Pulse made of it: no filter, signing
-        # program nor credential helper of the Pulse runs with the token of dev.
+        # program nor credential helper of the Pulse runs with the token of the repository.
         git_config=(clone / ".git/config").read_bytes(),
     )
 
 
-def checked_git(clone, what, *arguments):
+def checked_git(clone, what, *arguments, env=None):
     """git in the clone, as the runner; its output, or an error saying what it could not do."""
-    result = git_in(clone, *arguments)
+    result = git_in(clone, *arguments, env=env)
     if result.returncode != 0:
         raise NebulaError(f"could not {what}: {(result.stderr or result.stdout).strip()}")
     return result.stdout
@@ -2987,7 +3164,7 @@ def pull_request_body(pulse_id, proto, pulsar, started, duration, turns, text):
     )
 
 
-def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body):
+def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, config):
     """Commits what the Pulse left, then, if the clone differs from the base, pushes its commits to
     the branch of the Pulsar and opens its draft pull request, or updates the open one. Never to the
     default branch (ADR 0018). Returns the URL of the pull request, or None."""
@@ -3006,9 +3183,11 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body):
         return None
     if base.env_copied and git_in(clone, "diff", "--quiet", base.commit, "HEAD", "--", ".env").returncode != 0:
         raise NebulaError("the commits of the Pulse change .env, copied from the folder of the Proto: nothing was pushed")
+    environment = pulse_environment(proto, config)
     checked_git(clone, f"push the branch {branch}", "push", "--quiet", "--force", "--no-verify",
-                base.push_url, f"HEAD:refs/heads/{branch}")
-    result = run("gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url")
+                base.push_url, f"HEAD:refs/heads/{branch}", env=environment)
+    result = run("gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url",
+                 env=environment)
     if result.returncode != 0:
         raise NebulaError(f"could not list the pull requests of {branch}: {result.stderr.strip()}")
     try:
@@ -3017,11 +3196,11 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body):
         raise NebulaError(f"could not read the pull requests of {branch}: {result.stdout.strip()}") from None
     if open_pull_requests:
         result = run("gh", "pr", "edit", str(open_pull_requests[0]["number"]), "--repo", repository,
-                     "--body-file", "-", input=body)
+                     "--body-file", "-", input=body, env=environment)
         url = open_pull_requests[0]["url"]
     else:
         result = run("gh", "pr", "create", "--repo", repository, "--draft", "--base", base.branch, "--head", branch,
-                     "--title", f"Pulsar {pulsar['name']}", "--body-file", "-", input=body)
+                     "--title", f"Pulsar {pulsar['name']}", "--body-file", "-", input=body, env=environment)
         url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else None
     if result.returncode != 0 or not url:
         raise NebulaError(f"pushed {branch}, but could not open or update its draft pull request: {result.stderr.strip()}")
@@ -3286,9 +3465,9 @@ def run_pulse_locked(proto, pulsar, config):
     try:
         # The clone a failed Pulse kept until this one, and the stack it may still hold.
         remove_pulse_leftovers(proto, name, config)
-        repository = github_name(folder) if folder.is_dir() else None
+        repository = proto_repository(proto, folder, config) if folder.is_dir() else None
         error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
-        error = error or clone_proto(folder, clone, repository)
+        error = error or clone_proto(proto, folder, clone, repository, config)
         if error:
             messages.append(error)
         elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
@@ -3310,7 +3489,7 @@ def run_pulse_locked(proto, pulsar, config):
             if status == "success" and pulsar["modify"]:
                 text = output_tail(output) if text is None else text
                 body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)
-                pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body)
+                pull_request = propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, config)
         if status in PASSED_STATUSES and clone.exists():
             erase_folder(clone)
     except NebulaError as error:
@@ -3520,14 +3699,16 @@ def level_flag(proto):
     return "--global" if proto is None else f"--proto {proto}"
 
 
-def gh_environment():
-    """Never a prompt for a password: dev has no terminal behind the Observatory."""
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+def read_environment(config, *git_settings):
+    """gh and git reading GitHub with a token of the GitHub App on the organization of the Protos, read only: the
+    public repositories, and the private ones of the organization (ADR 0028). Never a prompt for a password: dev
+    has no terminal behind the Observatory."""
+    return github_environment(github_token(config, permissions=READ_PERMISSIONS)["token"], *git_settings)
 
 
 def clone_source(source, folder, config):
-    """A shallow clone of the source, through gh, as dev is logged in: public repositories, and the
-    private ones of the organization of the Protos (ADR 0011). Returns its commit.
+    """A shallow clone of the source, through gh, with a token of the GitHub App that reads: public repositories,
+    and the private ones of the organization of the Protos (ADR 0028). Returns its commit.
 
     At a commit, the whole history is cloned, then the commit checked out: a shallow clone takes only a
     branch or a tag."""
@@ -3537,7 +3718,7 @@ def clone_source(source, folder, config):
         command.append("--no-checkout")
     else:
         command += ["--depth", "1"] + (["--branch", source.ref] if source.ref else [])
-    result = subprocess.run(command, capture_output=True, text=True, env=gh_environment())
+    result = subprocess.run(command, capture_output=True, text=True, env=read_environment(config))
     if result.returncode != 0 and source.ref and "not found in upstream" in result.stderr:
         raise NebulaError(
             f"cannot read {source.repository}: it has no branch or tag {source.ref}"
@@ -3549,7 +3730,7 @@ def clone_source(source, folder, config):
         raise NebulaError(
             f"cannot read {source}: {result.stderr.strip()}\n"
             f"It does not exist, or the server cannot read it: nebula reads the public repositories of "
-            f"GitHub and those of {config['github_org']} only (ADR 0011)"
+            f"GitHub and those of {config['github_org']} only (ADR 0028)"
         )
     if at_commit:
         checkout = run("git", "-C", str(folder), "checkout", "--quiet", "--detach", source.ref)
@@ -3891,29 +4072,31 @@ def level_skills(proto, config):
     return skills
 
 
-def latest_commit(repository, ref):
+def latest_commit(repository, ref, environment):
     """The current commit of a branch or tag of a repository of GitHub (ref None: its default branch),
-    read through its API as dev is logged in, nothing cloned; raises with what GitHub says."""
+    read through its API with a token of the GitHub App that reads, nothing cloned; raises with what GitHub says."""
     endpoint = f"repos/{repository}/commits/{urllib.parse.quote(ref or 'HEAD', safe='')}"
     result = subprocess.run(["gh", "api", endpoint, "--jq", ".sha"], capture_output=True, text=True,
-                            env=gh_environment())
+                            env=environment)
     commit = result.stdout.strip()
     if result.returncode != 0 or not COMMIT_REF.fullmatch(commit):
         raise NebulaError(result.stderr.strip() or f"GitHub gave no commit for {repository}")
     return commit
 
 
-def check_latest(skills):
+def check_latest(skills, config):
     """Notes on each Skill of a source its current commit: once per source and ref, on demand only,
     never by a timer. A source it cannot read is noted on its Skills, and fails nothing."""
     latest = {}
+    environment = None
     for skill in skills:
         if skill["source"] is None or skill["status"] == "missing":
             continue
         key = (skill["source"], skill["ref"])
         if key not in latest:
             try:
-                latest[key] = (latest_commit(*key), None)
+                environment = environment or read_environment(config)
+                latest[key] = (latest_commit(*key, environment), None)
             except NebulaError as error:
                 latest[key] = (None, str(error))
         skill["latest"], skill["latest_error"] = latest[key]
@@ -3963,7 +4146,7 @@ never renamed nor removed:
 def list_skills(proto, check, as_json, config):
     skills = level_skills(proto, config)
     if check:
-        check_latest(skills)
+        check_latest(skills, config)
     if as_json:
         print(json.dumps({"skills": skills}, indent=2))
         return
@@ -4751,11 +4934,10 @@ def plugin_settings(proto, config):
 
 def claude_plugin(proto, config, *arguments):
     """Runs claude plugin from the folder of the level, its arguments as given, never through a shell. No SSH
-    key is on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh, from the start,
-    rather than through the SSH address Claude Code tries first, before it falls back to HTTPS. Returns what
-    it printed; NebulaError with its message."""
-    environment = {**gh_environment(), "GIT_CONFIG_COUNT": "1",
-                   "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_0": "git@github.com:"}
+    key is on the server: git clones GitHub over HTTPS, with a token of the GitHub App that reads (ADR 0028), from
+    the start, rather than through the SSH address Claude Code tries first, before it falls back to HTTPS.
+    Returns what it printed; NebulaError with its message."""
+    environment = read_environment(config, ("url.https://github.com/.insteadOf", "git@github.com:"))
     try:
         result = subprocess.run([config["claude"], "plugin", *arguments], capture_output=True, text=True,
                                 cwd=config_dir(proto, config), env=environment, stdin=subprocess.DEVNULL,
@@ -5051,6 +5233,18 @@ def parse_arguments():
         "run", help="run the Claude session of a Proto in its enclosure until it ends, as claude-rc@<proto> does",
     )
     session_run_parser.add_argument("proto")
+    github = commands.add_parser("github", help="GitHub, through the GitHub App of the platform (ADR 0028)")
+    github_actions = github.add_subparsers(dest="action", required=True)
+    token_parser = github_actions.add_parser(
+        "token", help="print a token of the GitHub App, valid one hour: limited to the repository of a Proto, or on "
+                      "the whole organization of the Protos without one, read only unless --admin",
+    )
+    token_parser.add_argument("proto", nargs="?", help="a Proto: the token reaches its repository alone")
+    token_parser.add_argument("--admin", action="store_true",
+                              help="without a Proto: every permission of the App, creating and deleting repositories "
+                                   "included; for the platform alone")
+    token_parser.add_argument("--json", action="store_true",
+                              help='print {"token", "expires_at", "repository"} in JSON, repository with a Proto only')
     docker = commands.add_parser("docker", help="free the disk of Docker, never touching a volume")
     docker_actions = docker.add_subparsers(dest="action", required=True)
     clean_parser = docker_actions.add_parser(
@@ -5370,6 +5564,8 @@ def parse_arguments():
             setattr(arguments, field, pulsar)
     if arguments.command == "skill" and arguments.action == "update" and (arguments.source is None) == (not arguments.names):
         skill_update_parser.error("give the Skills to update, or --source and no Skill")
+    if arguments.command == "github" and arguments.admin and arguments.proto:
+        token_parser.error("--admin is for the whole organization: give no Proto with it")
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
     ):
@@ -5444,6 +5640,8 @@ def main():
             run_enclosure(arguments.proto, config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
+        elif arguments.command == "github":
+            print_github_token(arguments.proto, arguments.admin, arguments.json, config)
         elif arguments.command == "docker":
             docker_clean(arguments.dry_run)
         elif arguments.command == "volume" and arguments.action == "list":

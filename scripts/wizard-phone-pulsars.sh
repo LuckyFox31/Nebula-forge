@@ -242,6 +242,10 @@ RESULTS=()   # one line per promise checked, shown at the end
 
 # as_dev COMMAND: runs COMMAND on the server as dev, with its systemd user manager in reach.
 as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV env XDG_RUNTIME_DIR=/run/user/\$(id -u $DEV) $1"; }
+# as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos, every permission
+# of the App (ADR 0028): this run creates and deletes its test repository. git asks gh for it too; ARGUMENTS hold no
+# single quote.
+as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token --admin) && GH_TOKEN=\$token exec gh $1'"; }
 
 # --- The API of the Observatory, as a Device: its session lives in a cookie jar of this run. ------
 
@@ -347,8 +351,8 @@ notified() {
 # --- The repository First Light gets for this run, and the cleanup --------------------------------
 
 # The default branch of the repository, and its commit on GitHub.
-default_branch() { as_dev "gh api repos/$REPOSITORY --jq .default_branch"; }
-branch_commit() { as_dev "gh api repos/$REPOSITORY/branches/$1 --jq .commit.sha"; }
+default_branch() { as_dev_gh "api repos/$REPOSITORY --jq .default_branch"; }
+branch_commit() { as_dev_gh "api repos/$REPOSITORY/branches/$1 --jq .commit.sha"; }
 
 CLEANED_UP=0
 # clean_up: removes what this run left, whatever happened, and says what it could not: the Pulsars
@@ -371,8 +375,8 @@ clean_up() {
   fi
   if (( OWN_REPOSITORY )); then
     as_dev "git -C $PROTO_DIR remote remove origin" 2>/dev/null || true
-    if as_dev "gh repo view $REPOSITORY --json name" >/dev/null 2>&1; then
-      as_dev "gh repo delete $REPOSITORY --yes" >/dev/null || { warn "Could not delete $REPOSITORY."; left=1; }
+    if as_dev_gh "repo view $REPOSITORY --json name" >/dev/null 2>&1; then
+      as_dev_gh "repo delete $REPOSITORY --yes" >/dev/null || { warn "Could not delete $REPOSITORY."; left=1; }
     fi
   fi
   return "$left"
@@ -465,10 +469,10 @@ if [[ -n "$ORIGIN" ]]; then
     exit 1
   fi
   REPOSITORY=${BASH_REMATCH[1]}
-  if [[ "$(as_dev "gh repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
+  if [[ "$(as_dev_gh "repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
     OWN_REPOSITORY=1
   fi
-elif as_dev "gh repo view $REPOSITORY --json name" >/dev/null 2>&1; then
+elif as_dev_gh "repo view $REPOSITORY --json name" >/dev/null 2>&1; then
   warn "$REPOSITORY exists already: the wizard would delete it at the end. Rename or delete it first."
   exit 1
 fi
@@ -497,8 +501,10 @@ else
     exit 1
   fi
   OWN_REPOSITORY=1
-  if ! as_dev "gh repo create $REPOSITORY --private --source $PROTO_DIR --remote origin --push \
-      --description '$OWN_DESCRIPTION'"; then
+  if ! as_dev_gh "api --method POST orgs/$ORG/repos -f name=$PROTO -F private=true -f \"description=$OWN_DESCRIPTION\"" \
+      >/dev/null \
+      || ! as_dev "git -C $PROTO_DIR remote add origin https://github.com/$REPOSITORY.git" \
+      || ! as_dev "bash -c 'token=\$(nebula github token --admin) && GH_TOKEN=\$token git -C $PROTO_DIR push --quiet --set-upstream origin HEAD'"; then
     warn "Could not create $REPOSITORY, or push $PROTO to it: read the error above."
     exit 1
   fi
@@ -541,7 +547,7 @@ else
   CLAUDE=failed
 fi
 if [[ -n "$PULL_REQUEST" ]]; then
-  VIEW=$(as_dev "gh pr view $PULL_REQUEST --json isDraft,state,headRefName,baseRefName" || echo '{}')
+  VIEW=$(as_dev_gh "pr view $PULL_REQUEST --json isDraft,state,headRefName,baseRefName" || echo '{}')
   if ! BRANCH="$BRANCH" HEAD="pulsar/$CLAUDE_PULSAR" json 'd["isDraft"] and d["state"] == "OPEN"
       and d["headRefName"] == os.environ["HEAD"] and d["baseRefName"] == os.environ["BRANCH"]' <<< "$VIEW" >/dev/null; then
     warn "The pull request is not an open draft from pulsar/$CLAUDE_PULSAR to $BRANCH: $VIEW"

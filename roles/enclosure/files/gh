@@ -1,0 +1,8 @@
+#!/bin/sh
+# gh in the enclosure of a Proto: the gh of the image, with the token of the GitHub App limited to the repository of
+# the Proto, which nebula asks of the warden (ADR 0028). Without one, gh runs as it is, after the reason.
+if [ -z "${GH_TOKEN:-}" ] && token=$(nebula github token); then
+  GH_TOKEN=$token
+  export GH_TOKEN
+fi
+exec /usr/bin/gh "$@"

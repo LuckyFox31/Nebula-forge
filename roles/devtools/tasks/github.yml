@@ -1,51 +1,35 @@
 ---
-# git then uses gh for its HTTPS credentials: no SSH key on the server (ADR 0011).
+# dev is logged in to GitHub nowhere (ADR 0028): the nebula CLI gives gh and git a token of the GitHub App for
+# each command, and git and gh of an enclosure ask the warden for that of its repository. The login of gh that
+# the fine-grained token of the organization left (ADR 0011) goes.
 
-# In --check mode on a fresh server, gh is not installed yet: nothing to log in with.
-- name: Check whether gh is installed
-  ansible.builtin.stat:
-    path: /usr/bin/gh
-  register: devtools_gh_binary
+# No keyring on the server: gh kept the token there, readable by dev only.
+- name: Remove the login of gh of dev
+  ansible.builtin.file:
+    path: "/home/{{ devtools_github_user }}/.config/gh/hosts.yml"
+    state: absent
 
-- name: Log dev in to GitHub and let git use gh
-  when: devtools_gh_binary.stat.exists
+# Several values, the first one empty: git_config_info reads a single one.
+- name: Read the credential helpers of git of dev for GitHub
+  ansible.builtin.command: "git config --global --get-all credential.https://{{ devtools_github_host }}.helper"  # noqa: command-instead-of-module
   become: true
   become_user: "{{ devtools_github_user }}"
-  block:
-    - name: Read the GitHub token dev is logged in with
-      ansible.builtin.command: "gh auth token --hostname {{ devtools_github_host }}"
-      register: devtools_github_current_token
-      changed_when: false
-      failed_when: false
-      check_mode: false
-      no_log: true
+  register: devtools_git_helpers
+  changed_when: false
+  failed_when: devtools_git_helpers.rc not in [0, 1]
+  check_mode: false
 
-    # No keyring on the server: gh keeps the token in ~/.config/gh/hosts.yml, readable by dev only.
-    - name: Log dev in to GitHub with the token of the Protos
-      ansible.builtin.command:
-        argv:
-          - gh
-          - auth
-          - login
-          - --hostname={{ devtools_github_host }}
-          - --git-protocol=https
-          - --insecure-storage
-          - --with-token
-        stdin: "{{ nebula_github_token }}"
-      when: devtools_github_current_token.stdout != nebula_github_token
-      changed_when: true
-      no_log: true
-
-    # Several values, the first one empty: git_config_info reads a single one.
-    - name: Read the credential helpers of git for GitHub
-      ansible.builtin.command: "git config --global --get-all credential.https://{{ devtools_github_host }}.helper"  # noqa: command-instead-of-module
-      register: devtools_git_helpers
-      changed_when: false
-      failed_when: devtools_git_helpers.rc not in [0, 1]
-      check_mode: false
-
-    # git then asks gh for its HTTPS credentials: clones and pushes need no SSH key.
-    - name: Let git use gh for GitHub
-      ansible.builtin.command: "gh auth setup-git --hostname {{ devtools_github_host }}"
-      when: devtools_git_helpers.stdout is not search('gh auth git-credential')
-      changed_when: true
+# git asks gh, which answers with the token in GH_TOKEN, and nothing without one: a script of the platform, as dev,
+# runs GH_TOKEN=$(nebula github token) git push. The helpers set before are emptied first.
+- name: Let git of dev ask gh for the credentials of GitHub
+  ansible.builtin.shell: |
+    set -e
+    git config --global --unset-all {{ devtools_github_helper_key }} || [ $? -eq 5 ]
+    git config --global --add {{ devtools_github_helper_key }} ''
+    git config --global --add {{ devtools_github_helper_key }} '{{ devtools_github_helper }}'
+  become: true
+  become_user: "{{ devtools_github_user }}"
+  vars:
+    devtools_github_helper_key: credential.https://{{ devtools_github_host }}.helper
+  when: devtools_git_helpers.stdout_lines != ['', devtools_github_helper]
+  changed_when: true

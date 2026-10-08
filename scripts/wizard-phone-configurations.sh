@@ -257,6 +257,10 @@ RESULTS=()   # one line per promise checked, shown at the end
 
 # as_dev COMMAND: runs COMMAND on the server as dev, with its systemd user manager in reach.
 as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV env XDG_RUNTIME_DIR=/run/user/\$(id -u $DEV) $1"; }
+# as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos, every permission
+# of the App (ADR 0028): this run creates and deletes its test repository. git asks gh for it too; ARGUMENTS hold no
+# single quote.
+as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token --admin) && GH_TOKEN=\$token exec gh $1'"; }
 # write_as_dev PATH: writes the input to PATH on the server, as dev.
 write_as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV tee $1 >/dev/null"; }
 # as_dev_script SCRIPT ARGUMENTS...: runs the bash SCRIPT on the server as dev, with ARGUMENTS.
@@ -369,8 +373,13 @@ set -e
 mode=$1 repository=$2 description=$3 name=$4 word=$5
 work=$(mktemp -d)
 trap '"'"'rm -rf "$work"'"'"' EXIT
+# A token of the GitHub App on the organization, every permission of the App (ADR 0028): this run creates its test
+# repository. gh reads it, and git asks gh for it.
+GH_TOKEN=$(nebula github token --admin)
+export GH_TOKEN
 if [ "$mode" = create ]; then
-  gh repo create "$repository" --private --description "$description" >/dev/null
+  gh api --method POST "orgs/${repository%%/*}/repos" -f "name=${repository#*/}" -F private=true \
+    -f "description=$description" >/dev/null
 fi
 gh repo clone "$repository" "$work" -- --quiet
 cd "$work"
@@ -480,8 +489,8 @@ clean_up() {
       as_dev "$NEBULA proto delete $name" >/dev/null || { warn "Could not delete the test Proto $name."; left=1; }
     fi
   done
-  if [[ "$(as_dev "gh repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
-    as_dev "gh repo delete $REPOSITORY --yes" >/dev/null || { warn "Could not delete $REPOSITORY."; left=1; }
+  if [[ "$(as_dev_gh "repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
+    as_dev_gh "repo delete $REPOSITORY --yes" >/dev/null || { warn "Could not delete $REPOSITORY."; left=1; }
   fi
   return "$left"
 }
@@ -566,9 +575,9 @@ LEFT=0
 for name in "$ONE" "$TWO"; do
   if as_dev "test -d $PROTOS_DIR/$name"; then LEFT=1; fi
 done
-if [[ "$(as_dev "gh repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
+if [[ "$(as_dev_gh "repo view $REPOSITORY --json description --jq .description" 2>/dev/null)" == "$OWN_DESCRIPTION" ]]; then
   LEFT=1
-elif as_dev "gh repo view $REPOSITORY --json name" >/dev/null 2>&1; then
+elif as_dev_gh "repo view $REPOSITORY --json name" >/dev/null 2>&1; then
   warn "$REPOSITORY exists already, not made by this wizard: rename or delete it first."
   exit 1
 fi

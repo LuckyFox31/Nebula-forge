@@ -1,5 +1,6 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
-# The image of the enclosures (ADR 0027). Its tag is the digest of this file and of nebula: changed, it is built again.
+# The image of the enclosures (ADR 0027). Its tag is the digest of this file and of the commands below: changed, it is
+# built again.
 FROM {{ enclosure_base_image }}
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -38,7 +39,8 @@ RUN apt-get update; \
 
 RUN ln -s {{ enclosure_claude_binary }} /usr/local/bin/claude
 # nebula in the enclosure, executable in the build context: it only asks the warden, by the socket of commands of
-# the Proto.
-COPY nebula /usr/local/bin/nebula
+# the Proto. gh before the one of the image, and the credential helper of git that the enclosure sets, ask it for
+# the token of the repository of the Proto (ADR 0028).
+COPY nebula gh git-credential-nebula /usr/local/bin/
 
 ENV LANG=C.UTF-8

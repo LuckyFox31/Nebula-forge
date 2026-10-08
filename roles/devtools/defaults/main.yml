@@ -58,7 +58,10 @@ devtools_playwright_packages:
   - libxkbcommon0
   - libxrandr2
 
-# gh logs dev in to GitHub with a fine-grained token limited to the organization of the Protos
-# (ADR 0011). git then uses gh for its HTTPS credentials: no SSH key on the server.
+# dev is logged in to GitHub nowhere: the nebula CLI gives gh and git a token of the GitHub App for
+# each command (ADR 0028), and no SSH key is on the server. The login of gh of the fine-grained token
+# of before (ADR 0011) is removed. git asks gh for its HTTPS credentials, which gives the token of
+# GH_TOKEN, when there is one.
 devtools_github_user: dev
 devtools_github_host: github.com
+devtools_github_helper: "!/usr/bin/gh auth git-credential"

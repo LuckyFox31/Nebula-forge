@@ -9,7 +9,7 @@ Nous rangeons chaque token dans un fichier d'environnement de Nebula, `~/.config
 - Écrire le token tel quel dans la configuration MCP : écartée. Il finirait dans `~/.claude.json`, sauvegardé, et dans le `.mcp.json` d'un Proto, qu'on veut pouvoir committer sans risque.
 - Ranger les tokens dans le Vault, appliqués par Ansible : écartée. L'ajout d'un MCP depuis le téléphone demanderait un passage d'Ansible depuis le Mac (règle 9), et ADR 0021 laisse la configuration de Claude à l'utilisateur.
 - Sauvegarder les tokens avec le reste : écartée. Une sauvegarde volée donnerait des tokens de services tiers, que Nebula ne sait ni limiter ni révoquer. Après une reconstruction suivie d'une restauration, l'Observatory signale « token manquant » sur chaque MCP concerné, et on les saisit de nouveau.
-- Laisser l'utilisateur nommer librement la variable : écartée. Le fichier est l'environnement de toutes les sessions : un token nommé `PATH`, `GH_TOKEN` ou `ANTHROPIC_API_KEY` casserait les sessions ou remplacerait le token GitHub limité des Protos (ADR 0011). Un token de Nebula porte donc le préfixe `NEBULA_MCP_`, qui ne recouvre aucune variable de Claude Code ni des outils du serveur.
+- Laisser l'utilisateur nommer librement la variable : écartée. Le fichier est l'environnement de toutes les sessions : un token nommé `PATH`, `GH_TOKEN` ou `ANTHROPIC_API_KEY` casserait les sessions ou remplacerait le token GitHub limité des Protos (ADR 0011, puis le jeton du dépôt d'un Proto, ADR 0028). Un token de Nebula porte donc le préfixe `NEBULA_MCP_`, qui ne recouvre aucune variable de Claude Code ni des outils du serveur.
 
 ## Consequences
 

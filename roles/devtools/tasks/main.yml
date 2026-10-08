@@ -1,24 +1,11 @@
 ---
-# dev reaches GitHub through gh only, with a fine-grained token whose resource owner is the
-# organization of the Protos (ADR 0011): no access to the personal repositories of the maintainer,
-# nor to nebula-forge. Classic tokens (ghp_...) reach every repository of their owner: refused.
-- name: Check that the GitHub token of the Protos is a fine-grained token in the Vault
-  ansible.builtin.assert:
-    that:
-      - nebula_github_org is defined
-      - nebula_github_org | length > 0
-      - nebula_github_token is defined
-      - nebula_github_token is match('github_pat_')
-    fail_msg: >-
-      nebula_github_org and a fine-grained vault_github_token (github_pat_...) must be set:
-      scripts/wizard-github.sh walks you through it.
-    quiet: true
-
 - name: Install git, gh and Node LTS
   ansible.builtin.import_tasks: packages.yml
 
 - name: Install the system libraries of Playwright
   ansible.builtin.import_tasks: playwright.yml
 
-- name: Give dev a GitHub access limited to the organization of the Protos
+# GitHub goes through the GitHub App of the platform (nebula_cli role, ADR 0028): nothing of the
+# fine-grained token of before stays with dev.
+- name: Log dev out of GitHub
   ansible.builtin.import_tasks: github.yml

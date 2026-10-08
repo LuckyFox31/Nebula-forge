@@ -7,7 +7,7 @@ Nous avons choisi cela pour que donner un Skill ou un réglage à toutes les ses
 ## Considered Options
 
 - Déclarer les Skills et la configuration dans l'inventaire de `nebula-config`, appliqués par Ansible : écartée. Chaque ajout demanderait un commit et un passage d'Ansible depuis le Mac (règle 9 : le Vault ne s'ouvre jamais depuis le serveur), et Claude écrit lui-même dans ces fichiers (`/config`, plugins, Skills qu'il rédige), qu'Ansible écraserait ou verrait sans cesse changer.
-- Installer les Skills avec `npx skills` : écartée. C'est un outil non épinglé, téléchargé à chaque action, qui pose des liens symboliques vers un autre dossier. La CLI copie les dossiers avec `gh` et `git`, déjà présents et authentifiés (ADR 0011).
+- Installer les Skills avec `npx skills` : écartée. C'est un outil non épinglé, téléchargé à chaque action, qui pose des liens symboliques vers un autre dossier. La CLI copie les dossiers avec `gh` et `git`, déjà présents et authentifiés (ADR 0011, puis la GitHub App, ADR 0028).
 
 ## Consequences
 

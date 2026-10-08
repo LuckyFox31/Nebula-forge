@@ -2,6 +2,8 @@
 
 Claude doit pouvoir créer les dépôts des Protos, y pousser, et y ouvrir des issues et des PR depuis le serveur. `dev` se connecte donc à GitHub par `gh`, avec un token fine-grained dont le propriétaire de ressources est l'organisation GitHub dédiée aux Protos, sur tous ses dépôts, avec les permissions Administration, Contents, Issues, Pull requests et Workflows en écriture. Le token est rangé dans le Vault, puis déposé par Ansible dans `~/.config/gh/hosts.yml` de `dev` (aucun trousseau sur le serveur), lisible par `dev` seul ; git utilise `gh` pour ses identifiants HTTPS. C'est un nouveau secret sur le serveur (règle 6 de `CLAUDE.md`) : nous l'acceptons parce que ce token n'atteint que l'organisation des Protos, où rien n'est un secret de production, et jamais les dépôts personnels du mainteneur ni `nebula-forge`.
 
+**Remplacé par l'ADR 0028** : une GitHub App sur l'organisation des Protos, et un jeton d'une heure limité au dépôt de chaque Proto. Le token de l'organisation est retiré du serveur et de la configuration.
+
 ## Considered Options
 
 - Clé SSH personnelle ou clé de déploiement sur le serveur : écartée, une clé personnelle donne accès à tous les dépôts du mainteneur (règle 5), et une clé de déploiement ne vaut que pour un dépôt et ne crée rien.

@@ -17,16 +17,17 @@
     group: root
     mode: "0644"
 
-- name: Put the nebula of the enclosures in the build context
+- name: Put the commands of the enclosures in the build context
   ansible.builtin.copy:
-    src: nebula
-    dest: "{{ enclosure_build_dir }}/nebula"
+    src: "{{ item }}"
+    dest: "{{ enclosure_build_dir }}/{{ item }}"
     owner: root
     group: root
     mode: "0755"
+  loop: "{{ enclosure_commands }}"
 
-# Built once per Dockerfile and nebula of the enclosure: its tag is their digest. The Claude sessions run the new one
-# once restarted.
+# Built once per Dockerfile and commands of the enclosure: its tag is their digest. The Claude sessions run the new
+# one once restarted.
 - name: Build the image of the enclosures
   community.docker.docker_image_build:
     name: "{{ enclosure_image.split(':')[0] }}"
