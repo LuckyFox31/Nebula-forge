@@ -176,7 +176,7 @@ const de: Messages = {
     title: "Aktivität",
     sortNewest: "Nach Zeit sortieren, neueste zuerst",
     sortOldest: "Nach Zeit sortieren, älteste zuerst",
-    description: "Jede Aktion des Observatory und jede Compose-Datei oder Docker-Anfrage, die einem Proto verweigert wurde, 90 Tage lang aufbewahrt.",
+    description: "Jede Aktion des Observatory oder der Claude-Sitzung eines Protos und jede Compose-Datei, jede Docker-Anfrage und jeder Befehl, die einem Proto verweigert wurden, 90 Tage lang aufbewahrt.",
     label: "{subject}: {verb}",
     done: "{action}: erledigt",
     verbs: {
@@ -206,6 +206,7 @@ const de: Messages = {
       add: "hinzufügen",
       uninstall: "deinstallieren",
       docker: "mit Docker verwenden",
+      nebula: "mit nebula steuern",
     },
     subjects: {
       service: "{service} von {proto}",
@@ -246,6 +247,7 @@ const de: Messages = {
       cli: "Aus der CLI",
       eyepiece: "Aus dem Eyepiece",
       docker: "Über Docker",
+      session: "Aus seiner Claude-Sitzung",
     },
     guest: "Gast",
     filterProto: "Proto",

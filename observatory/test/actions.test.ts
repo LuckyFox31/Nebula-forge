@@ -242,6 +242,22 @@ describe("Activity", () => {
     ]);
   });
 
+  it("lists the commands the Claude session of a Proto asked from its enclosure, refused or not", async () => {
+    const session = await signIn();
+    // As the warden writes them (ADR 0027): an action on its Proto, and a command on another Proto it refused.
+    const refusal = "the enclosure of blog acts on blog alone: nebula proto stop shop is refused.";
+    const db = new DatabaseSync(join(directory, "activity.db"));
+    const insert = db.prepare("INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, 'session', ?, ?)");
+    insert.run(clock + 1000, "expose", "blog", "web", "succeeded", null);
+    insert.run(clock + 2000, "nebula", "blog", null, "failed", refusal);
+    db.close();
+
+    expect((await entries(session)).map(({ action, proto, service, origin, result, error }) => ({ action, proto, service, origin, result, error }))).toEqual([
+      { action: "nebula", proto: "blog", service: null, origin: "session", result: "failed", error: refusal },
+      { action: "expose", proto: "blog", service: "web", origin: "session", result: "succeeded", error: null },
+    ]);
+  });
+
   it("keeps the actions of the last 90 days only", async () => {
     let session = await signIn();
     await act("shop/start", session);

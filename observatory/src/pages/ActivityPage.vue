@@ -15,7 +15,8 @@ import { formatMoment, formatRelative } from "@/lib/format";
 import { ICONS } from "@/lib/icons";
 
 // Every action of the Observatory of the last 90 days, each refusal of the guard of the compose files
-// the CLI wrote, and each request of a Proto to its Docker the warden refused, newest first, each with where it was asked from, filtered in the browser by
+// the CLI wrote, each request of a Proto to its Docker the warden refused, and each command the Claude session of a
+// Proto asked from its enclosure, newest first, each with where it was asked from, filtered in the browser by
 // Proto, action and result; the message of a failure unfolds.
 const { t } = useI18n();
 const entries = ref<ActivityEntry[] | null>(null);
@@ -52,6 +53,7 @@ function actionOption(name: ActivityAction): string {
   if (name === "delete-with-volumes") return `${actionVerb(name)} · ${t("activity.subjects.withVolumes", { proto: "Proto" })}`;
   if (name === "docker-clean") return `${actionVerb(name)} · Docker`;
   if (name === "docker") return "Docker";
+  if (name === "nebula") return "nebula";
   if (name === "expose" || name === "unexpose") return `${actionVerb(name)} · Preview`;
   if (name.startsWith("guest-")) return `${actionVerb(name)} · ${t("activity.guest")}`;
   if (name.startsWith("sharing-")) return `${actionVerb(name)} · MFA`;
