@@ -1,0 +1,22 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The warden (ADR 0026), as a user unit of {{ warden_user }}: one socket of Docker per Proto, in
+# {{ warden_sockets_dir }}/<proto>/docker.sock.
+#   systemctl --user status {{ warden_service }}
+#   journalctl --user -u {{ warden_service }}    each socket opened or closed, each refusal
+[Unit]
+Description=Nebula warden: a socket of Docker per Proto
+# Never give up: the Protos lose Docker while it is down.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart={{ warden_binary }}
+# The sockets live as long as the warden: emptied at each start, the folder kept open to the root of
+# the containers, who connects from the enclosure of a Proto.
+RuntimeDirectory={{ warden_sockets_dir | basename }}
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

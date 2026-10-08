@@ -1,0 +1,47 @@
+---
+# Lingering, the user id of dev and its service manager: shared with the Nursery (claude role).
+# Sets claude_uid and claude_runtime_dir, where the sockets live.
+- name: Let the services of dev run, and note where its service manager listens
+  ansible.builtin.import_role:
+    name: claude
+    tasks_from: dev-services
+
+- name: Install the warden
+  ansible.builtin.copy:
+    src: nebula-warden
+    dest: "{{ warden_binary }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the warden
+
+- name: Configure the warden
+  ansible.builtin.template:
+    src: warden.conf.j2
+    dest: "{{ warden_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the warden
+
+- name: Install the unit of the warden
+  ansible.builtin.template:
+    src: nebula-warden.service.j2
+    dest: "{{ warden_unit_dir }}/{{ warden_service }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the warden
+
+- name: Start the warden now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ warden_service }}"
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  become_user: "{{ warden_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  register: warden_start

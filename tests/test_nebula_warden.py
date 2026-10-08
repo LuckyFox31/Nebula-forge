@@ -1,0 +1,940 @@
+"""Tests of the warden (roles/warden/files/nebula-warden), through its sockets, as an enclosure sees them.
+
+The warden runs as a command, with its settings in a temporary folder; the Docker of the server is a fake
+daemon on a socket of its own, which answers like Docker just enough for docker compose and records what it
+receives. The requests sent to the warden are those docker compose sends, their bodies included; when the
+docker CLI and its compose plugin are installed, a few tests run docker compose itself against the warden.
+
+Run from the root of nebula-forge (standard library only; pytest runs them too):
+    python3 -m unittest discover tests
+"""
+
+import contextlib
+import http.client
+import http.server
+import itertools
+import json
+import os
+import pathlib
+import shutil
+import socket
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+import urllib.parse
+
+WARDEN = pathlib.Path(__file__).parent.parent / "roles/warden/files/nebula-warden"
+API = "/v1.54"
+PROJECT = "com.docker.compose.project"
+SERVICE = "com.docker.compose.service"
+
+
+class FakeDocker(socketserver.ThreadingUnixStreamServer):
+    """The Docker of the server: containers, networks, volumes, images and execs in memory, and the requests it
+    received, as (method, path without the version, query, body, versioned). The warden relays a request with the
+    version of the API it came with, and asks its own questions without one."""
+
+    daemon_threads = True
+
+    def __init__(self, path):
+        self.requests = []
+        self.containers = {}
+        self.networks = {}
+        self.volumes = {}
+        self.images = {}
+        self.execs = {}
+        self.ids = itertools.count(1)
+        self.lock = threading.Lock()
+        super().__init__(str(path), FakeDockerHandler)
+
+    def new_id(self):
+        return f"{next(self.ids):064x}"
+
+    def add_container(self, name, labels, running=True, **host):
+        identifier = self.new_id()
+        self.containers[identifier] = {
+            "Id": identifier, "Name": f"/{name}", "Image": "busybox",
+            "Config": {"Labels": labels, "Image": "busybox"}, "HostConfig": host,
+            "State": {"Status": "running" if running else "created", "Running": running},
+            "NetworkSettings": {"Networks": {}},
+        }
+        return identifier
+
+    def add_network(self, name, labels):
+        identifier = self.new_id()
+        self.networks[identifier] = {"Id": identifier, "Name": name, "Driver": "bridge", "Labels": labels, "Containers": {}}
+        return identifier
+
+    def add_volume(self, name, labels):
+        self.volumes[name] = {"Name": name, "Driver": "local", "Labels": labels, "Mountpoint": f"/var/lib/docker/volumes/{name}/_data"}
+
+    def add_image(self, name, labels=None):
+        identifier = "sha256:" + self.new_id()
+        tags = [name if ":" in name else f"{name}:latest"]
+        self.images[name] = {"Id": identifier, "RepoTags": tags, "RepoDigests": [], "Config": {"Labels": labels or {}},
+                             "Os": "linux", "Architecture": "arm64" if os.uname().machine in ("arm64", "aarch64") else "amd64",
+                             "Created": "2026-01-01T00:00:00Z", "Size": 1000}
+        return identifier
+
+    def find(self, kind, ref):
+        items = getattr(self, kind)
+        for key, item in items.items():
+            names = {key, item.get("Name"), str(item.get("Name", "")).lstrip("/"), *item.get("RepoTags", [])}
+            if ref in names or (len(ref) >= 6 and key.startswith(ref)):
+                return key, item
+        return None, None
+
+    def received(self, method=None, path=None):
+        """The requests the warden relayed, with their version of the API."""
+        return [request for request in self.requests
+                if request[4] and (method is None or request[0] == method) and (path is None or request[1] == path)]
+
+
+def multiplexed(data):
+    """Data of the standard output, as Docker frames it on a stream without a terminal."""
+    return b"\x01\x00\x00\x00" + len(data).to_bytes(4, "big") + data
+
+
+def matches(labels, filters):
+    for value in filters.get("label", {}):
+        key, equal, expected = value.partition("=")
+        if key not in labels or (equal and labels[key] != expected):
+            return False
+    return True
+
+
+def parse_filters(query):
+    raw = query.get("filters", [""])[-1]
+    filters = json.loads(raw) if raw else {}
+    return {key: dict.fromkeys(values, True) if isinstance(values, list) else values for key, values in filters.items()}
+
+
+class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *arguments):
+        pass
+
+    def address_string(self):
+        return "docker"
+
+    def read_body(self):
+        if "chunked" in (self.headers.get("Transfer-Encoding") or ""):
+            body = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0], 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b""):
+                        pass
+                    return body
+                body += self.rfile.read(size)
+                self.rfile.readline()
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def reply(self, status, data=None, headers=()):
+        body = b"" if data is None else (data if isinstance(data, bytes) else json.dumps(data).encode())
+        self.send_response(status)
+        if data is not None and not isinstance(data, bytes):
+            self.send_header("Content-Type", "application/json")
+        for name, value in headers:
+            self.send_header(name, value)
+        if status not in (204, 304):
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def missing(self, what, ref):
+        self.reply(404, {"message": f"No such {what}: {ref}"})
+
+    def stream(self, lines):
+        """A chunked answer, a JSON object per chunk, as Docker streams the progress of a pull or a build."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for line in lines:
+            data = json.dumps(line).encode() + b"\r\n"
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+
+    def hijack(self, greeting, echo=True):
+        """Upgrades the connection, as for attach, exec and the sessions of a build: says greeting, then echoes
+        what it receives (or reads it, without echo) until the other side is done."""
+        self.send_response(101)
+        self.send_header("Content-Type", "application/vnd.docker.raw-stream")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Upgrade", "tcp")
+        self.end_headers()
+        self.wfile.write(greeting)
+        self.wfile.flush()
+        while data := self.rfile.read1(65536):
+            if echo:
+                self.wfile.write(data)
+                self.wfile.flush()
+        self.connection.shutdown(socket.SHUT_WR)
+        self.close_connection = True
+
+    def do_HEAD(self):
+        self.handle_request()
+
+    def do_GET(self):
+        self.handle_request()
+
+    def do_POST(self):
+        self.handle_request()
+
+    def do_PUT(self):
+        self.handle_request()
+
+    def do_DELETE(self):
+        self.handle_request()
+
+    def handle_request(self):
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
+        versioned = path.startswith("/v1.")
+        if versioned:
+            path = "/" + path.split("/", 2)[2]
+        query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+        body = self.read_body() if self.command in ("POST", "PUT") else b""
+        docker = self.server
+        with docker.lock:
+            docker.requests.append((self.command, path, query, json.loads(body) if body[:1] in (b"{", b"[") else body, versioned))
+        parts = path.strip("/").split("/")
+        try:
+            self.dispatch(path, parts, query, body, docker)
+        except BrokenPipeError:
+            pass
+
+    def dispatch(self, path, parts, query, body, docker):
+        method = self.command
+        info = {"Api-Version": "1.54", "Docker-Experimental": "false", "Ostype": "linux", "Builder-Version": "2"}
+        if path == "/_ping":
+            return self.reply(200, b"OK", headers=[("Content-Type", "text/plain"), *info.items()])
+        if path == "/version":
+            return self.reply(200, {"Version": "29.8.2", "ApiVersion": "1.54", "MinAPIVersion": "1.24", "Os": "linux", "Arch": "amd64"})
+        if path == "/info":
+            return self.reply(200, {"ID": "fake", "Name": "nebula", "ServerVersion": "29.8.2", "OSType": "linux",
+                                    "Architecture": "x86_64", "SecurityOptions": [], "Swarm": {"LocalNodeState": "inactive"}})
+        if path == "/events":
+            filters = parse_filters(query)
+            return self.stream([{"Type": "container", "Action": "start",
+                                 "Actor": {"ID": key, "Attributes": item["Config"]["Labels"]}}
+                                for key, item in docker.containers.items() if matches(item["Config"]["Labels"], filters)])
+        if path == "/containers/json":
+            filters = parse_filters(query)
+            return self.reply(200, [{"Id": key, "Names": [item["Name"]], "Image": item["Image"], "Labels": item["Config"]["Labels"],
+                                     "State": item["State"]["Status"], "Status": "Up", "Created": 0, "Ports": [], "Mounts": [],
+                                     "NetworkSettings": item["NetworkSettings"]}
+                                    for key, item in docker.containers.items() if matches(item["Config"]["Labels"], filters)])
+        if path == "/containers/create":
+            spec = json.loads(body)
+            name = query.get("name", [""])[-1] or docker.new_id()[:12]
+            identifier = docker.add_container(name, spec.get("Labels") or {}, running=False, **(spec.get("HostConfig") or {}))
+            networks = (spec.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}
+            docker.containers[identifier]["NetworkSettings"]["Networks"] = {key: {"NetworkID": key} for key in networks}
+            return self.reply(201, {"Id": identifier, "Warnings": []})
+        if parts[0] == "containers":
+            key, item = docker.find("containers", urllib.parse.unquote(parts[1]))
+            if item is None:
+                return self.missing("container", parts[1])
+            verb = parts[2] if len(parts) > 2 else ""
+            if method == "DELETE":
+                del docker.containers[key]
+                return self.reply(204)
+            if verb == "json":
+                return self.reply(200, item)
+            if verb in ("start", "restart", "unpause"):
+                item["State"] = {"Status": "running", "Running": True}
+                return self.reply(204)
+            if verb in ("stop", "kill", "pause", "rename", "resize"):
+                return self.reply(204 if verb != "resize" else 200)
+            if verb == "wait":
+                return self.reply(200, {"StatusCode": 0})
+            if verb == "logs":
+                return self.reply(200, multiplexed(b"hello\n"), headers=[("Content-Type", "application/vnd.docker.multiplexed-stream")])
+            if verb == "attach":
+                return self.hijack(multiplexed(b"attached\n"), echo=False)
+            if verb == "exec":
+                identifier = docker.new_id()
+                docker.execs[identifier] = {"ID": identifier, "ContainerID": key, "Running": False, "ExitCode": 0}
+                return self.reply(201, {"Id": identifier})
+            if verb in ("top", "stats", "archive"):
+                return self.reply(200, {})
+        if parts[0] == "exec":
+            key, item = docker.find("execs", parts[1])
+            if item is None:
+                return self.missing("exec instance", parts[1])
+            if parts[2] == "start":
+                return self.hijack(multiplexed(b"exec output\n"), echo=False)
+            return self.reply(200, item)
+        if path == "/images/json":
+            return self.reply(200, [{"Id": item["Id"], "RepoTags": item["RepoTags"], "Labels": item["Config"]["Labels"]}
+                                    for item in docker.images.values()])
+        if path == "/images/create":
+            name = query.get("fromImage", [""])[-1] + (":" + query["tag"][-1] if query.get("tag", [""])[-1] else "")
+            docker.add_image(name)
+            return self.stream([{"status": f"Pulling from {name}"}, {"status": "Download complete"}])
+        if parts[0] == "images":
+            name = urllib.parse.unquote("/".join(parts[1:-1] if method == "GET" else parts[1:]))
+            key, item = docker.find("images", name)
+            if item is None:
+                return self.missing("image", name)
+            if method == "DELETE":
+                del docker.images[key]
+                return self.reply(200, [{"Untagged": name}, {"Deleted": item["Id"]}])
+            return self.reply(200, item if parts[-1] == "json" else [])
+        if parts[0] == "distribution":
+            return self.reply(200, {"Descriptor": {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": "sha256:" + "0" * 64, "size": 1},
+                                    "Platforms": [{"architecture": "amd64", "os": "linux"}]})
+        if path == "/build":
+            return self.stream([{"stream": "Step 1/1 : FROM busybox\n"}, {"aux": {"ID": docker.add_image("built")}}])
+        if path in ("/session", "/grpc"):
+            return self.hijack(b"session\n")
+        if path == "/networks":
+            return self.reply(200, list(docker.networks.values()))
+        if path == "/networks/create":
+            spec = json.loads(body)
+            identifier = docker.add_network(spec["Name"], spec.get("Labels") or {})
+            return self.reply(201, {"Id": identifier, "Warning": ""})
+        if parts[0] == "networks":
+            key, item = docker.find("networks", urllib.parse.unquote(parts[1]))
+            if item is None:
+                return self.missing("network", parts[1])
+            if method == "DELETE":
+                del docker.networks[key]
+                return self.reply(204)
+            if len(parts) > 2:
+                return self.reply(200, b"")
+            return self.reply(200, item)
+        if path == "/volumes":
+            filters = parse_filters(query)
+            return self.reply(200, {"Volumes": [item for item in docker.volumes.values() if matches(item["Labels"], filters)], "Warnings": []})
+        if path == "/volumes/create":
+            spec = json.loads(body)
+            docker.add_volume(spec["Name"], spec.get("Labels") or {})
+            return self.reply(201, docker.volumes[spec["Name"]])
+        if parts[0] == "volumes":
+            item = docker.volumes.get(urllib.parse.unquote(parts[1]))
+            if item is None:
+                return self.missing("volume", parts[1])
+            if method == "DELETE":
+                del docker.volumes[parts[1]]
+                return self.reply(204)
+            return self.reply(200, item)
+        self.reply(200, {"served": path})
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("docker", timeout=10)
+        self.unix_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.unix_path))
+
+
+class WardenTest(unittest.TestCase):
+    """A warden over a fake Docker, with the Protos shop and blog, and the Activity of the Observatory."""
+
+    PROTOS = ("shop", "blog")
+
+    def setUp(self):
+        # Short paths: a socket path is limited to 104 bytes on macOS, where /tmp is a symbolic link.
+        self.root = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="w", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.protos_dir = self.root / "protos"
+        self.sockets_dir = self.root / "run"
+        for proto in self.PROTOS:
+            (self.protos_dir / proto).mkdir(parents=True)
+        self.activity = self.root / "activity.db"
+        db = sqlite3.connect(self.activity)
+        db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
+                   "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT)")
+        db.commit()
+        db.close()
+        self.docker = FakeDocker(self.root / "docker.sock")
+        threading.Thread(target=self.docker.serve_forever, daemon=True).start()
+        self.addCleanup(self.docker.server_close)
+        self.addCleanup(self.docker.shutdown)
+        config = self.root / "warden.conf"
+        config.write_text(textwrap.dedent(f"""\
+            [warden]
+            protos_dir = {self.protos_dir}
+            sockets_dir = {self.sockets_dir}
+            docker_socket = {self.root / "docker.sock"}
+            activity_file = {self.activity}
+            scan_interval = 0.1
+        """))
+        self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env={**os.environ, "NEBULA_WARDEN_CONFIG": str(config)},
+                                       stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop_warden)
+        for proto in self.PROTOS:
+            self.wait_for(lambda proto=proto: self.socket(proto).exists(), f"the socket of {proto}")
+
+    def stop_warden(self):
+        self.warden.terminate()
+        try:
+            self.warden.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.warden.kill()
+            self.warden.communicate()
+
+    def wait_for(self, condition, what, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline or self.warden.poll() is not None:
+                self.fail(f"waited in vain for {what}")
+            time.sleep(0.02)
+
+    def socket(self, proto):
+        return self.sockets_dir / proto / "docker.sock"
+
+    def request(self, method, path, body=None, proto="shop", headers=None):
+        """A request to the socket of a Proto: its status and its body, as JSON when it is."""
+        connection = UnixConnection(self.socket(proto))
+        try:
+            data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+            connection.request(method, path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
+            response = connection.getresponse()
+            payload = response.read()
+        finally:
+            connection.close()
+        try:
+            return response.status, json.loads(payload)
+        except ValueError:
+            return response.status, payload
+
+    def activity_entries(self):
+        db = sqlite3.connect(self.activity)
+        try:
+            return db.execute("SELECT action, proto, service, origin, result, error FROM activity ORDER BY id").fetchall()
+        finally:
+            db.close()
+
+    def forwarded(self, method, path):
+        return self.docker.received(method, path)
+
+
+def compose_container(proto, service, folder, **host):
+    """The body of POST /containers/create as docker compose sends it for a service, with these settings of its HostConfig."""
+    labels = {PROJECT: proto, SERVICE: service, "com.docker.compose.oneoff": "False",
+              "com.docker.compose.container-number": "1", "com.docker.compose.version": "5.1.2",
+              "com.docker.compose.project.working_dir": str(folder)}
+    network = f"{proto}_default"
+    return {
+        "Image": "busybox:1.37", "Labels": labels, "AttachStdout": True, "AttachStderr": True, "Env": None, "Cmd": None,
+        "HostConfig": {"Binds": [f"{folder}/data:/data:rw"], "NetworkMode": network, "PortBindings": {},
+                       "RestartPolicy": {"Name": "", "MaximumRetryCount": 0}, "CgroupnsMode": "", "IpcMode": "",
+                       "Cgroup": "", "PidMode": "", "Privileged": False, "UTSMode": "", "UsernsMode": "",
+                       "CgroupParent": "", "ExtraHosts": [], "MaskedPaths": None, "ReadonlyPaths": None, **host},
+        "NetworkingConfig": {"EndpointsConfig": {network: {"Aliases": [f"{proto}-{service}-1", service]}}},
+    }
+
+
+def compose_network(proto, key="default", **settings):
+    return {"Name": f"{proto}_{key}", "Driver": "", "Scope": "", "IPAM": None, "Internal": False, "Attachable": False,
+            "Ingress": False, "ConfigOnly": False, "ConfigFrom": None, "Options": None,
+            "Labels": {PROJECT: proto, "com.docker.compose.network": key, "com.docker.compose.version": "5.1.2"}, **settings}
+
+
+def compose_volume(proto, key="data", **settings):
+    return {"Name": f"{proto}_{key}", "Labels": {PROJECT: proto, "com.docker.compose.volume": key,
+                                                 "com.docker.compose.version": "5.1.2"}, **settings}
+
+
+class ProtoObjects(WardenTest):
+    """Docker holds the objects of shop and blog, a network of the platform, and the network of the Previews of shop."""
+
+    def setUp(self):
+        super().setUp()
+        docker = self.docker
+        self.shop_network = docker.add_network("shop_default", {PROJECT: "shop"})
+        self.blog_network = docker.add_network("blog_default", {PROJECT: "blog"})
+        self.proxy = docker.add_network("proxy", {})
+        self.previews = docker.add_network("proto-shop", {"nebula.proto": "shop"})
+        docker.add_network("proto-blog", {"nebula.proto": "blog"})
+        docker.add_volume("shop_data", {PROJECT: "shop"})
+        docker.add_volume("blog_data", {PROJECT: "blog"})
+        docker.add_volume("loose", {})
+        self.shop_web = docker.add_container("shop-web-1", {PROJECT: "shop", SERVICE: "web"})
+        self.blog_web = docker.add_container("blog-web-1", {PROJECT: "blog", SERVICE: "web"})
+        self.traefik = docker.add_container("traefik", {})
+        docker.add_image("busybox:1.37")
+        self.shop = self.protos_dir / "shop"
+
+    def create(self, proto="shop", service="web", **host):
+        folder = pathlib.Path(os.path.realpath(self.protos_dir / proto))
+        return self.request("POST", f"{API}/containers/create?name={proto}-{service}-1",
+                            compose_container(proto, service, folder, **host), proto=proto)
+
+    def assertRelayed(self, method, path, status=None, body=None, proto="shop"):
+        before = len(self.forwarded(method, path.split("?")[0]))
+        answer = self.request(method, f"{API}{path}", body, proto=proto)
+        self.assertEqual(len(self.forwarded(method, path.split("?")[0])), before + 1, f"{method} {path} must reach Docker: {answer}")
+        if status is not None:
+            self.assertEqual(answer[0], status, answer)
+        return answer
+
+    def assertRefused(self, method, path, body=None, proto="shop", says=()):
+        before = list(self.docker.requests)
+        status, answer = self.request(method, f"{API}{path}", body, proto=proto)
+        self.assertEqual(status, 403, f"{method} {path} must be refused: {answer}")
+        message = answer["message"]
+        for text in says:
+            self.assertIn(text, message)
+        relayed = [request for request in self.docker.requests[len(before):] if request[4]]
+        self.assertEqual(relayed, [], f"{method} {path} must not reach Docker")
+        return message
+
+
+class Endpoints(ProtoObjects):
+    def test_relays_each_endpoint_docker_compose_and_the_usual_docker_commands_use(self):
+        shop = self.shop_web
+        exec_id = self.request("POST", f"{API}/containers/{shop}/exec", {"Cmd": ["true"], "Privileged": False})[1]["Id"]
+        for method, path, status, body in (
+            ("HEAD", "/_ping", 200, None),
+            ("GET", "/_ping", 200, None),
+            ("GET", "/version", 200, None),
+            ("GET", "/info", 200, None),
+            ("POST", "/auth", 200, {"username": "me", "password": "secret", "serveraddress": "ghcr.io"}),
+            ("GET", "/events?since=0", 200, None),
+            ("GET", "/containers/json?all=1", 200, None),
+            ("GET", f"/containers/{shop}/json", 200, None),
+            ("GET", f"/containers/{shop}/logs?stdout=1&stderr=1", 200, None),
+            ("GET", f"/containers/{shop}/top", 200, None),
+            ("GET", f"/containers/{shop}/stats?stream=0", 200, None),
+            ("GET", f"/containers/{shop}/archive?path=/etc", 200, None),
+            ("HEAD", f"/containers/{shop}/archive?path=/etc", 200, None),
+            ("PUT", f"/containers/{shop}/archive?path=/tmp", 200, b"tar"),
+            ("POST", f"/containers/{shop}/stop", 204, None),
+            ("POST", f"/containers/{shop}/start", 204, None),
+            ("POST", f"/containers/{shop}/restart", 204, None),
+            ("POST", f"/containers/{shop}/kill", 204, None),
+            ("POST", f"/containers/{shop}/pause", 204, None),
+            ("POST", f"/containers/{shop}/unpause", 204, None),
+            ("POST", f"/containers/{shop}/wait", 200, None),
+            ("POST", f"/containers/{shop}/resize?h=24&w=80", 200, None),
+            ("POST", f"/containers/{shop}/rename?name=shop-web-2", 204, None),
+            ("GET", f"/exec/{exec_id}/json", 200, None),
+            ("POST", f"/exec/{exec_id}/resize?h=24&w=80", None, None),
+            ("GET", "/images/json", 200, None),
+            ("POST", "/images/create?fromImage=ghcr.io/acme/api&tag=1.2", 200, None),
+            ("GET", "/images/busybox:1.37/json", 200, None),
+            ("GET", "/images/busybox:1.37/history", 200, None),
+            ("GET", "/distribution/ghcr.io/acme/api:1.2/json", 200, None),
+            ("POST", "/build?t=shop-web&networkmode=default", 200, b"context"),
+            ("POST", "/build/cancel?id=1", 200, None),
+            ("GET", "/networks", 200, None),
+            ("GET", "/networks/shop_default", 200, None),
+            ("GET", "/networks/proto-shop", 200, None),
+            ("POST", "/networks/shop_default/connect", 200, {"Container": shop}),
+            ("POST", "/networks/shop_default/disconnect", 200, {"Container": shop}),
+            ("GET", "/volumes", 200, None),
+            ("GET", "/volumes/shop_data", 200, None),
+            ("POST", "/volumes/create", 201, compose_volume("shop", "cache")),
+            ("DELETE", "/volumes/shop_cache", 204, None),
+            ("POST", "/networks/create", 201, compose_network("shop", "back")),
+            ("DELETE", "/networks/shop_back", 204, None),
+            ("DELETE", f"/containers/{shop}?v=1&force=1", 204, None),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertRelayed(method, path, status, body)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_relays_a_path_without_the_version_of_the_api(self):
+        self.assertEqual(self.request("GET", "/containers/json")[0], 200)
+        self.assertEqual(self.request("HEAD", "/_ping")[0], 200)
+
+    def test_refuses_an_endpoint_out_of_its_list_without_reaching_docker(self):
+        for method, path in (("GET", "/swarm"), ("POST", "/swarm/init"), ("GET", "/services"), ("GET", "/plugins"),
+                             ("GET", "/system/df"), ("POST", "/containers/prune"), ("POST", "/volumes/prune"),
+                             ("POST", "/networks/prune"), ("POST", "/images/prune"), ("POST", "/build/prune"),
+                             ("POST", "/images/busybox:1.37/tag?repo=blog-web"), ("POST", "/images/busybox:1.37/push"),
+                             ("GET", "/images/get?names=busybox"), ("POST", "/images/load"),
+                             ("POST", f"/containers/{self.shop_web}/update"), ("POST", f"/commit?container={self.shop_web}"),
+                             ("GET", f"/containers/{self.shop_web}/export"), ("GET", "/secrets")):
+            with self.subTest(method=method, path=path):
+                before = len(self.docker.requests)
+                status, answer = self.request(method, f"{API}{path}", {} if method == "POST" else None)
+                self.assertEqual(status, 403, answer)
+                self.assertIn(f"the Docker of the Proto shop does not offer {method} {path.split('?')[0]}", answer["message"])
+                self.assertEqual(self.docker.requests[before:], [])
+        self.assertEqual(len(self.activity_entries()), 18)
+
+    def test_keeps_the_connection_alive_across_requests(self):
+        connection = UnixConnection(self.socket("shop"))
+        self.addCleanup(connection.close)
+        for path in ("/_ping", "/version", "/swarm", f"/containers/{self.shop_web}/json", "/containers/json"):
+            connection.request("GET", f"{API}{path}")
+            response = connection.getresponse()
+            response.read()
+            self.assertIn(response.status, (200, 403))
+        self.assertEqual(len(self.docker.received("GET", "/containers/json")), 1)
+
+    def test_streams_a_pull_and_relays_a_build_context_sent_in_chunks(self):
+        status, answer = self.request("POST", f"{API}/images/create?fromImage=docker.io/library/node&tag=22")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Download complete", answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+        connection = UnixConnection(self.socket("shop"))
+        self.addCleanup(connection.close)
+        context = [b"a" * 70000, b"b" * 10, b"c" * 5000]
+        connection.request("POST", f"{API}/build?t=shop-web", body=iter(context), encode_chunked=True,
+                           headers={"Content-Type": "application/x-tar"})
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertIn(b"FROM busybox", response.read())
+        self.assertEqual(self.docker.received("POST", "/build")[-1][3], b"".join(context))
+
+    def test_relays_a_hijacked_exec_both_ways(self):
+        exec_id = self.request("POST", f"{API}/containers/{self.shop_web}/exec", {"Cmd": ["sh"], "AttachStdin": True})[1]["Id"]
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(self.socket("shop")))
+            body = json.dumps({"Detach": False, "Tty": False}).encode()
+            client.sendall(f"POST {API}/exec/{exec_id}/start HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\n"
+                           f"Upgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            client.sendall(b"echo hi\n")
+            client.shutdown(socket.SHUT_WR)
+            received = b""
+            while data := client.recv(65536):
+                received += data
+        self.assertTrue(received.startswith(b"HTTP/1.1 101"), received)
+        self.assertIn(b"exec output\n", received)
+
+    def test_relays_a_session_of_buildkit_both_ways(self):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(self.socket("shop")))
+            client.sendall(f"POST {API}/session HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n".encode())
+            client.sendall(b"PRI * HTTP/2.0")
+            client.shutdown(socket.SHUT_WR)
+            received = b""
+            while data := client.recv(65536):
+                received += data
+        self.assertTrue(received.startswith(b"HTTP/1.1 101"), received)
+        self.assertTrue(received.endswith(b"session\nPRI * HTTP/2.0"), received)
+
+
+class Sockets(WardenTest):
+    def test_opens_a_socket_for_a_new_proto_and_closes_it_with_the_proto(self):
+        (self.protos_dir / "notes").mkdir()
+        self.wait_for(lambda: self.socket("notes").exists(), "the socket of notes")
+        self.assertEqual(self.request("GET", f"{API}/containers/json", proto="notes")[0], 200)
+        self.assertEqual(oct(self.socket("notes").stat().st_mode & 0o777), "0o666")
+        shutil.rmtree(self.protos_dir / "notes")
+        self.wait_for(lambda: not (self.sockets_dir / "notes").exists(), "the end of the socket of notes")
+
+    def test_gives_no_socket_to_the_nursery_nor_to_what_is_not_a_proto(self):
+        (self.protos_dir / "nursery").mkdir()
+        (self.protos_dir / "Not_A_Name").mkdir()
+        (self.protos_dir / "CLAUDE.md").write_text("instructions")
+        (self.protos_dir / "late").mkdir()
+        self.wait_for(lambda: self.socket("late").exists(), "the socket of late")
+        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()), ["blog", "late", "shop"])
+
+    def test_knows_the_proto_by_its_socket(self):
+        self.docker.add_container("shop-web-1", {PROJECT: "shop", SERVICE: "web"})
+        blog = self.docker.add_container("blog-web-1", {PROJECT: "blog", SERVICE: "web"})
+        status, listed = self.request("GET", f"{API}/containers/json", proto="blog")
+        self.assertEqual([container["Id"] for container in listed], [blog])
+        status, answer = self.request("GET", f"{API}/containers/shop-web-1/json", proto="blog")
+        self.assertEqual(status, 403)
+        self.assertIn("not of the Proto blog", answer["message"])
+
+
+class Scope(ProtoObjects):
+    def test_lists_the_containers_networks_and_volumes_of_the_project_only(self):
+        status, containers = self.request("GET", f"{API}/containers/json?all=1")
+        self.assertEqual([container["Id"] for container in containers], [self.shop_web])
+        relayed = json.loads(self.docker.received("GET", "/containers/json")[-1][2]["filters"][-1])
+        self.assertEqual(relayed, {"label": {f"{PROJECT}=shop": True}})
+        status, networks = self.request("GET", f"{API}/networks")
+        self.assertEqual(sorted(network["Name"] for network in networks), ["proto-shop", "shop_default"])
+        status, volumes = self.request("GET", f"{API}/volumes")
+        self.assertEqual([volume["Name"] for volume in volumes["Volumes"]], ["shop_data"])
+
+    def test_keeps_the_filters_of_the_caller_and_never_widens_them_to_another_project(self):
+        query = urllib.parse.quote(json.dumps({"label": [f"{PROJECT}=blog"], "status": ["running"]}))
+        status, containers = self.request("GET", f"{API}/containers/json?filters={query}")
+        self.assertEqual(containers, [])
+        relayed = json.loads(self.docker.received("GET", "/containers/json")[-1][2]["filters"][-1])
+        self.assertEqual(relayed, {"label": {f"{PROJECT}=blog": True, f"{PROJECT}=shop": True}, "status": {"running": True}})
+
+    def test_filters_the_events_on_the_project(self):
+        status, answer = self.request("GET", f"{API}/events?since=0")
+        self.assertEqual(status, 200)
+        self.assertIn(self.shop_web.encode(), answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+        self.assertNotIn(self.blog_web.encode(), answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+        relayed = json.loads(self.docker.received("GET", "/events")[-1][2]["filters"][-1])
+        self.assertEqual(relayed, {"label": {f"{PROJECT}=shop": True}})
+
+    def test_refuses_any_action_on_a_container_of_another_project(self):
+        blog = self.blog_web
+        for method, path in (("GET", f"/containers/{blog}/json"), ("GET", "/containers/blog-web-1/json"),
+                             ("GET", f"/containers/{blog}/logs?stdout=1"), ("GET", f"/containers/{blog}/top"),
+                             ("GET", f"/containers/{blog}/stats"), ("GET", f"/containers/{blog}/archive?path=/"),
+                             ("PUT", f"/containers/{blog}/archive?path=/"), ("POST", f"/containers/{blog}/stop"),
+                             ("POST", f"/containers/{blog}/start"), ("POST", f"/containers/{blog}/kill"),
+                             ("POST", f"/containers/{blog}/attach?stream=1"), ("POST", f"/containers/{blog}/rename?name=x"),
+                             ("DELETE", f"/containers/{blog}?force=1"), ("POST", f"/containers/{self.traefik}/stop")):
+            with self.subTest(method=method, path=path):
+                self.assertRefused(method, path, {} if method in ("POST", "PUT") else None,
+                                   says=["is not of the Proto shop", "docker compose ps lists them"])
+
+    def test_refuses_exec_in_a_container_of_another_project(self):
+        self.assertRefused("POST", f"/containers/{self.blog_web}/exec", {"Cmd": ["cat", "/etc/shadow"]},
+                           says=[f"the container {self.blog_web} is not of the Proto shop"])
+        blog_exec = self.request("POST", f"{API}/containers/{self.blog_web}/exec", {"Cmd": ["sh"]}, proto="blog")[1]["Id"]
+        self.assertRefused("POST", f"/exec/{blog_exec}/start", {"Detach": False, "Tty": False})
+        self.assertRefused("GET", f"/exec/{blog_exec}/json")
+
+    def test_refuses_the_networks_and_volumes_of_another_project_or_of_the_platform(self):
+        for method, path, body in (("GET", "/networks/blog_default", None), ("DELETE", f"/networks/{self.blog_network}", None),
+                                   ("GET", "/networks/proxy", None), ("POST", "/networks/proxy/connect", {"Container": self.shop_web}),
+                                   ("POST", "/networks/shop_default/connect", {"Container": self.blog_web}),
+                                   ("POST", "/networks/shop_default/disconnect", {"Container": self.traefik}),
+                                   ("DELETE", "/networks/proto-blog", None),
+                                   ("GET", "/volumes/blog_data", None), ("DELETE", "/volumes/blog_data", None),
+                                   ("GET", "/volumes/loose", None)):
+            with self.subTest(method=method, path=path):
+                self.assertRefused(method, path, body, says=["is not of the Proto shop"])
+
+    def test_lets_docker_answer_what_does_not_exist(self):
+        self.assertEqual(self.request("GET", f"{API}/containers/nothing/json")[0], 404)
+        self.assertEqual(self.request("GET", f"{API}/networks/shop_back")[0], 404)
+        self.assertEqual(self.request("GET", f"{API}/volumes/shop_cache")[0], 404)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_refuses_an_object_without_the_label_of_the_project_or_of_another_project(self):
+        body = compose_container("shop", "web", self.shop)
+        del body["Labels"][PROJECT]
+        message = self.assertRefused("POST", "/containers/create?name=loose", body)
+        self.assertIn(f"has no label {PROJECT}=shop", message)
+        body["Labels"][PROJECT] = "blog"
+        message = self.assertRefused("POST", "/containers/create?name=blog-web-2", body)
+        self.assertIn("would be of the Compose project blog", message)
+        self.assertIn("Remove name: from the compose file", message)
+        self.assertRefused("POST", "/networks/create", compose_network("blog"), says=["would be of the Compose project blog"])
+        self.assertRefused("POST", "/volumes/create", {"Name": "loose2", "Labels": {}}, says=[f"has no label {PROJECT}=shop"])
+
+    def test_writes_each_refusal_in_activity(self):
+        message = self.assertRefused("POST", f"/containers/{self.blog_web}/stop")
+        self.assertEqual(self.activity_entries(), [("docker", "shop", None, "docker", "failed", message)])
+
+
+class CreationPolicy(ProtoObjects):
+    def test_refuses_what_would_give_a_container_root_on_the_server_or_reach_out_of_the_proto(self):
+        blog = self.blog_web
+        outside = self.root / "outside"
+        outside.mkdir()
+        for host, line in (
+            ({"Privileged": True}, "web: privileged: gives the container root on the server; remove it"),
+            ({"CapAdd": ["SYS_ADMIN"]}, "web: cap_add: gives the container powers of root on the server; remove it"),
+            ({"Devices": [{"PathOnHost": "/dev/sda", "PathInContainer": "/dev/sda", "CgroupPermissions": "rwm"}]},
+             "web: devices: gives the container devices of the server; remove it"),
+            ({"DeviceCgroupRules": ["b 8:* rmw"]}, "web: device_cgroup_rules: lets the container use devices of the server; remove it"),
+            ({"DeviceRequests": [{"Driver": "nvidia", "Count": -1}]}, "web: devices: gives the container devices of the server (GPUs); remove it"),
+            ({"CgroupParent": "system.slice"}, "web: cgroup_parent: chooses the control group of the container, out of the Proto; remove it"),
+            ({"NetworkMode": "host"}, "web: network_mode: puts the container on the network of the server; remove it"),
+            ({"NetworkMode": "bridge"}, "web: network_mode: takes the container out of the networks of the Proto"),
+            ({"NetworkMode": f"container:{blog}"}, "web: network_mode: puts the container on the network of a container out of the Proto"),
+            ({"NetworkMode": "proxy"}, "web: network_mode: joins proxy, a network that is not of the Proto"),
+            ({"PidMode": "host"}, "web: pid: shares the processes of the server with the container; remove it"),
+            ({"PidMode": f"container:{blog}"}, "web: pid: shares the processes of a container out of the Proto"),
+            ({"IpcMode": "host"}, "web: ipc: shares the shared memory of the server with the container; remove it"),
+            ({"UTSMode": "host"}, "web: uts: shares the host name of the server with the container; remove it"),
+            ({"UsernsMode": "host"}, "web: userns_mode: shares the users of the server with the container; remove it"),
+            ({"CgroupnsMode": "host"}, "web: cgroup: shares the control groups of the server with the container; remove it"),
+            ({"SecurityOpt": ["seccomp=unconfined"]}, "web: security_opt: turns off or replaces the seccomp profile of Docker"),
+            ({"SecurityOpt": ["apparmor:unconfined"]}, "web: security_opt: turns off or replaces the AppArmor profile of Docker"),
+            ({"SecurityOpt": ["no-new-privileges=false"]}, "web: security_opt: lets a process of the container gain privileges"),
+            ({"MaskedPaths": [], "ReadonlyPaths": []}, "web: security_opt: unmasks /proc and /sys"),
+            ({"Binds": ["/run/docker.sock:/var/run/docker.sock"]}, "web: volumes: /run/docker.sock: mounts /run/docker.sock, the socket of Docker"),
+            ({"Binds": ["/:/host"]}, "web: volumes: /: mounts /, out of the folder of the Proto"),
+            ({"Binds": [f"{outside}:/data"]}, f"web: volumes: {outside}: mounts {outside}, out of the folder of the Proto"),
+            ({"Binds": [f"{self.shop}/../blog:/blog"]}, f"web: volumes: {self.shop}/../blog: mounts {self.shop}/../blog, that is {self.protos_dir}/blog, out of the folder of the Proto"),
+            ({"Binds": ["blog_data:/data"]}, "web: volumes: blog_data: mounts blog_data, a volume that is not of the Proto"),
+            ({"Binds": ["shop_missing:/data"]}, "web: volumes: shop_missing: mounts shop_missing, a volume that is not of the Proto"),
+            ({"Mounts": [{"Type": "bind", "Source": "/srv/etc", "Target": "/etc"}]}, "web: volumes: /srv/etc: mounts /srv/etc, out of the folder of the Proto"),
+            ({"Mounts": [{"Type": "volume", "Target": "/disk", "VolumeOptions": {"DriverConfig": {"Name": "local", "Options": {"type": "ext4", "device": "/dev/sda1"}}}}]},
+             "web: volumes: volume: mounts /dev/sda1, a device or a file system of the server or of the network"),
+            ({"Mounts": [{"Type": "volume", "Target": "/disk", "VolumeOptions": {"DriverConfig": {"Options": {"type": "none", "o": "bind", "device": "/srv/root"}}}}]},
+             "web: volumes: volume: mounts /srv/root, out of the folder of the Proto"),
+            ({"Mounts": [{"Type": "npipe", "Source": "x", "Target": "/x"}]}, "web: volumes: x: mounts a npipe of the server"),
+            ({"VolumesFrom": [f"{blog}:ro"]}, f"web: volumes_from: mounts the volumes of {blog}, a container out of the Proto"),
+        ):
+            with self.subTest(host=host):
+                message = self.assertRefused("POST", "/containers/create?name=shop-web-1",
+                                             compose_container("shop", "web", self.shop, **host))
+                self.assertIn("\n  " + line, message)
+        refused = {"NetworkingConfig": {"EndpointsConfig": {"shop_default": {}, "proxy": {}}}}
+        body = {**compose_container("shop", "web", self.shop), **refused}
+        message = self.assertRefused("POST", "/containers/create?name=shop-web-1", body)
+        self.assertIn("web: networks: proxy: joins proxy, a network that is not of the Proto", message)
+
+    def test_lets_an_ordinary_compose_file_through(self):
+        shop = self.shop_web
+        (self.shop / "node_modules").mkdir()
+        (self.shop / "inside").symlink_to(self.shop / "node_modules")
+        for host in (
+            {},
+            {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}},
+            {"Binds": [f"{self.shop}:/app", "shop_data:/var/lib/data", f"{self.shop}/inside:/cache"]},
+            {"Mounts": [{"Type": "tmpfs", "Target": "/run"}, {"Type": "volume", "Target": "/anon"},
+                        {"Type": "bind", "Source": f"{self.shop}/src", "Target": "/src"},
+                        {"Type": "volume", "Target": "/ram", "VolumeOptions": {"DriverConfig": {"Options": {"type": "tmpfs", "device": "tmpfs"}}}}]},
+            {"NetworkMode": "none"},
+            {"NetworkMode": f"container:{shop}", "PidMode": f"container:{shop}", "IpcMode": "shareable"},
+            {"SecurityOpt": ["no-new-privileges=true", "seccomp=builtin", "apparmor=docker-default", "label=type:x"]},
+            {"CapDrop": ["ALL"], "ReadonlyRootfs": True, "Tmpfs": {"/tmp": "size=64m"}, "ExtraHosts": ["db:10.0.0.2"]},
+            {"VolumesFrom": [f"{shop}:ro"]},
+            {"NetworkMode": "proto-shop"},
+        ):
+            with self.subTest(host=host):
+                self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201,
+                                   compose_container("shop", "web", self.shop, **host))
+        body = compose_container("shop", "web", self.shop)
+        body.update({"User": "root", "Image": "ghcr.io/acme/api:1.2", "Healthcheck": {"Test": ["CMD", "true"]}})
+        body["NetworkingConfig"]["EndpointsConfig"]["proto-shop"] = {}
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, body)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_follows_a_symbolic_link_out_of_the_proto(self):
+        outside = self.root / "secrets"
+        outside.mkdir()
+        (self.shop / "escape").symlink_to(outside)
+        message = self.assertRefused("POST", "/containers/create?name=shop-web-1",
+                                     compose_container("shop", "web", self.shop, Binds=[f"{self.shop}/escape/keys:/keys"]))
+        self.assertIn(f"web: volumes: {self.shop}/escape/keys: mounts {self.shop}/escape/keys, that is {outside}/keys, "
+                      "out of the folder of the Proto; mount a folder of the Proto (./data:/data) or a named volume instead", message)
+
+    def test_says_the_service_the_key_why_and_the_fix_and_writes_activity(self):
+        status, answer = self.create(Privileged=True, Binds=["/run/docker.sock:/var/run/docker.sock"])
+        self.assertEqual(status, 403)
+        expected = "\n".join([
+            "the container shop-web-1 of shop is refused: it would give a container root on the server, or reach out "
+            "of the Proto. Fix each line in the compose file, then try again:",
+            "  web: privileged: gives the container root on the server; remove it",
+            "  web: volumes: /run/docker.sock: mounts /run/docker.sock, the socket of Docker: the container would "
+            "drive Docker, and so be root on the server; remove this mount",
+            "If the Proto truly needs it, ask the owner of Nebula to make it a Privileged Proto, which lifts these restrictions.",
+        ])
+        self.assertEqual(answer["message"], expected)
+        self.assertEqual(self.activity_entries(), [("docker", "shop", "web", "docker", "failed", expected)])
+        self.assertEqual(self.docker.received("POST", "/containers/create"), [])
+
+    def test_refuses_exec_privileged(self):
+        message = self.assertRefused("POST", f"/containers/{self.shop_web}/exec", {"Cmd": ["sh"], "Privileged": True})
+        self.assertIn("web: exec --privileged: gives the command root on the server; run it without --privileged", message)
+        self.assertIn("Privileged Proto", message)
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/exec", 201, {"Cmd": ["sh"], "Privileged": False, "User": "root"})
+
+    def test_refuses_a_network_whose_driver_would_reach_the_server(self):
+        for settings, line in (({"Driver": "macvlan"}, "default: driver: uses the driver macvlan"),
+                               ({"Driver": "host"}, "default: driver: uses the driver host"),
+                               ({"Options": {"com.docker.network.bridge.name": "docker0"}}, "default: driver_opts: sets options of the bridge"),
+                               ({"IPAM": {"Driver": "default", "Config": [{"Subnet": "10.8.0.0/24"}]}}, "default: ipam: chooses the addresses of the network"),
+                               ({"ConfigFrom": {"Network": "proxy"}}, "default: config_from: is not a network of a compose file of a Proto")):
+            with self.subTest(settings=settings):
+                message = self.assertRefused("POST", "/networks/create", compose_network("shop", **settings))
+                self.assertIn("\n  " + line, message)
+        self.assertRelayed("POST", "/networks/create", 201, compose_network("shop", "back", Driver="bridge", Internal=True,
+                                                                             EnableIPv6=False, IPAM={"Driver": "default", "Config": []}))
+
+    def test_refuses_a_volume_that_mounts_what_is_not_of_the_proto(self):
+        for options, line in (({"type": "none", "o": "bind", "device": "/srv/etc"}, "data: driver_opts: mounts /srv/etc, out of the folder of the Proto"),
+                              ({"type": "ext4", "device": "/dev/sda1"}, "data: driver_opts: mounts /dev/sda1, a device or a file system"),
+                              ({"type": "nfs", "o": "addr=10.8.0.2", "device": ":/export"}, "data: driver_opts: mounts :/export, a device or a file system")):
+            with self.subTest(options=options):
+                message = self.assertRefused("POST", "/volumes/create", compose_volume("shop", DriverOpts=options))
+                self.assertIn("\n  " + line, message)
+        self.assertRefused("POST", "/volumes/create", compose_volume("shop", Driver="rexray"), says=["uses the volume driver rexray"])
+        self.assertRelayed("POST", "/volumes/create", 201, compose_volume("shop", "cache"))
+        self.assertRelayed("POST", "/volumes/create", 201, compose_volume("shop", "ram", DriverOpts={"type": "tmpfs", "device": "tmpfs", "o": "size=100m"}))
+        self.assertRelayed("POST", "/volumes/create", 201, compose_volume("shop", "src", DriverOpts={"type": "none", "o": "bind", "device": f"{self.shop}/src"}))
+
+    def test_refuses_a_build_on_the_network_of_the_server(self):
+        message = self.assertRefused("POST", "/build?t=shop-web&networkmode=host", b"context")
+        self.assertIn("build: network: gives the build the network of the server", message)
+        self.assertIn("Privileged Proto", message)
+        self.assertRefused("POST", f"/build?networkmode=container:{self.blog_web}", b"context", says=["gives the build the network of the container"])
+        self.assertRelayed("POST", "/build?t=shop-web&networkmode=default", 200, b"context")
+
+    def test_pulls_from_any_registry_but_never_imports_from_the_server(self):
+        self.assertRelayed("POST", "/images/create?fromImage=registry.example.com:5000/team/app&tag=dev", 200)
+        self.assertRefused("POST", "/images/create?fromSrc=http://10.8.0.1/secret.tar&repo=x", says=["Docker would fetch it from the server"])
+
+    def test_removes_only_the_images_the_proto_built(self):
+        self.docker.add_image("shop-web", {PROJECT: "shop"})
+        self.docker.add_image("blog-web", {PROJECT: "blog"})
+        self.assertRelayed("DELETE", "/images/shop-web", 200)
+        self.assertRefused("DELETE", "/images/blog-web", says=["the image blog-web is not of the Proto shop"])
+        self.assertRefused("DELETE", "/images/busybox:1.37", says=["is not of the Proto shop"])
+        self.docker.add_image("shop-api")
+        self.assertRefused("DELETE", "/images/shop-api?force=1", says=["removed without force"])
+
+
+def compose_installed():
+    try:
+        return subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@unittest.skipUnless(compose_installed(), "needs the docker CLI and its compose plugin")
+class ComposeThroughTheWarden(WardenTest):
+    """docker compose itself, pointed at the socket of shop, as in the enclosure of the Proto."""
+
+    def setUp(self):
+        super().setUp()
+        self.docker.add_image("busybox:1.37")
+        self.shop = self.protos_dir / "shop"
+
+    def compose(self, *arguments):
+        return subprocess.run(["docker", "compose", *arguments], cwd=self.shop, capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL, env={**os.environ, "DOCKER_HOST": f"unix://{self.socket('shop')}"})
+
+    def test_up_ps_logs_exec_and_down_work_as_usual(self):
+        (self.shop / "compose.yaml").write_text(textwrap.dedent("""\
+            services:
+              web:
+                image: busybox:1.37
+                user: root
+                ports: ["8080:80"]
+                volumes: [./data:/data, cache:/cache]
+            volumes:
+              cache: {}
+        """))
+        for arguments, says in ((("up", "-d"), "Started"), (("ps",), "shop-web-1"), (("logs", "web"), "hello"),
+                                (("exec", "-T", "web", "true"), ""), (("down", "-v"), "Removed")):
+            with self.subTest(arguments=arguments):
+                result = self.compose(*arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(says, result.stdout + result.stderr)
+        self.assertEqual(self.activity_entries(), [])
+        self.assertEqual((self.docker.containers, self.docker.volumes), ({}, {}))
+
+    def test_up_prints_the_refusal_of_a_privileged_compose_file(self):
+        (self.shop / "compose.yaml").write_text(textwrap.dedent("""\
+            services:
+              web:
+                image: busybox:1.37
+                privileged: true
+                volumes: [/run/docker.sock:/var/run/docker.sock]
+        """))
+        result = self.compose("up", "-d")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("web: privileged: gives the container root on the server; remove it", result.stderr)
+        self.assertIn("web: volumes: /run/docker.sock: mounts /run/docker.sock, the socket of Docker", result.stderr)
+        self.assertIn("Privileged Proto", result.stderr)
+        self.assertEqual(self.docker.received("POST", "/containers/create"), [])
+        [entry] = self.activity_entries()
+        self.assertEqual(entry[:5], ("docker", "shop", "web", "docker", "failed"))

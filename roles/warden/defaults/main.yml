@@ -1,0 +1,24 @@
+---
+# The warden (ADR 0026): a filtering proxy of the API of Docker, one socket per Proto, as a user unit of dev.
+# docker compose pointed at the socket of a Proto works on the Compose project of that Proto only, and the
+# warden refuses what would give a container root on the server or reach out of the Proto.
+warden_binary: /usr/local/bin/nebula-warden
+# Its settings: a path written in the warden itself.
+warden_config: /etc/nebula/warden.conf
+warden_user: "{{ claude_user }}"
+# Like the Observatory: the unit lives in /etc/systemd/user, owned by root.
+warden_unit_dir: /etc/systemd/user
+warden_service: nebula-warden.service
+
+# A socket per folder of the Proto in this folder, <proto>/docker.sock: the runtime directory of the unit,
+# in that of dev (claude_runtime_dir, set by the claude role). The folder of a Proto is the one an enclosure
+# mounts, never the socket alone: the warden creates the socket again at each start.
+warden_sockets_dir: "{{ claude_runtime_dir }}/nebula-warden"
+# The Docker of the server, which the warden alone reaches for the Protos.
+warden_docker_socket: /var/run/docker.sock
+# The folders of the Protos (nebula_cli role): a socket for each, opened within seconds of its creation.
+warden_protos_dir: "{{ nebula_cli_protos_dir }}"
+warden_scan_interval: 2
+# Activity, the journal of the Observatory (observatory role), which creates it and its columns: the warden
+# writes in it each request it refuses.
+warden_activity_file: "{{ nebula_cli_activity_file }}"
