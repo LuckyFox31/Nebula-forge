@@ -1,0 +1,11 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Each change of the login of Claude ({{ claude_login_file }}), by a session of {{ claude_user }} that renews its
+# token or by claude auth login: {{ claude_login_unit }}.service opens it again to the enclosures (ADR 0027).
+[Unit]
+Description=Keep the login of Claude open to the enclosures
+
+[Path]
+PathChanged={{ claude_login_file }}
+
+[Install]
+WantedBy=default.target

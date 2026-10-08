@@ -1,23 +1,24 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Remote Control server of a Proto, in {{ claude_protos_dir }}/<Proto>, as a user unit of {{ claude_user }}:
 #   systemctl --user enable --now claude-rc@<Proto>
-# Its sessions work in the folder of the Proto itself (same-dir): the Preview shows their changes
-# live. Settings come from ~/.claude/settings.json, not from flags (ADR 0012 for the trust).
-# Claude Code is the one of the folder of the platform, which the session cannot change: it runs the
-# version current at its start.
+# It runs in the enclosure of the Proto (ADR 0027), a hardened container that only sees the folder of the Proto,
+# started by nebula session run: Remote Control under the name of the Proto, its sessions in the folder of the
+# Proto itself (same-dir), so that the Preview shows their changes live. Settings come from the managed settings of
+# the enclosure and ~/.claude/settings.json, not from flags (ADR 0012 for the trust). Claude Code is the one of the
+# folder of the platform, which the session cannot change: it runs the version current at its start.
 [Unit]
-Description=Claude Remote Control for %i
+Description=Claude Remote Control for %i, in its enclosure
 # Never give up: a network outage or an update of Claude must not leave the Proto without Claude.
 StartLimitIntervalSec=0
+# Its Docker is the socket the warden opens for the Proto.
+Wants={{ claude_warden_service }}
+After={{ claude_warden_service }}
 
 [Service]
 Type=simple
-Environment=CLAUDE_RC_NAME=%i
-# The tokens of the MCP servers (ADR 0022), if any: read at each start, so a session sees a new token
-# once restarted.
-EnvironmentFile=-{{ claude_mcp_tokens_file }}
-WorkingDirectory={{ claude_protos_dir }}/%i
-ExecStart={{ claude_binary }} remote-control --name ${CLAUDE_RC_NAME} --spawn same-dir
+ExecStart={{ claude_nebula_binary }} session run %i
+# The enclosure ends with its session; the client of Docker that followed it, with it.
+ExecStop=-/usr/bin/docker stop --time 30 {{ claude_enclosure_container | replace('{proto}', '%i') }}
 # Without a terminal, Remote Control still redraws its screen on its output every second: some
 # 21,600 lines an hour per session in the journal. Its errors go to its error output, kept with the
 # messages of systemd about the unit; LogFilterPatterns= would be finer, but works in system units

@@ -22,3 +22,6 @@ warden_scan_interval: 2
 # Activity, the journal of the Observatory (observatory role), which creates it and its columns: the warden
 # writes in it each request it refuses.
 warden_activity_file: "{{ nebula_cli_activity_file }}"
+# The container the Claude session of a Proto runs in (nebula session run), {proto} its name: the warden joins
+# it to the networks of the project of the Proto, so that Claude reaches its containers.
+warden_enclosure_container: "{{ nebula_cli_enclosure_container }}"

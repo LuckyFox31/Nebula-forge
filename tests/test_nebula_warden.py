@@ -240,6 +240,10 @@ class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
             identifier = docker.add_container(name, spec.get("Labels") or {}, running=False, **(spec.get("HostConfig") or {}))
             networks = (spec.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}
             docker.containers[identifier]["NetworkSettings"]["Networks"] = {key: {"NetworkID": key} for key in networks}
+            for network in networks:
+                _, joined = docker.find("networks", network)
+                if joined is not None:
+                    joined["Containers"][identifier] = {"Name": name}
             return self.reply(201, {"Id": identifier, "Warnings": []})
         if parts[0] == "containers":
             key, item = docker.find("containers", urllib.parse.unquote(parts[1]))
@@ -248,6 +252,8 @@ class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
             verb = parts[2] if len(parts) > 2 else ""
             if method == "DELETE":
                 del docker.containers[key]
+                for network in docker.networks.values():
+                    network["Containers"].pop(key, None)
                 return self.reply(204)
             if verb == "json":
                 return self.reply(200, item)
@@ -309,9 +315,20 @@ class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
             if item is None:
                 return self.missing("network", parts[1])
             if method == "DELETE":
+                if item["Containers"]:
+                    return self.reply(403, {"message": f"error while removing network: network {item['Name']} has active endpoints"})
                 del docker.networks[key]
                 return self.reply(204)
             if len(parts) > 2:
+                container_key, container = docker.find("containers", json.loads(body).get("Container") or "")
+                if container is None:
+                    return self.missing("container", json.loads(body).get("Container"))
+                if parts[2] == "connect":
+                    item["Containers"][container_key] = {"Name": container["Name"].lstrip("/")}
+                    container["NetworkSettings"]["Networks"][item["Name"]] = {"NetworkID": key}
+                else:
+                    item["Containers"].pop(container_key, None)
+                    container["NetworkSettings"]["Networks"].pop(item["Name"], None)
                 return self.reply(200, b"")
             return self.reply(200, item)
         if path == "/volumes":
@@ -374,9 +391,10 @@ class WardenTest(unittest.TestCase):
             docker_socket = {self.root / "docker.sock"}
             activity_file = {self.activity}
             scan_interval = 0.1
+            enclosure_container = nebula-enclosure-{{proto}}
         """))
-        self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env={**os.environ, "NEBULA_WARDEN_CONFIG": str(config)},
-                                       stderr=subprocess.PIPE, text=True)
+        self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
+        self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop_warden)
         for proto in self.PROTOS:
             self.wait_for(lambda proto=proto: self.socket(proto).exists(), f"the socket of {proto}")
@@ -632,6 +650,16 @@ class Sockets(WardenTest):
         shutil.rmtree(self.protos_dir / "notes")
         self.wait_for(lambda: not (self.sockets_dir / "notes").exists(), "the end of the socket of notes")
 
+    def test_keeps_the_folder_of_a_socket_across_a_restart_for_the_enclosure_that_mounts_it(self):
+        folder = self.sockets_dir / "shop"
+        before = folder.stat().st_ino
+        self.stop_warden()
+        self.assertEqual(folder.stat().st_ino, before)
+        self.warden = subprocess.Popen(self.warden.args, env=self.warden_env, stderr=subprocess.PIPE, text=True)
+        self.wait_for(lambda: self.socket("shop").exists(), "the socket of shop again")
+        self.assertEqual(folder.stat().st_ino, before)
+        self.assertEqual(self.request("GET", f"{API}/_ping")[0], 200)
+
     def test_gives_no_socket_to_the_nursery_nor_to_what_is_not_a_proto(self):
         (self.protos_dir / "nursery").mkdir()
         (self.protos_dir / "Not_A_Name").mkdir()
@@ -749,6 +777,65 @@ class Scope(ProtoObjects):
     def test_writes_each_refusal_in_activity(self):
         message = self.assertRefused("POST", f"/containers/{self.blog_web}/stop")
         self.assertEqual(self.activity_entries(), [("docker", "shop", None, "docker", "failed", message)])
+
+
+class Enclosure(ProtoObjects):
+    """The enclosure of shop, the container its Claude session runs in, of no project: the warden joins it to the
+    networks of the project, so that Claude reaches the containers of its Proto."""
+
+    def setUp(self):
+        super().setUp()
+        self.enclosure = self.docker.add_container("nebula-enclosure-shop", {"nebula.enclosure": "shop"})
+        self.docker.add_container("nebula-enclosure-blog", {"nebula.enclosure": "blog"})
+
+    def join(self, container, network):
+        """Joins a container to a network in Docker itself, as the platform does."""
+        key, item = self.docker.find("networks", network)
+        item["Containers"][container] = {"Name": self.docker.containers[container]["Name"].lstrip("/")}
+        self.docker.containers[container]["NetworkSettings"]["Networks"][item["Name"]] = {"NetworkID": key}
+
+    def networks_of(self, container):
+        return sorted(self.docker.containers[container]["NetworkSettings"]["Networks"])
+
+    def test_joins_the_enclosure_to_the_networks_of_the_project_of_a_container_it_starts(self):
+        back = self.request("POST", f"{API}/networks/create", compose_network("shop", "back"))[1]["Id"]
+        for network in ("shop_default", back, self.previews):
+            self.join(self.shop_web, network)
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.shop_web}/start")[0], 204)
+        # The network of its Previews is shared with Traefik: the enclosure never joins it.
+        self.assertEqual(self.networks_of(self.enclosure), ["shop_back", "shop_default"])
+        joined = [request[3]["Container"] for request in self.docker.requests
+                  if request[0] == "POST" and request[1].endswith("/connect") and not request[4]]
+        self.assertEqual(joined, [self.enclosure, self.enclosure])
+
+    def test_joins_the_enclosure_once_and_before_docker_compose_learns_the_container_started(self):
+        self.join(self.shop_web, "shop_default")
+        self.join(self.enclosure, "shop_default")
+        before = len(self.docker.requests)
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.shop_web}/start")[0], 204)
+        self.assertEqual([request[1] for request in self.docker.requests[before:] if request[1].endswith("/connect")], [])
+        self.assertEqual(self.networks_of(self.enclosure), ["shop_default"])
+
+    def test_starts_a_container_as_usual_when_the_proto_has_no_enclosure_running(self):
+        del self.docker.containers[self.enclosure]
+        self.join(self.shop_web, "shop_default")
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.shop_web}/start")[0], 204)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_takes_the_enclosure_out_of_a_network_of_the_project_before_docker_removes_it(self):
+        self.join(self.enclosure, "shop_default")
+        self.assertEqual(self.request("DELETE", f"{API}/networks/shop_default")[0], 204)
+        self.assertEqual(self.networks_of(self.enclosure), [])
+        self.assertNotIn("shop_default", [network["Name"] for network in self.docker.networks.values()])
+
+    def test_never_lets_the_proto_reach_its_enclosure_nor_another(self):
+        for method, path, body in (("GET", "/containers/nebula-enclosure-shop/json", None),
+                                   ("POST", f"/containers/{self.enclosure}/stop", {}),
+                                   ("POST", "/containers/nebula-enclosure-blog/exec", {"Cmd": ["sh"]}),
+                                   ("POST", "/networks/shop_default/disconnect", {"Container": self.enclosure}),
+                                   ("POST", "/networks/shop_default/connect", {"Container": "nebula-enclosure-blog"})):
+            with self.subTest(method=method, path=path):
+                self.assertRefused(method, path, body, says=["is not of the Proto shop"])
 
 
 class CreationPolicy(ProtoObjects):

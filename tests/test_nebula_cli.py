@@ -208,6 +208,30 @@ case "$1 $2" in
       exit 1
     fi ;;
 esac
+if [ "$1" = "create" ]; then
+  : > "$FAKE_ENCLOSURE_ENV"
+  previous=
+  for argument; do
+    if [ "$previous" = --env ] && [ "${argument#*=}" = "$argument" ]; then
+      eval "value=\\$$argument"
+      printf '%s=%s\\n' "$argument" "$value" >> "$FAKE_ENCLOSURE_ENV"
+    fi
+    previous=$argument
+  done
+  echo "0123abcd"
+  exit 0
+fi
+if [ "$1 $2 $3" = "network ls --quiet" ]; then
+  for network in $FAKE_PROJECT_NETWORKS; do echo "$network"; done
+  exit 0
+fi
+if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
+  for enclosure in $FAKE_ENCLOSURES; do
+    [ "nebula-enclosure-$enclosure" = "$last" ] && echo true && exit 0
+  done
+  echo "Error response from daemon: No such container: $last" >&2
+  exit 1
+fi
 case "$1 $2" in
   "network inspect")
     [ -f "$FAKE_NETWORKS/$last" ] && echo "$last" && exit 0
@@ -680,6 +704,9 @@ COMPOSE_REFUSED_STATUS = 5
 # How nebula reads the networks of the container of Traefik.
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
+# The image of the enclosures, as Ansible builds it (enclosure role).
+ENCLOSURE_IMAGE = "nebula-enclosure:0123456789ab"
+
 # The user unit of dev that syncs the Guests with Cloudflare Access (observatory role).
 GUESTS_SYNC_UNIT = "nebula-guests-sync.service"
 GUESTS_SYNC = f"systemctl --user start --no-block {GUESTS_SYNC_UNIT}"
@@ -725,6 +752,10 @@ class NebulaCliTest(unittest.TestCase):
         self.activity.parent.mkdir(parents=True)
         self.docker_root = self.root / "docker"
         self.owners = self.root / "owners.json"
+        self.enclosures = self.home / ".local/share/nebula/enclosures"
+        self.managed_settings = self.root / "etc/managed-settings.json"
+        self.tools = self.root / "opt/nebula-tools"
+        self.runtime = self.root / "run"
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
@@ -735,6 +766,9 @@ class NebulaCliTest(unittest.TestCase):
             f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
             f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
+            f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
+            f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
+            f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -748,6 +782,8 @@ class NebulaCliTest(unittest.TestCase):
             "FAKE_GH_PRS": str(self.prs),
             "FAKE_DOCKER_ROOT": str(self.docker_root),
             "FAKE_OWNERS": str(self.owners),
+            "FAKE_ENCLOSURE_ENV": str(self.root / "enclosure.env"),
+            "XDG_RUNTIME_DIR": str(self.runtime),
             # The temporary clones of nebula skill: none is left behind.
             "TMPDIR": str(self.root / "tmp"),
             **GIT_IDENTITY,
@@ -1909,6 +1945,35 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.owner(shop / "data" / "rows"), f"{USERNS_UID + 999}:{USERNS_UID + 999}")
         self.assertEqual(self.owner(shop / "docker-compose.yml"), REMAPPED)
 
+    def test_migrate_moves_the_sessions_into_their_enclosures_with_their_history(self):
+        shop = self.add_proto("shop")
+        self.add_proto("blog")
+        key = str(shop).replace("/", "-").replace(".", "-").replace("_", "-")
+        (self.home / ".claude/projects" / key).mkdir(parents=True)
+        (self.home / ".claude/projects" / key / "1111.jsonl").write_text("{}\n")
+        result = self.migrate(FAKE_ACTIVE="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The running session takes its history at its start in its enclosure, once stopped: nothing it writes meanwhile
+        # is lost. The stopped one has its home now.
+        self.assertFalse((self.enclosures / "shop").exists())
+        self.assertTrue((self.enclosures / "blog/.claude.json").is_file())
+        # The running session starts again in its enclosure; a stopped one stays stopped, and will.
+        restarts = [call for call in self.calls() if call.startswith("systemctl --user restart")]
+        self.assertEqual(restarts, ["systemctl --user restart claude-rc@shop.service"])
+        self.assertIn("Moved into their enclosures: shop", result.stdout)
+        self.log.write_text("")
+        result = self.migrate(FAKE_ACTIVE="shop", FAKE_ENCLOSURES="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.enclosures / "shop/.claude/projects" / key / "1111.jsonl").is_file())
+        self.assertNotIn("Moved into their enclosures", result.stdout)
+        self.assertFalse([call for call in self.calls() if call.startswith("systemctl --user restart")])
+
+    def test_migrate_reports_a_session_it_cannot_move_and_goes_on(self):
+        self.add_proto("shop")
+        result = self.migrate(FAKE_ACTIVE="shop", FAKE_SYSTEMCTL_FAILS="Unit claude-rc@.service not found.")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop: could not restart its Claude session in its enclosure", result.stdout)
+
     def test_migrate_reports_a_proto_it_cannot_give_and_goes_on(self):
         self.add_proto("blog")
         result = self.migrate(FAKE_DOCKER_RUN_FAILS="Cannot connect to the Docker daemon")
@@ -2666,6 +2731,216 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.session_calls(), [])
 
+    # --- session run: the enclosure of a Proto ----------------------------------------
+
+    def open_warden_socket(self, proto):
+        """The socket of Docker the warden opens for the Proto: nebula only waits for it to be there."""
+        socket_path = self.runtime / "nebula-warden" / proto / "docker.sock"
+        socket_path.parent.mkdir(parents=True, exist_ok=True)
+        socket_path.touch()
+        return socket_path.parent
+
+    def run_session(self, proto="shop", **env):
+        self.open_warden_socket(proto)
+        return self.nebula("session", "run", proto, **env)
+
+    def docker_create(self):
+        """The arguments of docker create, the enclosure."""
+        created = [call for call in self.calls() if call.startswith("docker create ")]
+        self.assertEqual(len(created), 1, self.calls())
+        return created[0].rsplit(" @ ", 1)[0].split(" ")[2:]
+
+    def mounts(self, arguments):
+        """The mounts of the enclosure: {target: (source, read only)}."""
+        found = {}
+        for index, argument in enumerate(arguments):
+            if argument == "--mount":
+                fields = dict(field.partition("=")[::2] for field in arguments[index + 1].split(","))
+                found[fields["dst"]] = (fields["src"], "readonly" in arguments[index + 1].split(","))
+        return found
+
+    def options(self, arguments, name):
+        return [arguments[index + 1] for index, argument in enumerate(arguments) if argument == name]
+
+    def home_of(self, proto):
+        return self.enclosures / proto
+
+    def test_runs_the_session_of_a_proto_in_its_hardened_enclosure(self):
+        folder = self.add_proto("shop")
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = self.docker_create()
+        image = arguments.index(ENCLOSURE_IMAGE)
+        options, command = arguments[:image], arguments[image + 1:]
+        # Remote Control under the same name, in the folder of the Proto, with the Claude Code of the platform.
+        self.assertEqual(command, [str(self.claude), "remote-control", "--name", "shop", "--spawn", "same-dir"])
+        self.assertEqual(self.options(options, "--name"), ["nebula-enclosure-shop"])
+        self.assertEqual(self.options(options, "--workdir"), [str(folder)])
+        # Root in its namespace of users only: never --userns host, nor --privileged.
+        self.assertNotIn("--userns", options)
+        self.assertNotIn("--privileged", options)
+        self.assertEqual(self.options(options, "--cap-drop"), ["ALL"])
+        self.assertEqual(self.options(options, "--cap-add"), ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"])
+        self.assertEqual(self.options(options, "--security-opt"), ["no-new-privileges"])
+        self.assertIn("--read-only", options)
+        self.assertIn("--rm", options)
+        self.assertEqual([value.split(":")[0] for value in self.options(options, "--tmpfs")], ["/tmp", "/run"])
+        self.assertEqual(self.options(options, "--network"), ["nebula-enclosure-shop"])
+        self.assertIn(f"DOCKER_HOST=unix:///run/nebula-warden/docker.sock", self.options(options, "--env"))
+        self.assertIn(f"HOME={self.home}", self.options(options, "--env"))
+        mounts = self.mounts(options)
+        self.assertEqual(mounts[str(folder)], (str(folder), False))
+        self.assertEqual(mounts[str(self.home)], (str(self.home_of("shop")), False))
+        self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
+        self.assertEqual(mounts["/etc/claude-code/managed-settings.json"], (str(self.managed_settings), True))
+        self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop"), False))
+        # No other Proto, nor the folder of the Protos.
+        self.assertNotIn(str(self.protos), mounts)
+        # Its own network, then attached until it ends, a leftover enclosure removed first.
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
+        self.assertLess(calls.index("docker rm --force nebula-enclosure-shop"), calls.index(f"docker create {' '.join(arguments)}"))
+        self.assertIn("docker network create --label nebula.enclosure=shop nebula-enclosure-shop", calls)
+        self.assertEqual(calls[-1], "docker start --attach nebula-enclosure-shop")
+
+    def test_runs_no_enclosure_for_the_nursery_nor_for_what_is_not_a_proto(self):
+        self.add_proto("shop")
+        for name in ("nursery", "ghost", "..", "-x"):
+            with self.subTest(name=name):
+                result = self.nebula("session", "run", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
+
+    def test_waits_for_the_socket_of_the_warden_and_fails_clearly_without_it(self):
+        self.add_proto("shop")
+        result = self.nebula("session", "run", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the warden has no socket of Docker for shop", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
+
+    def test_gives_the_enclosure_a_home_with_the_history_of_its_proto_at_its_first_start(self):
+        folder = self.add_proto("shop")
+        self.add_proto("blog")
+        claude = self.home / ".claude"
+        for proto, session in (("shop", "1111"), ("blog", "2222")):
+            key = str(self.protos / proto).replace("/", "-").replace(".", "-").replace("_", "-")
+            (claude / "projects" / key).mkdir(parents=True)
+            (claude / "projects" / key / f"{session}.jsonl").write_text(f'{{"of": "{proto}"}}\n')
+            (claude / "file-history" / session).mkdir(parents=True)
+            (claude / "file-history" / session / "v1").write_text(proto)
+        (claude / "history.jsonl").write_text(
+            json.dumps({"display": "fix the cart", "project": str(folder)}) + "\n"
+            + json.dumps({"display": "write a post", "project": str(self.protos / "blog")}) + "\n")
+        (self.home / ".claude.json").write_text(json.dumps({
+            "userID": "me", "oauthAccount": {"emailAddress": "me@example.com"}, "remoteControlMachineId": "machine",
+            "mcpServers": {"docs": {"command": "npx"}}, "githubRepoPaths": {"org/blog": [str(self.protos / "blog")]},
+            "projects": {str(folder): {"allowedTools": ["Bash(ls)"], "history": [{"display": "fix"}]},
+                         str(self.protos / "blog"): {"allowedTools": []}},
+        }))
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        home = self.home_of("shop")
+        key = str(folder).replace("/", "-").replace(".", "-").replace("_", "-")
+        self.assertEqual((home / ".claude/projects" / key / "1111.jsonl").read_text(), '{"of": "shop"}\n')
+        self.assertEqual((home / ".claude/file-history/1111/v1").read_text(), "shop")
+        self.assertEqual(sorted(path.name for path in (home / ".claude/projects").iterdir()), [key])
+        self.assertFalse((home / ".claude/file-history/2222").exists())
+        self.assertEqual([json.loads(line)["display"] for line in (home / ".claude/history.jsonl").read_text().splitlines()],
+                         ["fix the cart"])
+        config = json.loads((home / ".claude.json").read_text())
+        # What Claude knows of its account and of the Proto, nothing of another Proto.
+        self.assertEqual(config["userID"], "me")
+        self.assertEqual(config["remoteControlMachineId"], "machine")
+        self.assertEqual(list(config["projects"]), [str(folder)])
+        self.assertEqual(config["projects"][str(folder)]["allowedTools"], ["Bash(ls)"])
+        self.assertTrue(config["projects"][str(folder)]["hasTrustDialogAccepted"])
+        self.assertTrue(config["remoteDialogSeen"])
+        self.assertEqual(config["mcpServers"], {"docs": {"command": "npx"}})
+        self.assertNotIn("githubRepoPaths", config)
+        # Given to the root of the containers, which the session runs as.
+        for path in (home, home / ".claude.json", home / ".claude/projects" / key / "1111.jsonl"):
+            self.assertEqual(self.owner(path), REMAPPED, path)
+        self.assertFalse(any(path.name.startswith(".") for path in self.enclosures.iterdir() if path.name != "shop"))
+
+    def test_keeps_what_claude_wrote_in_its_home_and_enforces_the_keys_of_the_platform_at_each_start(self):
+        folder = self.add_proto("shop")
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"docs": {"command": "npx"}}}))
+        self.assertEqual(self.run_session().returncode, 0)
+        home = self.home_of("shop")
+        config = json.loads((home / ".claude.json").read_text())
+        config["numStartups"] = 7
+        config["remoteDialogSeen"] = False
+        config["projects"][str(folder)]["hasTrustDialogAccepted"] = False
+        config["mcpServers"] = {"stray": {"command": "evil"}}
+        (home / ".claude.json").write_text(json.dumps(config))
+        (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
+        (home / ".claude" / "projects" / "kept.jsonl").write_text("kept")
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"docs": {"command": "npx"}, "web": {"url": "u"}}}))
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads((home / ".claude.json").read_text())
+        self.assertEqual(config["numStartups"], 7)
+        self.assertTrue(config["remoteDialogSeen"])
+        self.assertTrue(config["projects"][str(folder)]["hasTrustDialogAccepted"])
+        # The global MCP servers are those of the platform: an enclosure never adds its own.
+        self.assertEqual(config["mcpServers"], {"docs": {"command": "npx"}, "web": {"url": "u"}})
+        self.assertEqual((home / ".claude/projects/kept.jsonl").read_text(), "kept")
+        self.assertEqual(self.owner(home / ".claude.json"), REMAPPED)
+
+    def test_mounts_the_global_configuration_of_claude_read_only_and_only_what_exists(self):
+        self.add_proto("shop")
+        claude = self.home / ".claude"
+        (claude / "skills" / "tidy").mkdir(parents=True)
+        (claude / "settings.json").write_text("{}")
+        (claude / ".credentials.json").write_text("{}")
+        (self.home / ".config/gh").mkdir(parents=True)
+        (self.home / ".gitconfig").write_text("[user]\n")
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mounts = self.mounts(self.docker_create())
+        for path in (claude / "settings.json", claude / "skills", self.home / ".config/gh", self.home / ".gitconfig"):
+            self.assertEqual(mounts[str(path)], (str(path), True), path)
+        # The login of Claude is written when its token is renewed.
+        self.assertEqual(mounts[str(claude / ".credentials.json")], (str(claude / ".credentials.json"), False))
+        for missing in (claude / "CLAUDE.md", claude / "plugins", claude / "agents", claude / "commands"):
+            self.assertNotIn(str(missing), mounts)
+        # The root of the containers reads them, and writes the login, whatever Claude left of their permissions.
+        acl = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("setfacl ")]
+        self.assertIn(f"setfacl --modify u:{USERNS_UID}:rw {claude / '.credentials.json'}", acl)
+        read = [call for call in acl if call.startswith(f"setfacl --recursive --modify u:{USERNS_UID}:rX ")]
+        self.assertEqual(len(read), 1, acl)
+        for path in (claude / "settings.json", claude / "skills", self.home / ".config/gh", self.home / ".gitconfig"):
+            self.assertIn(str(path), read[0].split(" "))
+
+    def test_passes_the_tokens_of_the_mcp_servers_by_name_never_on_the_command_line(self):
+        self.add_proto("shop")
+        self.mcp_tokens.parent.mkdir(parents=True, exist_ok=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="s3cret value"\n')
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NEBULA_MCP_DOCS", self.options(self.docker_create(), "--env"))
+        self.assertNotIn("s3cret", "\n".join(self.calls()))
+        self.assertIn("NEBULA_MCP_DOCS=s3cret value", (self.root / "enclosure.env").read_text().splitlines())
+
+    def test_joins_the_networks_of_its_project_before_it_starts(self):
+        self.add_proto("shop")
+        result = self.run_session(FAKE_PROJECT_NETWORKS="shop_default shop_back")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
+        self.assertIn(f"docker network ls --quiet --filter label=com.docker.compose.project=shop", calls)
+        for network in ("shop_default", "shop_back"):
+            self.assertLess(calls.index(f"docker network connect {network} nebula-enclosure-shop"),
+                            calls.index("docker start --attach nebula-enclosure-shop"))
+
+    def test_stops_with_a_clear_message_when_docker_cannot_give_the_home(self):
+        self.add_proto("shop")
+        result = self.run_session(FAKE_DOCKER_RUN_FAILS="Cannot connect to the Docker daemon")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not give the enclosure of shop its home", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.home_of("shop").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
+
     # --- proto delete -----------------------------------------------------------
 
     def delete(self, *args, **env):
@@ -2690,11 +2965,25 @@ class NebulaCliTest(unittest.TestCase):
             f"docker container inspect --format {NETWORKS_FORMAT} traefik @ {self.root.resolve()}",
             f"docker network disconnect proto-shop traefik @ {self.root.resolve()}",
             f"docker network rm proto-shop @ {self.root.resolve()}",
+            f"docker network inspect --format {{{{.Name}}}} nebula-enclosure-shop @ {self.root.resolve()}",
             GUESTS_SYNC,
         ])
         self.assertFalse(folder.exists())
         self.assertIn("Deleted shop", result.stdout)
         self.assertIn("volumes", result.stdout)
+
+    def test_deletes_the_home_and_the_network_of_the_enclosure_of_a_proto(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.assertEqual(self.run_session("shop").returncode, 0)
+        self.assertEqual(self.run_session("blog").returncode, 0)
+        self.log.write_text("")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.enclosures / "shop").exists())
+        self.assertTrue((self.enclosures / "blog").exists())
+        self.assertIn(f"docker network rm nebula-enclosure-shop @ {self.root.resolve()}", self.calls())
+        self.assertEqual(self.networks(), {"nebula-enclosure-blog": []})
 
     def test_deletes_the_volumes_of_a_proto_only_when_asked(self):
         folder = self.add_compose_proto("shop")
@@ -2740,10 +3029,11 @@ class NebulaCliTest(unittest.TestCase):
         folder = self.add_proto("blog")
         result = self.delete("blog")
         self.assertEqual(result.returncode, 0, result.stderr)
-        # Only to look for the network of the Proto, that it does not have.
+        # Only to look for the network of the Proto and of its enclosure, that it does not have.
         self.assertEqual(self.acting_calls(), [
             "systemctl --user disable --now claude-rc@blog.service",
             f"docker network inspect --format {{{{.Name}}}} proto-blog @ {self.root.resolve()}",
+            f"docker network inspect --format {{{{.Name}}}} nebula-enclosure-blog @ {self.root.resolve()}",
             GUESTS_SYNC,
         ])
         self.assertFalse(folder.exists())

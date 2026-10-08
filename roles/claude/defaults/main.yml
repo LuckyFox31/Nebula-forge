@@ -43,3 +43,26 @@ claude_nursery_name: Nursery
 # backed up. Each session loads it as its environment, when it exists: a server refers to a token by
 # ${NEBULA_MCP_...}, never by its value.
 claude_mcp_tokens_file: "{{ claude_home }}/.config/nebula/mcp.env"
+
+# The Claude session of a Proto runs in its enclosure (ADR 0027): claude-rc@<Proto> runs nebula session run,
+# which starts the enclosure from the image of the enclosure role, with the socket of Docker of the warden.
+claude_nebula_binary: "{{ nebula_cli_binary }}"
+claude_enclosure_container: "{{ nebula_cli_enclosure_container }}"
+claude_warden_service: "{{ warden_service }}"
+
+# The managed settings of Claude Code in each enclosure, read only, above every other setting: neither the
+# settings of a Proto nor the session itself change its default mode, nor bypass its permissions. The arguments
+# of a claude that a process of the enclosure starts still do, in its enclosure only (ADR 0027).
+claude_managed_settings_file: /etc/nebula/enclosure/managed-settings.json
+claude_managed_settings:
+  permissions:
+    defaultMode: "{{ claude_settings.permissions.defaultMode }}"
+    disableBypassPermissionsMode: disable
+  env: "{{ claude_settings.env }}"
+
+# The login of Claude, shared by the sessions of dev and the enclosures: Claude rewrites it for dev alone when it
+# renews its token. A path unit of dev opens it again to the root of the containers each time, which the
+# enclosures run as (userns-remap, docker role).
+claude_login_file: "{{ claude_home }}/.claude/.credentials.json"
+claude_login_unit: nebula-claude-login
+claude_enclosures_uid: "{{ docker_userns_uid }}"

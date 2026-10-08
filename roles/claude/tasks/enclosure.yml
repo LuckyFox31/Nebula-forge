@@ -1,0 +1,48 @@
+---
+# What the enclosures of the Protos take from the platform (ADR 0027): the managed settings of Claude Code, which
+# they mount read only, and the login of Claude, open to the root of the containers.
+- name: Create the folder of what the enclosures read from the platform
+  ansible.builtin.file:
+    path: "{{ claude_managed_settings_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the managed settings of Claude Code of the enclosures
+  ansible.builtin.copy:
+    content: "{{ claude_managed_settings | to_nice_json(indent=2) }}\n"
+    dest: "{{ claude_managed_settings_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Claude sessions
+
+- name: Install the units that keep the login of Claude open to the enclosures
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ claude_rc_unit_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - "{{ claude_login_unit }}.path"
+    - "{{ claude_login_unit }}.service"
+  register: claude_login_units
+
+# Not on a fresh server in --check mode, where dev does not exist yet, nor in --check mode before the units are
+# installed.
+- name: Watch the login of Claude now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ claude_login_unit }}.path"
+    scope: user
+    enabled: true
+    state: "{{ 'restarted' if claude_login_units is changed else 'started' }}"
+    daemon_reload: true
+  become: true
+  become_user: "{{ claude_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+  when:
+    - claude_uid | length > 0
+    - not (ansible_check_mode and claude_login_units is changed)

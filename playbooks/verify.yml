@@ -36,6 +36,7 @@
     - ../roles/code_server/defaults/main.yml
     - ../roles/devtools/defaults/main.yml
     - ../roles/platform_tools/defaults/main.yml
+    - ../roles/enclosure/defaults/main.yml
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
     - ../roles/warden/defaults/main.yml
@@ -97,6 +98,14 @@
     verify_warden_dir: "{{ nebula_cli_protos_dir }}/{{ verify_warden_proto }}"
     # A container of another Compose project, started straight on the Docker of the server.
     verify_warden_other: nebula-verify-warden-other
+    # Two local Protos, each with its Claude session in its enclosure (ADR 0027), deleted at the end.
+    verify_enclosure_a: nebula-verify-enclosure-a
+    verify_enclosure_b: nebula-verify-enclosure-b
+    verify_enclosure_a_dir: "{{ nebula_cli_protos_dir }}/{{ verify_enclosure_a }}"
+    verify_enclosure_b_dir: "{{ nebula_cli_protos_dir }}/{{ verify_enclosure_b }}"
+    verify_enclosure_a_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_a) }}"
+    verify_enclosure_b_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_b) }}"
+    verify_enclosure_secret: only for the enclosure of B
     # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
     verify_pulsar_proto: nebula-verify-pulsar
     verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
@@ -3648,6 +3657,230 @@
               remains after nebula proto delete: {{ verify_warden_down.stderr }} {{ verify_warden_cleanup.stderr }}
             quiet: true
 
+    # --- The enclosures of the Protos (ADR 0027) --------------------------------
+
+    - name: Read whether a Proto has the name of a test Proto of the enclosures
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      become: true
+      loop:
+        - "{{ verify_enclosure_a_dir }}"
+        - "{{ verify_enclosure_b_dir }}"
+      register: verify_enclosure_existing
+
+    - name: Assert that no Proto has the name of a test Proto of the enclosures
+      ansible.builtin.assert:
+        that: verify_enclosure_existing.results | selectattr('stat.exists') | list == []
+        fail_msg: >-
+          {{ verify_enclosure_existing.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          exists: remove it before running the verification
+        quiet: true
+
+    # Two local Protos, A and B, each with its Claude session in its enclosure. From the enclosure of A, docker
+    # compose works on A, and Claude removes the node_modules a container of A wrote as another user; the folder
+    # of B, its containers and the token of Cloudflare of the Guests are out of reach. Both are deleted at the end.
+    - name: Check that the session of a Proto runs in its enclosure, and reaches nothing out of its Proto
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        - name: As dev, create the two test Protos of the enclosures, with their Claude sessions
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ item }}"]
+          loop:
+            - "{{ verify_enclosure_a }}"
+            - "{{ verify_enclosure_b }}"
+          changed_when: true
+
+        - name: As dev, write the compose files of the test Protos of the enclosures, and a file of B
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ item.dest }}"
+            mode: "0644"
+          loop:
+            # deps leaves node_modules to the user 1000 of its containers, not to the root of the enclosure.
+            - dest: "{{ verify_enclosure_a_dir }}/compose.yaml"
+              content: |
+                services:
+                  web:
+                    image: {{ verify_docker_test_image }}
+                  deps:
+                    image: {{ verify_docker_test_image }}
+                    working_dir: /app
+                    volumes: [./:/app]
+                    command: [sh, -c, "mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js && chown -R 1000:1000 node_modules && sleep 3600"]
+            - dest: "{{ verify_enclosure_b_dir }}/compose.yaml"
+              content: |
+                services:
+                  web:
+                    image: {{ verify_docker_test_image }}
+            - dest: "{{ verify_enclosure_b_dir }}/secret.txt"
+              content: "{{ verify_enclosure_secret }}\n"
+          loop_control:
+            label: "{{ item.dest }}"
+
+        - name: Wait for the enclosures of the test Protos to run
+          ansible.builtin.command:
+            argv: [docker, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ item }}"]
+          loop:
+            - "{{ verify_enclosure_a_name }}"
+            - "{{ verify_enclosure_b_name }}"
+          register: verify_enclosure_running
+          until: verify_enclosure_running.stdout == 'true'
+          retries: 30
+          delay: 2
+          changed_when: false
+
+        - name: Read the enclosure of A as Docker runs it
+          ansible.builtin.command:
+            argv: [docker, container, inspect, "{{ verify_enclosure_a_name }}"]
+          register: verify_enclosure_inspect
+          changed_when: false
+
+        - name: Read the user of the server the session of A runs as
+          ansible.builtin.command:
+            argv: [ps, -o, uid=, -p, "{{ (verify_enclosure_inspect.stdout | from_json)[0].State.Pid }}"]
+          register: verify_enclosure_uid
+          changed_when: false
+
+        - name: From the enclosure of B, start the containers of B
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_b_name }}", docker, compose, up, --detach, --wait]
+          register: verify_enclosure_b_up
+          changed_when: true
+          failed_when: false
+
+        - name: From the enclosure of A, start the containers of A
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", docker, compose, up, --detach, --wait]
+          register: verify_enclosure_a_up
+          changed_when: true
+          failed_when: false
+
+        - name: Wait for a container of A to write node_modules, as another user than the root of the enclosure
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", test, -f, node_modules/pkg/index.js]
+          register: verify_enclosure_written
+          until: verify_enclosure_written.rc == 0
+          retries: 15
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of A, use its Proto as Claude does
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", sh, -c, "{{ item }}"]
+          loop:
+            - stat -c %u:%g node_modules/pkg/index.js
+            - rm -rf node_modules && test ! -e node_modules
+            # The warden joined the enclosure to the network of A: the service answers by its name.
+            - curl --silent --fail --max-time 10 http://web/ > /dev/null
+            - id -u
+            - python3 -c 'import json; print(json.load(open("/etc/claude-code/managed-settings.json"))["permissions"]["defaultMode"])'
+          register: verify_enclosure_works
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of A, try to reach B, its containers, the secrets of the platform and the root file system
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", sh, -c, "{{ item }}"]
+          loop:
+            - cat {{ verify_enclosure_b_dir }}/secret.txt
+            - ls {{ nebula_cli_protos_dir }}
+            - docker container ls --all --format '{{ "{{" }}.Names{{ "}}" }}'
+            - docker container stop {{ verify_enclosure_b }}-web-1
+            - cat {{ observatory_config }}
+            - cat {{ traefik_dns_token_file }}
+            - touch /etc/claude-code/managed-settings.json
+            - touch /usr/local/bin/escape
+          register: verify_enclosure_refused
+          changed_when: false
+          failed_when: false
+
+        - name: Read whether the containers of B still run
+          ansible.builtin.command:
+            argv: [docker, compose, ps, --status, running, --quiet]
+            chdir: "{{ verify_enclosure_b_dir }}"
+          register: verify_enclosure_b_running
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the session of A runs hardened in its enclosure, works on A, and reaches nothing else
+          vars:
+            verify_enclosure_host: "{{ (verify_enclosure_inspect.stdout | from_json)[0].HostConfig }}"
+            verify_enclosure_works_rc: "{{ verify_enclosure_works.results | map(attribute='rc') | list }}"
+            verify_enclosure_refused_rc: "{{ verify_enclosure_refused.results | map(attribute='rc') | list }}"
+          ansible.builtin.assert:
+            that:
+              - verify_enclosure_uid.stdout | trim == docker_userns_uid | string
+              - verify_enclosure_host.UsernsMode == ''
+              - not verify_enclosure_host.Privileged
+              - verify_enclosure_host.ReadonlyRootfs
+              - verify_enclosure_host.CapDrop == ['ALL']
+              - verify_enclosure_host.SecurityOpt == ['no-new-privileges']
+              - verify_enclosure_b_up.rc == 0
+              - verify_enclosure_a_up.rc == 0
+              - verify_enclosure_written.rc == 0
+              - verify_enclosure_works_rc == [0, 0, 0, 0, 0]
+              - verify_enclosure_works.results[0].stdout == '1000:1000'
+              - verify_enclosure_works.results[3].stdout == '0'
+              - verify_enclosure_works.results[4].stdout == claude_settings.permissions.defaultMode
+              - verify_enclosure_refused.results[0].rc != 0
+              - verify_enclosure_secret not in verify_enclosure_refused.results[0].stdout
+              - verify_enclosure_refused.results[1].stdout_lines == [verify_enclosure_a]
+              - verify_enclosure_refused.results[2].rc == 0
+              - verify_enclosure_refused.results[2].stdout_lines | select('search', verify_enclosure_b) | list == []
+              - verify_enclosure_refused.results[3].rc != 0
+              - "'is not of the Proto ' ~ verify_enclosure_a in verify_enclosure_refused.results[3].stderr"
+              - verify_enclosure_refused_rc[4:] | select('equalto', 0) | list == []
+              - verify_enclosure_b_running.stdout_lines | length == 1
+            fail_msg: >-
+              the enclosure of {{ verify_enclosure_a }} runs as {{ verify_enclosure_uid.stdout | trim }} on the server
+              (expected {{ docker_userns_uid }}) with {{ verify_enclosure_host | to_json }}; docker compose up from
+              the enclosures of B and A: {{ verify_enclosure_b_up.rc }} {{ verify_enclosure_b_up.stderr }}
+              {{ verify_enclosure_a_up.rc }} {{ verify_enclosure_a_up.stderr }}; node_modules written:
+              {{ verify_enclosure_written.rc }}; owner of node_modules, its removal, the dev server by its name, the
+              user and the default mode: {{ verify_enclosure_works_rc }}
+              {{ verify_enclosure_works.results | map(attribute='stdout') | list }}
+              {{ verify_enclosure_works.results | map(attribute='stderr') | list }}; reading B, listing the Protos,
+              the containers, stopping B, the token of the Guests, the DNS token, the managed settings and the root
+              file system: {{ verify_enclosure_refused_rc }}
+              {{ verify_enclosure_refused.results | map(attribute='stdout') | list }}; the containers of B running:
+              {{ verify_enclosure_b_running.stdout_lines }} (site.yml --tags enclosure,claude,nebula_cli,warden)
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Protos of the enclosures, their volumes and their enclosures
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}", --volumes]
+          loop:
+            - "{{ verify_enclosure_a }}"
+            - "{{ verify_enclosure_b }}"
+          register: verify_enclosure_cleanup
+          changed_when: verify_enclosure_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the test Protos of the enclosures are gone, their homes with them
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_enclosure_a_dir }}"
+            - "{{ verify_enclosure_b_dir }}"
+            - "{{ nebula_cli_enclosures_dir }}/{{ verify_enclosure_a }}"
+            - "{{ nebula_cli_enclosures_dir }}/{{ verify_enclosure_b }}"
+          register: verify_enclosure_gone
+
+        - name: Assert that the test Protos of the enclosures are gone
+          ansible.builtin.assert:
+            that: verify_enclosure_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_enclosure_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+              remains after nebula proto delete: {{ verify_enclosure_cleanup.results | map(attribute='stderr') | list }}
+            quiet: true
+
     # --- userns-remap: the volumes and the folders of the Protos --------------------
 
     - name: Read whether a Proto or a volume has the name of the test Proto of userns-remap
@@ -6688,18 +6921,14 @@
           become_user: root
           register: verify_mcp_tokens_stat
 
-        - name: As dev, read the main process of the restarted session of the test Proto
-          ansible.builtin.systemd_service:
-            name: "claude-rc@{{ verify_mcp_proto }}.service"
-            scope: user
-          register: verify_mcp_session
-
-        # One variable per line: /proc separates them with NUL.
-        - name: Read the environment of the restarted session of the test Proto
-          ansible.builtin.shell: tr '\0' '\n' < /proc/{{ verify_mcp_session.status.MainPID | int }}/environ
-          become: true
-          become_user: root
+        # The session runs in its enclosure (ADR 0027), which gets the tokens by name from nebula session run.
+        - name: Read the environment of the restarted session of the test Proto, in its enclosure
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ nebula_cli_enclosure_container | replace('{proto}', verify_mcp_proto) }}", env]
           register: verify_mcp_environ
+          until: verify_mcp_environ.rc == 0
+          retries: 15
+          delay: 2
           changed_when: false
           no_log: true
 
@@ -6725,8 +6954,8 @@
               the token is not where it belongs: in {{ nebula_cli_mcp_tokens_file }} alone
               ({{ verify_mcp_tokens_stat.stat.pw_name | default('missing') }}, {{ verify_mcp_tokens_stat.stat.mode | default('') }};
               expected {{ claude_user }}, 0600), referred to as {{ '${' ~ verify_mcp_token_name ~ '}' }} in
-              {{ verify_mcp_proto_dir }}/.mcp.json, and in the environment of claude-rc@{{ verify_mcp_proto }} once
-              restarted (EnvironmentFile=, claude role), the server approved in .claude/settings.local.json of the
+              {{ verify_mcp_proto_dir }}/.mcp.json, and in the environment of the enclosure of {{ verify_mcp_proto }} once
+              restarted (nebula session run), the server approved in .claude/settings.local.json of the
               Proto, which git ignores (check-ignore: {{ verify_mcp_ignored.rc }})
             quiet: true
 

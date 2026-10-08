@@ -29,6 +29,11 @@ and refuses everything else:
   cannot read them: the Docker of the server refuses their network of the server and their extended rights
   itself (docker role, ADR 0026).
 
+The enclosure of the Proto, the container its Claude session runs in (nebula session run), is of no project:
+the Proto never reaches it. When a container of the project starts, the warden joins the enclosure to the
+networks of the project that container is on, so that Claude reaches the containers of its Proto by their
+names; and takes it out of a network of the project before Docker removes it.
+
 Ports published and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
 creation policy refuses, that a Privileged Proto lifts it. It is written in Activity, the journal of the
@@ -122,6 +127,7 @@ def load_config():
             "docker_socket": section["docker_socket"],
             "activity_file": pathlib.Path(section["activity_file"]),
             "scan_interval": float(section.get("scan_interval", "2")),
+            "enclosure_container": section["enclosure_container"],
         }
     except KeyError as missing:
         sys.exit(f"nebula-warden: {path} lacks {missing} in its [warden] section")
@@ -292,6 +298,7 @@ class Scope:
         self.proto = proto
         self.config = config
         self.folder = config["protos_dir"] / proto
+        self.enclosure_name = config["enclosure_container"].format(proto=proto)
 
     # The Docker of the server, asked by the warden itself.
     def docker(self, method, path, body=None):
@@ -309,7 +316,8 @@ class Scope:
             return None
         if response.status != 200:
             raise Unreachable(f"the Docker of the server answers {response.status} to {method} {path}")
-        return json.loads(data)
+        # What Docker answers without a body (POST /networks/<id>/connect).
+        return json.loads(data) if data.strip() else None
 
     def owns(self, item):
         return labels_of(item).get(PROJECT_LABEL) == self.proto
@@ -343,6 +351,35 @@ class Scope:
                           f"volumes of its Compose project, {self.proto}. Remove external and name: from the volume in "
                           "the compose file: Docker Compose then creates the volume of the Proto.")
         return volume
+
+    # The enclosure of the Proto, the container its Claude session runs in: of no project, so out of reach of
+    # the Proto itself. The warden joins it to the networks of the project, so that Claude reaches the containers
+    # of its Proto, and takes it out of one before Docker removes it, which it would refuse while the enclosure is on it.
+    def enclosure(self):
+        return self.docker("GET", f"/containers/{urllib.parse.quote(self.enclosure_name, safe='')}/json")
+
+    def join_enclosure(self, ref):
+        """Joins the enclosure, when it runs, to the networks of the project the container is on; never to the
+        network of the Previews, shared with Traefik."""
+        enclosure = self.enclosure()
+        container = self.docker("GET", f"/containers/{urllib.parse.quote(ref, safe='')}/json")
+        if enclosure is None or container is None or not (enclosure.get("State") or {}).get("Running"):
+            return
+        joined = (enclosure.get("NetworkSettings") or {}).get("Networks") or {}
+        for name in (container.get("NetworkSettings") or {}).get("Networks") or {}:
+            if name in joined:
+                continue
+            network = self.docker("GET", f"/networks/{urllib.parse.quote(name, safe='')}")
+            if network is not None and self.owns(network):
+                self.docker("POST", f"/networks/{urllib.parse.quote(name, safe='')}/connect", {"Container": enclosure["Id"]})
+                log(f"{self.proto}: joined its enclosure to {name}")
+
+    def leave_network(self, network):
+        enclosure = self.enclosure()
+        if enclosure is not None and enclosure["Id"] in (network.get("Containers") or {}):
+            self.docker("POST", f"/networks/{urllib.parse.quote(network['Id'], safe='')}/disconnect",
+                        {"Container": enclosure["Id"], "Force": True})
+            log(f"{self.proto}: took its enclosure out of {network.get('Name')}")
 
     def exec_container(self, ref):
         instance = self.docker("GET", f"/exec/{urllib.parse.quote(ref, safe='')}/json")
@@ -556,6 +593,8 @@ class Exchange:
         self.scope = scope
         self.body = None
         self.rewrite = None
+        # What the warden does once Docker accepted the request, before the caller learns it.
+        self.after = None
 
     def json_body(self):
         try:
@@ -575,12 +614,26 @@ def check_container(exchange, match):
     exchange.scope.container(urllib.parse.unquote(match["id"]))
 
 
+def start_container(exchange, match):
+    scope = exchange.scope
+    ref = urllib.parse.unquote(match["id"])
+    scope.container(ref)
+    exchange.after = lambda: scope.join_enclosure(ref)
+
+
 def check_exec(exchange, match):
     exchange.scope.exec_container(urllib.parse.unquote(match["id"]))
 
 
 def check_network(exchange, match):
     exchange.scope.network(urllib.parse.unquote(match["id"]))
+
+
+def remove_network(exchange, match):
+    scope = exchange.scope
+    network = scope.network(urllib.parse.unquote(match["id"]))
+    if network is not None:
+        scope.leave_network(network)
 
 
 def check_volume(exchange, match):
@@ -718,7 +771,8 @@ ROUTES = [(set(methods.split("|")), re.compile(path), check, needs_body) for met
     ("GET", r"/containers/json", list_containers, False),
     ("POST", r"/containers/create", create_container, True),
     ("GET", r"/containers/(?P<id>[^/]+)/(?:json|logs|top|stats)", check_container, False),
-    ("POST", r"/containers/(?P<id>[^/]+)/(?:start|stop|restart|kill|pause|unpause|wait|resize|attach|rename)", check_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/(?:start|restart)", start_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/(?:stop|kill|pause|unpause|wait|resize|attach|rename)", check_container, False),
     ("GET|HEAD|PUT", r"/containers/(?P<id>[^/]+)/archive", check_container, False),
     ("DELETE", r"/containers/(?P<id>[^/]+)", check_container, False),
     ("POST", r"/containers/(?P<id>[^/]+)/exec", create_exec, True),
@@ -736,7 +790,8 @@ ROUTES = [(set(methods.split("|")), re.compile(path), check, needs_body) for met
     ("POST", r"/grpc", allow, False),
     ("GET", r"/networks", list_networks, False),
     ("POST", r"/networks/create", create_network, True),
-    ("GET|DELETE", r"/networks/(?P<id>[^/]+)", check_network, False),
+    ("GET", r"/networks/(?P<id>[^/]+)", check_network, False),
+    ("DELETE", r"/networks/(?P<id>[^/]+)", remove_network, False),
     ("POST", r"/networks/(?P<id>[^/]+)/(?:connect|disconnect)", connect_network, True),
     ("GET", r"/volumes", list_volumes, False),
     ("POST", r"/volumes/create", create_volume, True),
@@ -844,6 +899,11 @@ class Connection(socketserver.StreamRequestHandler):
             if response is None:
                 raise ConnectionError("the Docker of the server closed the connection")
             status = int(response.line.split(" ")[1])
+            if exchange.after is not None and 200 <= status < 300:
+                try:
+                    exchange.after()
+                except Unreachable as error:
+                    log(f"{self.server.scope.proto}: {head.line}: {error}")
             if status == 101:
                 self.wfile.write(encode_head(response.line, response.headers))
                 self.wfile.flush()
@@ -929,14 +989,17 @@ class Warden:
         self.sockets[proto] = server
         log(f"{proto}: socket of Docker at {path}")
 
-    def close(self, proto):
+    def close(self, proto, gone=True):
+        """Closes the socket of a Proto. Its folder goes with the Proto only: the enclosure of the Proto mounts it,
+        and finds the socket the warden opens there again once restarted."""
         server = self.sockets.pop(proto)
         server.shutdown()
         server.server_close()
         folder = self.config["sockets_dir"] / proto
         (folder / SOCKET_NAME).unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            folder.rmdir()
+        if gone:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
         log(f"{proto}: socket closed")
 
     def scan(self):
@@ -955,7 +1018,7 @@ class Warden:
             self.scan()
             self.stopping.wait(self.config["scan_interval"])
         for proto in list(self.sockets):
-            self.close(proto)
+            self.close(proto, gone=False)
 
 
 def main():

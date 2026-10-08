@@ -43,7 +43,7 @@
 
 # Its two levels belong to dev, like ~/.config/nebula of the Observatory; ~/.local/state is created
 # by systemd for the Observatory, or here, owned by dev.
-- name: Create the directories of the Pulsars and of their Pulses
+- name: Create the directories of the Pulsars, of their Pulses and of the homes of the enclosures
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
@@ -64,6 +64,11 @@
     - path: "{{ nebula_cli_pulses_dir }}"
       mode: "0700"
     - path: "{{ nebula_cli_pulses_dir }}/clones"
+      mode: "0700"
+    - path: "{{ nebula_cli_enclosures_dir | dirname | dirname }}"
+    - path: "{{ nebula_cli_enclosures_dir | dirname }}"
+      mode: "0700"
+    - path: "{{ nebula_cli_enclosures_dir }}"
       mode: "0700"
 
 # Under userns-remap (docker role), the folder of a Proto belongs to the root of the containers: nebula gives it

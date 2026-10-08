@@ -1,0 +1,39 @@
+---
+# The image of the enclosures (ADR 0027): the container each Claude session of a Proto runs in (nebula session run).
+# It holds the generic tools a session uses, never Claude Code itself, which comes read only from the folder of the
+# platform (platform_tools role): Claude stays up to date without a new image.
+enclosure_image_name: nebula-enclosure
+# Pinned on purpose: bump the digest by hand, with the rest of the image. The tag of the image is the digest of its
+# Dockerfile: Ansible builds it again only when the Dockerfile changes, and the sessions restart on the new one.
+enclosure_base_image: ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+enclosure_dockerfile_template: "{{ playbook_dir }}/../roles/enclosure/templates/Dockerfile.j2"
+enclosure_image: >-
+  {{ enclosure_image_name }}:{{ (lookup('ansible.builtin.template', enclosure_dockerfile_template)
+  | hash('sha256'))[:12] }}
+# The build context, a folder of root.
+enclosure_build_dir: /var/lib/nebula/enclosure
+
+# What a session finds there besides Claude: the tools of the server (devtools role), Node LTS for the tooling of
+# Claude (MCP servers started by npx), the system libraries of the Chromium of Playwright, the clients of Docker
+# and Docker Compose, which reach the warden, and code-server, of the same version as on the server.
+enclosure_packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - jq
+  - less
+  - procps
+  - python3
+  - unzip
+  - xz-utils
+enclosure_node_major: "{{ devtools_node_major }}"
+enclosure_playwright_packages: "{{ devtools_playwright_packages }}"
+enclosure_docker_packages:
+  - docker-ce-cli
+  - docker-compose-plugin
+  - docker-buildx-plugin
+enclosure_code_server_url: "{{ code_server_url }}"
+enclosure_code_server_checksum: "{{ code_server_checksums[code_server_arch] }}"
+# claude on the PATH of the enclosure: the Claude Code of the platform, mounted at the same path.
+enclosure_claude_binary: "{{ platform_tools_claude_binary }}"

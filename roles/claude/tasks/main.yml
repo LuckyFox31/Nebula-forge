@@ -7,3 +7,6 @@
 
 - name: Run the Nursery as a service of dev
   ansible.builtin.import_tasks: nursery.yml
+
+- name: Give the enclosures their managed settings and the login of Claude
+  ansible.builtin.import_tasks: enclosure.yml
