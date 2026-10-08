@@ -1166,6 +1166,63 @@ class Commands(WardenTest):
         self.assertNotIn("guests", result.stdout)
         self.assertEqual(self.cli_called(), [])
 
+    def answer_token(self, token="ghs_shop_1", minutes=60, repository="my-protos/shop"):
+        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + minutes * 60))
+        self.answer_with(stdout=json.dumps({"token": token, "expires_at": expires, "repository": repository}) + "\n")
+
+    def test_gives_the_session_the_token_of_the_repository_of_its_proto(self):
+        self.answer_token()
+        result = self.nebula("github", "token")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "ghs_shop_1\n", ""))
+        # The CLI asks the GitHub App for the repository of the Proto of the socket, never of what is asked (ADR 0028).
+        self.assertEqual(self.cli_called(), [["github", "token", "--json", "--", "shop"]])
+        # A token is a reading: never in Activity.
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_knows_the_repository_by_the_socket(self):
+        self.answer_token("ghs_blog_1", repository="my-protos/blog")
+        self.assertEqual(self.nebula("github", "token", proto="blog").stdout, "ghs_blog_1\n")
+        self.assertEqual(self.cli_called(), [["github", "token", "--json", "--", "blog"]])
+
+    def test_keeps_a_token_until_shortly_before_it_ends(self):
+        self.answer_token(minutes=60)
+        for _ in range(3):
+            self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
+        self.assertEqual(len(self.cli_called()), 1)
+        # Each Proto its own: blog never gets the token of shop.
+        self.answer_token("ghs_blog_1", repository="my-protos/blog")
+        self.assertEqual(self.nebula("github", "token", proto="blog").stdout, "ghs_blog_1\n")
+        self.assertEqual(len(self.cli_called()), 2)
+
+    def test_asks_again_for_a_token_that_ends_within_minutes(self):
+        self.answer_token(minutes=5)
+        self.nebula("github", "token")
+        self.answer_token("ghs_shop_2", minutes=60)
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_2\n")
+        self.assertEqual(len(self.cli_called()), 2)
+
+    def test_gives_back_why_there_is_no_token(self):
+        self.answer_with(stderr="nebula: error: the GitHub App reaches no repository my-protos/shop\n", status=1)
+        for _ in range(2):
+            result = self.nebula("github", "token")
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("reaches no repository my-protos/shop", result.stderr)
+        self.assertEqual(len(self.cli_called()), 2)
+        self.answer_with(stdout="not json\n")
+        result = self.nebula("github", "token")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read the token of shop", result.stderr)
+
+    def test_refuses_a_token_of_another_proto_and_the_rest_of_github(self):
+        for arguments in (("github", "token", "blog"), ("github", "token", "shop"), ("github", "repo", "delete"),
+                          ("github",)):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["the token of the repository of shop alone",
+                                                            "nebula github token"])
+        result = self.nebula("github", "token", "--json")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertEqual(self.cli_called(), [])
+
     def test_stops_a_command_that_runs_too_long(self):
         self.answer_with(sleep=10)
         started = time.monotonic()

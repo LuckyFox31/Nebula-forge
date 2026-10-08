@@ -44,10 +44,12 @@ Observatory, with the origin docker.
 The nebula of the enclosure of a Proto (enclosure role) only sends its arguments to the socket of commands of the
 Proto: the warden knows the Proto, and the role of the caller, by the socket, and runs with the nebula CLI of the
 platform what that role may ask, on that Proto alone. The Claude session of a Proto (role session) may show its
-Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them. Anything
-else is refused with exit status 6 and a message that says why: another Proto, the Guests, the configuration of
-Claude, the Skills, the Pulsars, the creation, list and deletion of the Protos. Each action and each refusal is
-written in Activity, with the origin session; a reading is not. nebula launches the compose file of the Proto
+Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them, and get the
+token of the GitHub App limited to the repository of its Proto (nebula github token), as git and gh of the enclosure
+ask for it: the CLI makes it, the warden keeps it until ten minutes before it ends (ADR 0028). Anything else is
+refused with exit status 6 and a message that says why: another Proto or its repository, the Guests, the
+configuration of Claude, the Skills, the Pulsars, the creation, list and deletion of the Protos. Each action and
+each refusal is written in Activity, with the origin session; a reading, a token included, is not. nebula launches the compose file of the Proto
 through its socket of Docker: what docker compose asks for meets the policy of the warden, as in the enclosure,
 and the enclosure joins the networks of the containers it starts.
 
@@ -58,6 +60,7 @@ a user unit of dev (warden role). Only the Python standard library is used.
 import argparse
 import configparser
 import contextlib
+import datetime
 import http.client
 import json
 import os
@@ -108,9 +111,14 @@ COMMAND_ACTION = "nebula"
 # The exit status of a command refused in an enclosure, and of one the warden could not read.
 REFUSED_STATUS = 6
 USAGE_STATUS = 2
-# What the session asks for, all of it on its Proto: nebula proto <action> <proto>...
+# What the session asks for, all of it on its Proto: nebula proto <action> <proto>..., and nebula github token.
 SESSION_ACTIONS = ("show", "start", "stop", "restart", "expose", "unexpose")
-OFFERED = "proto " + ", ".join(SESSION_ACTIONS)
+OFFERED = "proto " + ", ".join(SESSION_ACTIONS) + " and github token"
+# The token of the GitHub App limited to the repository of the Proto (ADR 0028), which git and gh of the enclosure
+# ask for: the CLI makes it, the warden keeps it until this many seconds before it ends, then asks for another.
+GITHUB_TOKEN = ("github", "token")
+GITHUB_REASON = "a session gets the token of the repository of {proto} alone, by nebula github token"
+TOKEN_MARGIN = 10 * 60
 # Why anything else is refused, unless a reason of its own is below.
 NOTHING_ELSE = "nebula offers nothing else here"
 # What the platform alone does, and why: refused in an enclosure, whatever follows.
@@ -1069,7 +1077,7 @@ def session_parser(proto):
                     "alone. The rest (the other Protos, the Guests, the configuration of Claude, the Skills, the "
                     "Pulsars) is done from the Observatory.",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="proto")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,github}")
     actions = commands.add_parser("proto", help=f"show {proto}, start, stop or restart it, expose its Previews")
     actions = actions.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", help="print the state of the Proto, its services, Previews and Claude session")
@@ -1092,15 +1100,20 @@ def session_parser(proto):
     unexpose = actions.add_parser("unexpose", help="stop exposing a service")
     unexpose.add_argument("proto")
     unexpose.add_argument("service")
+    github = commands.add_parser("github", help=f"GitHub, on the repository of {proto} alone")
+    github.add_subparsers(dest="action", required=True).add_parser(
+        "token", help=f"print a token of the repository of {proto}, valid one hour, as git and gh ask for it")
     return parser, expose
 
 
-def platform_reason(arguments):
+def platform_reason(proto, arguments):
     """Why what the arguments ask is refused in an enclosure; None for what it may ask, or what its grammar alone
     can tell (no command, an option of its own, a mistake in its arguments)."""
     words = [argument for argument in arguments if not argument.startswith("-")]
     if not words:
         return None
+    if words[0] == "github":
+        return None if tuple(words) == GITHUB_TOKEN else GITHUB_REASON.format(proto=proto)
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in SESSION_ACTIONS:
@@ -1111,12 +1124,14 @@ def platform_reason(arguments):
 def session_command(proto, arguments):
     """The command of the nebula CLI that the session of the Proto asks for, its options before -- and its names
     after, and the action Activity notes (None for a reading); raises Answer for anything else."""
-    reason = platform_reason(arguments)
+    reason = platform_reason(proto, arguments)
     if reason is not None:
         raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the enclosure of {proto}: "
                                             f"{reason}. Here, nebula offers {OFFERED}, on {proto} alone: nebula --help.")
     parser, expose = session_parser(proto)
     asked = parser.parse_args(arguments)
+    if asked.command == "github":
+        return GITHUB_TOKEN, None, None
     service = getattr(asked, "service", None)
     names = [asked.proto, *([service] if service else [])]
     if asked.proto != proto:
@@ -1174,6 +1189,9 @@ class CommandConnection(socketserver.StreamRequestHandler):
             arguments = self.read_request()
             self.connection.settimeout(None)
             command, action, service = server.command(server.proto, arguments)
+            if command == GITHUB_TOKEN:
+                self.reply(*server.github_token())
+                return
         except Answer as answer:
             if answer.status == REFUSED_STATUS:
                 log(f"{server.proto}: refused the command: {answer.stderr}")
@@ -1220,7 +1238,28 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
         self.role = role
         self.command = command
         self.config = config
+        self.token = None
+        self.token_lock = threading.Lock()
         super().__init__(str(path), CommandConnection)
+
+    def github_token(self):
+        """The token of the GitHub App limited to the repository of the Proto of this socket, as the CLI makes it:
+        kept until a few minutes before it ends. Its status, output and errors, as those of a command."""
+        with self.token_lock:
+            if self.token is None or self.token[1] - time.time() < TOKEN_MARGIN:
+                status, stdout, stderr = run_cli(self.proto, ["github", "token", "--json", "--", self.proto],
+                                                 self.config)
+                if status != 0:
+                    return status, "", stderr
+                try:
+                    answer = json.loads(stdout)
+                    token = answer["token"]
+                    if not isinstance(token, str) or not token or "\n" in token:
+                        raise ValueError("it holds no token")
+                    self.token = (token, datetime.datetime.fromisoformat(answer["expires_at"]).timestamp())
+                except (ValueError, KeyError, TypeError) as error:
+                    return 1, "", f"nebula: error: the warden cannot read the token of {self.proto}: {error}\n"
+            return 0, self.token[0] + "\n", ""
 
 
 class Warden:

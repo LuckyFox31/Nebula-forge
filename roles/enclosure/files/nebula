@@ -4,6 +4,8 @@
     nebula proto show <proto> [--json]
     nebula proto start|stop|restart <proto>
     nebula proto expose|unexpose <proto> <service>
+    nebula github token          the token of the repository of the Proto, valid one hour, which gh and git ask for
+                                 (ADR 0028)
     nebula --help                what the enclosure may ask, on its Proto alone
 
 The warden knows the Proto by the socket of commands mounted in its enclosure, never by what is asked: anything on
