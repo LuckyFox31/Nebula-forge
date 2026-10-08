@@ -46,7 +46,7 @@
                                  print a token of the GitHub App of the platform, valid one hour: limited to
                                  the repository of the Proto, <organization>/<proto>, to push, pull and open
                                  pull requests there, never to create or delete a repository; or on the whole
-                                 organization without one, read only (ADR 0028)
+                                 organization without one, read only: contents, pull requests, issues (ADR 0028)
     nebula github token --admin [--json]
                                  the same on the whole organization with every permission of the App, creating
                                  and deleting repositories included: for the platform alone
@@ -225,6 +225,8 @@ GITHUB_API_VERSION = "2022-11-28"
 PROTO_PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"}
 CREATE_PERMISSIONS = {"administration": "write", "contents": "read"}
 READ_PERMISSIONS = {"contents": "read"}
+# nebula github token without a Proto: what a script of the platform reads, never a write.
+ORGANIZATION_READ_PERMISSIONS = {"contents": "read", "pull_requests": "read", "issues": "read"}
 # GitHub refuses a JWT of more than 10 minutes, or issued in its future: it is dated a minute back.
 JWT_LIFETIME = 9 * 60
 JWT_CLOCK_DRIFT = 60
@@ -811,7 +813,7 @@ def print_github_token(proto, admin, as_json, config):
     if proto:
         token = proto_github_token(proto, config)
     else:
-        token = github_token(config, permissions=None if admin else READ_PERMISSIONS)
+        token = github_token(config, permissions=None if admin else ORGANIZATION_READ_PERMISSIONS)
     print(json.dumps(token) if as_json else token["token"])
 
 

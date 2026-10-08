@@ -1079,7 +1079,9 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("github", "token")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "ghs_org_1\n")
-        self.assertEqual(self.github.token_requests(), [{"permissions": {"contents": "read"}}])
+        # What a script of the platform reads: the contents, the pull requests and the issues; never a write.
+        self.assertEqual(self.github.token_requests(), [{"permissions": {
+            "contents": "read", "pull_requests": "read", "issues": "read"}}])
 
     def test_github_token_admin_has_every_permission_of_the_app_on_the_organization(self):
         # Only when asked: the verification and the wizards create and delete test repositories with it.

@@ -385,7 +385,7 @@ for tool in ansible-playbook ansible-vault python3 curl openssl; do
   if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
 done
 
-TOTAL_STAGES=7
+TOTAL_STAGES=8
 
 banner "Nebula · GitHub App of the Protos"
 
