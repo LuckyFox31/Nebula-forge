@@ -17,6 +17,14 @@
     group: root
     mode: "0644"
 
+- name: Put the nebula of the enclosures in the build context
+  ansible.builtin.copy:
+    src: nebula
+    dest: "{{ enclosure_build_dir }}/nebula"
+    owner: root
+    group: root
+    mode: "0755"
+
 # Built once per Dockerfile: its tag is the digest of the Dockerfile. The Claude sessions run the new one once
 # restarted.
 - name: Build the image of the enclosures

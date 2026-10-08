@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""nebula-warden: the warden of the Protos, a filtering proxy of the API of Docker, one socket per Proto.
+"""nebula-warden: the warden of the Protos, a filtering proxy of the API of Docker and a counter of the commands of
+nebula, a pair of sockets per Proto.
 
-    nebula-warden                serve: one socket of Docker per Proto, <sockets_dir>/<proto>/docker.sock, for
-                                 as long as the folder of the Proto exists
+    nebula-warden                serve: one socket of Docker and one socket of commands per Proto,
+                                 <sockets_dir>/<proto>/docker.sock and commands.sock, for as long as the folder of
+                                 the Proto exists
 
 docker and docker compose, pointed at the socket of a Proto (DOCKER_HOST=unix://.../docker.sock), work as
 usual on the Compose project of that Proto, the project named after it: the warden knows the Proto by the
@@ -39,10 +41,19 @@ Docker, status 403, which docker compose prints: what is refused and why, how to
 creation policy refuses, that a Privileged Proto lifts it. It is written in Activity, the journal of the
 Observatory, with the origin docker.
 
+The nebula of the enclosure of a Proto (enclosure role) only sends its arguments to the socket of commands of the
+Proto: the warden knows the Proto, and the role of the caller, by the socket, and runs with the nebula CLI of the
+platform what that role may ask, on that Proto alone. The Claude session of a Proto (role session) may show its
+Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them. Anything
+else is refused with exit status 6 and a message that says why: another Proto, the Guests, the configuration of
+Claude, the Skills, the Pulsars, the creation, list and deletion of the Protos. Each action and each refusal is
+written in Activity, with the origin session; a reading is not.
+
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.
 """
 
+import argparse
 import configparser
 import contextlib
 import http.client
@@ -50,10 +61,12 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import signal
 import socket
 import socketserver
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -78,6 +91,45 @@ PROTO_LABEL = "nebula.proto"
 # How Activity names what the warden refused, and where the request came from.
 ACTIVITY_ACTION = "docker"
 ACTIVITY_ORIGIN = "docker"
+
+# The socket of commands of each Proto, next to its socket of Docker: the nebula of its enclosure reaches it. A request
+# is a line of JSON, {"arguments": [...]}, the arguments given to nebula; the answer another, {"status": ..., "stdout":
+# ..., "stderr": ...}, what the nebula CLI of the platform, or the warden itself, answered.
+COMMANDS_SOCKET_NAME = "commands.sock"
+MAX_REQUEST = 64 * 1024
+# The caller of the socket of commands of a Proto: its Claude session, in its enclosure. Activity notes its actions
+# with this origin, and with this action what it was refused.
+SESSION_ROLE = "session"
+COMMAND_ACTION = "nebula"
+# The exit status of a command refused in an enclosure, and of one the warden could not read.
+REFUSED_STATUS = 6
+USAGE_STATUS = 2
+OFFERED = "proto show, start, stop, restart, expose, unexpose"
+# What the platform alone does, and why: refused in an enclosure, whatever follows.
+PLATFORM_COMMANDS = {
+    "guests": "the Guests are managed from the Observatory alone",
+    "config": "the configuration of Claude is managed from the Observatory alone, never by a session",
+    "skill": "the Skills of Claude are managed from the Observatory alone, never by a session",
+    "pulsar": "the Pulsars are managed from the Observatory alone",
+    "pulse": "the Pulsars and their Pulses are managed from the Observatory alone",
+    "session": "the Claude sessions are managed from the Observatory alone",
+    "docker": "the disk of Docker is managed from the Observatory alone; docker compose down --volumes frees what "
+              "the Proto holds",
+    "volume": "the volumes of every Proto are managed from the Observatory alone; docker compose down --volumes "
+              "removes those of the Proto",
+}
+PLATFORM_PROTO_ACTIONS = {
+    "create": "the Protos are created by the Nursery",
+    "list": "the Nursery lists the Protos; nebula proto show <proto> gives the state of this one",
+    "delete": "a Proto is deleted from the Observatory alone",
+    "migrate": "the platform alone migrates the Protos",
+    "logs": "docker compose logs prints them, in the folder of the Proto",
+}
+# Each command the warden runs for the session: who asks, as the CLI notes the refusal of its guard (the warden
+# writes it itself, once).
+ORIGIN_OPTION = f"--origin={SESSION_ROLE}"
+# How long a command may run, by default: a start may pull images.
+COMMAND_TIMEOUT = 900
 
 # The namespaces a container may share with the server (host) or another container (container:<id>), with
 # the key of the compose file that sets each one: a container shares them with a container of its project only.
@@ -128,6 +180,8 @@ def load_config():
             "activity_file": pathlib.Path(section["activity_file"]),
             "scan_interval": float(section.get("scan_interval", "2")),
             "enclosure_container": section["enclosure_container"],
+            "nebula_cli": section["nebula_cli"],
+            "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
         }
     except KeyError as missing:
         sys.exit(f"nebula-warden: {path} lacks {missing} in its [warden] section")
@@ -946,17 +1000,208 @@ class ProtoSocket(socketserver.ThreadingUnixStreamServer):
 
 
 def record_refusal(proto, service, message, config):
-    """Writes a refusal in Activity: the journal of the Observatory, which creates it and its columns. A journal
-    that cannot be written changes nothing of the refusal."""
+    """Writes a refusal of Docker in Activity."""
+    record(proto, ACTIVITY_ACTION, service, ACTIVITY_ORIGIN, message, config)
+
+
+def record(proto, action, service, origin, error, config):
+    """Writes an action in Activity, failed with its error, or succeeded without: the journal of the Observatory,
+    which creates it and its columns. A journal that cannot be written changes nothing of the action."""
     path = config["activity_file"]
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, 'failed', ?)",
-                (int(time.time() * 1000), ACTIVITY_ACTION, proto, service, ACTIVITY_ORIGIN, message),
+                "INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(time.time() * 1000), action, proto, service, origin, "succeeded" if error is None else "failed",
+                 error),
             )
     except sqlite3.Error as error:
-        log(f"could not write the refusal in Activity ({path}): {error}")
+        log(f"could not write {action} of {proto} in Activity ({path}): {error}")
+
+
+# --- The socket of commands ---------------------------------------------------------------------------
+
+
+class Answer(Exception):
+    """What the warden answers a command without running it: its help, a mistake in it, a refusal."""
+
+    def __init__(self, status, stdout="", stderr=""):
+        super().__init__(stderr or stdout)
+        self.status = status
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class CommandParser(argparse.ArgumentParser):
+    """The grammar of nebula in an enclosure: its help and its mistakes are answered, never printed."""
+
+    def print_help(self, file=None):
+        raise Answer(0, stdout=self.format_help())
+
+    def print_usage(self, file=None):
+        raise Answer(0, stdout=self.format_usage())
+
+    def error(self, message):
+        raise Answer(USAGE_STATUS, stderr=f"{self.format_usage()}nebula: error: {message}\n")
+
+
+def port_number(value):
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError(f"invalid port: '{value}', a number from 1 to 65535")
+    return int(value)
+
+
+def session_parser(proto):
+    """What the Claude session of a Proto may ask, in the words of the nebula CLI."""
+    parser = CommandParser(
+        prog="nebula",
+        description=f"nebula in the enclosure of {proto}: what its Claude session asks of the platform, on {proto} "
+                    "alone. The rest (the other Protos, the Guests, the configuration of Claude, the Skills, the "
+                    "Pulsars) is done from the Observatory.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="proto")
+    actions = commands.add_parser("proto", help=f"show {proto}, start, stop or restart it, expose its Previews")
+    actions = actions.add_subparsers(dest="action", required=True)
+    show = actions.add_parser("show", help="print the state of the Proto, its services, Previews and Claude session")
+    show.add_argument("proto")
+    show.add_argument("--json", action="store_true", help="print it in JSON")
+    for name, help_text in (("start", "start the containers of the Proto, its Previews included"),
+                            ("stop", "stop them, without removing them")):
+        actions.add_parser(name, help=help_text).add_argument("proto")
+    restart = actions.add_parser("restart", help="restart them, or a single service")
+    restart.add_argument("proto")
+    restart.add_argument("service", nargs="?", help="a service of the compose file of the Proto; default: all")
+    expose = actions.add_parser("expose", help="expose a service as a Preview, behind Cloudflare Access")
+    expose.add_argument("proto")
+    expose.add_argument("service", help="a service of the compose file of the Proto")
+    expose.add_argument("--subdomain", help="default: the name of the Proto for its first Preview, <proto>-<service> after")
+    expose.add_argument("--port", type=port_number,
+                        help="the port the service listens on in its container; default: the one it declares")
+    expose.add_argument("--propose", action="store_true",
+                        help="change nothing: print in JSON the subdomain and port it would propose")
+    unexpose = actions.add_parser("unexpose", help="stop exposing a service")
+    unexpose.add_argument("proto")
+    unexpose.add_argument("service")
+    return parser, expose
+
+
+def platform_reason(arguments):
+    """Why the platform alone does what the arguments ask; None for what an enclosure may ask."""
+    words = [argument for argument in arguments if not argument.startswith("-")]
+    if words and words[0] in PLATFORM_COMMANDS:
+        return PLATFORM_COMMANDS[words[0]]
+    if len(words) > 1 and words[0] == "proto":
+        return PLATFORM_PROTO_ACTIONS.get(words[1])
+    return None
+
+
+def session_command(proto, arguments):
+    """The command of the nebula CLI that the session of the Proto asks for, its options before -- and its names
+    after, and the action Activity notes (None for a reading); raises Answer for anything else."""
+    reason = platform_reason(arguments)
+    if reason is not None:
+        raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the enclosure of {proto}: "
+                                            f"{reason}. Here, nebula offers {OFFERED}, on {proto} alone: nebula --help.")
+    parser, expose = session_parser(proto)
+    asked = parser.parse_args(arguments)
+    service = getattr(asked, "service", None)
+    names = [asked.proto, *([service] if service else [])]
+    if asked.proto != proto:
+        raise Answer(REFUSED_STATUS, stderr=f"the enclosure of {proto} acts on {proto} alone: nebula proto "
+                                            f"{asked.action} {shlex.join(names)} is refused.")
+    action = asked.action
+    if action == "show":
+        return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, None
+    if action == "expose" and asked.propose:
+        if asked.subdomain is not None or asked.port is not None:
+            expose.error("--propose proposes the subdomain and the port: give neither --subdomain nor --port")
+        return ["proto", "expose", "--propose", "--", *names], None, None
+    options = [] if action == "stop" else [ORIGIN_OPTION]
+    if action == "expose":
+        # Nobody answers a question in an enclosure: without --port, the service declares its port, or nebula says so.
+        options = ["--no-input", *options]
+        options += [f"--subdomain={asked.subdomain}"] if asked.subdomain is not None else []
+        options += [f"--port={asked.port}"] if asked.port is not None else []
+    return ["proto", action, *options, "--", *names], action, service
+
+
+def run_cli(command, config):
+    """Runs the nebula CLI of the platform: its status, output and errors. One that runs too long is stopped, with
+    what it started."""
+    try:
+        process = subprocess.Popen([config["nebula_cli"], *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as error:
+        return 1, "", f"nebula: error: the warden cannot run nebula: {error}\n"
+    try:
+        stdout, stderr = process.communicate(timeout=config["command_timeout"])
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        return 1, stdout, (f"{stderr}nebula: error: nebula {shlex.join(command)} took longer than "
+                           f"{config['command_timeout']:g} seconds: stopped\n")
+    return process.returncode, stdout, stderr
+
+
+def failure_message(status, stdout, stderr):
+    """The message of a failed command, as Activity keeps it: its last error, without the prefix of nebula."""
+    text = stderr.strip() or stdout.strip() or f"nebula exited with status {status}"
+    return text[text.rfind("nebula: error: "):].removeprefix("nebula: error: ") if "nebula: error: " in text else text
+
+
+class CommandConnection(socketserver.StreamRequestHandler):
+    """A command of nebula from the enclosure of a Proto: one request, one answer."""
+
+    def handle(self):
+        server = self.server
+        try:
+            arguments = self.read_request()
+            command, action, service = server.command(server.proto, arguments)
+        except Answer as answer:
+            if answer.status == REFUSED_STATUS:
+                log(f"{server.proto}: refused the command: {answer.stderr}")
+                record(server.proto, COMMAND_ACTION, None, server.role, answer.stderr, server.config)
+                self.reply(answer.status, "", f"nebula: error: {answer.stderr}\n")
+            else:
+                self.reply(answer.status, answer.stdout, answer.stderr)
+            return
+        status, stdout, stderr = run_cli(command, server.config)
+        if action is not None:
+            error = None if status == 0 else failure_message(status, stdout, stderr)
+            record(server.proto, action, service, server.role, error, server.config)
+        self.reply(status, stdout, stderr)
+
+    def read_request(self):
+        line = self.rfile.readline(MAX_REQUEST + 1)
+        try:
+            if len(line) > MAX_REQUEST:
+                raise ValueError("it is too long")
+            request = json.loads(line)
+            arguments = request["arguments"]
+            if not isinstance(arguments, list) or not all(isinstance(argument, str) for argument in arguments):
+                raise ValueError("its arguments are not a list of strings")
+        except (ValueError, KeyError, TypeError) as error:
+            raise Answer(USAGE_STATUS, stderr=f"nebula: error: the warden cannot read the request: {error}\n") from None
+        return arguments
+
+    def reply(self, status, stdout, stderr):
+        with contextlib.suppress(OSError):
+            self.wfile.write(json.dumps({"status": status, "stdout": stdout, "stderr": stderr}).encode() + b"\n")
+            self.wfile.flush()
+
+
+class CommandsSocket(socketserver.ThreadingUnixStreamServer):
+    """The socket of commands of a Proto: the role of its caller, and what that role may ask."""
+
+    daemon_threads = True
+
+    def __init__(self, path, proto, role, command, config):
+        self.proto = proto
+        self.role = role
+        self.command = command
+        self.config = config
+        super().__init__(str(path), CommandConnection)
 
 
 class Warden:
@@ -979,28 +1224,39 @@ class Warden:
         folder = self.config["sockets_dir"] / proto
         folder.mkdir(mode=0o755, exist_ok=True)
         folder.chmod(0o755)
-        path = folder / SOCKET_NAME
-        path.unlink(missing_ok=True)
-        server = ProtoSocket(path, Scope(proto, self.config))
-        # The enclosure of the Proto connects as the root of its containers: the folder of the socket is
-        # mounted there alone, and the folder of the sockets is dev's own.
-        path.chmod(0o666)
-        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, name=proto, daemon=True).start()
-        self.sockets[proto] = server
-        log(f"{proto}: socket of Docker at {path}")
+        servers = []
+        try:
+            for name, create in ((SOCKET_NAME, lambda path: ProtoSocket(path, Scope(proto, self.config))),
+                                 (COMMANDS_SOCKET_NAME,
+                                  lambda path: CommandsSocket(path, proto, SESSION_ROLE, session_command, self.config))):
+                path = folder / name
+                path.unlink(missing_ok=True)
+                servers.append(create(path))
+                # The enclosure of the Proto connects as the root of its containers: the folder of the sockets of the
+                # Proto is mounted there alone, and the folder of the sockets is dev's own.
+                path.chmod(0o666)
+        except OSError:
+            for server in servers:
+                server.server_close()
+            raise
+        for server in servers:
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, name=proto, daemon=True).start()
+        self.sockets[proto] = servers
+        log(f"{proto}: socket of Docker and socket of commands in {folder}")
 
     def close(self, proto, gone=True):
-        """Closes the socket of a Proto. Its folder goes with the Proto only: the enclosure of the Proto mounts it,
-        and finds the socket the warden opens there again once restarted."""
-        server = self.sockets.pop(proto)
-        server.shutdown()
-        server.server_close()
+        """Closes the sockets of a Proto. Their folder goes with the Proto only: the enclosure of the Proto mounts it,
+        and finds the sockets the warden opens there again once restarted."""
+        for server in self.sockets.pop(proto):
+            server.shutdown()
+            server.server_close()
         folder = self.config["sockets_dir"] / proto
-        (folder / SOCKET_NAME).unlink(missing_ok=True)
+        for name in (SOCKET_NAME, COMMANDS_SOCKET_NAME):
+            (folder / name).unlink(missing_ok=True)
         if gone:
             with contextlib.suppress(OSError):
                 folder.rmdir()
-        log(f"{proto}: socket closed")
+        log(f"{proto}: sockets closed")
 
     def scan(self):
         protos = self.protos()

@@ -1,9 +1,10 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Settings of the warden ({{ warden_binary }}, ADR 0026).
 [warden]
-# One folder per Proto: the warden opens a socket of Docker for each, and follows mounts into it.
+# One folder per Proto: the warden opens a socket of Docker and a socket of commands for each, and follows mounts
+# into it.
 protos_dir = {{ warden_protos_dir }}
-# <sockets_dir>/<proto>/docker.sock: the socket of Docker of each Proto.
+# <sockets_dir>/<proto>/docker.sock and commands.sock: the sockets of each Proto.
 sockets_dir = {{ warden_sockets_dir }}
 # The Docker of the server, to which the warden relays what it lets through.
 docker_socket = {{ warden_docker_socket }}
@@ -13,3 +14,6 @@ activity_file = {{ warden_activity_file }}
 scan_interval = {{ warden_scan_interval }}
 # The enclosure of each Proto ({proto}: its name), which the warden joins to the networks of its project.
 enclosure_container = {{ warden_enclosure_container }}
+# The nebula CLI of the platform, which runs the commands of the enclosures, and how long one may run, in seconds.
+nebula_cli = {{ warden_nebula_cli }}
+command_timeout = {{ warden_command_timeout }}
