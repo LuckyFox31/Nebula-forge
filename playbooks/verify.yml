@@ -13,7 +13,8 @@
 # of another Proto due meanwhile is skipped, and noted), notifications of test Pulses sent to the
 # phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
 # end, then removed with the Proto and their objects in Access, a test Proto whose privileged compose
-# file nebula proto expose refuses, then deleted (twenty more entries in Activity,
+# file nebula proto expose refuses, then deleted, a test Proto started through the warden, whose privileged
+# compose file and actions on Traefik it refuses, then deleted with its volumes (twenty-three more entries in Activity,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
 # own checks.
@@ -37,6 +38,7 @@
     - ../roles/platform_tools/defaults/main.yml
     - ../roles/claude/defaults/main.yml
     - ../roles/nebula_cli/defaults/main.yml
+    - ../roles/warden/defaults/main.yml
     - ../roles/observatory/defaults/main.yml
     - ../roles/first_light/defaults/main.yml
     - ../roles/monitoring/defaults/main.yml
@@ -89,6 +91,10 @@
     # A Proto made by hand whose compose file the guard refuses (ADR 0025): never launched, deleted at the end.
     verify_guard_proto: nebula-verify-guard
     verify_guard_dir: "{{ nebula_cli_protos_dir }}/{{ verify_guard_proto }}"
+    # Where the service manager of dev listens, and the warden its sockets (warden role).
+    claude_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+    verify_warden_proto: nebula-verify-warden
+    verify_warden_dir: "{{ nebula_cli_protos_dir }}/{{ verify_warden_proto }}"
     # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
     verify_pulsar_proto: nebula-verify-pulsar
     verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
@@ -3379,6 +3385,228 @@
           ansible.builtin.assert:
             that: not verify_guard_gone.stat.exists
             fail_msg: "{{ verify_guard_dir }} remains after nebula proto delete: {{ verify_guard_cleanup.stderr }}"
+            quiet: true
+
+    # --- The warden: a socket of Docker per Proto (ADR 0026) --------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the warden
+      ansible.builtin.stat:
+        path: "{{ verify_warden_dir }}"
+      become: true
+      register: verify_warden_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the warden
+      ansible.builtin.assert:
+        that: not verify_warden_existing.stat.exists
+        fail_msg: "{{ verify_warden_dir }} exists: remove it before running the verification"
+        quiet: true
+
+    # docker compose pointed at the socket of the warden of a Proto works on its project as usual; a privileged
+    # compose file, and any action on a container of another project (Traefik's), are refused with a message
+    # and an entry in Activity. Nothing reaches out of the test Proto.
+    - name: Check that the warden lets docker compose work on its Proto, and refuses what would reach out of it
+      become: true
+      become_user: "{{ claude_user }}"
+      vars:
+        verify_warden_socket: "{{ warden_sockets_dir }}/{{ verify_warden_proto }}/docker.sock"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+        DOCKER_HOST: "unix://{{ verify_warden_socket }}"
+      block:
+        - name: Read whether the warden runs
+          ansible.builtin.command:
+            argv: [systemctl, --user, is-active, "{{ warden_service }}"]
+          register: verify_warden_active
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the warden runs
+          ansible.builtin.assert:
+            that: verify_warden_active.stdout == 'active'
+            fail_msg: "{{ warden_service }} of {{ claude_user }} is {{ verify_warden_active.stdout }} (site.yml --tags warden)"
+            quiet: true
+
+        - name: Create the test Proto of the warden for dev
+          ansible.builtin.file:
+            path: "{{ verify_warden_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose files of the test Proto of the warden, an ordinary one and a privileged one
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ verify_warden_dir }}/{{ item.name }}"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+          loop:
+            - name: compose.yaml
+              content: |
+                services:
+                  web:
+                    image: {{ verify_docker_test_image }}
+                    user: root
+                    ports: ["127.0.0.1::80"]
+                    volumes: [./data:/data, cache:/cache]
+                volumes:
+                  cache: {}
+            - name: privileged.yaml
+              content: |
+                services:
+                  root:
+                    image: {{ verify_docker_test_image }}
+                    privileged: true
+                    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Wait for the socket of the test Proto of the warden
+          ansible.builtin.wait_for:
+            path: "{{ verify_warden_socket }}"
+            timeout: 30
+
+        - name: In milliseconds, as Activity writes its entries, read the time of the server before the refusals
+          ansible.builtin.command:
+            argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
+          register: verify_warden_since
+          changed_when: false
+
+        - name: Through the warden, start the ordinary compose file of the test Proto and list its containers
+          ansible.builtin.command:
+            argv: "{{ item }}"
+            chdir: "{{ verify_warden_dir }}"
+          loop:
+            - [docker, compose, up, --detach, --wait]
+            - [docker, compose, ps, --format, json]
+            - [docker, compose, exec, --no-TTY, web, "true"]
+          register: verify_warden_up
+          changed_when: false
+          failed_when: false
+
+        - name: Through the warden, try the privileged compose file and actions on the container of Traefik
+          ansible.builtin.command:
+            argv: "{{ item }}"
+            chdir: "{{ verify_warden_dir }}"
+          loop:
+            - [docker, compose, --file, privileged.yaml, up, --detach]
+            - [docker, container, inspect, "{{ traefik_container }}"]
+            - [docker, exec, "{{ traefik_container }}", "true"]
+            - [docker, container, ls, --all, --quiet]
+          register: verify_warden_refused
+          changed_when: false
+          failed_when: false
+
+        # BuildKit carries its options where the warden cannot read them: Docker itself refuses the network of
+        # the server to a build (docker role), asked here without the warden.
+        - name: Try a build on the network of the server, straight on the Docker of the server
+          ansible.builtin.command:
+            argv: [docker, build, --network, host, --no-cache, --tag, "{{ verify_warden_proto }}-host", "-"]
+            stdin: |
+              FROM {{ verify_docker_test_image }}
+              RUN true
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_warden_build
+          changed_when: false
+          failed_when: false
+
+        - name: Read the entries of Activity on the test Proto of the warden since the refusals
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sqlite3, sys
+                db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT action, proto, service, origin, result, error FROM activity"
+                                  " WHERE proto = ? AND at >= ? ORDER BY at", sys.argv[2:])
+                print(json.dumps([dict(row) for row in rows]))
+              - "{{ warden_activity_file }}"
+              - "{{ verify_warden_proto }}"
+              - "{{ verify_warden_since.stdout }}"
+          register: verify_warden_activity
+          changed_when: false
+
+        - name: Assert that docker compose works through the warden, and that what reaches out of the Proto is refused
+          vars:
+            verify_warden_entries: "{{ verify_warden_activity.stdout | from_json }}"
+            verify_warden_services: "{{ verify_warden_up.results[1].stdout_lines | map('from_json') | list }}"
+            verify_warden_privileged: "{{ verify_warden_refused.results[0] }}"
+          ansible.builtin.assert:
+            that:
+              - verify_warden_up.results | map(attribute='rc') | list == [0, 0, 0]
+              - verify_warden_services | map(attribute='Service') | list == ['web']
+              - verify_warden_services | map(attribute='State') | list == ['running']
+              - verify_warden_privileged.rc != 0
+              - "'root: privileged: gives the container root on the server; remove it' in verify_warden_privileged.stderr"
+              - "verify_warden_privileged.stderr is search('root: volumes: /var/run/docker.sock: mounts .*the socket of Docker')"
+              - "'Privileged Proto' in verify_warden_privileged.stderr"
+              - verify_warden_refused.results[1].rc != 0
+              - "'is not of the Proto ' ~ verify_warden_proto in verify_warden_refused.results[1].stderr"
+              - verify_warden_refused.results[2].rc != 0
+              - "'is not of the Proto ' ~ verify_warden_proto in verify_warden_refused.results[2].stderr"
+              - verify_warden_refused.results[3].stdout_lines | length == 1
+              - verify_warden_build.rc != 0
+              - "verify_warden_build.stderr is search('network.host')"
+              - verify_warden_entries | selectattr('origin', 'equalto', 'docker') | list | length == 3
+              - verify_warden_entries | selectattr('service', 'equalto', 'root') | map(attribute='action') | list == ['docker']
+              - verify_warden_entries | map(attribute='result') | unique | list == ['failed']
+            fail_msg: >-
+              docker compose must work through the warden, and the warden must refuse a privileged compose file
+              and any action on a container of another project, with an entry in Activity; Docker must refuse a
+              build on the network of the server (site.yml --tags docker,warden). docker compose up, ps and exec
+              through the warden: {{ verify_warden_up.results | map(attribute='rc') | list }}
+              {{ verify_warden_up.results | map(attribute='stderr') | list }}; the refused ones:
+              {{ verify_warden_refused.results | map(attribute='rc') | list }}
+              {{ verify_warden_refused.results | map(attribute='stderr') | list }}
+              {{ verify_warden_refused.results[3].stdout_lines }}; the build on the network of the server:
+              {{ verify_warden_build.rc }} {{ verify_warden_build.stderr }}; Activity holds {{ verify_warden_entries }}
+            quiet: true
+
+      always:
+        - name: Through the warden, stop the test Proto of the warden and remove its volumes
+          ansible.builtin.command:
+            argv: [docker, compose, down, --volumes]
+            chdir: "{{ verify_warden_dir }}"
+          register: verify_warden_down
+          changed_when: verify_warden_down.rc == 0
+          failed_when: false
+
+        - name: As dev, delete the test Proto of the warden
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_warden_proto }}", --volumes]
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_warden_cleanup
+          changed_when: verify_warden_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the test Proto of the warden is gone, and its socket with it
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_warden_dir }}"
+            - "{{ verify_warden_socket | dirname }}"
+          register: verify_warden_gone
+          until: verify_warden_gone.stat.exists is false
+          retries: 10
+          delay: 1
+
+        - name: Assert that the test Proto of the warden and its socket are gone
+          ansible.builtin.assert:
+            that: verify_warden_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_warden_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+              remains after nebula proto delete: {{ verify_warden_down.stderr }} {{ verify_warden_cleanup.stderr }}
             quiet: true
 
     # --- userns-remap: the volumes and the folders of the Protos --------------------
