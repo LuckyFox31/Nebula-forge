@@ -8,12 +8,14 @@ base_swap_size_mb: "{{ nebula_swap_size_mb | default(2048) }}"
 
 # Generic tools of the server. What a Proto needs lives in its own containers (ADR 0001).
 # acl: the folders of the Protos stay open to dev through ACLs, under userns-remap (nebula_cli role).
+# openssl: the nebula CLI signs the JWT of the GitHub App with it (ADR 0028).
 base_packages:
   - acl
   - ca-certificates
   - curl
   - htop
   - jq
+  - openssl
   - rsync
   - tmux
   - unzip

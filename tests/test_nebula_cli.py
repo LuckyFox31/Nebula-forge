@@ -8,8 +8,11 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
 """
 
+import base64
 import fcntl
+import functools
 import hashlib
+import http.server
 import json
 import os
 import pathlib
@@ -19,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 
@@ -30,12 +34,23 @@ DOMAIN = "example.com"
 # repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
 # creates the folder, like a clone of an empty repository; with flags of git, as nebula skill clones,
 # a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
-# exist or that the token cannot read; "repo create" fails when FAKE_GH_CREATE_FAILS is set. "api
-# repos/<owner>/<name>/commits/<ref>" prints the commit of ref (HEAD: the default branch) on that bare
-# repository, or fails as GitHub does when it has none.
+# exist or that the token cannot read; "api --method POST orgs/<org>/repos -f name=<name> ..." creates
+# a repository, and fails when FAKE_GH_CREATE_FAILS is set. "api repos/<owner>/<name>/commits/<ref>" prints
+# the commit of ref (HEAD: the default branch) on that bare repository, or fails as GitHub does when it has
+# none. The token each call came with, GH_TOKEN, is logged apart, in FAKE_LOG.tokens, before the call.
 FAKE_GH = """\
 #!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
+echo "${GH_TOKEN:-none} gh $*" >> "$FAKE_LOG.tokens"
+case "$1 $2 $3 $4" in
+  "api --method POST orgs/"*"/repos")
+    if [ -n "$FAKE_GH_CREATE_FAILS" ]; then
+      echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+      exit 1
+    fi
+    echo '{"private": true}'
+    exit 0 ;;
+esac
 case "$1 $2" in
   "repo view")
     for repo in $FAKE_GH_REPOS; do
@@ -43,12 +58,6 @@ case "$1 $2" in
     done
     echo "GraphQL: Could not resolve to a Repository with the name '$3'." >&2
     exit 1 ;;
-  "repo create")
-    if [ -n "$FAKE_GH_CREATE_FAILS" ]; then
-      echo "HTTP 403: Resource not accessible by personal access token" >&2
-      exit 1
-    fi
-    echo "https://github.com/$3" ;;
   "repo clone")
     repo="$3" folder="$4"
     shift 4
@@ -688,6 +697,85 @@ GIT_IDENTITY = {
     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
 }
 
+# The GitHub App of the platform (ADR 0028), as Ansible sets it: its id, and its private key, made once for the
+# tests by openssl, as GitHub gives one.
+APP_ID = 123456
+INSTALLATION_ID = 987
+
+
+@functools.cache
+def app_key():
+    folder = pathlib.Path(tempfile.mkdtemp())
+    key, public = folder / "app.pem", folder / "app.pub"
+    subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True, capture_output=True)
+    subprocess.run(["openssl", "rsa", "-in", str(key), "-pubout", "-out", str(public)], check=True, capture_output=True)
+    return key.read_text(), public
+
+
+def jwt_part(text):
+    return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+
+
+class FakeGitHubApi(http.server.ThreadingHTTPServer):
+    """The API of GitHub, for the GitHub App: its installation on the organization ORG, and the tokens of that
+    installation, each named after what it reaches, ghs_<repository>_<n>, or ghs_org_<n> on the whole organization.
+    Records each request: (method, path, its Authorization header, its JSON body). The repositories of
+    FakeGitHubApi.missing are not in the installation, as GitHub says of a repository it does not have."""
+
+    daemon_threads = True
+
+    def __init__(self):
+        self.requests = []
+        self.tokens = []
+        self.missing = set()
+        self.installed = True
+        super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def token_requests(self):
+        return [body for method, path, _, body in self.requests if path.endswith("/access_tokens")]
+
+
+class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *arguments):
+        pass
+
+    def answer(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
+        if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
+            self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}})
+        else:
+            self.answer(404, {"message": "Not Found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        self.server.requests.append(("POST", self.path, self.headers.get("Authorization"), body))
+        if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
+            self.answer(404, {"message": "Not Found"})
+            return
+        repositories = body.get("repositories")
+        if repositories and set(repositories) & self.server.missing:
+            self.answer(422, {"message": "There is at least one repository that does not exist or is not accessible "
+                                         "to the parent installation."})
+            return
+        token = f"ghs_{'_'.join(repositories) if repositories else 'org'}_{len(self.server.tokens) + 1}"
+        self.server.tokens.append(token)
+        self.answer(201, {"token": token, "expires_at": "2099-01-01T00:00:00Z",
+                          "permissions": body.get("permissions") or {"administration": "write", "contents": "write"},
+                          "repository_selection": "selected" if repositories else "all"})
+
 
 def compose_config(**services):
     """The JSON of docker compose config for these services, each given as its own settings."""
@@ -756,6 +844,14 @@ class NebulaCliTest(unittest.TestCase):
         self.managed_settings = self.root / "etc/managed-settings.json"
         self.tools = self.root / "opt/nebula-tools"
         self.runtime = self.root / "run"
+        self.github = FakeGitHubApi()
+        threading.Thread(target=self.github.serve_forever, daemon=True).start()
+        self.addCleanup(self.github.server_close)
+        self.addCleanup(self.github.shutdown)
+        self.app_key = self.root / "etc/github-app.pem"
+        self.app_key.parent.mkdir(parents=True, exist_ok=True)
+        self.app_key.write_text(app_key()[0])
+        self.app_key.chmod(0o600)
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
@@ -769,6 +865,7 @@ class NebulaCliTest(unittest.TestCase):
             f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
+            f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -798,6 +895,11 @@ class NebulaCliTest(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines()
 
+    def gh_tokens(self):
+        """Each call of gh, after the token it came with: "<GH_TOKEN> gh <arguments>"."""
+        path = pathlib.Path(f"{self.log}.tokens")
+        return path.read_text().splitlines() if path.exists() else []
+
     def claude_config(self):
         return json.loads((self.home / ".claude.json").read_text())
 
@@ -816,7 +918,7 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("proto", "create", "--", name)
         self.assertEqual(result.returncode, 1)
         self.assertIn(message, result.stderr)
-        self.assertNotIn("repo create", "\n".join(self.calls()))
+        self.assertNotIn("--method POST", "\n".join(self.calls()))
         self.assertNotIn("enable", "\n".join(self.calls()))
         self.assertEqual(sorted(self.home.rglob("*")), before)
 
@@ -848,7 +950,7 @@ class NebulaCliTest(unittest.TestCase):
         result = self.nebula("proto", "create", "demo", FAKE_GH_REPOS=f"{ORG}/demo")
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{ORG}/demo already exists", result.stderr)
-        self.assertNotIn("repo create", "\n".join(self.calls()))
+        self.assertNotIn("--method POST", "\n".join(self.calls()))
         self.assertFalse((self.protos / "demo").exists())
 
     def test_refuses_the_subdomain_of_an_existing_preview(self):
@@ -873,9 +975,13 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
         calls = self.calls()
-        self.assertIn(f"gh repo create {ORG}/demo --private", calls)
+        # By the platform, with a token of the GitHub App on the organization, that may create a repository.
+        self.assertIn(f"gh api --method POST orgs/{ORG}/repos -f name=demo -F private=true", calls)
         self.assertIn(f"gh repo clone {ORG}/demo {self.protos / 'demo'}", calls)
         self.assertIn("systemctl --user enable --now claude-rc@demo.service", calls)
+        self.assertEqual([call.split(" ")[0] for call in self.gh_tokens()], ["ghs_org_1"] * 3)
+        self.assertEqual(self.github.token_requests(),
+                         [{"permissions": {"administration": "write", "contents": "read"}}])
         self.assertTrue((self.protos / "demo" / ".git").is_dir())
 
         # The key is the real path of the folder, symbolic links resolved (ADR 0012).
@@ -945,6 +1051,85 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
         self.assertNotIn("enable", "\n".join(self.calls()))
+
+    # --- github token: the GitHub App of the platform (ADR 0028) ---------------
+
+    def test_github_token_of_a_proto_reaches_the_repository_of_that_proto_alone(self):
+        self.add_proto("shop")
+        result = self.nebula("github", "token", "--json", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"token": "ghs_shop_1", "expires_at": "2099-01-01T00:00:00Z",
+                                                     "repository": f"{ORG}/shop"})
+        # Its repository by the name of the Proto, never by what its folder says: what git push, git pull and gh
+        # do there, never creating nor deleting a repository.
+        self.assertEqual(self.github.token_requests(), [{
+            "repositories": ["shop"],
+            "permissions": {"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"},
+        }])
+
+    def test_github_token_of_a_proto_ignores_where_its_folder_says_its_repository_is(self):
+        # Its enclosure writes its folder: an origin set to the repository of another Proto changes nothing.
+        self.add_proto("shop")
+        result = self.nebula("github", "token", "shop", FAKE_GIT_REMOTES=f"shop=https://github.com/{ORG}/blog.git")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "ghs_shop_1\n")
+        self.assertEqual(self.github.token_requests()[0]["repositories"], ["shop"])
+
+    def test_github_token_without_a_proto_reaches_the_whole_organization(self):
+        result = self.nebula("github", "token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "ghs_org_1\n")
+        self.assertEqual(self.github.token_requests(), [{}])
+
+    def test_github_token_is_asked_with_a_jwt_signed_by_the_key_of_the_app(self):
+        self.add_proto("shop")
+        self.assertEqual(self.nebula("github", "token", "shop").returncode, 0)
+        authorizations = {authorization for _, _, authorization, _ in self.github.requests}
+        self.assertEqual(len(authorizations), 1)
+        scheme, jwt = authorizations.pop().split(" ")
+        self.assertEqual(scheme, "Bearer")
+        header, payload, signature = jwt.split(".")
+        self.assertEqual(jwt_part(header), {"alg": "RS256", "typ": "JWT"})
+        claims = jwt_part(payload)
+        self.assertEqual(claims["iss"], APP_ID)
+        # GitHub refuses a JWT of more than 10 minutes, and one from the future: a clock a little ahead is allowed for.
+        self.assertLessEqual(claims["exp"] - claims["iat"], 600)
+        self.assertLess(claims["iat"], time.time())
+        signature_file = self.root / "signature"
+        signature_file.write_bytes(base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4)))
+        verified = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(app_key()[1]), "-signature",
+                                   str(signature_file)], input=f"{header}.{payload}".encode(), capture_output=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_github_token_refuses_a_proto_that_does_not_exist(self):
+        for name in ("ghost", "..", "Shop", "nursery"):
+            with self.subTest(name=name):
+                result = self.nebula("github", "token", "--", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nebula: error:", result.stderr)
+        self.assertEqual(self.github.requests, [])
+
+    def test_github_token_says_so_when_the_proto_has_no_repository_in_the_installation(self):
+        self.add_proto("shop")
+        self.github.missing.add("shop")
+        result = self.nebula("github", "token", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"the GitHub App reaches no repository {ORG}/shop", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_github_token_says_so_when_the_app_is_not_installed_on_the_organization(self):
+        self.github.installed = False
+        result = self.nebula("github", "token")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"the GitHub App is not installed on {ORG}", result.stderr)
+        self.assertIn("scripts/wizard-github.sh", result.stderr)
+
+    def test_github_token_says_so_when_it_cannot_read_the_key_of_the_app(self):
+        self.app_key.unlink()
+        result = self.nebula("github", "token")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(self.app_key), result.stderr)
+        self.assertEqual(self.github.requests, [])
 
     # --- proto list ---------------------------------------------------------
 
@@ -2950,8 +3135,10 @@ class NebulaCliTest(unittest.TestCase):
         result = self.run_session()
         self.assertEqual(result.returncode, 0, result.stderr)
         mounts = self.mounts(self.docker_create())
-        for path in (claude / "settings.json", claude / "skills", self.home / ".config/gh", self.home / ".gitconfig"):
+        for path in (claude / "settings.json", claude / "skills", self.home / ".gitconfig"):
             self.assertEqual(mounts[str(path)], (str(path), True), path)
+        # What gh of dev keeps is never the enclosure's: it gets the token of its repository from the warden.
+        self.assertNotIn(str(self.home / ".config/gh"), mounts)
         # The login of Claude is written when its token is renewed.
         self.assertEqual(mounts[str(claude / ".credentials.json")], (str(claude / ".credentials.json"), False))
         for missing in (claude / "CLAUDE.md", claude / "plugins", claude / "agents", claude / "commands"):
@@ -2961,8 +3148,23 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(f"setfacl --modify u:{USERNS_UID}:rw {claude / '.credentials.json'}", acl)
         read = [call for call in acl if call.startswith(f"setfacl --recursive --modify u:{USERNS_UID}:rX ")]
         self.assertEqual(len(read), 1, acl)
-        for path in (claude / "settings.json", claude / "skills", self.home / ".config/gh", self.home / ".gitconfig"):
+        for path in (claude / "settings.json", claude / "skills", self.home / ".gitconfig"):
             self.assertIn(str(path), read[0].split(" "))
+        self.assertNotIn(str(self.home / ".config/gh"), read[0].split(" "))
+
+    def test_has_git_ask_nebula_for_the_credentials_of_github(self):
+        # git asks the warden, through nebula, for the token of the repository of the Proto (ADR 0028); the helpers
+        # set elsewhere, in the .gitconfig of dev too, are emptied first.
+        self.add_proto("shop")
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        environment = self.options(self.docker_create(), "--env")
+        self.assertIn("GIT_CONFIG_COUNT=2", environment)
+        self.assertIn("GIT_CONFIG_KEY_0=credential.https://github.com.helper", environment)
+        self.assertIn("GIT_CONFIG_VALUE_0=", environment)
+        self.assertIn("GIT_CONFIG_KEY_1=credential.https://github.com.helper", environment)
+        self.assertIn("GIT_CONFIG_VALUE_1=nebula", environment)
+        self.assertEqual(self.github.requests, [])
 
     def test_passes_the_tokens_of_the_mcp_servers_by_name_never_on_the_command_line(self):
         self.add_proto("shop")
@@ -4243,6 +4445,39 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(pr["url"], result.stdout)
         self.assertFalse(self.clone().exists())
 
+    def test_clones_pushes_and_opens_its_pull_request_with_a_token_of_the_repository_of_the_proto_alone(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar("--modify", command='echo "${GH_TOKEN:-none}" > token.txt')
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The command of the Pulse never gets the token of the runner.
+        self.assertEqual(self.remote_file("pulsar/nightly", "token.txt"), "none\n")
+        # Asked again to push: a Pulse may outlast the hour of a token (ADR 0028).
+        requests = self.github.token_requests()
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            self.assertEqual(request, {"repositories": ["shop"], "permissions": {
+                "contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"}})
+        tokens = [call.split(" ")[0] for call in self.gh_tokens()]
+        self.assertEqual(tokens, ["ghs_shop_1", "ghs_shop_2", "ghs_shop_2"])
+
+    def test_never_pushes_to_a_repository_its_folder_names_in_place_of_its_own(self):
+        # The enclosure of shop writes its folder: an origin set to the repository of blog is not the repository of
+        # shop, which its Pulses would push to.
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/blog.git"
+        result = self.pulsar("create", "shop", "nightly", "--shell", "true", "--schedule", self.SCHEDULE, "--modify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no repository on GitHub", result.stderr)
+        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/shop.git"
+        self.create_pulsar("--modify", command="echo changed > README")
+        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/blog.git"
+        self.pulse("run", "shop", "nightly")
+        self.assertEqual(self.report()["status"], "failure")
+        self.assertIn("shop has no repository on GitHub: nothing was pushed", self.report()["output"])
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.github.token_requests(), [])
+
     def test_pushes_the_commits_of_a_pulse_as_they_are(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
         self.create_pulsar("--modify", command="echo a > a.txt; git add a.txt; git commit --quiet -m 'Add a'; "
@@ -4327,7 +4562,7 @@ class NebulaCliTest(unittest.TestCase):
         program = self.root / "program"
         program.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
         program.chmod(0o755)
-        # What runs git commands of the Pulse with the token of dev: a clean filter, a signing
+        # What runs git commands of the Pulse with the token of the repository: a clean filter, a signing
         # program, a credential helper; and where it would push.
         self.create_pulsar("--modify", command=(
             "echo 'README filter=evil' > .gitattributes; "
@@ -5411,8 +5646,11 @@ class NebulaCliTest(unittest.TestCase):
         ])
         self.assertFalse(self.skills.exists())
         self.assertFalse(self.skills_state.exists())
-        # A shallow clone, through gh: public repositories and those of the organization of the Protos.
+        # A shallow clone, through gh: public repositories and those of the organization of the Protos, with a
+        # token of the GitHub App that reads (ADR 0028).
         self.assertIn(f"gh repo clone mattpocock/skills", "\n".join(self.calls()))
+        self.assertTrue(self.gh_tokens()[0].startswith("ghs_org_1 gh repo clone mattpocock/skills"))
+        self.assertEqual(self.github.token_requests(), [{"permissions": {"contents": "read"}}])
         self.assertIn("--depth 1", "\n".join(self.calls()))
         # Its temporary clone is gone.
         self.assertEqual(list((self.root / "tmp").iterdir()), [])
@@ -6808,8 +7046,13 @@ class NebulaCliTest(unittest.TestCase):
         call = self.plugin_calls()[0]
         self.assertEqual(call["args"], ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills"])
         self.assertEqual(call["cwd"], str(self.home.resolve()))
-        # No SSH key on the server (ADR 0011): git clones GitHub over HTTPS, with the credentials of gh.
+        # No SSH key on the server: git clones GitHub over HTTPS, with a token of the GitHub App that reads, asked
+        # by its credential helper of nebula alone (ADR 0028).
         self.assertIn(["url.https://github.com/.insteadOf", "git@github.com:"], call["git_config"])
+        helpers = [value for key, value in call["git_config"] if key == "credential.https://github.com.helper"]
+        self.assertEqual(helpers[0], "")
+        self.assertIn("GH_TOKEN", helpers[1])
+        self.assertEqual(self.github.token_requests(), [{"permissions": {"contents": "read"}}])
         shown = self.show_plugins("--global")
         self.assertEqual(shown["marketplaces"], [{
             "name": "mattpocock", "source": {"source": "github", "repo": "mattpocock/skills"},
