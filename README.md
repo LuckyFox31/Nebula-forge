@@ -193,7 +193,8 @@ becomes your Nebula again.
                                                   # only with --volumes; its GitHub repository stays
   nebula session start|stop|restart <proto>       # its Claude session; nursery: the Nursery, never stopped
   nebula github token [<proto>]                   # a token of the GitHub App, one hour: the repository of the
-                                                  # Proto alone, or the whole organization without one
+                                                  # Proto alone, or the whole organization read only
+  nebula github token --admin                     # every permission of the App: create, delete repositories
   nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
                                                   # volume; --dry-run: the space it would free, in JSON
   nebula volume list [--json]                     # the volumes, their Proto, size and status (used, orphan)

@@ -501,6 +501,13 @@ while :; do
   fi
   pause "Press Enter once done"
 done
+say ""
+say "The session of a Proto may push a workflow of GitHub Actions to its repository: it runs on the"
+say "machines of GitHub, out of its enclosure, and reads the Actions secrets of its repository and of"
+say "the organization. Keep ${BOLD}no Actions secret at the level of $ORG${RESET} (opening the page now):"
+open_url "https://github.com/organizations/$ORG/settings/secrets/actions"
+step "Organization secrets: none. Remove any you find, or move it to the repository that needs it."
+note "To cap the minutes of Actions a workflow may spend, see the Actions settings of $ORG."
 pause "Press Enter to continue"
 
 # ── Token of before ──────────────────────────────────────────────────────
