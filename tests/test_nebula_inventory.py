@@ -29,7 +29,7 @@ nebula_devices:
     wireguard_public_key: "REPLACE_WITH_THE_DEVICE_WIREGUARD_PUBLIC_KEY="
 
 # --- Secrets ---
-nebula_github_token: "{{ vault_github_token }}"
+nebula_github_app_private_key: "{{ vault_github_app_private_key }}"
 """
 
 

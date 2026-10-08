@@ -244,7 +244,7 @@ RESULTS=()   # one line per promise checked, shown at the end
 as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV env XDG_RUNTIME_DIR=/run/user/\$(id -u $DEV) $1"; }
 # as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos (ADR 0028), which
 # git asks gh for too; ARGUMENTS hold no single quote.
-as_dev_gh() { as_dev "bash -c 'GH_TOKEN=\$(nebula github token) exec gh $1'"; }
+as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token) && GH_TOKEN=\$token exec gh $1'"; }
 
 # --- The API of the Observatory, as a Device: its session lives in a cookie jar of this run. ------
 
@@ -503,7 +503,7 @@ else
   if ! as_dev_gh "api --method POST orgs/$ORG/repos -f name=$PROTO -F private=true -f \"description=$OWN_DESCRIPTION\"" \
       >/dev/null \
       || ! as_dev "git -C $PROTO_DIR remote add origin https://github.com/$REPOSITORY.git" \
-      || ! as_dev "bash -c 'GH_TOKEN=\$(nebula github token) git -C $PROTO_DIR push --quiet --set-upstream origin HEAD'"; then
+      || ! as_dev "bash -c 'token=\$(nebula github token) && GH_TOKEN=\$token git -C $PROTO_DIR push --quiet --set-upstream origin HEAD'"; then
     warn "Could not create $REPOSITORY, or push $PROTO to it: read the error above."
     exit 1
   fi

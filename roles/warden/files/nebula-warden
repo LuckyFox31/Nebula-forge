@@ -49,9 +49,9 @@ token of the GitHub App limited to the repository of its Proto (nebula github to
 ask for it: the CLI makes it, the warden keeps it until ten minutes before it ends (ADR 0028). Anything else is
 refused with exit status 6 and a message that says why: another Proto or its repository, the Guests, the
 configuration of Claude, the Skills, the Pulsars, the creation, list and deletion of the Protos. Each action and
-each refusal is written in Activity, with the origin session; a reading, a token included, is not. nebula launches the compose file of the Proto
-through its socket of Docker: what docker compose asks for meets the policy of the warden, as in the enclosure,
-and the enclosure joins the networks of the containers it starts.
+each refusal is written in Activity, with the origin session; a reading, a token included, is not. nebula
+launches the compose file of the Proto through its socket of Docker: what docker compose asks for meets the policy
+of the warden, as in the enclosure, and the enclosure joins the networks of the containers it starts.
 
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.

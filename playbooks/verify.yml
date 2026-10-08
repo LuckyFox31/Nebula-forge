@@ -1967,7 +1967,7 @@
       block:
         - name: As dev, create a private test repository in the organization of the Protos
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_github_repository | basename }}
             -F private=true -f 'description=Created then deleted by the verification of Nebula'
           become: true
@@ -1987,7 +1987,7 @@
       always:
         - name: As dev, delete the test repository
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo delete {{ verify_github_repository }} --yes
           become: true
           become_user: dev
@@ -2011,7 +2011,7 @@
              | default([''], true) | first }}
 
     - name: As dev, open the configuration repository with a token of the GitHub App
-      ansible.builtin.shell: GH_TOKEN="$(nebula github token)" exec gh api repos/{{ verify_config_repository }}
+      ansible.builtin.shell: token="$(nebula github token)" && GH_TOKEN="$token" exec gh api repos/{{ verify_config_repository }}
       become: true
       become_user: dev
       register: verify_config_access
@@ -2033,7 +2033,7 @@
     # What the installation of the App was given: the repositories of the organization alone.
     - name: As dev, list the repositories the GitHub App reaches
       ansible.builtin.shell: >-
-        GH_TOKEN="$(nebula github token)" exec
+        token="$(nebula github token)" && GH_TOKEN="$token" exec
         gh api --paginate 'installation/repositories?per_page=100' --jq '.repositories[].full_name'
       become: true
       become_user: dev
@@ -3958,7 +3958,7 @@
     - name: As dev, read whether a test Proto of GitHub or its repository already exists
       ansible.builtin.shell: >-
         test ! -e {{ nebula_cli_protos_dir }}/{{ item }}
-        && ! GH_TOKEN="$(nebula github token)" gh repo view {{ nebula_github_org }}/{{ item }} --json name
+        && token="$(nebula github token)" && ! GH_TOKEN="$token" gh repo view {{ nebula_github_org }}/{{ item }} --json name
       become: true
       become_user: "{{ claude_user }}"
       loop:
@@ -4035,7 +4035,7 @@
 
         - name: As dev, read the branches of the repository of B on GitHub
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api repos/{{ nebula_github_org }}/{{ verify_github_b }}/branches --jq '.[].name'
           register: verify_github_b_branches
           changed_when: false
@@ -4072,8 +4072,8 @@
         # nebula never deletes a repository: the platform does, with a token of the GitHub App on the organization.
         - name: As dev, delete the repositories of the test Protos of GitHub
           ansible.builtin.shell: >-
-            ! GH_TOKEN="$(nebula github token)" gh repo view {{ nebula_github_org }}/{{ item }} --json name
-            || GH_TOKEN="$(nebula github token)" exec gh repo delete {{ nebula_github_org }}/{{ item }} --yes
+            token="$(nebula github token)" && { ! GH_TOKEN="$token" gh repo view {{ nebula_github_org }}/{{ item }} --json name
+            || GH_TOKEN="$token" gh repo delete {{ nebula_github_org }}/{{ item }} --yes; }
           loop:
             - "{{ verify_github_a }}"
             - "{{ verify_github_b }}"
@@ -4780,7 +4780,7 @@
 
         - name: As dev, read whether the repository of the deleted test Proto remains on GitHub
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo view {{ nebula_github_org }}/{{ verify_lifecycle_proto }} --json name
           become: true
           become_user: "{{ claude_user }}"
@@ -4892,7 +4892,7 @@
 
         - name: As dev, delete the repository of the test Proto
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo delete {{ nebula_github_org }}/{{ verify_lifecycle_proto }} --yes
           become: true
           become_user: "{{ claude_user }}"
@@ -6016,7 +6016,7 @@
 
     - name: As dev, read whether the repository of the test Proto of the draft pull requests exists
       ansible.builtin.shell: >-
-        GH_TOKEN="$(nebula github token)" exec
+        token="$(nebula github token)" && GH_TOKEN="$token" exec
         gh repo view {{ verify_pulsar_pr_repository }} --json name
       become: true
       become_user: "{{ claude_user }}"
@@ -6042,7 +6042,7 @@
       block:
         - name: As dev, create the repository of the test Proto of the draft pull requests
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_pulsar_pr_repository | basename }}
             -F private=true -f 'description=Created then deleted by the verification of Nebula'
           register: verify_pulsar_pr_repository_create
@@ -6068,7 +6068,7 @@
 
         - name: As dev, read the commit of main on GitHub, before the Pulses
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api repos/{{ verify_pulsar_pr_repository }}/branches/main --jq .commit.sha
           register: verify_pulsar_pr_main_before
           changed_when: false
@@ -6135,7 +6135,7 @@
 
         - name: As dev, read the draft pull request on GitHub
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh pr view {{ verify_pulsar_pr_reports[0].pull_request }}
             --json isDraft,state,headRefName,baseRefName,body,commits
           register: verify_pulsar_pr_view
@@ -6143,7 +6143,7 @@
 
         - name: As dev, read the commit of main on GitHub, after the Pulses
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api repos/{{ verify_pulsar_pr_repository }}/branches/main --jq .commit.sha
           register: verify_pulsar_pr_main_after
           changed_when: false
@@ -6215,7 +6215,7 @@
 
         - name: As dev, list the pull requests of the branch of the Pulsar
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh pr list --repo {{ verify_pulsar_pr_repository }} --head {{ verify_pulsar_pr_branch }}
             --state open --json url --jq '.[].url'
           register: verify_pulsar_pr_open
@@ -6224,7 +6224,7 @@
           when: verify_pulsar_pr_repository_create.rc | default(1) == 0
 
         - name: As dev, close the draft pull request and delete its branch
-          ansible.builtin.shell: GH_TOKEN="$(nebula github token)" exec gh pr close {{ item }} --delete-branch
+          ansible.builtin.shell: token="$(nebula github token)" && GH_TOKEN="$token" exec gh pr close {{ item }} --delete-branch
           loop: "{{ verify_pulsar_pr_open.stdout_lines | default([]) }}"
           register: verify_pulsar_pr_close
           changed_when: true
@@ -6233,7 +6233,7 @@
 
         - name: As dev, delete the repository of the test Proto of the draft pull requests
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo delete {{ verify_pulsar_pr_repository }} --yes
           register: verify_pulsar_pr_repository_delete
           changed_when: true
@@ -6283,7 +6283,7 @@
 
     - name: As dev, read whether the test repository of the Skills exists
       ansible.builtin.shell: >-
-        GH_TOKEN="$(nebula github token)" exec
+        token="$(nebula github token)" && GH_TOKEN="$token" exec
         gh repo view {{ verify_skill_repository }} --json name
       become: true
       become_user: "{{ claude_user }}"
@@ -6311,7 +6311,7 @@
       block:
         - name: As dev, create the test repository of the Skills
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_skill_repository | basename }}
             -F private=true -f 'description=Created then deleted by the verification of Nebula'
           register: verify_skill_repository_create
@@ -6699,7 +6699,7 @@
 
         - name: As dev, delete the test repository of the Skills
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo delete {{ verify_skill_repository }} --yes
           register: verify_skill_repository_delete
           changed_when: true
@@ -7254,7 +7254,7 @@
 
     - name: As dev, read whether the test repository of the plugins exists
       ansible.builtin.shell: >-
-        GH_TOKEN="$(nebula github token)" exec
+        token="$(nebula github token)" && GH_TOKEN="$token" exec
         gh repo view {{ verify_plugin_repository }} --json name
       become: true
       become_user: "{{ claude_user }}"
@@ -7287,7 +7287,7 @@
       block:
         - name: As dev, create the test repository of the plugins
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_plugin_repository | basename }}
             -F private=true -f 'description=Created then deleted by the verification of Nebula'
           register: verify_plugin_repository_create
@@ -7421,7 +7421,7 @@
 
         - name: As dev, delete the test repository of the plugins, whatever happened
           ansible.builtin.shell: >-
-            GH_TOKEN="$(nebula github token)" exec
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
             gh repo delete {{ verify_plugin_repository }} --yes
           register: verify_plugin_repository_delete
           changed_when: verify_plugin_repository_delete.rc == 0

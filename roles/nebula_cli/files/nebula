@@ -229,7 +229,7 @@ GITHUB_TIMEOUT = 30
 # git asks this helper for the credentials of GitHub: the token in GH_TOKEN, which gh reads too. The helpers of git
 # set elsewhere are emptied first: none of them runs with the token.
 GITHUB_HOST_HELPER = "credential.https://github.com.helper"
-GIT_CREDENTIAL_HELPER = '!f() { test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'
+GIT_CREDENTIAL_HELPER = '!f() { test "$1" = get || exit 0; printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f'
 # Docker runs with userns-remap: the root of the containers is an unprivileged user of the server, which
 # owns the folders of the Protos. nebula writes in them through throwaway containers of this image, which
 # only needs sh, cat, find, chown, stat and mv, as root of the server with no other folder mounted: the
@@ -3062,8 +3062,9 @@ def remove_pulse_leftovers(proto, name, config):
 
 def pulse_environment(proto, config):
     """gh and git of the runner with a token of the GitHub App limited to the repository of the Proto (ADR 0028),
-    asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it."""
-    return github_environment(github_token(config, repository=proto, permissions=PROTO_PERMISSIONS)["token"])
+    asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it in its environment; until
+    it runs in an enclosure of its own (#149), it runs as dev, which reads the key of the App."""
+    return github_environment(proto_github_token(proto, config)["token"])
 
 
 def clone_proto(proto, folder, clone, repository, config):
@@ -3688,11 +3689,11 @@ def level_flag(proto):
     return "--global" if proto is None else f"--proto {proto}"
 
 
-def read_environment(config):
+def read_environment(config, *git_settings):
     """gh and git reading GitHub with a token of the GitHub App on the organization of the Protos, read only: the
     public repositories, and the private ones of the organization (ADR 0028). Never a prompt for a password: dev
     has no terminal behind the Observatory."""
-    return github_environment(github_token(config, permissions=READ_PERMISSIONS)["token"])
+    return github_environment(github_token(config, permissions=READ_PERMISSIONS)["token"], *git_settings)
 
 
 def clone_source(source, folder, config):
@@ -4926,8 +4927,7 @@ def claude_plugin(proto, config, *arguments):
     key is on the server: git clones GitHub over HTTPS, with a token of the GitHub App that reads (ADR 0028), from
     the start, rather than through the SSH address Claude Code tries first, before it falls back to HTTPS.
     Returns what it printed; NebulaError with its message."""
-    environment = github_environment(github_token(config, permissions=READ_PERMISSIONS)["token"],
-                                     ("url.https://github.com/.insteadOf", "git@github.com:"))
+    environment = read_environment(config, ("url.https://github.com/.insteadOf", "git@github.com:"))
     try:
         result = subprocess.run([config["claude"], "plugin", *arguments], capture_output=True, text=True,
                                 cwd=config_dir(proto, config), env=environment, stdin=subprocess.DEVNULL,

@@ -259,7 +259,7 @@ RESULTS=()   # one line per promise checked, shown at the end
 as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV env XDG_RUNTIME_DIR=/run/user/\$(id -u $DEV) $1"; }
 # as_dev_gh ARGUMENTS: gh as dev, with a token of the GitHub App on the organization of the Protos (ADR 0028), which
 # git asks gh for too; ARGUMENTS hold no single quote.
-as_dev_gh() { as_dev "bash -c 'GH_TOKEN=\$(nebula github token) exec gh $1'"; }
+as_dev_gh() { as_dev "bash -c 'token=\$(nebula github token) && GH_TOKEN=\$token exec gh $1'"; }
 # write_as_dev PATH: writes the input to PATH on the server, as dev.
 write_as_dev() { "${SSH[@]}" "$SERVER" "sudo -u $DEV tee $1 >/dev/null"; }
 # as_dev_script SCRIPT ARGUMENTS...: runs the bash SCRIPT on the server as dev, with ARGUMENTS.
