@@ -7,8 +7,8 @@ Description=Claude Remote Control for the Nursery
 
 [Service]
 Environment=CLAUDE_RC_NAME={{ claude_nursery_name }}
-# The tokens of the MCP servers (ADR 0022), if any: read at each start, so a session sees a new token
-# once restarted.
+# The global tokens of the MCP servers (ADR 0022), if any, never those of a Proto: read at each start, so a
+# session sees a new token once restarted.
 EnvironmentFile=-{{ claude_mcp_tokens_file }}
 WorkingDirectory={{ claude_protos_dir }}
 ExecStart=

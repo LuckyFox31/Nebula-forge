@@ -836,6 +836,7 @@ class NebulaCliTest(unittest.TestCase):
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.skills = self.home / ".claude/skills"
         self.mcp_tokens = self.home / ".config/nebula/mcp.env"
+        self.mcp_proto_tokens = self.home / ".config/nebula/mcp"
         self.activity = self.home / ".local/state/nebula-observatory/activity.db"
         self.activity.parent.mkdir(parents=True)
         self.docker_root = self.root / "docker"
@@ -859,6 +860,7 @@ class NebulaCliTest(unittest.TestCase):
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
             f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
+            f"mcp_tokens_dir = {self.mcp_proto_tokens}\n"
             f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
             f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
@@ -2169,6 +2171,45 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn("Moved into their enclosures", result.stdout)
         self.assertFalse([call for call in self.calls() if call.startswith("systemctl --user restart")])
 
+    def test_migrate_moves_the_tokens_of_the_protos_out_of_the_global_file(self):
+        shop = self.add_proto("shop")
+        blog = self.add_proto("blog")
+        self.add_proto("wiki")
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"docs": {
+            "type": "http", "url": "https://docs.example.com", "headers": {"A": "${NEBULA_MCP_DOCS}"}}}}))
+        for folder, names in ((shop, ("SHOP", "SHARED", "DOCS")), (blog, ("SHARED",))):
+            (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                name.lower(): {"command": "x", "args": [f"${{NEBULA_MCP_{name}}}"]} for name in names}}))
+        self.mcp_tokens.parent.mkdir(parents=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="docs"\nNEBULA_MCP_SHOP="shop $x"\nNEBULA_MCP_SHARED="both"\n'
+                                   'NEBULA_MCP_GONE="nobody"\n')
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        # A token the Proto already has is its own: never replaced by the one of before.
+        (self.mcp_proto_tokens / "blog.env").write_text('NEBULA_MCP_SHARED="blog own"\n')
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("shop $x", result.stdout + result.stderr)
+        # A token of a global server stays global, which the enclosures get; one of the Protos alone goes to each of
+        # them; one nothing references any more goes.
+        self.assertEqual(self.tokens_text().splitlines()[1:], ['NEBULA_MCP_DOCS="docs"'])
+        self.assertEqual(self.tokens_text("shop").splitlines()[1:], ['NEBULA_MCP_SHARED="both"', 'NEBULA_MCP_SHOP="shop \\$x"'])
+        self.assertEqual(self.tokens_text("blog").splitlines()[1:], ['NEBULA_MCP_SHARED="blog own"'])
+        self.assertFalse((self.mcp_proto_tokens / "wiki.env").exists())
+        self.assertEqual((self.mcp_proto_tokens / "shop.env").stat().st_mode & 0o777, 0o600)
+        self.assertIn("Moved the tokens of their MCP servers out of the global tokens: blog, shop", result.stdout)
+        self.assertEqual(self.migrate().stdout.count("tokens of their MCP servers"), 0)
+        self.assertEqual(self.tokens_text().splitlines()[1:], ['NEBULA_MCP_DOCS="docs"'])
+
+    def test_migrate_keeps_the_global_tokens_while_a_file_cannot_be_read(self):
+        shop = self.add_proto("shop")
+        (shop / ".mcp.json").write_text("{nope")
+        self.mcp_tokens.parent.mkdir(parents=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_SHOP="shop"\n')
+        result = self.migrate()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not move the tokens of the MCP servers of the Protos", result.stdout)
+        self.assertIn('NEBULA_MCP_SHOP="shop"', self.tokens_text())
+
     def test_migrate_reports_a_session_it_cannot_move_and_goes_on(self):
         self.add_proto("shop")
         result = self.migrate(FAKE_ACTIVE="shop", FAKE_SYSTEMCTL_FAILS="Unit claude-rc@.service not found.")
@@ -3192,6 +3233,24 @@ class NebulaCliTest(unittest.TestCase):
         self.assertNotIn("s3cret", "\n".join(self.calls()))
         self.assertIn("NEBULA_MCP_DOCS=s3cret value", (self.root / "enclosure.env").read_text().splitlines())
 
+    def test_gives_the_enclosure_the_global_tokens_and_those_of_its_proto_alone(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.mcp_tokens.parent.mkdir(parents=True, exist_ok=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="global"\nNEBULA_MCP_DB="global db"\n')
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_DB="shop db"\n')
+        (self.mcp_proto_tokens / "blog.env").write_text('NEBULA_MCP_BLOG="blog only"\n')
+        result = self.run_session()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([option for option in self.options(self.docker_create(), "--env") if option.startswith("NEBULA_MCP_")],
+                         ["NEBULA_MCP_DB", "NEBULA_MCP_DOCS"])
+        environment = (self.root / "enclosure.env").read_text().splitlines()
+        # The token of the Proto comes before a global one of the same name.
+        self.assertIn("NEBULA_MCP_DB=shop db", environment)
+        self.assertIn("NEBULA_MCP_DOCS=global", environment)
+        self.assertNotIn("blog only", "\n".join(environment))
+
     def test_joins_the_networks_of_its_project_before_it_starts(self):
         self.add_proto("shop")
         result = self.run_session(FAKE_PROJECT_NETWORKS="shop_default shop_back")
@@ -4040,6 +4099,16 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse(os.path.realpath(workdir).startswith(os.path.realpath(self.protos)))
         self.assertIn(report["id"], result.stdout)
         self.assertIn("success", result.stdout)
+
+    def test_gives_the_pulse_the_tokens_of_its_proto_with_the_global_ones_of_its_unit(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_DB="shop db"\n')
+        (self.mcp_proto_tokens / "blog.env").write_text('NEBULA_MCP_BLOG="blog only"\n')
+        self.create_pulsar(command='echo "db=$NEBULA_MCP_DB"; echo "docs=$NEBULA_MCP_DOCS"; echo "blog=$NEBULA_MCP_BLOG"')
+        # Its unit loads the global tokens (EnvironmentFile=): the runner adds those of its Proto, never another's.
+        self.pulse("run", "shop", "nightly", NEBULA_MCP_DOCS="global")
+        self.assertEqual(self.report()["output"].splitlines(), ["db=shop db", "docs=global", "blog="])
 
     def test_gives_the_command_the_clone_as_its_working_directory_whatever_it_inherits(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
@@ -6760,8 +6829,9 @@ class NebulaCliTest(unittest.TestCase):
     def remove_mcp(self, name, level, expect):
         return self.nebula("config", "mcp", "remove", *level, f"--expect={expect}", "--", name)
 
-    def tokens_text(self):
-        return self.mcp_tokens.read_text() if self.mcp_tokens.exists() else ""
+    def tokens_text(self, proto=None):
+        path = self.mcp_tokens if proto is None else self.mcp_proto_tokens / f"{proto}.env"
+        return path.read_text() if path.exists() else ""
 
     GITHUB = {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
               "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${NEBULA_MCP_GITHUB}"}}
@@ -6921,7 +6991,9 @@ class NebulaCliTest(unittest.TestCase):
         # Only the reference goes into the repository: it can be committed.
         self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {"linear": self.LINEAR}})
         self.assertNotIn("secret", mcp.read_text())
-        self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text())
+        # Its token goes to the tokens file of the Proto, never to the global one, that every enclosure gets.
+        self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text("shop"))
+        self.assertNotIn("NEBULA_MCP_LINEAR", self.tokens_text())
         self.assertEqual(self.proto_commits(folder), before)
         self.assertFalse((self.home / ".claude.json").exists())
         self.assertNotIn("secret", (folder / ".claude/settings.local.json").read_text())
@@ -6931,11 +7003,41 @@ class NebulaCliTest(unittest.TestCase):
         self.commit_proto(folder, "MCP")
         self.assertTrue(self.show_mcp("--proto", "shop")["committed"])
 
-        # A token another level still references stays when a server goes.
-        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR).returncode, 0)
+        # Each level keeps its own tokens: the global one of the same name stays when the server of the Proto goes.
+        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "global"}).returncode, 0)
+        self.assertIn('NEBULA_MCP_LINEAR="secret"', self.tokens_text("shop"))
         self.assertEqual(self.remove_mcp("linear", ["--proto", "shop"], self.sha256(mcp)).returncode, 0)
         self.assertEqual(json.loads(mcp.read_text()), {"mcpServers": {}})
-        self.assertIn("NEBULA_MCP_LINEAR", self.tokens_text())
+        self.assertNotIn("NEBULA_MCP_LINEAR", self.tokens_text("shop"))
+        self.assertIn('NEBULA_MCP_LINEAR="global"', self.tokens_text())
+
+    def test_mcp_tokens_of_a_proto_are_its_own_readable_by_dev_alone(self):
+        self.add_repository_proto("shop")
+        self.add_repository_proto("blog")
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "shop"}).returncode, 0)
+        self.assertEqual(self.set_mcp("linear", ["--proto", "blog"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "blog"}).returncode, 0)
+        path = self.mcp_proto_tokens / "shop.env"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertIn('NEBULA_MCP_LINEAR="shop"', self.tokens_text("shop"))
+        self.assertIn('NEBULA_MCP_LINEAR="blog"', self.tokens_text("blog"))
+        self.assertFalse(self.mcp_tokens.exists())
+        shown = self.show_mcp("--proto", "shop")
+        self.assertEqual(shown["tokens_file"], str(path))
+        self.assertFalse(shown["servers"][0]["missing"])
+
+    def test_mcp_of_a_proto_finds_a_global_token_its_enclosure_gets_too(self):
+        self.add_repository_proto("shop")
+        self.assertEqual(self.set_mcp("linear", ["--global"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "x"}).returncode, 0)
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR).returncode, 0)
+        self.assertFalse(self.show_mcp("--proto", "shop")["servers"][0]["missing"])
+        # A global server never finds the token of a Proto: the Nursery has the global tokens alone.
+        self.assertEqual(self.remove_mcp("linear", ["--global"], self.show_mcp("--global")["sha256"]).returncode, 0)
+        self.assertTrue(self.show_mcp("--proto", "shop")["servers"][0]["missing"])
+        self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], self.sha256(self.protos / "shop/.mcp.json"), self.LINEAR,
+                                      {"NEBULA_MCP_LINEAR": "y"}).returncode, 0)
+        self.assertEqual(self.set_mcp("linear", ["--global"], self.show_mcp("--global")["sha256"], self.LINEAR).returncode, 0)
+        self.assertTrue(self.show_mcp("--global")["servers"][0]["missing"])
 
     def test_mcp_set_new_refuses_a_server_that_exists(self):
         self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, new=True).returncode, 0)
@@ -7003,14 +7105,15 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("symbolic link", result.stderr)
         self.assertEqual(target.read_text(), "{}")
 
-    def test_deleting_a_proto_forgets_the_tokens_only_it_used(self):
+    def test_deleting_a_proto_forgets_its_tokens(self):
         folder = self.add_repository_proto("shop")
         self.assertEqual(self.set_mcp("linear", ["--proto", "shop"], "none", self.LINEAR, {"NEBULA_MCP_LINEAR": "x"}).returncode, 0)
         self.assertEqual(self.set_mcp("github", ["--global"], "none", self.GITHUB, {"NEBULA_MCP_GITHUB": "y"}).returncode, 0)
         result = self.delete("shop")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(folder.exists())
-        self.assertNotIn("NEBULA_MCP_LINEAR", self.tokens_text())
+        # A Proto of the same name created later never finds them.
+        self.assertFalse((self.mcp_proto_tokens / "shop.env").exists())
         self.assertIn("NEBULA_MCP_GITHUB", self.tokens_text())
 
     def test_mcp_needs_a_level_a_name_and_what_it_expects(self):

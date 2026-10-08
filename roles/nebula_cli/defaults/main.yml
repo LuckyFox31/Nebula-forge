@@ -52,10 +52,12 @@ nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
 # ~/.claude/settings.json (claude_settings), and merges it into each write.
 nebula_cli_managed_settings: "{{ claude_settings }}"
 
-# The tokens of the MCP servers (ADR 0022): nebula config mcp writes them in this environment file of
-# systemd, readable by dev alone, that the Claude sessions (claude role) and the Pulses load. Never backed
-# up (backup role): after a restore, each MCP server that needs one shows "token missing".
+# The tokens of the MCP servers (ADR 0022): nebula config mcp writes them in environment files of systemd,
+# readable by dev alone: the global ones in the first, that the Nursery (claude role), every enclosure and every
+# Pulse get; those of a Proto in <Proto>.env of the folder, that its enclosure and its Pulses alone get. Never
+# backed up (backup role): after a restore, each MCP server that needs one shows "token missing".
 nebula_cli_mcp_tokens_file: "{{ claude_mcp_tokens_file }}"
+nebula_cli_mcp_tokens_dir: "{{ claude_mcp_tokens_file | dirname }}/mcp"
 
 # Activity, the journal of the Observatory (observatory role), which creates it and its columns: nebula
 # writes in it each compose file its guard refuses to launch, unless the Observatory asked, which writes

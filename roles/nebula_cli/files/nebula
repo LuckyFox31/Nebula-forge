@@ -27,9 +27,11 @@
                                  and their owners shifted; give the folders of the Protos to the root of the
                                  containers; move the exposed Protos to their own networks (ADR 0024): their
                                  override, their network with Traefik, their running exposed services
-                                 recreated; then report the compose files the guard (see below) would refuse.
-                                 Changes nothing a second time, takes an interrupted run up again; exit status
-                                 1 while a volume or a Proto is left to migrate
+                                 recreated; then report the compose files the guard (see below) would refuse;
+                                 move the MCP tokens of the Protos out of the global tokens file, each into
+                                 that of its Proto (ADR 0022). Changes nothing a second time, takes an
+                                 interrupted run up again; exit status 1 while a volume, a Proto or a token is
+                                 left to migrate
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -432,6 +434,7 @@ def load_config():
             "guests_sync_unit": section["guests_sync_unit"],
             "skills_file": pathlib.Path(section["skills_file"]),
             "mcp_tokens_file": pathlib.Path(section["mcp_tokens_file"]),
+            "mcp_tokens_dir": pathlib.Path(section["mcp_tokens_dir"]),
             "activity_file": pathlib.Path(section["activity_file"]),
             "userns_uid": int(section["userns_uid"]),
             "userns_gid": int(section["userns_gid"]),
@@ -1818,9 +1821,9 @@ def migrate_volumes(config):
 def migrate(config):
     """Moves the volumes of before userns-remap to its storage, gives the folders of the Protos to the root of the
     containers, moves the exposed Protos to their own networks, then reports the compose files the guard would
-    refuse at their next launch by nebula. Changes nothing a second time; an interrupted run is taken up where it
-    stopped. Exits with status 1 while a volume or a Proto is left to migrate; an override of the user, without
-    Previews to migrate, is only to fix."""
+    refuse at their next launch by nebula, and moves the MCP tokens of the Protos out of the global tokens file. Changes
+    nothing a second time; an interrupted run is taken up where it stopped. Exits with status 1 while a volume, a Proto
+    or a token is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
     volume_lines, volumes_left = migrate_volumes(config)
     migrated, already, left, to_fix, unread, refused, given = [], [], [], [], [], {}, []
     for folder in proto_folders(config["protos_dir"]):
@@ -1870,8 +1873,11 @@ def migrate(config):
               *lines, sep="\n")
     if not refused:
         print("The guard would refuse no compose file of a Proto" + (" it could read" if unread else ""))
+    token_lines, tokens_left = migrate_tokens(config)
+    for line in token_lines:
+        print(line)
     sessions_left = migrate_sessions(config)
-    return 1 if left or volumes_left or sessions_left else 0
+    return 1 if left or volumes_left or tokens_left or sessions_left else 0
 
 
 def migrate_sessions(config):
@@ -2202,7 +2208,7 @@ def run_enclosure(proto, config):
     socket_dir = warden_socket_dir(proto, config)
     prepare_enclosure_home(proto, folder, config)
     mounts = share_with_enclosures(config)
-    tokens = read_tokens(config)
+    tokens = proto_tokens(config, proto)
     name = enclosure_name(proto, config)
     # What a session that ended badly left: docker start would refuse a second container of that name.
     run("docker", "rm", "--force", name)
@@ -2291,7 +2297,7 @@ def delete(name, volumes, config):
         erase_folder(folder)
         forget_proto_skills(name, config)
     remove_enclosure(name, config)
-    forget_proto_tokens(config)
+    forget_proto_tokens(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -3207,13 +3213,13 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, conf
     return url
 
 
-def run_in_clone(command, clone, project, minutes, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
-    """Runs the command in the clone, as dev, at most so many minutes. Returns the status and the exit
-    code."""
+def run_in_clone(command, clone, project, minutes, tokens, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
+    """Runs the command in the clone, as dev, at most so many minutes, with the tokens of the MCP servers of its
+    Proto besides the global ones its unit loads (ADR 0022). Returns the status and the exit code."""
     try:
         process = subprocess.Popen(
             # PWD too: inherited, it names where the runner was started, and the command would trust it.
-            command, cwd=clone, env={**os.environ, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
+            command, cwd=clone, env={**os.environ, **tokens, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
             stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
         )
     except OSError as error:
@@ -3290,7 +3296,7 @@ def run_claude(proto, pulsar, clone, config, output, messages):
             stdin.seek(0)
             status, code = run_in_clone(claude_command(proto, pulsar, clone, config), clone,
                                         compose_project(proto, pulsar["name"]), pulsar["timeout"],
-                                        stdout, stderr, stdin)
+                                        read_tokens(config, proto), stdout, stderr, stdin)
         result = None if status == "timeout" else claude_result(output)
         if result is None:
             return status if status == "timeout" else "failure", code, None, joined(output_tail(output), output_tail(errors))
@@ -3479,7 +3485,8 @@ def run_pulse_locked(proto, pulsar, config):
             else:
                 with open(output, "wb") as file:
                     status, code = run_in_clone(["bash", "-c", pulsar["command"]], clone,
-                                                compose_project(proto, name), pulsar["timeout"], file)
+                                                compose_project(proto, name), pulsar["timeout"],
+                                                read_tokens(config, proto), file)
             if status == "timeout":
                 messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
             result = remove_stack(proto, name, clone)
@@ -4559,8 +4566,9 @@ def write_config(what, proto, expect, text, config):
 # The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
 # every session of dev, the Nursery and the Pulsars included; or of a Proto, in the .mcp.json of its
 # repository, never committed by nebula. Their tokens are never in them: only ${NEBULA_MCP_...}, whose
-# values are in the tokens file of Nebula, an environment file of systemd that the Claude sessions and
-# the Pulses load, readable by dev alone and never backed up.
+# values are in a tokens file of Nebula of the same level, an environment file of systemd readable by dev
+# alone and never backed up: the global one, that the Nursery, every enclosure and every Pulse get; or that
+# of a Proto, that its enclosure and its Pulses alone get, before the global one.
 MCP_KEY = "mcpServers"
 MCP_PROJECT_FILE = ".mcp.json"
 MCP_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -4592,11 +4600,13 @@ nor removed:
                 "headers": {"Authorization": "Bearer ${NEBULA_MCP_LINEAR}"}},
      "variables": [{                   each ${VAR} it references without a default
        "name": "NEBULA_MCP_LINEAR",
-       "token": true,                  whether it is a token of Nebula, in the tokens file
-       "present": false}],             whether it has a value: in the tokens file, or else in the environment
+       "token": true,                  whether it is a token of Nebula, in a tokens file
+       "present": false}],             whether it has a value: in the tokens file of the level, or of a
+                                       Proto in the global one too, as its enclosure gets them; or else,
+                                       not a token, in the environment
      "missing": true}],                whether a variable has no value: token missing
-   "tokens_file": "/home/dev/.config/nebula/mcp.env"}
-                                       where the tokens are; never printed
+   "tokens_file": "/home/dev/.config/nebula/mcp/shop.env"}
+                                       where the tokens of the level are: mcp.env when global; never printed
 """
 
 
@@ -4669,9 +4679,14 @@ def check_mcp_server(name, server):
         strings("headers", dict)
 
 
-def read_tokens(config):
-    """The tokens of Nebula by name, from its tokens file: {} without one. Only nebula writes it."""
-    path = config["mcp_tokens_file"]
+def tokens_path(config, proto=None):
+    """The tokens file of a level: the global one, or that of a Proto."""
+    return config["mcp_tokens_file"] if proto is None else config["mcp_tokens_dir"] / f"{proto}.env"
+
+
+def read_tokens(config, proto=None):
+    """The tokens of Nebula of a level by name, from its tokens file: {} without one. Only nebula writes it."""
+    path = tokens_path(config, proto)
     try:
         lines = path.read_text().splitlines()
     except FileNotFoundError:
@@ -4686,15 +4701,21 @@ def read_tokens(config):
     return tokens
 
 
+def proto_tokens(config, proto):
+    """The tokens a Proto gets, in its enclosure: the global ones, and its own over them; never those of another
+    Proto (ADR 0022)."""
+    return {**read_tokens(config), **read_tokens(config, proto)}
+
+
 def quote_environment(value):
     """A value between double quotes of an environment file of systemd: its \\, ", ` and $ escaped."""
     return "".join("\\" + character if character in '\\"`$' else character for character in value)
 
 
-def write_tokens(tokens, config):
-    """Writes the tokens file, readable by dev alone: an environment file of systemd, each value in double
-    quotes, where \\, ", ` and $ are escaped, so that systemd gives it back as it was given."""
-    path = config["mcp_tokens_file"]
+def write_tokens(tokens, config, proto=None):
+    """Writes the tokens file of a level, readable by dev alone: an environment file of systemd, each value in
+    double quotes, where \\, ", ` and $ are escaped, so that systemd gives it back as it was given."""
+    path = tokens_path(config, proto)
     lines = ["# Managed by nebula config mcp (ADR 0022) — do not edit by hand, never back up"]
     lines += [f'{name}="{quote_environment(value)}"' for name, value in sorted(tokens.items())]
     try:
@@ -4726,30 +4747,29 @@ def check_tokens(name, server, tokens):
             raise NebulaError(f"the value of the token {token} holds a new line or a NUL: an environment file cannot hold it")
 
 
-def referenced_tokens(config):
-    """The tokens of Nebula some MCP server still references: global, local to a folder in ~/.claude.json,
-    or in the .mcp.json of a Proto. A file that cannot be read keeps every token, rather than losing one."""
-    documents = [pathlib.Path.home() / ".claude.json"] + [
-        folder / MCP_PROJECT_FILE for folder in proto_folders(config["protos_dir"])]
-    names = set()
-    for path in documents:
-        try:
-            document = json.loads(path.read_text()) if path.is_file() else {}
-        except (OSError, ValueError):
-            return None
-        if not isinstance(document, dict):
-            return None
-        groups = [document.get(MCP_KEY, {})]
-        projects = document.get("projects", {})
-        if isinstance(projects, dict):
-            groups += [project.get(MCP_KEY, {}) for project in projects.values() if isinstance(project, dict)]
-        names.update(name for group in groups for name in mcp_variables(group) if MCP_TOKEN_NAME.fullmatch(name))
-    return names
+def referenced_tokens(config, proto=None):
+    """The tokens of Nebula some MCP server of a level still references: global or local to a folder in
+    ~/.claude.json, or in the .mcp.json of the Proto. A file that cannot be read, or a link, keeps every token,
+    rather than losing one: None."""
+    path = pathlib.Path.home() / ".claude.json" if proto is None else config["protos_dir"] / proto / MCP_PROJECT_FILE
+    if path.is_symlink():
+        return None
+    try:
+        document = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    groups = [document.get(MCP_KEY, {})]
+    projects = document.get("projects", {}) if proto is None else {}
+    if isinstance(projects, dict):
+        groups += [project.get(MCP_KEY, {}) for project in projects.values() if isinstance(project, dict)]
+    return {name for group in groups for name in mcp_variables(group) if MCP_TOKEN_NAME.fullmatch(name)}
 
 
-def forget_tokens(tokens, config):
-    """The tokens with those no MCP server references any more taken out."""
-    referenced = referenced_tokens(config)
+def forget_tokens(tokens, config, proto=None):
+    """The tokens of a level with those no MCP server of the level references any more taken out."""
+    referenced = referenced_tokens(config, proto)
     return tokens if referenced is None else {name: value for name, value in tokens.items() if name in referenced}
 
 
@@ -4757,14 +4777,15 @@ def show_mcp(proto, config):
     path = mcp_path(proto, config)
     shown = {"level": GLOBAL if proto is None else PROTO, "proto": proto, "path": str(path), "sha256": "none",
              "error": None, "committed": None if proto is None else is_committed(config_dir(proto, config), path),
-             "servers": [], "tokens_file": str(config["mcp_tokens_file"])}
+             "servers": [], "tokens_file": str(tokens_path(config, proto))}
     try:
         _, servers, shown["sha256"] = read_mcp(path, proto)
     except NebulaError as error:
         shown["error"] = str(error)
         shown["sha256"] = read_config_file(path)[1] if proto is not None else "none"
         servers = {}
-    tokens = read_tokens(config)
+    # A server of a Proto finds the global tokens too, as its enclosure gets them; a global one never those of a Proto.
+    tokens = read_tokens(config) if proto is None else proto_tokens(config, proto)
     for name, server in servers.items():
         variables = [{"name": variable, "token": bool(MCP_TOKEN_NAME.fullmatch(variable)),
                       "present": variable in tokens if MCP_TOKEN_NAME.fullmatch(variable) else variable in os.environ}
@@ -4829,7 +4850,7 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
             raise NebulaError(f"no MCP server named '{name}' in {path}")
         if new and name in servers:
             raise NebulaError(f"an MCP server named '{name}' is already in {path}: edit it instead")
-        current = read_tokens(config)
+        current = read_tokens(config, proto)
         next_tokens = {token: value for token, value in current.items() if tokens.get(token, value) is not None}
         next_tokens.update({token: value for token, value in tokens.items() if value is not None})
         global_level = proto is None
@@ -4848,9 +4869,9 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
                 write_project_approval(config_dir(proto, config), *approval)
         except OSError as error:
             raise NebulaError(f"cannot write {path}: {error}") from None
-        kept = forget_tokens(next_tokens, config)
+        kept = forget_tokens(next_tokens, config, proto)
         if kept != current:
-            write_tokens(kept, config)
+            write_tokens(kept, config, proto)
     done = f"Wrote the MCP server {name} in {path}" if server is not None else f"Removed the MCP server {name} from {path}"
     if global_level:
         print(f"{done}: every Claude session reads it once restarted, the Nursery and the Pulsars included")
@@ -4870,16 +4891,51 @@ def set_mcp(name, proto, expect, text, config, new=False):
     change_mcp(name, proto, expect, given["server"], given.get("tokens", {}), config, new)
 
 
-def forget_proto_tokens(config):
-    """After the deletion of a Proto: the tokens only its .mcp.json referenced go. Never fails the deletion."""
+def forget_proto_tokens(proto, config):
+    """After the deletion of a Proto: its tokens go, so that a Proto of the same name created later never finds
+    them. Never fails the deletion."""
     try:
         with config_lock(config):
-            tokens = read_tokens(config)
-            kept = forget_tokens(tokens, config)
-            if kept != tokens:
-                write_tokens(kept, config)
-    except NebulaError as error:
+            tokens_path(config, proto).unlink(missing_ok=True)
+    except (NebulaError, OSError) as error:
         print(f"Could not forget the tokens of its MCP servers: {error}", file=sys.stderr)
+
+
+def migrate_tokens(config):
+    """Moves the tokens of the MCP servers of the Protos out of the global tokens file, where they all were before
+    each Proto had its own (ADR 0022): each goes to every Proto whose .mcp.json references it, unless that Proto
+    already has its own of that name; it stays global while a global server references it, then reaching every
+    enclosure; one nothing references goes. Nothing moves while a file cannot be read. Returns the report lines and
+    whether some tokens are left to move."""
+    with config_lock(config):
+        tokens = read_tokens(config)
+        if not tokens:
+            return [], False
+        global_names = referenced_tokens(config)
+        protos, unread = {}, []
+        for folder in proto_folders(config["protos_dir"]):
+            if not NAME_PATTERN.fullmatch(folder.name) or folder.name == NURSERY:
+                continue
+            protos[folder.name] = referenced_tokens(config, folder.name)
+            if protos[folder.name] is None:
+                unread.append(str(folder / MCP_PROJECT_FILE))
+        if global_names is None:
+            unread.insert(0, str(pathlib.Path.home() / ".claude.json"))
+        if unread:
+            return [f"Could not move the tokens of the MCP servers of the Protos out of the global tokens: cannot read "
+                    f"{', '.join(unread)} (no JSON object, or a symbolic link); fix it, then run nebula proto migrate "
+                    "again"], True
+        moved = []
+        for proto, names in sorted(protos.items()):
+            given = {name: value for name, value in tokens.items() if name in names and name not in global_names}
+            if given:
+                write_tokens({**given, **read_tokens(config, proto)}, config, proto)
+                moved.append(proto)
+        kept = {name: value for name, value in tokens.items() if name in global_names}
+        if kept != tokens:
+            write_tokens(kept, config)
+    lines = [f"Moved the tokens of their MCP servers out of the global tokens: {', '.join(moved)}"] if moved else []
+    return lines, False
 
 
 # The plugins of Claude of a level (ADR 0021), through the CLI of Claude Code itself, claude plugin: global,
@@ -5207,8 +5263,9 @@ def parse_arguments():
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
     actions.add_parser(
         "migrate", help="move the volumes to the storage of userns-remap, give the Protos to the root of the "
-                        "containers, move the exposed Protos to their own networks, and report the compose files the "
-                        "guard would refuse; changes nothing a second time",
+                        "containers, move the exposed Protos to their own networks, report the compose files the "
+                        "guard would refuse, and move the MCP tokens of the Protos into their own files; changes "
+                        "nothing a second time",
     )
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
