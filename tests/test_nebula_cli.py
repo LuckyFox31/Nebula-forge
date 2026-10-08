@@ -199,7 +199,7 @@ fi
 # Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
 #!/bin/sh
-echo "docker $* @ $PWD" >> "$FAKE_LOG"
+echo "docker $* @ $PWD${DOCKER_HOST:+ via $DOCKER_HOST}" >> "$FAKE_LOG"
 for last; do :; done
 case "$1 $2" in
   "network create"|"network connect"|"network disconnect"|"network rm")
@@ -2624,6 +2624,22 @@ class NebulaCliTest(unittest.TestCase):
         result = self.start_with("--origin", "observatory", web={"image": "nginx", "privileged": True})
         self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
         self.assertEqual(self.activity_entries(), [])
+
+    def test_launches_the_compose_file_through_the_docker_the_warden_gives(self):
+        # From an enclosure, the warden runs nebula with the socket of Docker of the Proto: docker compose meets its
+        # policy, and the enclosure joins the networks of the containers started; the rest of Docker is the platform's.
+        self.add_compose_proto("shop")
+        self.expose("shop", "web", "--port", "80")
+        self.log.write_text("")
+        socket = f"unix://{self.root / 'shop.sock'}"
+        for command in (("start", "--origin=session", "shop"), ("restart", "--origin=session", "shop", "web"),
+                        ("stop", "shop"), ("unexpose", "--origin=session", "shop", "web")):
+            result = self.nebula("proto", *command, NEBULA_COMPOSE_HOST=socket, FAKE_RUNNING="web")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        compose = [call for call in self.calls() if call.startswith("docker compose ")]
+        self.assertTrue(compose)
+        self.assertEqual([call for call in compose if not call.endswith(f" via {socket}")], [])
+        self.assertEqual([call for call in self.calls() if call.startswith("docker network") and " via " in call], [])
 
     def test_leaves_the_refusals_asked_from_an_enclosure_to_the_warden(self):
         # The warden writes in Activity each command an enclosure asks for, refused or not: once only.

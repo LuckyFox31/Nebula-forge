@@ -245,6 +245,11 @@ NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{e
 # the actions they ask for in Activity themselves, refused or not.
 ORIGINS = ("cli", "eyepiece", "observatory", "session")
 DEFAULT_ORIGIN = "cli"
+# The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
+# of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
+# enclosure joins the networks of the containers it starts. The rest of Docker (Traefik, the networks of the Previews,
+# the throwaway containers of nebula) stays the platform's.
+COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
 SELF_RECORDING_ORIGINS = ("observatory", "session")
 # The namespaces a container may share with the server (host) or another container (container:<name>):
 # the guard of the compose files lets a service share them only with a service of its own compose file.
@@ -426,7 +431,10 @@ def managed_settings(text, path):
 
 
 def run(*command, cwd=None, input=None):
-    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input)
+    environment = None
+    if command[:2] == ("docker", "compose") and (host := os.environ.get(COMPOSE_HOST_VARIABLE)):
+        environment = {**os.environ, "DOCKER_HOST": host}
+    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input, env=environment)
 
 
 def write_atomically(path, text, mode):
