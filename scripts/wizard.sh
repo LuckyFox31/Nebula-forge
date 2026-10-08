@@ -628,8 +628,8 @@ say ""
 run_part wizard-code-server.sh
 
 stage "Part 5 · GitHub"
-say "scripts/wizard-github.sh walks you through the ${BOLD}organization of the Protos${RESET} and its"
-say "${BOLD}fine-grained token${RESET}, in the Vault, then installs the development tools on the server."
+say "scripts/wizard-github.sh walks you through the ${BOLD}organization of the Protos${RESET} and creates its"
+say "${BOLD}GitHub App${RESET} in one click, its key in the Vault, then installs the development tools on the server."
 say ""
 run_part wizard-github.sh
 
