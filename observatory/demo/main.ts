@@ -62,6 +62,9 @@ const past = [
   { at: now - 50 * MINUTE, action: "expose", proto: "atlas", service: "tiles", origin: "session", result: "succeeded", error: null },
   // Asked by the Claude session of atlas from its enclosure, on another Proto: the warden refused it.
   { at: now - 45 * MINUTE, action: "nebula", proto: "atlas", service: null, origin: "session", result: "failed", error: "the enclosure of atlas acts on atlas alone: nebula proto stop shop is refused." },
+  // Asked by the Nursery from its enclosure: the warden wrote the creation, and refused it the inside of a Proto.
+  { at: now - 44 * MINUTE, action: "create", proto: "sketch", service: null, origin: "nursery", result: "succeeded", error: null },
+  { at: now - 43 * MINUTE, action: "nebula", proto: null, service: null, origin: "nursery", result: "failed", error: "nebula proto show shop is refused in the Nursery: the Nursery creates and lists the Protos, and never sees into one: the Claude session of a Proto acts on it, from its enclosure. Here, nebula offers proto create and proto list: nebula --help." },
   { at: now - 40 * MINUTE, action: "pulsars-resume-all", proto: null, service: null, result: "succeeded", error: null },
   { at: now - 30 * MINUTE, action: "skill-add", proto: null, service: null, skills: ["grilling", "tdd"], source: "mattpocock/skills", result: "succeeded", error: null },
   { at: now - 20 * MINUTE, action: "skill-add", proto: "shop", service: null, skills: ["deploy-stellar"], source: "nebula-protos/house-skills", result: "succeeded", error: null },

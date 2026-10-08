@@ -4,7 +4,8 @@ nebula, a pair of sockets per Proto.
 
     nebula-warden                serve: one socket of Docker and one socket of commands per Proto,
                                  <sockets_dir>/<proto>/docker.sock and commands.sock, for as long as the folder of
-                                 the Proto exists
+                                 the Proto exists; and the socket of commands of the Nursery alone,
+                                 <sockets_dir>/nursery/commands.sock
 
 docker and docker compose, pointed at the socket of a Proto (DOCKER_HOST=unix://.../docker.sock), work as
 usual on the Compose project of that Proto, the project named after it: the warden knows the Proto by the
@@ -52,6 +53,12 @@ configuration of Claude, the Skills, the Pulsars, the creation, list and deletio
 each refusal is written in Activity, with the origin session; a reading, a token included, is not. nebula
 launches the compose file of the Proto through its socket of Docker: what docker compose asks for meets the policy
 of the warden, as in the enclosure, and the enclosure joins the networks of the containers it starts.
+
+The Nursery, in its own enclosure, is a counter (ADR 0029): it has a socket of commands, and no socket of Docker. Its
+nebula (role nursery) may create a Proto, which the CLI makes whole (its repository by the GitHub App, its folder, its
+enclosure and its Claude session), and list the Protos; anything else is refused with exit status 6, the state of a
+Proto, the token of a repository and the actions on a Proto included: the Nursery never sees into a Proto. Each
+creation and each refusal is written in Activity, with the origin nursery; the list is not.
 
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.
@@ -108,6 +115,8 @@ REQUEST_TIMEOUT = 5
 # with this origin, and with this action what it was refused.
 SESSION_ROLE = "session"
 COMMAND_ACTION = "nebula"
+# The caller of the socket of commands of the Nursery, in its enclosure: the origin of what it asks, in Activity.
+NURSERY_ROLE = "nursery"
 # The exit status of a command refused in an enclosure, and of one the warden could not read.
 REFUSED_STATUS = 6
 USAGE_STATUS = 2
@@ -141,6 +150,12 @@ PLATFORM_PROTO_ACTIONS = {
     "migrate": "the platform alone migrates the Protos",
     "logs": "docker compose logs prints them, in the folder of the Proto",
 }
+# What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
+NURSERY_ACTIONS = ("create", "list")
+NURSERY_OFFERED = "proto create and proto list"
+NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
+                        "Proto acts on it, from its enclosure")
+NURSERY_GITHUB_REASON = "the Nursery has no repository: the platform creates that of each new Proto"
 # Each command the warden runs for the session: who asks, as the CLI notes the refusal of its guard (the warden
 # writes it itself, once).
 ORIGIN_OPTION = f"--origin={SESSION_ROLE}"
@@ -1123,7 +1138,8 @@ def platform_reason(proto, arguments):
 
 def session_command(proto, arguments):
     """The command of the nebula CLI that the session of the Proto asks for, its options before -- and its names
-    after, and the action Activity notes (None for a reading); raises Answer for anything else."""
+    after, the action Activity notes (None for a reading), the Proto and the service it is on; raises Answer for
+    anything else."""
     reason = platform_reason(proto, arguments)
     if reason is not None:
         raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the enclosure of {proto}: "
@@ -1131,7 +1147,7 @@ def session_command(proto, arguments):
     parser, expose = session_parser(proto)
     asked = parser.parse_args(arguments)
     if asked.command == "github":
-        return GITHUB_TOKEN, None, None
+        return GITHUB_TOKEN, None, proto, None
     service = getattr(asked, "service", None)
     names = [asked.proto, *([service] if service else [])]
     if asked.proto != proto:
@@ -1139,24 +1155,87 @@ def session_command(proto, arguments):
                                             f"{asked.action} {shlex.join(names)} is refused.")
     action = asked.action
     if action == "show":
-        return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, None
+        return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, proto, None
     if action == "expose" and asked.propose:
         if asked.subdomain is not None or asked.port is not None:
             expose.error("--propose proposes the subdomain and the port: give neither --subdomain nor --port")
-        return ["proto", "expose", "--propose", "--", *names], None, None
+        return ["proto", "expose", "--propose", "--", *names], None, proto, None
     options = [] if action == "stop" else [ORIGIN_OPTION]
     if action == "expose":
         # Nobody answers a question in an enclosure: without --port, the service declares its port, or nebula says so.
         options = ["--no-input", *options]
         options += [f"--subdomain={asked.subdomain}"] if asked.subdomain is not None else []
         options += [f"--port={asked.port}"] if asked.port is not None else []
-    return ["proto", action, *options, "--", *names], action, service
+    return ["proto", action, *options, "--", *names], action, proto, service
+
+
+def nursery_parser():
+    """What the Nursery may ask, in the words of the nebula CLI."""
+    parser = CommandParser(
+        prog="nebula",
+        description="nebula in the Nursery: it creates the Protos and lists them, and never sees into one. The work "
+                    "on a Proto goes on in its own Claude session; the rest is done from the Observatory.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto}")
+    actions = commands.add_parser("proto", help="create a Proto, or list them").add_subparsers(dest="action",
+                                                                                               required=True)
+    create = actions.add_parser("create", help="create a Proto: its repository on GitHub, its folder, its enclosure "
+                                               "and its Claude session, named after it in the Claude app")
+    create.add_argument("name", help="lowercase letters, digits and dashes; also its subdomain")
+    create.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
+    listing = actions.add_parser("list", help="list the Protos, their Previews and their Claude session")
+    listing.add_argument("--json", action="store_true", help="print them in JSON")
+    return parser
+
+
+def nursery_reason(arguments):
+    """Why what the arguments ask is refused in the Nursery; None for what it may ask, or what its grammar alone can
+    tell."""
+    words = [argument for argument in arguments if not argument.startswith("-")]
+    if not words:
+        return None
+    if words[0] == "github":
+        return NURSERY_GITHUB_REASON
+    if words[0] != "proto":
+        return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
+    if len(words) > 1 and words[1] not in NURSERY_ACTIONS:
+        return PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in ("delete", "migrate") else NURSERY_PROTO_REASON
+    return None
+
+
+def nursery_command(_, arguments):
+    """The command of the nebula CLI that the Nursery asks for, as session_command gives it: a creation is an action
+    on the new Proto, the list a reading; raises Answer for anything else."""
+    reason = nursery_reason(arguments)
+    if reason is not None:
+        raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Nursery: {reason}. "
+                                            f"Here, nebula offers {NURSERY_OFFERED}: nebula --help.")
+    asked = nursery_parser().parse_args(arguments)
+    if asked.action == "list":
+        return ["proto", "list", *(["--json"] if asked.json else [])], None, None, None
+    return ["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None
+
+
+class Role:
+    """Who calls a socket of commands: the origin of what it asks in Activity, what it may ask, and whether it has a
+    socket of Docker, that of its Proto."""
+
+    def __init__(self, name, command, docker):
+        self.name = name
+        self.command = command
+        self.docker = docker
+
+
+SESSION = Role(SESSION_ROLE, session_command, docker=True)
+NURSERY_COUNTER = Role(NURSERY_ROLE, nursery_command, docker=False)
 
 
 def run_cli(proto, command, config):
-    """Runs the nebula CLI of the platform for the enclosure of a Proto, docker compose through the socket of Docker of
-    the Proto: its status, output and errors. One that runs too long is stopped, with what it started."""
-    environment = {**os.environ, COMPOSE_HOST_VARIABLE: f"unix://{config['sockets_dir'] / proto / SOCKET_NAME}"}
+    """Runs the nebula CLI of the platform for an enclosure, for that of a Proto docker compose through the socket of
+    Docker of the Proto: its status, output and errors. One that runs too long is stopped, with what it started."""
+    environment = dict(os.environ)
+    if proto is not None:
+        environment[COMPOSE_HOST_VARIABLE] = f"unix://{config['sockets_dir'] / proto / SOCKET_NAME}"
     try:
         process = subprocess.Popen([config["nebula_cli"], *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=environment)
@@ -1180,7 +1259,7 @@ def failure_message(status, stdout, stderr):
 
 
 class CommandConnection(socketserver.StreamRequestHandler):
-    """A command of nebula from the enclosure of a Proto: one request, one answer."""
+    """A command of nebula from an enclosure: one request, one answer."""
 
     def handle(self):
         server = self.server
@@ -1188,14 +1267,14 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.connection.settimeout(REQUEST_TIMEOUT)
             arguments = self.read_request()
             self.connection.settimeout(None)
-            command, action, service = server.command(server.proto, arguments)
+            command, action, proto, service = server.role.command(server.proto, arguments)
             if command == GITHUB_TOKEN:
                 self.reply(*server.github_token())
                 return
         except Answer as answer:
             if answer.status == REFUSED_STATUS:
-                log(f"{server.proto}: refused the command: {answer.stderr}")
-                record(server.proto, COMMAND_ACTION, None, server.role, answer.stderr, server.config)
+                log(f"{server.name}: refused the command: {answer.stderr}")
+                record(server.proto, COMMAND_ACTION, None, server.role.name, answer.stderr, server.config)
                 self.reply(answer.status, "", f"nebula: error: {answer.stderr}\n")
             else:
                 self.reply(answer.status, answer.stdout, answer.stderr)
@@ -1203,7 +1282,7 @@ class CommandConnection(socketserver.StreamRequestHandler):
         status, stdout, stderr = run_cli(server.proto, command, server.config)
         if action is not None:
             error = None if status == 0 else failure_message(status, stdout, stderr)
-            record(server.proto, action, service, server.role, error, server.config)
+            record(proto, action, service, server.role.name, error, server.config)
         self.reply(status, stdout, stderr)
 
     def read_request(self):
@@ -1229,14 +1308,14 @@ class CommandConnection(socketserver.StreamRequestHandler):
 
 
 class CommandsSocket(socketserver.ThreadingUnixStreamServer):
-    """The socket of commands of a Proto: the role of its caller, and what that role may ask."""
+    """A socket of commands: the role of its caller, and the Proto it is of, None for the Nursery."""
 
     daemon_threads = True
 
-    def __init__(self, path, proto, role, command, config):
-        self.proto = proto
+    def __init__(self, path, name, role, config):
+        self.name = name
         self.role = role
-        self.command = command
+        self.proto = name if role.docker else None
         self.config = config
         self.token = None
         self.token_lock = threading.Lock()
@@ -1263,7 +1342,8 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
 
 
 class Warden:
-    """One socket per Proto, opened when its folder appears, closed when it goes."""
+    """The sockets of each Proto, opened when its folder appears, closed when it goes; and that of the Nursery, always
+    open."""
 
     def __init__(self, config):
         self.config = config
@@ -1276,22 +1356,27 @@ class Warden:
                     if folder.is_dir() and NAME_PATTERN.fullmatch(folder.name) and folder.name != NURSERY}
         except OSError as error:
             log(f"cannot list the Protos in {self.config['protos_dir']}: {error}")
-            return set(self.sockets)
+            return set(self.sockets) - {NURSERY}
 
-    def open(self, proto):
-        folder = self.config["sockets_dir"] / proto
+    def wanted(self):
+        """The role of the caller of each folder of sockets: the session of each Proto, and the Nursery."""
+        return {**{proto: SESSION for proto in self.protos()}, NURSERY: NURSERY_COUNTER}
+
+    def open(self, name, role):
+        folder = self.config["sockets_dir"] / name
         folder.mkdir(mode=0o755, exist_ok=True)
         folder.chmod(0o755)
+        sockets = [(COMMANDS_SOCKET_NAME, lambda path: CommandsSocket(path, name, role, self.config))]
+        if role.docker:
+            sockets.insert(0, (SOCKET_NAME, lambda path: ProtoSocket(path, Scope(name, self.config))))
         servers = []
         try:
-            for name, create in ((SOCKET_NAME, lambda path: ProtoSocket(path, Scope(proto, self.config))),
-                                 (COMMANDS_SOCKET_NAME,
-                                  lambda path: CommandsSocket(path, proto, SESSION_ROLE, session_command, self.config))):
-                path = folder / name
+            for socket_name, create in sockets:
+                path = folder / socket_name
                 path.unlink(missing_ok=True)
                 servers.append(create(path))
-                # The enclosure of the Proto connects as the root of its containers: the folder of the sockets of the
-                # Proto is mounted there alone, and the folder of the sockets is dev's own.
+                # The enclosure connects as the root of its containers: its folder of sockets is mounted there alone,
+                # and the folder of the sockets is dev's own.
                 path.chmod(0o666)
         except OSError:
             for server in servers:
@@ -1299,41 +1384,41 @@ class Warden:
             raise
         for server in servers:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
-                             name=f"{proto}/{pathlib.Path(server.server_address).name}", daemon=True).start()
-        self.sockets[proto] = servers
-        log(f"{proto}: socket of Docker and socket of commands in {folder}")
+                             name=f"{name}/{pathlib.Path(server.server_address).name}", daemon=True).start()
+        self.sockets[name] = servers
+        log(f"{name}: {'socket of Docker and socket' if role.docker else 'socket'} of commands in {folder}")
 
-    def close(self, proto, gone=True):
-        """Closes the sockets of a Proto. Their folder goes with the Proto only: the enclosure of the Proto mounts it,
-        and finds the sockets the warden opens there again once restarted."""
-        for server in self.sockets.pop(proto):
+    def close(self, name, gone=True):
+        """Closes the sockets of a Proto, or of the Nursery. Their folder goes with the Proto only: the enclosure mounts
+        it, and finds the sockets the warden opens there again once restarted."""
+        for server in self.sockets.pop(name):
             server.shutdown()
             server.server_close()
-        folder = self.config["sockets_dir"] / proto
-        for name in (SOCKET_NAME, COMMANDS_SOCKET_NAME):
-            (folder / name).unlink(missing_ok=True)
+        folder = self.config["sockets_dir"] / name
+        for socket_name in (SOCKET_NAME, COMMANDS_SOCKET_NAME):
+            (folder / socket_name).unlink(missing_ok=True)
         if gone:
             with contextlib.suppress(OSError):
                 folder.rmdir()
-        log(f"{proto}: sockets closed")
+        log(f"{name}: sockets closed")
 
     def scan(self):
-        protos = self.protos()
-        for proto in sorted(protos - set(self.sockets)):
+        wanted = self.wanted()
+        for name in sorted(set(wanted) - set(self.sockets)):
             try:
-                self.open(proto)
+                self.open(name, wanted[name])
             except OSError as error:
-                log(f"{proto}: cannot open its socket: {error}")
-        for proto in sorted(set(self.sockets) - protos):
-            self.close(proto)
+                log(f"{name}: cannot open its socket: {error}")
+        for name in sorted(set(self.sockets) - set(wanted)):
+            self.close(name)
 
     def serve(self):
         self.config["sockets_dir"].mkdir(mode=0o755, parents=True, exist_ok=True)
         while not self.stopping.is_set():
             self.scan()
             self.stopping.wait(self.config["scan_interval"])
-        for proto in list(self.sockets):
-            self.close(proto, gone=False)
+        for name in list(self.sockets):
+            self.close(name, gone=False)
 
 
 def main():

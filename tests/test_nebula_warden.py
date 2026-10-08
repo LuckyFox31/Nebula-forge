@@ -689,13 +689,23 @@ class Sockets(WardenTest):
         self.assertEqual(folder.stat().st_ino, before)
         self.assertEqual(self.request("GET", f"{API}/_ping")[0], 200)
 
-    def test_gives_no_socket_to_the_nursery_nor_to_what_is_not_a_proto(self):
+    def test_gives_no_socket_of_a_proto_to_the_nursery_nor_to_what_is_not_a_proto(self):
         (self.protos_dir / "nursery").mkdir()
         (self.protos_dir / "Not_A_Name").mkdir()
         (self.protos_dir / "CLAUDE.md").write_text("instructions")
         (self.protos_dir / "late").mkdir()
         self.wait_for(lambda: self.socket("late").exists(), "the socket of late")
-        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()), ["blog", "late", "shop"])
+        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()), ["blog", "late", "nursery", "shop"])
+        # The Nursery has its socket of commands alone: no Docker, a folder of a Proto or not.
+        self.assertEqual(sorted(path.name for path in (self.sockets_dir / "nursery").iterdir()), ["commands.sock"])
+
+    def test_opens_the_socket_of_commands_of_the_nursery_without_a_folder_and_keeps_it(self):
+        self.wait_for(lambda: self.commands_socket("nursery").exists(), "the socket of commands of the Nursery")
+        self.assertEqual(oct(self.commands_socket("nursery").stat().st_mode & 0o777), "0o666")
+        self.assertFalse(self.socket("nursery").exists())
+        self.assertFalse((self.protos_dir / "nursery").exists())
+        time.sleep(0.3)
+        self.assertTrue(self.commands_socket("nursery").exists())
 
     def test_knows_the_proto_by_its_socket(self):
         self.docker.add_container("shop-web-1", {PROJECT: "shop", SERVICE: "web"})
@@ -1021,8 +1031,8 @@ class CreationPolicy(ProtoObjects):
         self.docker.add_image("shop-api", {PROJECT: "shop"})
         self.assertRefused("DELETE", "/images/shop-api?force=1", says=["with force is refused"])
 
-class Commands(WardenTest):
-    """The socket of commands of the enclosure of a Proto, as the nebula of the enclosure reaches it."""
+class CommandsTest(WardenTest):
+    """A socket of commands, as the nebula of an enclosure reaches it."""
 
     def nebula(self, *arguments, proto="shop"):
         """nebula in the enclosure of a Proto: its status, output and errors."""
@@ -1046,6 +1056,10 @@ class Commands(WardenTest):
             self.assertIn(text, result.stderr)
         self.assertEqual(self.cli_called(), [], f"nebula {' '.join(arguments)} must not reach the CLI")
         return result.stderr
+
+
+class Commands(CommandsTest):
+    """The socket of commands of the enclosure of a Proto."""
 
     def test_relays_each_command_of_the_session_to_the_cli_on_its_proto(self):
         cases = (
@@ -1267,6 +1281,106 @@ class Commands(WardenTest):
         self.wait_for(lambda: self.commands_socket("late").exists(), "the socket of commands of late")
         shutil.rmtree(self.protos_dir / "late")
         self.wait_for(lambda: not (self.sockets_dir / "late").exists(), "the end of the sockets of late")
+
+
+class NurseryCommands(CommandsTest):
+    """The socket of commands of the Nursery: it creates and lists the Protos, and sees nothing of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.wait_for(lambda: self.commands_socket("nursery").exists(), "the socket of commands of the Nursery")
+
+    def nursery(self, *arguments):
+        return self.nebula(*arguments, proto="nursery")
+
+    def assertNurseryRefused(self, *arguments, says=()):
+        return self.assertCommandRefused(*arguments, proto="nursery",
+                                         says=["refused in the Nursery", "proto create and proto list", *says])
+
+    def test_relays_the_creation_and_the_list_of_the_protos_to_the_cli(self):
+        cases = (
+            (("proto", "create", "notes"), ["proto", "create", "--", "notes"]),
+            (("proto", "create", "--local", "notes"), ["proto", "create", "--local", "--", "notes"]),
+            (("proto", "create", "--", "notes"), ["proto", "create", "--", "notes"]),
+            (("proto", "list",), ["proto", "list"]),
+            (("proto", "list", "--json"), ["proto", "list", "--json"]),
+        )
+        for arguments, relayed in cases:
+            with self.subTest(arguments=arguments):
+                self.cli_calls.unlink(missing_ok=True)
+                result = self.nursery(*arguments)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(self.cli_called(), [relayed])
+
+    def test_gives_the_cli_no_docker_of_a_proto(self):
+        self.nursery("proto", "create", "notes")
+        self.nursery("proto", "list", "--json")
+        self.assertEqual(pathlib.Path(f"{self.cli_calls}.compose").read_text().splitlines(), ["", ""])
+
+    def test_writes_each_creation_in_activity_on_its_proto_and_never_the_list(self):
+        self.nursery("proto", "list")
+        self.nursery("proto", "create", "notes")
+        self.answer_with(stderr="nebula: error: the repository my-protos/blog already exists on GitHub\n", status=1)
+        result = self.nursery("proto", "create", "blog")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists", result.stderr)
+        self.assertEqual(self.activity_entries(), [
+            ("create", "notes", None, "nursery", "succeeded", None),
+            ("create", "blog", None, "nursery", "failed", "the repository my-protos/blog already exists on GitHub"),
+        ])
+
+    def test_leaves_the_names_to_the_cli(self):
+        # After "--", even "-x" is a name, which the CLI refuses as any invalid one.
+        self.answer_with(stderr="nebula: error: invalid name '-x'\n", status=1)
+        self.assertEqual(self.nursery("proto", "create", "--", "-x").returncode, 1)
+        self.assertEqual(self.cli_called(), [["proto", "create", "--", "-x"]])
+
+    def test_refuses_whatever_would_see_or_change_a_proto(self):
+        for arguments, says in (
+            (("proto", "show", "shop"), "creates and lists the Protos, and never sees into one"),
+            (("proto", "start", "shop"), "creates and lists the Protos, and never sees into one"),
+            (("proto", "expose", "shop", "web"), "creates and lists the Protos, and never sees into one"),
+            (("proto", "logs", "shop", "web"), "creates and lists the Protos, and never sees into one"),
+            (("proto", "delete", "shop"), "deleted from the Observatory"),
+            (("proto", "migrate"), "the platform"),
+            (("github", "token"), "the Nursery has no repository"),
+            (("github", "token", "shop"), "the Nursery has no repository"),
+            (("guests", "write", "--expect", "none"), "the Guests are managed from the Observatory"),
+            (("config", "show", "--global"), "the configuration of Claude"),
+            (("skill", "list"), "Skills"),
+            (("pulsar", "create", "shop", "nightly", "--shell", "true", "--schedule", "daily"), "the Pulsars"),
+            (("session", "restart", "shop"), "the Claude sessions"),
+            (("docker", "clean"), "the Observatory"),
+            (("volume", "list"), "the Observatory"),
+            (("activity", "record"), "nebula offers nothing else here"),
+        ):
+            with self.subTest(arguments=arguments):
+                message = self.assertNurseryRefused(*arguments, says=[says])
+                self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
+        self.assertEqual(len(self.activity_entries()), 16)
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+
+    def test_passes_no_option_the_nursery_does_not_offer(self):
+        for arguments in (("proto", "create"), ("proto", "create", "a", "b"), ("proto", "list", "extra"),
+                          ("proto", "create", "notes", "--origin", "session"), ("proto", "list", "--all")):
+            with self.subTest(arguments=arguments):
+                result = self.nursery(*arguments)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("usage: nebula", result.stderr)
+        self.assertEqual(self.cli_called(), [])
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_explains_what_the_nursery_offers(self):
+        result = self.nursery("--help")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("in the Nursery", result.stdout)
+        self.assertIn("create", result.stdout)
+        self.assertNotIn("expose", result.stdout)
+        self.assertEqual(self.cli_called(), [])
+
+    def test_the_sockets_of_a_proto_still_refuse_its_creation_and_the_list(self):
+        self.assertCommandRefused("proto", "create", "evil", says=["refused in the enclosure of shop", "the Nursery"])
+        self.assertCommandRefused("proto", "list", says=["refused in the enclosure of shop"])
 
 
 def compose_installed():

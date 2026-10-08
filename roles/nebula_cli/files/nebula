@@ -43,7 +43,9 @@
                                  restart it
     nebula session run <proto>   run the Claude session of a Proto in its enclosure until it ends, as
                                  claude-rc@<proto> does: Remote Control under the name of the Proto, in a
-                                 hardened container that only sees its folder (ADR 0027)
+                                 hardened container that only sees its folder (ADR 0027); nursery runs the
+                                 Nursery in its own, which sees no Proto: it creates and lists them by the
+                                 warden alone (ADR 0029)
     nebula github token [<proto>] [--json]
                                  print a token of the GitHub App of the platform, valid one hour: limited to
                                  the repository of the Proto, <organization>/<proto>, to push, pull and open
@@ -445,6 +447,8 @@ def load_config():
             "enclosure_managed_settings": pathlib.Path(section["enclosure_managed_settings"]),
             "platform_tools_dir": pathlib.Path(section["platform_tools_dir"]),
             "warden_wait": float(section.get("warden_wait", "30")),
+            "nursery_name": section["nursery_name"],
+            "nursery_instructions": pathlib.Path(section["nursery_instructions"]),
             "github_app_id": section["github_app_id"],
             "github_app_key": pathlib.Path(section["github_app_key"]),
             "github_api": section.get("github_api", GITHUB_API).rstrip("/"),
@@ -1958,9 +1962,10 @@ def session_action(action, name, config):
 # containers wrote them, and stop its own processes. Nothing else.
 ENCLOSURE_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL")
 # The socket of Docker of a Proto, opened by the warden in its runtime folder (warden role), and where the
-# enclosure finds it.
+# enclosure finds it; next to it, its socket of commands, the only one of the Nursery.
 WARDEN_SOCKETS = "nebula-warden"
 WARDEN_SOCKET = "docker.sock"
+WARDEN_COMMANDS_SOCKET = "commands.sock"
 ENCLOSURE_WARDEN_DIR = "/run/nebula-warden"
 # Claude Code reads its managed settings there, above every other setting.
 ENCLOSURE_MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json"
@@ -1988,6 +1993,10 @@ FOREIGN_KEYS = ("projects", "githubRepoPaths", "mcpServers")
 SESSION_FOLDERS = (".claude/file-history", ".claude/session-env")
 SESSION_FILES = ".claude/todos"
 CLAUDE_HISTORY = ".claude/history.jsonl"
+# The Nursery is a counter (ADR 0029): its enclosure mounts no Proto, its work folder is this empty folder of its home,
+# but for its instructions, read only; its socket of commands has the role nursery, and it has no Docker.
+NURSERY_FOLDER = "nursery"
+NURSERY_INSTRUCTIONS = "CLAUDE.md"
 
 
 def enclosure_name(proto, config):
@@ -2008,15 +2017,18 @@ def claude_project_key(folder):
     return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
 
 
-def warden_socket_dir(proto, config):
-    """The folder of the socket of Docker the warden opens for the Proto, once it is there."""
+def warden_socket_dir(name, config):
+    """The folder of the sockets the warden opens for a Proto, once its socket of Docker is there; for the Nursery, once
+    its socket of commands is."""
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    folder = pathlib.Path(runtime) / WARDEN_SOCKETS / proto
+    folder = pathlib.Path(runtime) / WARDEN_SOCKETS / name
+    socket_name, what = ((WARDEN_COMMANDS_SOCKET, "socket of commands for the Nursery") if name == NURSERY
+                         else (WARDEN_SOCKET, f"socket of Docker for {name}"))
     deadline = time.monotonic() + config["warden_wait"]
-    while not (folder / WARDEN_SOCKET).exists():
+    while not (folder / socket_name).exists():
         if time.monotonic() > deadline:
-            raise NebulaError(f"the warden has no socket of Docker for {proto} in {folder}: is nebula-warden "
-                              "running? systemctl --user status nebula-warden")
+            raise NebulaError(f"the warden has no {what} in {folder}: is nebula-warden running? "
+                              "systemctl --user status nebula-warden")
         time.sleep(0.1)
     return folder
 
@@ -2043,6 +2055,13 @@ def enclosure_claude_config(current, folder, dev_config):
     projects = config["projects"] = dict(config.get("projects") or {})
     projects[str(folder)] = {**(projects.get(str(folder)) or {}), "hasTrustDialogAccepted": True}
     return config
+
+
+def nursery_work(folder):
+    """The work folder of the Nursery, relative to its home, when the folder is it; None for the folder of a Proto,
+    which the enclosure mounts."""
+    work = pathlib.Path.home() / NURSERY_FOLDER
+    return work.relative_to(pathlib.Path.home()) if folder == work else None
 
 
 def seed_enclosure_home(staging, folder, dev_config):
@@ -2085,6 +2104,8 @@ def seed_enclosure_home(staging, folder, dev_config):
     config = enclosure_claude_config(seed, folder, dev_config)
     (staging / ".claude.json").write_text(json.dumps(config, indent=2) + "\n")
     (staging / ".claude.json").chmod(0o600)
+    if work := nursery_work(folder):
+        (staging / work).mkdir()
 
 
 # Puts the home of a new enclosure ($1) in place ($2), then gives it to the root of the containers ($3: its id).
@@ -2094,11 +2115,15 @@ find "$2" -exec chown -h "$3:$3" {} +
 chmod 700 "$2"
 """
 # Gives the home of an enclosure ($1) to the root of the containers ($3) when an interrupted start left it to dev,
-# then prints its ~/.claude.json ($2).
+# gives it back its work folder ($4, if any) when it lost it, then prints its ~/.claude.json ($2).
 READ_HOME_SCRIPT = """\
 if [ "$(stat -c %u:%g "$1")" != "$3:$3" ]; then
   find "$1" -exec chown -h "$3:$3" {} +
   chmod 700 "$1"
+fi
+if [ -n "$4" ] && [ ! -d "$4" ]; then
+  mkdir "$4"
+  chown "$3:$3" "$4"
 fi
 if [ -f "$2" ]; then cat "$2"; fi
 """
@@ -2128,7 +2153,9 @@ def prepare_enclosure_home(proto, folder, config, dev_config=None):
             result = in_container(GIVE_HOME_SCRIPT, staging, home, config["userns_uid"], mounts=[config["enclosures_dir"]])
         else:
             path = home / ".claude.json"
-            result = in_container(READ_HOME_SCRIPT, home, path, config["userns_uid"], mounts=[home])
+            work = nursery_work(folder)
+            result = in_container(READ_HOME_SCRIPT, home, path, config["userns_uid"], home / work if work else "",
+                                  mounts=[home])
             if result.returncode == 0:
                 try:
                     current = json.loads(result.stdout) if result.stdout.strip() else {}
@@ -2173,65 +2200,99 @@ def mount_option(source, target, read_only=False):
     return f"type=bind,src={source},dst={target}" + (",readonly" if read_only else "")
 
 
-def enclosure_options(proto, folder, socket_dir, mounts, tokens, config):
+def enclosure_options(name, folder, socket_dir, mounts, tokens, config):
+    """The options of docker create of the enclosure of a Proto, or of the Nursery: the Nursery has no folder of a
+    Proto to manage, hence no capability, no Docker and no git of GitHub."""
     home = pathlib.Path.home()
-    options = ["--rm", "--name", enclosure_name(proto, config), "--hostname", proto, "--init",
-               "--label", f"{ENCLOSURE_LABEL}={proto}", "--network", enclosure_network(proto),
+    is_proto = name != NURSERY
+    options = ["--rm", "--name", enclosure_name(name, config), "--hostname", name, "--init",
+               "--label", f"{ENCLOSURE_LABEL}={name}", "--network", enclosure_network(name),
                "--cap-drop", "ALL"]
-    options += [option for capability in ENCLOSURE_CAPABILITIES for option in ("--cap-add", capability)]
+    options += [option for capability in ENCLOSURE_CAPABILITIES if is_proto for option in ("--cap-add", capability)]
     options += ["--security-opt", "no-new-privileges", "--read-only",
                 "--tmpfs", "/tmp:rw,exec,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev",
                 # Remote Control redraws its screen on its output every second: never kept by Docker.
                 "--log-driver", "none"]
-    for mount in [mount_option(enclosure_home(proto, config), home), mount_option(folder, folder),
+    for mount in [mount_option(enclosure_home(name, config), home),
                   mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
                   mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
                   mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
         options += ["--mount", mount]
-    options += ["--env", f"HOME={home}", "--env", f"DOCKER_HOST=unix://{ENCLOSURE_WARDEN_DIR}/{WARDEN_SOCKET}",
-                "--env", f"GIT_CONFIG_COUNT={len(ENCLOSURE_GIT_SETTINGS)}"]
-    for index, (key, value) in enumerate(ENCLOSURE_GIT_SETTINGS):
-        options += ["--env", f"GIT_CONFIG_KEY_{index}={key}", "--env", f"GIT_CONFIG_VALUE_{index}={value}"]
+    options += ["--env", f"HOME={home}"]
+    if is_proto:
+        options += ["--env", f"DOCKER_HOST=unix://{ENCLOSURE_WARDEN_DIR}/{WARDEN_SOCKET}",
+                    "--env", f"GIT_CONFIG_COUNT={len(ENCLOSURE_GIT_SETTINGS)}"]
+        for index, (key, value) in enumerate(ENCLOSURE_GIT_SETTINGS):
+            options += ["--env", f"GIT_CONFIG_KEY_{index}={key}", "--env", f"GIT_CONFIG_VALUE_{index}={value}"]
     # By name: Docker takes their values from its own environment, never from its command line.
-    for name in sorted(tokens):
-        options += ["--env", name]
+    for token in sorted(tokens):
+        options += ["--env", token]
     options += ["--workdir", str(folder)]
     return options
 
 
 def run_enclosure(proto, config):
     """Runs the Claude session of a Proto in its enclosure until it ends, as claude-rc@<proto> does: Remote Control
-    under the name of the Proto, its sessions in the folder of the Proto (same-dir)."""
+    under the name of the Proto, its sessions in the folder of the Proto (same-dir). The Nursery runs in its own."""
     if proto == NURSERY:
-        raise NebulaError("the Nursery runs on the server, out of an enclosure, until it becomes a counter (#147)")
+        run_nursery(config)
+        return
     folder = existing_proto(proto, config)
     socket_dir = warden_socket_dir(proto, config)
     prepare_enclosure_home(proto, folder, config)
-    mounts = share_with_enclosures(config)
-    tokens = proto_tokens(config, proto)
-    name = enclosure_name(proto, config)
-    # What a session that ended badly left: docker start would refuse a second container of that name.
-    run("docker", "rm", "--force", name)
-    network = enclosure_network(proto)
-    if not docker_network_exists(network):
-        result = run("docker", "network", "create", "--label", f"{ENCLOSURE_LABEL}={proto}", network)
-        if result.returncode != 0 and not docker_network_exists(network):
-            raise NebulaError(f"could not create the network of the enclosure of {proto}: {result.stderr.strip()}")
-    command = [config["claude"], "remote-control", "--name", proto, "--spawn", "same-dir"]
-    environment = {**os.environ, **tokens}
-    result = subprocess.run(["docker", "create", *enclosure_options(proto, folder, socket_dir, mounts, tokens, config),
-                             config["enclosure_image"], *command], capture_output=True, text=True, env=environment)
-    if result.returncode != 0:
-        raise NebulaError(f"could not create the enclosure of {proto}: {result.stderr.strip()}")
+    mounts = [mount_option(folder, folder), *share_with_enclosures(config)]
+    create_enclosure(proto, proto, folder, socket_dir, mounts, proto_tokens(config, proto), config)
     # Claude reaches the containers of its Proto by their names, already running ones included; the warden joins
     # it to those started later.
+    name = enclosure_name(proto, config)
     result = run("docker", "network", "ls", "--quiet", "--filter", f"label={PROJECT_LABEL}={proto}")
     for project_network in result.stdout.split() if result.returncode == 0 else []:
         joined = run("docker", "network", "connect", project_network, name)
         if joined.returncode != 0:
             print(f"nebula: could not join {name} to {project_network}: {joined.stderr.strip()}", file=sys.stderr)
+    start_enclosure(proto, config)
+
+
+def run_nursery(config):
+    """Runs the Nursery in its enclosure until it ends (ADR 0029): a counter that creates and lists the Protos through
+    its socket of commands, and sees none of them. Its work folder is empty, but for its instructions; it gets the
+    global tokens of the MCP servers alone."""
+    socket_dir = warden_socket_dir(NURSERY, config)
+    work = pathlib.Path.home() / NURSERY_FOLDER
+    prepare_enclosure_home(NURSERY, work, config)
+    # Never without its instructions: the Nursery would not know what it is for. Ansible writes them (nebula_cli role).
+    if not config["nursery_instructions"].is_file():
+        raise NebulaError(f"the instructions of the Nursery are missing: {config['nursery_instructions']}; "
+                          "site.yml --tags nebula_cli writes them")
+    mounts = share_with_enclosures(config)
+    mounts.append(mount_option(config["nursery_instructions"], work / NURSERY_INSTRUCTIONS, read_only=True))
+    create_enclosure(NURSERY, config["nursery_name"], work, socket_dir, mounts, read_tokens(config), config)
+    start_enclosure(NURSERY, config)
+
+
+def create_enclosure(name, remote_name, folder, socket_dir, mounts, tokens, config):
+    """Creates the enclosure of a Proto, or of the Nursery, on its own network, for Remote Control under this name, in
+    this folder."""
+    subject = "the Nursery" if name == NURSERY else name
+    # What a session that ended badly left: docker start would refuse a second container of that name.
+    run("docker", "rm", "--force", enclosure_name(name, config))
+    network = enclosure_network(name)
+    if not docker_network_exists(network):
+        result = run("docker", "network", "create", "--label", f"{ENCLOSURE_LABEL}={name}", network)
+        if result.returncode != 0 and not docker_network_exists(network):
+            raise NebulaError(f"could not create the network of the enclosure of {subject}: {result.stderr.strip()}")
+    command = [config["claude"], "remote-control", "--name", remote_name, "--spawn", "same-dir"]
+    environment = {**os.environ, **tokens}
+    result = subprocess.run(["docker", "create", *enclosure_options(name, folder, socket_dir, mounts, tokens, config),
+                             config["enclosure_image"], *command], capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        raise NebulaError(f"could not create the enclosure of {subject}: {result.stderr.strip()}")
+
+
+def start_enclosure(name, config):
+    """Becomes docker start --attach of the enclosure: it runs until its session ends."""
     sys.stdout.flush()
-    os.execvp("docker", ["docker", "start", "--attach", name])
+    os.execvp("docker", ["docker", "start", "--attach", enclosure_name(name, config)])
 
 
 def remove_enclosure(proto, config):
@@ -5287,9 +5348,10 @@ def parse_arguments():
         session_parser = session_actions.add_parser(action, help=help_text)
         session_parser.add_argument("proto", help=f"a Proto, or {NURSERY} for the Nursery")
     session_run_parser = session_actions.add_parser(
-        "run", help="run the Claude session of a Proto in its enclosure until it ends, as claude-rc@<proto> does",
+        "run", help="run the Claude session of a Proto, or the Nursery, in its enclosure until it ends, as "
+                    "claude-rc@<proto> does",
     )
-    session_run_parser.add_argument("proto")
+    session_run_parser.add_argument("proto", help=f"a Proto, or {NURSERY} for the Nursery")
     github = commands.add_parser("github", help="GitHub, through the GitHub App of the platform (ADR 0028)")
     github_actions = github.add_subparsers(dest="action", required=True)
     token_parser = github_actions.add_parser(

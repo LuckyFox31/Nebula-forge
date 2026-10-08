@@ -248,6 +248,7 @@ const de: Messages = {
       eyepiece: "Aus dem Eyepiece",
       docker: "Über Docker",
       session: "Aus seiner Claude-Sitzung",
+      nursery: "Aus der Nursery",
     },
     guest: "Gast",
     filterProto: "Proto",

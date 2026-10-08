@@ -222,12 +222,12 @@ export function actionKey(target: ActionTarget): string {
 
 /**
  * Who asked for an action: the Observatory, which writes its own actions in Activity, a terminal through the
- * nebula CLI (cli), the Eyepiece, a Proto through its Docker (docker), or the Claude session of a Proto from its
- * enclosure (session). The CLI writes the refusals of its guard of the compose files, asked from a terminal or the
- * Eyepiece; the warden those of the requests of a Proto to its Docker (ADR 0026), and each command an enclosure
- * asks for, refused or not (ADR 0027).
+ * nebula CLI (cli), the Eyepiece, a Proto through its Docker (docker), the Claude session of a Proto from its
+ * enclosure (session), or the Nursery from its own (nursery). The CLI writes the refusals of its guard of the compose
+ * files, asked from a terminal or the Eyepiece; the warden those of the requests of a Proto to its Docker (ADR 0026),
+ * and each command an enclosure asks for, refused or not (ADR 0027, ADR 0029).
  */
-export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session"] as const;
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "nursery"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */

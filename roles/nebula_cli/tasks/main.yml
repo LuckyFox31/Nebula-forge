@@ -48,15 +48,31 @@
     mode: "0640"
   no_log: true
 
-# Claude reads it at the start of every session of the Nursery: it learns there how to create a
-# Proto. Owned by root: the Nursery reads it, but does not rewrite it.
+# Claude reads it at the start of every session of the Nursery: it learns there how to create a Proto. Owned by
+# root, mounted read only in the work folder of the Nursery, in its enclosure (ADR 0029): the Nursery reads it, but
+# does not rewrite it.
+- name: Create the folder of the instructions of the Nursery
+  ansible.builtin.file:
+    path: "{{ nebula_cli_nursery_instructions | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Tell the Nursery how to create a Proto
   ansible.builtin.template:
     src: CLAUDE.md.j2
-    dest: "{{ nebula_cli_protos_dir }}/CLAUDE.md"
+    dest: "{{ nebula_cli_nursery_instructions }}"
     owner: root
     group: root
     mode: "0644"
+  notify: Restart the Nursery
+
+# Where they were when the Nursery ran on the folder of the Protos, out of an enclosure.
+- name: Remove the instructions of the Nursery from the folder of the Protos
+  ansible.builtin.file:
+    path: "{{ nebula_cli_protos_dir }}/CLAUDE.md"
+    state: absent
 
 # Its two levels belong to dev, like ~/.config/nebula of the Observatory; ~/.local/state is created
 # by systemd for the Observatory, or here, owned by dev.

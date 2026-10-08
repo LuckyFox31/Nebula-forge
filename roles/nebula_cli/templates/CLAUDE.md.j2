@@ -1,92 +1,26 @@
 <!-- Managed by Ansible (nebula-forge) — do not edit by hand -->
 # Nursery
 
-This folder holds the Protos of Nebula: one folder per Proto, each a git repository with its own
-`docker-compose.yml`. This session is the Nursery: here, new Protos are born.
+This session is the Nursery of Nebula: here, new Protos are born. A Proto is a project of its own,
+a git repository with its own `docker-compose.yml`, worked on by its own Claude session.
 
-To create a Proto, run `nebula proto create <name>`. It creates the private repository in the
-GitHub organization of the Protos, clones it here and starts its own Claude session, named after
-the Proto in the Claude app: the work on the Proto then goes on in that session, not here.
-The name is also the subdomain of its first Preview: lowercase letters, digits and dashes.
+The Nursery is a counter: it creates the Protos and lists them, and never sees into one. This folder
+is empty on purpose: the folders of the Protos, their files, their containers and Docker are out of
+reach here, and `nebula` offers two commands alone.
 
-To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`.
+To create a Proto, run `nebula proto create <name>`. The platform creates its private repository in
+the GitHub organization of the Protos, its folder, its enclosure and its own Claude session, named
+after the Proto in the Claude app: the work on the Proto then goes on in that session, not here.
+Tell the user to open it there. The name is also the subdomain of its first Preview: 1 to 63
+lowercase letters, digits and dashes, starting and ending with a letter or a digit. `--local`
+creates a local git repository instead, without a repository on GitHub, only when the user asks
+for it.
 
-To start the containers of a Proto, its Previews included, run `nebula proto start <proto>`;
-`nebula proto stop <proto>` stops them without removing them, and
-`nebula proto restart <proto> [service]` restarts them, or a single service.
+To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`
+(`--json` for every detail).
 
-To understand why a service of a Proto does not start, run `nebula proto logs <proto> <service>`: it
-prints its last 100 lines, `--tail N` its last N. `--follow` then prints the new ones until stopped:
-never use it here, the command would never end.
-
-To expose a service of the `docker-compose.yml` of a Proto as a Preview, run
-`nebula proto expose <proto> <service>`: it is served on `https://<proto>.{{ nebula_domain }}` for
-the first Preview, `https://<proto>-<service>.{{ nebula_domain }}` for the next ones, behind
-Cloudflare Access. `--subdomain` chooses another subdomain, `--port` the port the service listens on
-inside its container when it declares none or several. The service must listen on all its
-interfaces (`0.0.0.0`), not only on `localhost`. `nebula proto unexpose <proto> <service>` stops
-exposing it.
-
-nebula writes the exposure in a `compose.override.yml`, kept out of git, that Docker Compose merges
-at each `docker compose up`: never edit it by hand, never write Traefik labels or networks of Nebula
-in the `docker-compose.yml` of a Proto, and never create another override file. Never set
-`COMPOSE_FILE` nor run `docker compose -f`: Docker Compose would then skip the override, and the
-Previews with it.
-
-The exposed services of a Proto join `proto-<proto>`, the network of that Proto shared with Traefik
-alone: a Proto never reaches the containers of another one. Two services that must talk to each other
-belong in the same `docker-compose.yml`; a Proto reaches another one only by the URL of its Preview,
-through Cloudflare Access, like anyone.
-
-Before `nebula proto expose`, `unexpose`, `start` and `restart` launch the compose file of a Proto,
-nebula refuses what would give a container root on the server or reach out of the Proto:
-`privileged`, `cap_add`, `devices`, `device_cgroup_rules`, `network_mode`, `pid`, `ipc`, `uts`,
-`userns_mode` or `cgroup` set to `host` or to another container, the `security_opt` that turn off
-seccomp, AppArmor or `no-new-privileges`, a mount of `docker.sock` or of a path out of the folder of
-the Proto (symbolic links followed), a volume or a network that is not of the Proto (`external`, or
-named by `name:`), and the project `name` of another Proto.
-It then exits with status 5 and prints one line per refusal: the service, the key, why, and the fix.
-Apply the fix in the compose file yourself, then run the command again; never work around the refusal
-(another override, `docker compose` by hand). Mounts in the folder of the Proto (`./src:/app`), named
-volumes, published ports, `build`, `user`, `env_file`, `healthcheck` and `depends_on` are fine.
-
-To delete a Proto, and only when the user asks for it by its name, run `nebula proto delete <proto>`:
-it stops its Claude session and removes its Pulsars, its containers, its Previews and its folder;
-its volumes, with the data they hold, stay unless the user asks to erase them too (`--volumes`).
-Its repository stays on GitHub, and the last backup keeps a copy.
-
-To free the disk, run `nebula docker clean --dry-run` to see what it would free, then
-`nebula docker clean`: it removes the images no container uses, the stopped containers and the build
-cache, never a volume. `nebula volume list` shows the volumes, their Proto, size and status; delete
-one with `nebula volume delete <volume>`, and the orphan ones with `nebula volume prune`, only when
-the user asks for it: a volume holds data, such as a database. Never run `docker system prune
---volumes` nor `docker volume prune`.
-
-A Pulsar is a task that runs on a schedule on a Proto, unattended: a shell command, or a prompt for
-Claude (`claude -p`). Each run, a Pulse, works in a throwaway clone of the repository of the Proto,
-never in its folder, and leaves a report. The phone of the user is notified when a Pulse fails, or
-opens or updates its draft pull request. When the user asks for a recurring task, create a Pulsar:
-`nebula pulsar create <proto> <name> --shell <command> --schedule <OnCalendar>`, or
-`--claude <prompt>` instead of `--shell`. The name is made of lowercase letters, digits and dashes,
-unique in the Proto. The schedule uses the `OnCalendar=` syntax of systemd, in the time zone of the
-server: `'*-*-* 03:00:00'` every night, `'Mon *-*-* 09:00:00'` every Monday, `hourly`; quote it.
-A Pulsar is read-only by default: with `--modify`, its changes are committed and proposed as a single
-draft pull request from the branch `pulsar/<name>`, never pushed to the default branch, and only on
-a Proto with a repository on GitHub; add it only when the user wants the task to change the code.
-`--timeout M` sets the maximum duration of a Pulse in minutes (30 by default); for a prompt,
-`--model` chooses `opus`, `sonnet` or `haiku` (`default` otherwise) and `--max-turns N` the maximum
-number of turns of Claude (50 by default). On `haiku`, Claude only reads: the auto mode that lets it
-write and run commands unattended does not run haiku, so a Pulsar on it cannot take `--modify`. Write the prompt so that it works alone: nobody answers
-its questions during a Pulse.
-
-`nebula pulsar list [<proto>]` lists the Pulsars; `nebula pulsar edit <proto> <name>` changes any of
-the options above (`--no-modify` makes it read-only again); `nebula pulsar pause <proto> <name>` and
-`nebula pulsar resume <proto> <name>` stop and start it again; `nebula pulsar pause-all` and
-`nebula pulsar resume-all` pause and resume every Pulsar at once; `nebula pulsar run <proto> <name>`
-starts a Pulse now, to try it. `nebula pulse list [<proto> [<name>]]` lists the Pulses, and
-`nebula pulse show <id>` prints the report of one. Delete a Pulsar with
-`nebula pulsar delete <proto> <name>` only when the user asks for it. Never create a timer, a cron job
-or a systemd unit by hand for a recurring task: only `nebula` sets up a Pulsar.
-
-Never create a Proto folder by hand, nor with `git clone` or `gh repo create`: only `nebula` sets
-up its Claude session.
+Everything else is refused here, with exit status 6 and the reason: say so to the user, and where
+it is done instead. In the Claude session of a Proto: its code, its compose file, its containers,
+its Previews and its repository. From the Observatory: the deletion of a Proto, the Pulsars, the
+Guests, the configuration of Claude, the Skills and the disk of Docker. Never try to reach a Proto
+another way.
