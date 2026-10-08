@@ -178,7 +178,7 @@ const en = {
     title: "Activity",
     sortNewest: "Sort by time, newest first",
     sortOldest: "Sort by time, oldest first",
-    description: "Every action of the Observatory, and each compose file the CLI refused to launch, kept 90 days.",
+    description: "Every action of the Observatory, and each compose file or request to Docker refused to a Proto, kept 90 days.",
     label: "{verb} {subject}",
     done: "{action}: done",
     verbs: {
@@ -207,6 +207,7 @@ const en = {
       overwrite: "Overwrite",
       add: "Add",
       uninstall: "Uninstall",
+      docker: "Use Docker on",
     },
     subjects: {
       service: "{service} of {proto}",
@@ -246,6 +247,7 @@ const en = {
       observatory: "From the Observatory",
       cli: "From the CLI",
       eyepiece: "From the Eyepiece",
+      docker: "Through Docker",
     },
     guest: "Guest",
     filterProto: "Proto",

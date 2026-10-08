@@ -176,7 +176,7 @@ const de: Messages = {
     title: "Aktivität",
     sortNewest: "Nach Zeit sortieren, neueste zuerst",
     sortOldest: "Nach Zeit sortieren, älteste zuerst",
-    description: "Jede Aktion des Observatory und jede Compose-Datei, deren Start die CLI verweigert hat, 90 Tage lang aufbewahrt.",
+    description: "Jede Aktion des Observatory und jede Compose-Datei oder Docker-Anfrage, die einem Proto verweigert wurde, 90 Tage lang aufbewahrt.",
     label: "{subject}: {verb}",
     done: "{action}: erledigt",
     verbs: {
@@ -205,6 +205,7 @@ const de: Messages = {
       overwrite: "überschreiben",
       add: "hinzufügen",
       uninstall: "deinstallieren",
+      docker: "mit Docker verwenden",
     },
     subjects: {
       service: "{service} von {proto}",
@@ -244,6 +245,7 @@ const de: Messages = {
       observatory: "Aus dem Observatory",
       cli: "Aus der CLI",
       eyepiece: "Aus dem Eyepiece",
+      docker: "Über Docker",
     },
     guest: "Gast",
     filterProto: "Proto",

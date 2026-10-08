@@ -127,6 +127,9 @@ export function isConfigAction(action: ActivityAction): action is ConfigAction {
   return (CONFIG_ACTIONS as readonly string[]).includes(action);
 }
 
+/** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
+export const DOCKER_ACTIONS = ["docker"] as const;
+
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
@@ -141,6 +144,7 @@ export const ACTIVITY_ACTIONS = [
   ...GUESTS_SYNC_ACTIONS,
   ...SKILL_ACTIONS,
   ...CONFIG_ACTIONS,
+  ...DOCKER_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -214,10 +218,11 @@ export function actionKey(target: ActionTarget): string {
 
 /**
  * Who asked for an action: the Observatory, which writes its own actions in Activity, a terminal or a
- * Claude session through the nebula CLI (cli), or the Eyepiece. The CLI writes the refusals of its
- * guard of the compose files, asked from anywhere but the Observatory.
+ * Claude session through the nebula CLI (cli), the Eyepiece, or a Proto through its Docker (docker). The CLI
+ * writes the refusals of its guard of the compose files, asked from anywhere but the Observatory; the warden
+ * those of the requests of a Proto to its Docker (ADR 0026).
  */
-export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece"] as const;
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */

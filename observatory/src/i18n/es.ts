@@ -176,7 +176,7 @@ const es: Messages = {
     title: "Actividad",
     sortNewest: "Ordenar por fecha, el más reciente primero",
     sortOldest: "Ordenar por fecha, el más antiguo primero",
-    description: "Cada acción del Observatory, y cada compose que la CLI se negó a lanzar, guardadas 90 días.",
+    description: "Cada acción del Observatory, y cada compose o petición a Docker rechazados a un Proto, guardados 90 días.",
     label: "{verb} {subject}",
     done: "{action}: hecho",
     verbs: {
@@ -205,6 +205,7 @@ const es: Messages = {
       overwrite: "Sobrescribir",
       add: "Añadir",
       uninstall: "Desinstalar",
+      docker: "Usar Docker en",
     },
     subjects: {
       service: "{service} de {proto}",
@@ -244,6 +245,7 @@ const es: Messages = {
       observatory: "Desde el Observatory",
       cli: "Desde la CLI",
       eyepiece: "Desde el Eyepiece",
+      docker: "Por Docker",
     },
     guest: "Invitado",
     filterProto: "Proto",
