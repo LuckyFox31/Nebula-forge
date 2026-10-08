@@ -20,6 +20,7 @@ backup_cache_dir: /var/cache/nebula-backup
 # What is backed up, when it exists: the Protos and their Pulsars (nebula_cli role), the Guests
 # (observatory role: the sync recreates their Access objects from it), the configuration of Claude
 # (claude role) with the global Skills, what Nebula knows of the Skills (nebula_cli role, ADR 0021),
+# the homes of the enclosures, with the history of the sessions of each Proto (nebula_cli role, ADR 0027),
 # and the mark that First Light was created once
 # (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
 # The reports of the Pulses are not: they only tell what happened. The data of the named Docker
@@ -32,6 +33,7 @@ backup_paths:
   - "{{ nebula_cli_skills_file }}"
   - "{{ claude_home }}/.claude"
   - "{{ claude_home }}/.claude.json"
+  - "{{ nebula_cli_enclosures_dir }}"
   - "{{ first_light_marker }}"
 # Under userns-remap, in the folder of its range (docker role).
 backup_docker_volumes_dir: "{{ docker_volumes_dir }}"
@@ -60,6 +62,7 @@ backup_excludes:
   - .angular
   - .gradle
   - .cache
+  - .npm
   - "{{ claude_home }}/.claude/.credentials.json"
   - "{{ nebula_cli_mcp_tokens_file }}"
 

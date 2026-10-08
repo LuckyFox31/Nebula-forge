@@ -54,3 +54,13 @@ nebula_cli_mcp_tokens_file: "{{ claude_mcp_tokens_file }}"
 # writes in it each compose file its guard refuses to launch, unless the Observatory asked, which writes
 # its own actions there itself. Never backed up, like the rest of the state of the Observatory.
 nebula_cli_activity_file: "{{ observatory_state_dir }}/activity.db"
+
+# The enclosures of the Protos (ADR 0027): nebula session run starts the Claude session of a Proto in a container of
+# this image (enclosure role), named after it, with its home in this folder, kept from one start to the next and
+# backed up (backup role): the history of its conversations. It mounts the Claude Code and the browsers of the
+# platform, and its managed settings (claude role), read only.
+nebula_cli_enclosure_image: "{{ enclosure_image }}"
+nebula_cli_enclosure_container: nebula-enclosure-{proto}
+nebula_cli_enclosures_dir: /home/dev/.local/share/nebula/enclosures
+nebula_cli_enclosure_managed_settings: "{{ claude_managed_settings_file }}"
+nebula_cli_platform_tools_dir: "{{ platform_tools_dir }}"

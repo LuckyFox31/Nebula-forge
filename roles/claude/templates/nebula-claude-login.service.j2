@@ -1,0 +1,14 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Claude writes its login ({{ claude_login_file }}) for {{ claude_user }} alone: this opens it again to the root of
+# the containers ({{ claude_enclosures_uid }}), which the enclosures run as, so that they read and renew it too
+# (ADR 0027). Only when it is not open yet: setfacl changes the file, which starts the path unit once more.
+# $$ is a $ for the shell: systemd keeps $ for its own variables.
+[Unit]
+Description=Open the login of Claude to the enclosures
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec 'file="{{ claude_login_file }}"; [ -f "$$file" ] || exit 0; \
+  acl=$$(getfacl --omit-header --absolute-names "$$file"); \
+  if echo "$$acl" | grep -qx "user:{{ claude_enclosures_uid }}:rw-" && echo "$$acl" | grep -qx "mask::rw-"; then exit 0; fi; \
+  setfacl --modify "u:{{ claude_enclosures_uid }}:rw" "$$file"'
