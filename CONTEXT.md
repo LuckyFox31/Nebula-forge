@@ -19,7 +19,7 @@ La session Claude permanente ouverte sur le dossier des Protos, depuis laquelle 
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
-Le journal des actions faites sur Nebula depuis l'Observatory ou l'Eyepiece, des compose que la CLI a refusé de lancer, d'où que vienne la demande, et des requêtes qu'un Proto a faites à Docker et que le gardien a refusées (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
+Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la session Claude d'un Proto depuis son enceinte, des compose que la CLI a refusé de lancer, d'où que vienne la demande, des requêtes qu'un Proto a faites à Docker et des commandes qu'une enceinte a demandées, que le gardien a refusées (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
 **Eyepiece** (oculaire) :

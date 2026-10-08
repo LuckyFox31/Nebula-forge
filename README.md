@@ -16,7 +16,8 @@ your browser.
   Compose project in its own folder, with its own Claude session and its own private GitHub
   repository. Everything a Proto needs (dependencies, dev server, database, tests) runs in its
   containers. Its Claude session runs in its enclosure, a hardened container that only sees the
-  folder of the Proto, with a Docker limited to the Proto.
+  folder of the Proto, with a Docker limited to the Proto, and a `nebula` that starts, stops and
+  exposes that Proto alone.
 - **The Nursery**: a Claude session always open on the folder of the Protos. Ask it, from your phone,
   for a new Proto: it creates the repository, the folder and the Claude session of the Proto.
 - **Previews**: any container of a Proto can be served on `<name>.<your-domain>`, with hot reload,
