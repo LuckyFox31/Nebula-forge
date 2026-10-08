@@ -2089,6 +2089,34 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"protos": [], "nursery": {"session": "inactive", "session_started": None}})
 
+    def test_shows_a_single_proto_in_json_as_the_list_does(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}}, [self.container("web", "running")])
+        self.add_proto("blog")
+        self.assertEqual(self.nebula("proto", "expose", "shop", "web", "--port", "80").returncode, 0)
+        env = {"FAKE_ACTIVE": "shop", "FAKE_GIT_REMOTES": f"shop=https://github.com/{ORG}/shop.git"}
+        result = self.nebula("proto", "show", "shop", "--json", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self.list_json(**env)[1])
+
+    def test_shows_a_single_proto_as_text(self):
+        self.add_stack("shop", {"web": {"image": "nginx"}, "db": {"image": "postgres"}},
+                       [self.container("web", "running", "healthy"), self.container("db", "exited")])
+        self.assertEqual(self.nebula("proto", "expose", "shop", "web", "--port", "80").returncode, 0)
+        result = self.nebula("proto", "show", "shop", FAKE_ACTIVE="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            f"shop: partial, in {self.protos / 'shop'}",
+            "  db: exited",
+            "  web: running (healthy)",
+            f"Preview: https://shop.{DOMAIN} -> web:80",
+            "Claude session: active",
+        ])
+
+    def test_refuses_to_show_a_proto_that_does_not_exist(self):
+        result = self.nebula("proto", "show", "nope")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nope'", result.stderr)
+
     def test_gives_the_state_of_the_session_of_the_nursery(self):
         self.add_proto("blog")
         result = self.nebula("proto", "list", "--json", FAKE_ACTIVE="nursery")
@@ -2594,6 +2622,14 @@ class NebulaCliTest(unittest.TestCase):
         self.add_compose_proto("shop")
         self.open_activity()
         result = self.start_with("--origin", "observatory", web={"image": "nginx", "privileged": True})
+        self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_leaves_the_refusals_asked_from_an_enclosure_to_the_warden(self):
+        # The warden writes in Activity each command an enclosure asks for, refused or not: once only.
+        self.add_compose_proto("shop")
+        self.open_activity()
+        result = self.start_with("--origin", "session", web={"image": "nginx", "privileged": True})
         self.assertEqual(result.returncode, COMPOSE_REFUSED_STATUS)
         self.assertEqual(self.activity_entries(), [])
 
