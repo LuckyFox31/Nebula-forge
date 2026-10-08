@@ -25,8 +25,8 @@
     group: root
     mode: "0755"
 
-# Built once per Dockerfile: its tag is the digest of the Dockerfile. The Claude sessions run the new one once
-# restarted.
+# Built once per Dockerfile and nebula of the enclosure: its tag is their digest. The Claude sessions run the new one
+# once restarted.
 - name: Build the image of the enclosures
   community.docker.docker_image_build:
     name: "{{ enclosure_image.split(':')[0] }}"

@@ -47,7 +47,9 @@ platform what that role may ask, on that Proto alone. The Claude session of a Pr
 Proto, start, stop and restart its containers, expose its services as Previews and stop exposing them. Anything
 else is refused with exit status 6 and a message that says why: another Proto, the Guests, the configuration of
 Claude, the Skills, the Pulsars, the creation, list and deletion of the Protos. Each action and each refusal is
-written in Activity, with the origin session; a reading is not.
+written in Activity, with the origin session; a reading is not. nebula launches the compose file of the Proto
+through its socket of Docker: what docker compose asks for meets the policy of the warden, as in the enclosure,
+and the enclosure joins the networks of the containers it starts.
 
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.
@@ -97,6 +99,8 @@ ACTIVITY_ORIGIN = "docker"
 # ..., "stderr": ...}, what the nebula CLI of the platform, or the warden itself, answered.
 COMMANDS_SOCKET_NAME = "commands.sock"
 MAX_REQUEST = 64 * 1024
+# How long, in seconds, a caller may take to send its request.
+REQUEST_TIMEOUT = 5
 # The caller of the socket of commands of a Proto: its Claude session, in its enclosure. Activity notes its actions
 # with this origin, and with this action what it was refused.
 SESSION_ROLE = "session"
@@ -104,7 +108,11 @@ COMMAND_ACTION = "nebula"
 # The exit status of a command refused in an enclosure, and of one the warden could not read.
 REFUSED_STATUS = 6
 USAGE_STATUS = 2
-OFFERED = "proto show, start, stop, restart, expose, unexpose"
+# What the session asks for, all of it on its Proto: nebula proto <action> <proto>...
+SESSION_ACTIONS = ("show", "start", "stop", "restart", "expose", "unexpose")
+OFFERED = "proto " + ", ".join(SESSION_ACTIONS)
+# Why anything else is refused, unless a reason of its own is below.
+NOTHING_ELSE = "nebula offers nothing else here"
 # What the platform alone does, and why: refused in an enclosure, whatever follows.
 PLATFORM_COMMANDS = {
     "guests": "the Guests are managed from the Observatory alone",
@@ -128,6 +136,8 @@ PLATFORM_PROTO_ACTIONS = {
 # Each command the warden runs for the session: who asks, as the CLI notes the refusal of its guard (the warden
 # writes it itself, once).
 ORIGIN_OPTION = f"--origin={SESSION_ROLE}"
+# The Docker through which nebula launches the compose file of the Proto: its socket of the warden.
+COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
 # How long a command may run, by default: a start may pull images.
 COMMAND_TIMEOUT = 900
 
@@ -1047,7 +1057,7 @@ class CommandParser(argparse.ArgumentParser):
 
 def port_number(value):
     if not value.isdigit() or not 1 <= int(value) <= 65535:
-        raise argparse.ArgumentTypeError(f"invalid port: '{value}', a number from 1 to 65535")
+        raise argparse.ArgumentTypeError(f"invalid port '{value}': use a number from 1 to 65535")
     return int(value)
 
 
@@ -1086,12 +1096,15 @@ def session_parser(proto):
 
 
 def platform_reason(arguments):
-    """Why the platform alone does what the arguments ask; None for what an enclosure may ask."""
+    """Why what the arguments ask is refused in an enclosure; None for what it may ask, or what its grammar alone
+    can tell (no command, an option of its own, a mistake in its arguments)."""
     words = [argument for argument in arguments if not argument.startswith("-")]
-    if words and words[0] in PLATFORM_COMMANDS:
-        return PLATFORM_COMMANDS[words[0]]
-    if len(words) > 1 and words[0] == "proto":
-        return PLATFORM_PROTO_ACTIONS.get(words[1])
+    if not words:
+        return None
+    if words[0] != "proto":
+        return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
+    if len(words) > 1 and words[1] not in SESSION_ACTIONS:
+        return PLATFORM_PROTO_ACTIONS.get(words[1], NOTHING_ELSE)
     return None
 
 
@@ -1125,12 +1138,13 @@ def session_command(proto, arguments):
     return ["proto", action, *options, "--", *names], action, service
 
 
-def run_cli(command, config):
-    """Runs the nebula CLI of the platform: its status, output and errors. One that runs too long is stopped, with
-    what it started."""
+def run_cli(proto, command, config):
+    """Runs the nebula CLI of the platform for the enclosure of a Proto, docker compose through the socket of Docker of
+    the Proto: its status, output and errors. One that runs too long is stopped, with what it started."""
+    environment = {**os.environ, COMPOSE_HOST_VARIABLE: f"unix://{config['sockets_dir'] / proto / SOCKET_NAME}"}
     try:
         process = subprocess.Popen([config["nebula_cli"], *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                   stderr=subprocess.PIPE, text=True, start_new_session=True, env=environment)
     except OSError as error:
         return 1, "", f"nebula: error: the warden cannot run nebula: {error}\n"
     try:
@@ -1156,7 +1170,9 @@ class CommandConnection(socketserver.StreamRequestHandler):
     def handle(self):
         server = self.server
         try:
+            self.connection.settimeout(REQUEST_TIMEOUT)
             arguments = self.read_request()
+            self.connection.settimeout(None)
             command, action, service = server.command(server.proto, arguments)
         except Answer as answer:
             if answer.status == REFUSED_STATUS:
@@ -1166,14 +1182,17 @@ class CommandConnection(socketserver.StreamRequestHandler):
             else:
                 self.reply(answer.status, answer.stdout, answer.stderr)
             return
-        status, stdout, stderr = run_cli(command, server.config)
+        status, stdout, stderr = run_cli(server.proto, command, server.config)
         if action is not None:
             error = None if status == 0 else failure_message(status, stdout, stderr)
             record(server.proto, action, service, server.role, error, server.config)
         self.reply(status, stdout, stderr)
 
     def read_request(self):
-        line = self.rfile.readline(MAX_REQUEST + 1)
+        try:
+            line = self.rfile.readline(MAX_REQUEST + 1)
+        except OSError as error:
+            raise Answer(USAGE_STATUS, stderr=f"nebula: error: the warden cannot read the request: {error}\n") from None
         try:
             if len(line) > MAX_REQUEST:
                 raise ValueError("it is too long")
@@ -1240,7 +1259,8 @@ class Warden:
                 server.server_close()
             raise
         for server in servers:
-            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, name=proto, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
+                             name=f"{proto}/{pathlib.Path(server.server_address).name}", daemon=True).start()
         self.sockets[proto] = servers
         log(f"{proto}: socket of Docker and socket of commands in {folder}")
 

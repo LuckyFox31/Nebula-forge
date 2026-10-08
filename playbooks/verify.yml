@@ -3794,7 +3794,7 @@
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_enclosure_commands
-          changed_when: true
+          changed_when: item[0] != 'show'
           failed_when: false
 
         - name: From the enclosure of A, ask nebula to stop B and to invite a Guest
