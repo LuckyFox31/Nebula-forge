@@ -33,6 +33,9 @@ L'enceinte :
 ## Consequences
 
 - **Une seule plage d'utilisateurs** pour tout Docker : tous les Protos appartiennent à `400000`. Une évasion par une faille du noyau toucherait les fichiers des autres Protos, et ce que la plateforme ouvre à ce root (le login de Claude, la configuration globale de Claude, git et gh de `dev`), mais jamais root sur le serveur ni les autres secrets de la plateforme. C'est une limite assumée.
+- L'image est épinglée par sa base, Node par sa version majeure et code-server par sa version ; gh, Node et les clients Docker sont ceux de leurs dépôts le jour de sa construction : deux serveurs peuvent avoir, sous le même tag, des versions mineures différentes, jusqu'à la prochaine modification du Dockerfile.
+- `/tmp` est en mémoire mais exécutable : Claude Code, `npx` et les outils qu'ils lancent y écrivent et y exécutent des fichiers ; `noexec` n'y protégerait rien, la session pouvant écrire et exécuter dans le dossier du Proto.
+- Le Docker de l'enceinte est donné par `DOCKER_HOST` (`/run/nebula-warden/docker.sock`), pas à `/var/run/docker.sock` : le gardien recrée son socket à chaque redémarrage, dans un dossier que l'enceinte monte. Un outil qui ignore `DOCKER_HOST` ne trouve pas Docker.
 - **Les sorties vers Internet ne sont pas filtrées** : une enceinte compromise peut envoyer ce qu'elle lit. Chaque enceinte ne détient donc que le strict nécessaire.
 - `userns-remap` exige le pilote de stockage classique `overlay2`, Docker le refusant avec le magasin d'images containerd (essai #139) : si Docker retire `overlay2` ou rend `userns-remap` incompatible, ce modèle est à revoir.
 - **Le verrou de `defaultMode`** tient pour la session de Remote Control et contre les réglages d'un Proto ; les arguments de la ligne de commande passent outre : un processus de l'enceinte peut lancer un `claude` enfant sans restriction de permissions, mais seulement dans son enceinte.

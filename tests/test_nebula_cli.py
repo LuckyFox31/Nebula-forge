@@ -1953,7 +1953,9 @@ class NebulaCliTest(unittest.TestCase):
         (self.home / ".claude/projects" / key / "1111.jsonl").write_text("{}\n")
         result = self.migrate(FAKE_ACTIVE="shop")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.enclosures / "shop/.claude/projects" / key / "1111.jsonl").is_file())
+        # The running session takes its history at its start in its enclosure, once stopped: nothing it writes meanwhile
+        # is lost. The stopped one has its home now.
+        self.assertFalse((self.enclosures / "shop").exists())
         self.assertTrue((self.enclosures / "blog/.claude.json").is_file())
         # The running session starts again in its enclosure; a stopped one stays stopped, and will.
         restarts = [call for call in self.calls() if call.startswith("systemctl --user restart")]
@@ -1962,6 +1964,7 @@ class NebulaCliTest(unittest.TestCase):
         self.log.write_text("")
         result = self.migrate(FAKE_ACTIVE="shop", FAKE_ENCLOSURES="shop")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.enclosures / "shop/.claude/projects" / key / "1111.jsonl").is_file())
         self.assertNotIn("Moved into their enclosures", result.stdout)
         self.assertFalse([call for call in self.calls() if call.startswith("systemctl --user restart")])
 

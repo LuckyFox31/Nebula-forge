@@ -316,11 +316,8 @@ class Scope:
             return None
         if response.status != 200:
             raise Unreachable(f"the Docker of the server answers {response.status} to {method} {path}")
-        try:
-            return json.loads(data)
-        except ValueError:
-            # What Docker answers without a body (POST /networks/<id>/connect).
-            return None
+        # What Docker answers without a body (POST /networks/<id>/connect).
+        return json.loads(data) if data.strip() else None
 
     def owns(self, item):
         return labels_of(item).get(PROJECT_LABEL) == self.proto
@@ -366,7 +363,7 @@ class Scope:
         network of the Previews, shared with Traefik."""
         enclosure = self.enclosure()
         container = self.docker("GET", f"/containers/{urllib.parse.quote(ref, safe='')}/json")
-        if enclosure is None or container is None:
+        if enclosure is None or container is None or not (enclosure.get("State") or {}).get("Running"):
             return
         joined = (enclosure.get("NetworkSettings") or {}).get("Networks") or {}
         for name in (container.get("NetworkSettings") or {}).get("Networks") or {}:

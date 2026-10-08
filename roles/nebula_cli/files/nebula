@@ -597,12 +597,7 @@ def trust_folder(folder):
     in one step, with its permissions.
     """
     config_path = pathlib.Path.home() / ".claude.json"
-    try:
-        claude_config = json.loads(config_path.read_text())
-    except FileNotFoundError:
-        claude_config = {}
-    except (OSError, ValueError) as error:
-        raise NebulaError(f"cannot read {config_path}: {error}") from None
+    claude_config = read_dev_claude_config()
     claude_config.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})["hasTrustDialogAccepted"] = True
     write_atomically(config_path, json.dumps(claude_config, indent=2) + "\n", 0o600)
 
@@ -1689,21 +1684,21 @@ def migrate(config):
 
 
 def migrate_sessions(config):
-    """Gives each Proto the home of its enclosure, with the history its sessions left in the home of dev, then starts
-    again in its enclosure each session that still runs on the server. A stopped session starts in its enclosure
-    when it starts again. Returns whether a session is left to move."""
+    """Starts again in its enclosure each session that still runs on the server: stopped first, it takes its whole
+    history into the home of its enclosure. Gives the others that home now, with the history their sessions left in
+    the home of dev; a stopped session starts in its enclosure when it starts again. Returns whether a session is
+    left to move."""
     dev_config = read_dev_claude_config()
     moved, left = [], []
     for folder in proto_folders(config["protos_dir"]):
         proto = folder.name
         if not NAME_PATTERN.fullmatch(proto) or proto == NURSERY:
             continue
-        try:
-            prepare_enclosure_home(proto, folder, config, dev_config)
-        except NebulaError as error:
-            left.append(f"  {proto}: {error}")
-            continue
         if session_state(proto) != "active" or enclosure_running(proto, config):
+            try:
+                prepare_enclosure_home(proto, folder, config, dev_config)
+            except NebulaError as error:
+                left.append(f"  {proto}: {error}")
             continue
         result = run("systemctl", "--user", "restart", session_unit(proto))
         if result.returncode != 0:
@@ -1797,6 +1792,10 @@ CLAUDE_HISTORY = ".claude/history.jsonl"
 
 def enclosure_name(proto, config):
     return config["enclosure_container"].format(proto=proto)
+
+
+def enclosure_network(proto):
+    return ENCLOSURE_NETWORK.format(proto=proto)
 
 
 def enclosure_home(proto, config):
@@ -1915,12 +1914,11 @@ mv "$1.nebula" "$1"
 
 def prepare_enclosure_home(proto, folder, config, dev_config=None):
     """Gives the enclosure its home, with the history of its Proto at its first start, and the keys of the platform
-    in its ~/.claude.json at each one. Returns whether the home was created."""
+    in its ~/.claude.json at each one."""
     home = enclosure_home(proto, config)
     dev_config = read_dev_claude_config() if dev_config is None else dev_config
-    created = not home.exists()
     try:
-        if created:
+        if not home.exists():
             config["enclosures_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
             staging = config["enclosures_dir"] / f".{proto}.new"
             if staging.exists():
@@ -1944,7 +1942,6 @@ def prepare_enclosure_home(proto, folder, config, dev_config=None):
         raise NebulaError(f"could not give the enclosure of {proto} its home {home}: {error}") from None
     if result.returncode != 0:
         raise NebulaError(f"could not give the enclosure of {proto} its home {home}: {result.stderr.strip()}")
-    return created
 
 
 def share_with_enclosures(config):
@@ -1979,7 +1976,7 @@ def mount_option(source, target, read_only=False):
 def enclosure_options(proto, folder, socket_dir, mounts, tokens, config):
     home = pathlib.Path.home()
     options = ["--rm", "--name", enclosure_name(proto, config), "--hostname", proto, "--init",
-               "--label", f"{ENCLOSURE_LABEL}={proto}", "--network", ENCLOSURE_NETWORK.format(proto=proto),
+               "--label", f"{ENCLOSURE_LABEL}={proto}", "--network", enclosure_network(proto),
                "--cap-drop", "ALL"]
     options += [option for capability in ENCLOSURE_CAPABILITIES for option in ("--cap-add", capability)]
     options += ["--security-opt", "no-new-privileges", "--read-only",
@@ -2012,7 +2009,7 @@ def run_enclosure(proto, config):
     name = enclosure_name(proto, config)
     # What a session that ended badly left: docker start would refuse a second container of that name.
     run("docker", "rm", "--force", name)
-    network = ENCLOSURE_NETWORK.format(proto=proto)
+    network = enclosure_network(proto)
     if not docker_network_exists(network):
         result = run("docker", "network", "create", "--label", f"{ENCLOSURE_LABEL}={proto}", network)
         if result.returncode != 0 and not docker_network_exists(network):
@@ -2027,7 +2024,9 @@ def run_enclosure(proto, config):
     # it to those started later.
     result = run("docker", "network", "ls", "--quiet", "--filter", f"label={PROJECT_LABEL}={proto}")
     for project_network in result.stdout.split() if result.returncode == 0 else []:
-        run("docker", "network", "connect", project_network, name)
+        joined = run("docker", "network", "connect", project_network, name)
+        if joined.returncode != 0:
+            print(f"nebula: could not join {name} to {project_network}: {joined.stderr.strip()}", file=sys.stderr)
     sys.stdout.flush()
     os.execvp("docker", ["docker", "start", "--attach", name])
 
@@ -2037,7 +2036,7 @@ def remove_enclosure(proto, config):
     home = enclosure_home(proto, config)
     if home.exists():
         erase_folder(home)
-    network = ENCLOSURE_NETWORK.format(proto=proto)
+    network = enclosure_network(proto)
     if docker_network_exists(network):
         result = run("docker", "network", "rm", network)
         if result.returncode != 0:
