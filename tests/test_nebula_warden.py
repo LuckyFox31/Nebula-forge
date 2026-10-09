@@ -1214,6 +1214,15 @@ class Resources(PulseObjects):
         self.assertEqual(self.create("my-shop")[0], 201)
         self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-my_shop.slice")
 
+    def test_puts_the_containers_the_code_server_creates_into_the_slice_of_its_proto(self):
+        self.wait_for(lambda: self.socket("shop+code-server").exists(), "the socket of the code-server of shop")
+        folder = pathlib.Path(os.path.realpath(self.protos_dir / "shop"))
+        status, _ = self.request("POST", f"{API}/containers/create?name=shop-web-1",
+                                 compose_container("shop", "web", folder), proto="shop+code-server")
+        self.assertEqual(status, 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj")],
+                         ["nebula-protos-shop.slice", 500])
+
     def test_puts_the_containers_of_a_pulse_into_the_slice_of_its_proto(self):
         self.assertEqual(self.create_in_pulse()[0], 201)
         self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-shop.slice")

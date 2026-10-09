@@ -3515,6 +3515,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("--rm", options)
         # Its own network, which Traefik alone shares with it: never that of the enclosure, nor devices.
         self.assertEqual(self.options(options, "--network"), ["nebula-code-shop"])
+        # In the slice of its Proto, under its ceiling of memory, as its enclosure (ADR 0032).
+        self.assertEqual(self.options(options, "--cgroup-parent"), ["nebula-protos-shop.slice"])
+        self.assertEqual(self.options(options, "--oom-score-adj"), ["500"])
         self.assertIn("DOCKER_HOST=unix:///run/nebula-warden/docker.sock", self.options(options, "--env"))
         mounts = self.mounts(options)
         self.assertEqual(mounts[str(folder)], (str(folder), False))
