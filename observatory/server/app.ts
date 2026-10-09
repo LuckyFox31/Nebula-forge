@@ -22,7 +22,7 @@ import {
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
-import type { PreviewProposal } from "../shared/protos.ts";
+import { PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
@@ -159,13 +159,16 @@ export function createApp({
     await next();
   });
 
-  api.post("/login", async (c) => {
+  /**
+   * Checks the password of the body: the answer that refuses it, or null when it is right. A wrong one counts, per
+   * address, with every other, at the login and wherever the password is typed again: a Preview that reaches the
+   * Observatory directly only blocks itself, never the Devices, which all come through Traefik.
+   */
+  async function refusedPassword(c: Context, wrong: 401 | 403) {
     const body = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
     if (typeof body?.password !== "string" || body.password.length === 0) {
       return c.json({ error: "Type the password." }, 400);
     }
-    // Counted per address: a Preview that reaches the Observatory directly only blocks itself, never
-    // the Devices, which all come through Traefik.
     const address = remoteAddress(c);
     const time = now();
     const failures = store.failuresSince(address, time - FAILURE_WINDOW_MS);
@@ -177,9 +180,15 @@ export function createApp({
     // Counted before the check, which takes time: attempts made at the same time are counted too.
     store.recordFailure(address, time);
     if (!(await verifyPassword(body.password, passwordDigest))) {
-      return c.json({ error: "Wrong password." }, 401);
+      return c.json({ error: "Wrong password." }, wrong);
     }
     store.clearFailures(address);
+    return null;
+  }
+
+  api.post("/login", async (c) => {
+    const refused = await refusedPassword(c, 401);
+    if (refused) return refused;
     const { token, csrfToken } = store.createSession(now());
     setSessionCookie(c, token);
     return c.json({ csrfToken });
@@ -267,6 +276,26 @@ export function createApp({
     api.post(`/sessions/:name/${action}`, (c) => {
       const proto = c.req.param("name");
       return act(c, { action: `session-${action}`, proto, service: null }, ["session", action, "--", proto]);
+    });
+  }
+
+  // What the owner decides of a Privileged Proto (ADR 0030): approve or refuse its request, make it one without a
+  // request, revoke it. Each needs the password typed again, besides the session: a Device left unlocked, or a session
+  // taken, never lifts the restrictions of a Proto. A wrong password answers 403, never 401, which would log out.
+  for (const verb of PRIVILEGE_VERBS) {
+    api.post(`/protos/:name/privileged/${verb}`, async (c) => {
+      const refused = await refusedPassword(c, 403);
+      if (refused) return refused;
+      const proto = c.req.param("name");
+      // The reason of the request it decides on, for Activity: read as the Protos are listed, never from the Device.
+      const reason = verb === "approve" || verb === "deny" ? await requestReason(proto) : undefined;
+      return act(c, { action: `privileged-${verb}`, proto, service: null, ...(reason ? { reason } : {}) }, [
+        "privileged",
+        verb,
+        OBSERVATORY_ORIGIN_OPTION,
+        "--",
+        proto,
+      ]);
     });
   }
 
@@ -758,6 +787,15 @@ export function createApp({
       return c.json({ error: "Give the address of the source and the Skills to install." }, 400);
     }
     return { address: body.address.trim(), skills: [...new Set(body.skills)] };
+  }
+
+  /** The reason of the request to make a Proto a Privileged Proto, as the CLI lists it; undefined without one or when unread. */
+  async function requestReason(proto: string): Promise<string | undefined> {
+    try {
+      return (await protos()).protos.find((each) => each.name === proto)?.privileged_request?.reason;
+    } catch {
+      return undefined;
+    }
   }
 
   /** The names of the Protos that exist, as the CLI lists them. */

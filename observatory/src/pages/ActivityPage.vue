@@ -61,6 +61,7 @@ function actionOption(name: ActivityAction): string {
   if (name.startsWith("skill-")) return `${actionVerb(name)} · Skill`;
   if (name.startsWith("config-marketplace-")) return `${actionVerb(name)} · Marketplace`;
   if (name.startsWith("config-plugin-")) return `${actionVerb(name)} · Plugin`;
+  if (name.startsWith("privileged-")) return `${actionVerb(name)} · Privileged Proto`;
   return `${actionVerb(name)} · Proto`;
 }
 
@@ -164,6 +165,7 @@ onMounted(load);
                 </TableCell>
                 <TableCell class="align-top font-medium whitespace-normal">
                   {{ actionLabel(entry) }}
+                  <span v-if="entry.reason" class="block text-xs font-normal break-words text-muted-foreground">{{ t("privileged.reason", { reason: entry.reason }) }}</span>
                   <span class="block text-xs font-normal text-muted-foreground">{{ t(`activity.origins.${entry.origin}`) }}</span>
                 </TableCell>
                 <TableCell class="align-top">

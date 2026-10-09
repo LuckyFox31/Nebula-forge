@@ -54,6 +54,18 @@
     nebula github token --admin [--json]
                                  the same on the whole organization with every permission of the App, creating
                                  and deleting repositories included: for the platform alone
+    nebula privileged list [--json]
+                                 list the Privileged Protos and the requests to make a Proto one: see
+                                 nebula privileged list --help
+    nebula privileged request <proto> --reason <why> [--origin O]
+                                 ask for a Proto to become a Privileged Proto (ADR 0030), which has the rights of
+                                 Docker whole on its own project: the owner approves or refuses it
+    nebula privileged approve|deny <proto> [--origin O]
+                                 approve the request of a Proto, which becomes a Privileged Proto, or refuse it
+    nebula privileged grant <proto> [--origin O]
+                                 make a Proto a Privileged Proto without a request
+    nebula privileged revoke <proto> [--origin O]
+                                 revoke it, and remove its containers, made with its rights; its volumes stay
     nebula docker clean          remove the images no container uses, the stopped containers and the
                                  build cache; never a volume
     nebula docker clean --dry-run
@@ -158,14 +170,19 @@ give a container root on the server or reach out of the Proto: privileged, cap_a
 device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
 another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
 docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
-that is not of the Proto, the project name of another Proto. It prints one line per refusal (service, key, why, fix),
-exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
+that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). It
+prints one line per refusal (service, key, why, fix), and how to ask for a Privileged Proto, exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
 origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session when the
 warden relays the command of an enclosure, each of which writes its own actions in Activity itself).
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
 deleted Proto leaves the Guests it was shared with.
+
+A Privileged Proto, its request and what the owner decides of it are written in Activity, with the reason of the
+request: by nebula when asked from a terminal or the Eyepiece, by the Observatory and the warden themselves otherwise.
+The warden refuses approve, deny, grant and revoke to every enclosure: the owner decides from the Observatory, with
+the password, or from a terminal.
 
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
@@ -276,16 +293,16 @@ PROTO_LABEL = "nebula.proto"
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
 # Who asks nebula for an action, as Activity names it: a terminal (cli), the Eyepiece, the Observatory, or the
-# Claude session of a Proto from its enclosure, through the warden (session). The Observatory and the warden write
-# the actions they ask for in Activity themselves, refused or not.
-ORIGINS = ("cli", "eyepiece", "observatory", "session")
+# Claude session of a Proto or the Nursery from its enclosure, through the warden (session, nursery). The Observatory
+# and the warden write the actions they ask for in Activity themselves, refused or not.
+ORIGINS = ("cli", "eyepiece", "observatory", "session", "nursery")
 DEFAULT_ORIGIN = "cli"
 # The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
 # of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
 # enclosure joins the networks of the containers it starts. The rest of Docker (Traefik, the networks of the Previews,
 # the throwaway containers of nebula) stays the platform's.
 COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
-SELF_RECORDING_ORIGINS = ("observatory", "session")
+SELF_RECORDING_ORIGINS = ("observatory", "session", "nursery")
 # The namespaces a container may share with the server (host) or another container (container:<name>):
 # the guard of the compose files lets a service share them only with a service of its own compose file.
 NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "userns_mode": "users",
@@ -435,6 +452,7 @@ def load_config():
             "guests_file": pathlib.Path(section["guests_file"]),
             "guests_sync_unit": section["guests_sync_unit"],
             "skills_file": pathlib.Path(section["skills_file"]),
+            "privileged_file": pathlib.Path(section["privileged_file"]),
             "mcp_tokens_file": pathlib.Path(section["mcp_tokens_file"]),
             "mcp_tokens_dir": pathlib.Path(section["mcp_tokens_dir"]),
             "activity_file": pathlib.Path(section["activity_file"]),
@@ -659,6 +677,8 @@ def trust_folder(folder):
 def create_proto(name, config, local=False):
     check_available(name, config)
     folder = config["protos_dir"] / name
+    # A Proto of that name left behind by hand: the new one is never privileged without the owner.
+    forget_privileged(name, config)
     if local:
         create_local_repository(folder)
     else:
@@ -861,8 +881,13 @@ never renamed nor removed:
      "session": "active",              the state of its Claude session, from systemctl is-active
      "session_started": "2026-10-04T12:00:01.250000Z",
                                        when its active session started, in UTC; else null
-     "github": "https://github.com/my-protos/shop"}],
+     "github": "https://github.com/my-protos/shop",
                                        its repository on GitHub, from the origin remote; else null
+     "privileged": false,              whether it is a Privileged Proto (ADR 0030)
+     "privileged_request": {           the request to make it one, waiting for the owner; else null
+       "reason": "it runs Docker in Docker",
+       "origin": "session",            who asked: cli, session or nursery
+       "at": "2026-10-04T12:00:01Z"}}],
    "nursery": {"session": "active",    the state of the Claude session of the Nursery
                "session_started": "2026-10-04T12:00:01.250000Z"}}
 """
@@ -936,8 +961,12 @@ def proto_repository(proto, folder, config):
     return repository if name is not None and name.lower() == repository.lower() else None
 
 
-def describe_proto(folder, config):
+def describe_proto(folder, config, privileged=None):
+    """A Proto as nebula proto list --json gives it; privileged: the state of the Privileged Protos, read once for
+    all of them."""
     services, error = compose_state(folder)
+    privileged = privileged if privileged is not None else read_privileged(config)
+    request = privileged["requests"].get(folder.name)
     return {
         "name": folder.name,
         "path": str(folder),
@@ -947,6 +976,8 @@ def describe_proto(folder, config):
         "previews": preview_entries(folder, config),
         **session_fields(folder.name),
         "github": github_repository(folder),
+        "privileged": folder.name in privileged["privileged"],
+        "privileged_request": None if request is None else {key: request[key] for key in ("reason", "origin", "at")},
     }
 
 
@@ -965,12 +996,17 @@ def show_proto(name, as_json, config):
         target = f"{preview['service']}:{preview['port']}" if preview["service"] else "a route nebula did not generate"
         print(f"Preview: {preview['url']} -> {target}")
     print(f"Claude session: {proto['session']}")
+    if proto["privileged"]:
+        print("Privileged Proto: its Docker has no creation policy, on its own project (ADR 0030)")
+    elif proto["privileged_request"]:
+        print(f"Asked to become a Privileged Proto: {proto['privileged_request']['reason']}")
     if proto["github"]:
         print(f"GitHub: {proto['github']}")
 
 
 def list_protos_json(config):
-    protos = [describe_proto(folder, config) for folder in proto_folders(config["protos_dir"])]
+    privileged = read_privileged(config)
+    protos = [describe_proto(folder, config, privileged) for folder in proto_folders(config["protos_dir"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
 
@@ -1221,8 +1257,11 @@ def compose_refusals(folder, compose, config):
     if project != folder.name and project in {other.name for other in proto_folders(config["protos_dir"])}:
         lines.append(f"  the compose file: name: names the project after the Proto {project}: both would share their "
                      "containers and networks; remove it, or choose a name no other Proto has")
-    for service, settings in (compose.get("services") or {}).items():
-        lines += [f"  {service}: {key}: {reason}; {fix}" for key, reason, fix in service_refusals(settings, compose, folder)]
+    services = [f"  {service}: {key}: {reason}; {fix}" for service, settings in (compose.get("services") or {}).items()
+                for key, reason, fix in service_refusals(settings, compose, folder)]
+    # A Privileged Proto has the rights of Docker whole, on its own project alone (ADR 0030).
+    if services and not is_privileged(folder.name, config):
+        lines += services
     return lines
 
 
@@ -1232,11 +1271,14 @@ def check_compose(folder, compose, action, service, origin, config):
     asked, which write it themselves."""
     lines = compose_refusals(folder, compose, config)
     if not lines:
+        if is_privileged(folder.name, config):
+            launch_through_warden(folder.name, config)
         return
     message = "\n".join([
         f"the compose file of {folder.name} is refused: it would give a container root on the server, or "
         "reach out of the Proto. Fix each line in the compose file, then try again:",
         *lines,
+        privileged_note(folder.name),
     ])
     if origin not in SELF_RECORDING_ORIGINS:
         record_refusal(folder.name, action, service, origin, message, config)
@@ -1251,17 +1293,25 @@ def checked_compose(folder, action, service, origin, config):
 
 
 def record_refusal(proto, action, service, origin, message, config):
-    """Writes a refusal in Activity: the journal of the Observatory, which creates it and its columns. A
-    journal that cannot be written changes nothing of the refusal."""
+    """Writes a refusal in Activity."""
+    record_activity(action, proto, service, origin, message, config, what="the refusal")
+
+
+def record_activity(action, proto, service, origin, error, config, reason=None, what=None):
+    """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
+    Privileged Proto: the journal of the Observatory, which creates it and its columns. A journal that cannot be
+    written changes nothing of the action."""
     path = config["activity_file"]
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO activity (at, action, proto, service, origin, result, error) VALUES (?, ?, ?, ?, ?, 'failed', ?)",
-                (int(time.time() * 1000), action, proto, service, origin, message),
+                "INSERT INTO activity (at, action, proto, service, origin, result, error, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(time.time() * 1000), action, proto, service, origin, "succeeded" if error is None else "failed",
+                 error, reason),
             )
     except sqlite3.Error as error:
-        print(f"nebula: could not write the refusal in Activity ({path}): {error}", file=sys.stderr)
+        print(f"nebula: could not write {what or action} in Activity ({path}): {error}", file=sys.stderr)
 
 
 def check_service(proto, service, services):
@@ -2324,6 +2374,7 @@ def delete(name, volumes, config):
     # created later would open to them; and its Skills be forgotten.
     read_guests(config)
     read_skill_state(config)
+    read_privileged(config)
 
     # The session first: Claude may be writing in the folder. Disabled, it no longer starts with the server.
     result = run("systemctl", "--user", "disable", "--now", session_unit(name))
@@ -2359,6 +2410,7 @@ def delete(name, volumes, config):
         forget_proto_skills(name, config)
     remove_enclosure(name, config)
     forget_proto_tokens(name, config)
+    forget_privileged(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -2399,6 +2451,217 @@ def erase_folder(folder):
             f"could not remove them: {result.stderr.strip()}"
         )
     folder.rmdir()
+
+# --- The Privileged Protos (ADR 0030) ------------------------------------------------------------------
+
+# A Privileged Proto has the rights of Docker whole, on its own Compose project: neither the guard of the compose files
+# nor the warden apply their creation policy to it. Its state, and the requests to make a Proto one, are in a file of
+# the platform, out of every enclosure, written by nebula alone and read by the warden. A request comes from a terminal,
+# the session of the Proto or the Nursery; the owner approves or refuses it, makes a Proto privileged or revokes it from
+# the Observatory, with the password, or from a terminal.
+PRIVILEGED_VERBS = ("approve", "deny", "grant", "revoke")
+REASON_LIMIT = 500
+PRIVILEGED_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed:
+
+  {"privileged": [                     the Privileged Protos, in order of their names
+    {"proto": "shop",
+     "since": "2026-10-04T12:00:01Z",   when it became one, in UTC
+     "reason": "it runs Docker in Docker"}],
+                                       the reason of the request approved; null when granted without one
+   "requests": [                       the requests waiting for the owner, in order of the names of their Protos
+    {"proto": "blog",
+     "reason": "it needs the network of the server",
+     "origin": "session",              who asked: cli, session (the Claude session of the Proto) or nursery
+     "at": "2026-10-04T12:00:01Z"}]}   when, in UTC
+"""
+
+
+def privileged_note(proto):
+    """What a refusal of the guard or of the warden says of the Privileged Proto."""
+    return (f"If {proto} truly needs it, ask for a Privileged Proto, which lifts these restrictions: nebula privileged "
+            f"request {proto} --reason '<why>'; the owner of Nebula approves it from the Observatory.")
+
+
+@contextlib.contextmanager
+def privileged_lock(config):
+    """One change of the Privileged Protos at a time: each reads the state file before it writes it."""
+    path = config["privileged_file"]
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_privileged(config):
+    """The Privileged Protos and the requests: {"privileged": {proto: {"since", "reason"}}, "requests": {proto:
+    {"reason", "origin", "at"}}}."""
+    path = config["privileged_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {"privileged": {}, "requests": {}}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read the Privileged Protos in {path}: {error}") from None
+    if not isinstance(state, dict) or not all(
+            isinstance(state.get(key), dict) and all(NAME_PATTERN.fullmatch(name) and isinstance(entry, dict)
+                                                     for name, entry in state[key].items())
+            for key in ("privileged", "requests")):
+        raise NebulaError(f"cannot read the Privileged Protos in {path}: privileged and requests must be objects, "
+                          "by name of Proto")
+    return state
+
+
+def write_privileged(state, config):
+    write_atomically(config["privileged_file"], json.dumps(state, indent=2) + "\n", 0o600)
+
+
+def is_privileged(proto, config):
+    return proto in read_privileged(config)["privileged"]
+
+
+def launch_through_warden(proto, config):
+    """Launches the compose file of a Privileged Proto through the socket of Docker the warden opens for it, as its
+    enclosure does: the warden runs out of userns-remap the containers Docker refuses in it, which the Docker of the
+    server, asked straight, would refuse."""
+    if not os.environ.get(COMPOSE_HOST_VARIABLE):
+        os.environ[COMPOSE_HOST_VARIABLE] = f"unix://{warden_socket_dir(proto, config) / WARDEN_SOCKET}"
+
+
+def forget_privileged(name, config):
+    """Forgets a Proto deleted, or a name about to be that of a new one: its privilege and its request."""
+    with privileged_lock(config):
+        state = read_privileged(config)
+        privileged = state["privileged"].pop(name, None)
+        request = state["requests"].pop(name, None)
+        if privileged is not None or request is not None:
+            write_privileged(state, config)
+
+
+def check_reason(reason):
+    reason = reason.strip()
+    if not reason:
+        raise NebulaError("give the reason the Proto needs to be a Privileged Proto: --reason '<why>'")
+    if len(reason) > REASON_LIMIT:
+        raise NebulaError(f"the reason is longer than {REASON_LIMIT} characters: say it in fewer")
+    if any(ord(character) < 32 or ord(character) == 127 for character in reason):
+        raise NebulaError("the reason is one line, without control characters")
+    return reason
+
+
+def record_privileged(action, proto, origin, reason, error, config):
+    """Writes an action on the Privileged Protos in Activity, asked from a terminal or the Eyepiece: the Observatory and
+    the warden write those they ask for themselves."""
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(f"privileged-{action}", proto, None, origin, error, config, reason)
+
+
+def privileged_action(action, proto, reason, origin, config):
+    """Asks for a Privileged Proto, approves or refuses the request, makes a Proto one or revokes it; written in
+    Activity, with the reason of the request it is about, succeeded or failed."""
+    if not NAME_PATTERN.fullmatch(proto):
+        raise NebulaError(f"no Proto named '{proto}' in {config['protos_dir']}: see nebula proto list")
+    try:
+        reason = PRIVILEGED_ACTIONS[action](proto, reason, origin, config)
+    except NebulaError as error:
+        record_privileged(action, proto, origin, reason, str(error).split("\n")[0], config)
+        raise
+    record_privileged(action, proto, origin, reason, None, config)
+
+
+def request_privileged(proto, reason, origin, config):
+    existing_proto(proto, config)
+    reason = check_reason(reason)
+    with privileged_lock(config):
+        state = read_privileged(config)
+        if proto in state["privileged"]:
+            raise NebulaError(f"{proto} is already a Privileged Proto")
+        # A new request replaces the one before.
+        state["requests"][proto] = {"reason": reason, "origin": origin, "at": utc_now()}
+        write_privileged(state, config)
+    print(f"Asked for {proto} to become a Privileged Proto: the owner of Nebula approves or refuses it from the "
+          "Observatory, with the password")
+    return reason
+
+
+def answer_privileged(proto, approve, config):
+    with privileged_lock(config):
+        state = read_privileged(config)
+        request = state["requests"].pop(proto, None)
+        if request is None:
+            raise NebulaError(f"there is no request to make {proto} a Privileged Proto: nebula privileged list")
+        if approve:
+            existing_proto(proto, config)
+            state["privileged"][proto] = {"since": utc_now(), "reason": request["reason"]}
+        write_privileged(state, config)
+    print(f"{proto} is now a Privileged Proto: its Docker has no creation policy, on its own project"
+          if approve else f"Refused the request to make {proto} a Privileged Proto")
+    return request["reason"]
+
+
+def grant_privileged(proto, config):
+    existing_proto(proto, config)
+    with privileged_lock(config):
+        state = read_privileged(config)
+        if proto in state["privileged"]:
+            raise NebulaError(f"{proto} is already a Privileged Proto")
+        request = state["requests"].pop(proto, None)
+        reason = None if request is None else request["reason"]
+        state["privileged"][proto] = {"since": utc_now(), "reason": reason}
+        write_privileged(state, config)
+    print(f"{proto} is now a Privileged Proto: its Docker has no creation policy, on its own project")
+    return reason
+
+
+def revoke_privileged(proto, config):
+    """Revokes a Privileged Proto, then removes its containers: created with its rights, they would keep them when
+    started again. Its volumes and networks stay."""
+    with privileged_lock(config):
+        state = read_privileged(config)
+        entry = state["privileged"].pop(proto, None)
+        if entry is None:
+            raise NebulaError(f"{proto} is not a Privileged Proto")
+        write_privileged(state, config)
+    result = run("docker", "container", "ls", "--all", "--quiet", "--filter", f"label={PROJECT_LABEL}={proto}")
+    containers = result.stdout.split() if result.returncode == 0 else []
+    if result.returncode == 0 and containers:
+        result = run("docker", "container", "rm", "--force", *containers)
+    if result.returncode != 0:
+        raise NebulaError(f"revoked the Privileged Proto {proto}, but could not remove its containers: "
+                          f"{result.stderr.strip()}\nRemove them, then start it again: nebula proto stop {proto}, "
+                          f"docker compose down in {config['protos_dir'] / proto}")
+    print(f"Revoked the Privileged Proto {proto}: removed its containers, made with its rights; start it again, its "
+          "compose file meets the creation policy once more")
+    return entry["reason"]
+
+
+PRIVILEGED_ACTIONS = {
+    "request": lambda proto, reason, origin, config: request_privileged(proto, reason, origin, config),
+    "approve": lambda proto, reason, origin, config: answer_privileged(proto, True, config),
+    "deny": lambda proto, reason, origin, config: answer_privileged(proto, False, config),
+    "grant": lambda proto, reason, origin, config: grant_privileged(proto, config),
+    "revoke": lambda proto, reason, origin, config: revoke_privileged(proto, config),
+}
+
+
+def list_privileged(as_json, config):
+    state = read_privileged(config)
+    privileged = [{"proto": proto, "since": entry.get("since"), "reason": entry.get("reason")}
+                  for proto, entry in sorted(state["privileged"].items())]
+    requests = [{"proto": proto, "reason": entry.get("reason"), "origin": entry.get("origin"), "at": entry.get("at")}
+                for proto, entry in sorted(state["requests"].items())]
+    if as_json:
+        print(json.dumps({"privileged": privileged, "requests": requests}, indent=2))
+        return
+    if privileged:
+        print("Privileged Protos:", *[f"  {entry['proto']}, since {entry['since']}" for entry in privileged], sep="\n")
+    else:
+        print("No Privileged Proto")
+    if requests:
+        print("Requests, for the owner to approve or refuse:",
+              *[f"  {entry['proto']}, asked by {entry['origin']} on {entry['at']}: {entry['reason']}"
+                for entry in requests], sep="\n")
 
 
 CLEAN_JSON_FORMAT = """\
@@ -5252,7 +5515,7 @@ def turn_count(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,docker,volume,pulsar,pulse,guests,skill,config}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,privileged,docker,volume,pulsar,pulse,guests,skill,config}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -5364,6 +5627,32 @@ def parse_arguments():
                                    "included; for the platform alone")
     token_parser.add_argument("--json", action="store_true",
                               help='print {"token", "expires_at", "repository"} in JSON, repository with a Proto only')
+    privileged = commands.add_parser("privileged", help="the Privileged Protos, which have the rights of Docker whole on "
+                                                        "their own project (ADR 0030)")
+    privileged_actions = privileged.add_subparsers(dest="action", required=True)
+    privileged_list_parser = privileged_actions.add_parser(
+        "list", help="list the Privileged Protos and the requests", epilog=PRIVILEGED_JSON_FORMAT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    privileged_list_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    request_parser = privileged_actions.add_parser(
+        "request", help="ask for a Proto to become a Privileged Proto: the owner approves or refuses it",
+    )
+    request_parser.add_argument("--reason", required=True, help=f"why it needs it, one line of {REASON_LIMIT} "
+                                                                "characters at most")
+    for verb, help_text in (("approve", "approve the request of a Proto: it becomes a Privileged Proto"),
+                            ("deny", "refuse the request of a Proto, without effect"),
+                            ("grant", "make a Proto a Privileged Proto, without a request"),
+                            ("revoke", "revoke a Privileged Proto, and remove its containers, made with its rights")):
+        privileged_actions.add_parser(verb, help=help_text)
+    for verb in ("request", *PRIVILEGED_VERBS):
+        verb_parser = privileged_actions.choices[verb]
+        verb_parser.add_argument("proto")
+        verb_parser.add_argument(
+            "--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+            help="who asks, as Activity notes it: default: cli; the Observatory and the warden write their own "
+                 "actions in Activity",
+        )
     docker = commands.add_parser("docker", help="free the disk of Docker, never touching a volume")
     docker_actions = docker.add_subparsers(dest="action", required=True)
     clean_parser = docker_actions.add_parser(
@@ -5761,6 +6050,11 @@ def main():
             session_action(arguments.action, arguments.proto, config)
         elif arguments.command == "github":
             print_github_token(arguments.proto, arguments.admin, arguments.json, config)
+        elif arguments.command == "privileged" and arguments.action == "list":
+            list_privileged(arguments.json, config)
+        elif arguments.command == "privileged":
+            privileged_action(arguments.action, arguments.proto, getattr(arguments, "reason", None), arguments.origin,
+                              config)
         elif arguments.command == "docker":
             docker_clean(arguments.dry_run)
         elif arguments.command == "volume" and arguments.action == "list":

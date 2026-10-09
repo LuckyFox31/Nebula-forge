@@ -10,7 +10,8 @@ import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./
 // Docker Compose cannot read, several Previews, Pulses failed or skipped, Pulsars paused, orphan
 // volume, Guests expired or for good...), typed by the shared types, so that it cannot drift from what the real CLI gives.
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const GITHUB = "https://github.com/nebula-protos";
 
@@ -64,6 +65,12 @@ function protos(now: number): DemoProto[] {
       previews: [preview("api", "atlas", 4000)],
       session: "failed",
       github: `${GITHUB}/atlas`,
+      // Asked by its Claude session, after the warden refused its tiles: waiting for the owner.
+      privileged_request: {
+        reason: "tiles renders the maps with Docker in Docker, which needs a privileged container",
+        origin: "session",
+        at: new Date(now - 42 * MINUTE).toISOString().replace(/\.\d+Z$/, "Z"),
+      },
       ports: { api: [4000], tiles: [8081], db: [5432] },
     },
     {
@@ -89,6 +96,7 @@ function protos(now: number): DemoProto[] {
       previews: [],
       session: "inactive",
       github: null,
+      privileged: true,
       ports: { app: [8000] },
     },
     {

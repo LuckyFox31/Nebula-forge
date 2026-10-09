@@ -144,6 +144,21 @@ describe("demo nebula CLI", () => {
     expect(blog.services.every((service) => service.state === "running")).toBe(true);
   });
 
+  it("gives a Privileged Proto and a request, approves the request with the password, and revokes it", async () => {
+    const protosOf = async () => ((await (await request("/api/protos")).json()) as ProtosState).protos;
+    const before = await protosOf();
+    expect(before.find((proto) => proto.name === "notes")).toMatchObject({ privileged: true, privileged_request: null });
+    expect(before.find((proto) => proto.name === "atlas")).toMatchObject({ privileged: false, privileged_request: { origin: "session" } });
+    expect((await request("/api/protos/atlas/privileged/approve", { method: "POST", body: { password: "wrong" } })).status).toBe(403);
+    expect((await request("/api/protos/atlas/privileged/approve", { method: "POST", body: { password: vector.password } })).status).toBe(200);
+    expect((await protosOf()).find((proto) => proto.name === "atlas")).toMatchObject({ privileged: true, privileged_request: null });
+    expect((await request("/api/protos/atlas/privileged/revoke", { method: "POST", body: { password: vector.password } })).status).toBe(200);
+    const revoked = (await protosOf()).find((proto) => proto.name === "atlas")!;
+    expect([revoked.privileged, revoked.status]).toEqual([false, "stopped"]);
+    const refused = await request("/api/protos/atlas/privileged/revoke", { method: "POST", body: { password: vector.password } });
+    expect(((await refused.json()) as { error: string }).error).toBe("atlas is not a Privileged Proto");
+  });
+
   it("creates a Pulsar, which then shows with the others", async () => {
     const response = await request("/api/protos/notes/pulsars", {
       method: "POST",

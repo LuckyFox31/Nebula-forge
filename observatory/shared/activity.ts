@@ -1,5 +1,7 @@
 // Shared by the server and the interface: the journal of the actions of the Observatory, Activity.
 
+import type { PrivilegeVerb } from "./protos.ts";
+
 /** The actions on the containers of a Proto: each one has a route on a whole Proto. */
 export const PROTO_ACTIONS = ["start", "stop", "restart"] as const;
 export type ProtoAction = (typeof PROTO_ACTIONS)[number];
@@ -127,6 +129,24 @@ export function isConfigAction(action: ActivityAction): action is ConfigAction {
   return (CONFIG_ACTIONS as readonly string[]).includes(action);
 }
 
+/**
+ * The Privileged Protos (ADR 0030): a request, written by the warden for an enclosure or by the CLI for a terminal, and
+ * what the owner decides of it, each with the reason of the request it is about.
+ */
+export const PRIVILEGED_ACTIONS = [
+  "privileged-request",
+  "privileged-approve",
+  "privileged-deny",
+  "privileged-grant",
+  "privileged-revoke",
+] as const satisfies readonly `privileged-${"request" | PrivilegeVerb}`[];
+export type PrivilegedAction = (typeof PRIVILEGED_ACTIONS)[number];
+
+/** Whether the action is about a Privileged Proto. */
+export function isPrivilegedAction(action: ActivityAction): action is PrivilegedAction {
+  return (PRIVILEGED_ACTIONS as readonly string[]).includes(action);
+}
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -147,6 +167,7 @@ export const ACTIVITY_ACTIONS = [
   ...GUESTS_SYNC_ACTIONS,
   ...SKILL_ACTIONS,
   ...CONFIG_ACTIONS,
+  ...PRIVILEGED_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
 ] as const;
@@ -177,6 +198,8 @@ export interface ActionTarget {
   plugin?: string;
   /** The marketplace it adds (its address, #ref when pinned) or removes (its name); absent otherwise. */
   marketplace?: string;
+  /** The reason of the request to make the Proto a Privileged Proto, for the actions on one; absent without one. */
+  reason?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */

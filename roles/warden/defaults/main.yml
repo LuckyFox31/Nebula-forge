@@ -32,3 +32,6 @@ warden_enclosure_container: "{{ nebula_cli_enclosure_container }}"
 # one may run, in seconds, before the warden stops it: a start may pull images.
 warden_nebula_cli: "{{ nebula_cli_binary }}"
 warden_command_timeout: 900
+# The Privileged Protos (nebula_cli role, ADR 0030): the warden lets their projects create anything, reading the file at
+# each creation, so that a grant or a revocation counts at once.
+warden_privileged_file: "{{ nebula_cli_privileged_file }}"

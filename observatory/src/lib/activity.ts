@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPluginAction, isPulsarsSwitch, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -31,6 +31,11 @@ type Verb =
   | "overwrite"
   | "add"
   | "uninstall"
+  | "request"
+  | "approve"
+  | "deny"
+  | "grant"
+  | "revoke"
   | "docker"
   | "nebula";
 
@@ -81,8 +86,22 @@ const VERBS: Record<ActivityAction, Verb> = {
   "config-plugin-disable": "disable",
   "config-plugin-update": "update",
   "config-plugin-uninstall": "uninstall",
+  "privileged-request": "request",
+  "privileged-approve": "approve",
+  "privileged-deny": "deny",
+  "privileged-grant": "grant",
+  "privileged-revoke": "revoke",
   docker: "docker",
   nebula: "nebula",
+};
+
+/** What an action on a Privileged Proto is on: the request, the decision on it, the grant or the Privileged Proto itself. */
+const PRIVILEGED_SUBJECTS: Record<PrivilegedAction, string> = {
+  "privileged-request": "privilegeRequest",
+  "privileged-approve": "privilegeDecision",
+  "privileged-deny": "privilegeDecision",
+  "privileged-grant": "privilegeGrant",
+  "privileged-revoke": "privileged",
 };
 
 const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =>
@@ -98,7 +117,8 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
  * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
- * tdd@mattpocock", "the plugin tdd@mattpocock of shop".
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
+ * Proto to shop", "the Privileged Proto shop".
  */
 function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace }: ActionTarget): string {
   if (action === "skill-add") {
@@ -118,6 +138,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
     const file = action === "config-settings" ? "Settings" : "ClaudeMd";
     return t(proto === null ? `activity.subjects.global${file}` : `activity.subjects.proto${file}`, { proto });
   }
+  if (isPrivilegedAction(action)) return t(`activity.subjects.${PRIVILEGED_SUBJECTS[action]}`, { proto });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });

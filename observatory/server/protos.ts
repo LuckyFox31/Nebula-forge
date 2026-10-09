@@ -20,6 +20,8 @@ export async function readProtos(cli: string, codeServerUrl: string, changes: ()
   return {
     protos: state.protos.map((proto) => ({
       ...proto,
+      privileged: proto.privileged ?? false,
+      privileged_request: proto.privileged_request ?? null,
       codeServerUrl: codeServerLink(codeServerUrl, proto.path),
       restartNeeded: restartNeeded(proto, Math.max(global ?? 0, protos[proto.name] ?? 0)),
     })),

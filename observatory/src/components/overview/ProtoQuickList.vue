@@ -5,6 +5,7 @@ import { motion } from "motion-v";
 import { LoaderCircle, Play, Square } from "@lucide/vue";
 import type { Proto } from "../../../shared/protos";
 import LiveDot from "@/components/LiveDot.vue";
+import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatBytes, formatPercent } from "@/lib/format";
@@ -51,6 +52,7 @@ function canToggle(proto: Proto) {
         </RouterLink>
         <span class="truncate text-xs text-muted-foreground">{{ services(proto) }}</span>
       </div>
+      <PrivilegedBadge :proto="proto" />
       <span v-if="metrics.protoMetrics(proto.name)" class="hidden text-right text-xs tabular-nums text-muted-foreground sm:block">
         {{ formatPercent(metrics.protoMetrics(proto.name)!.cpu) }}<br />{{ formatBytes(metrics.protoMetrics(proto.name)!.memory) }}
       </span>

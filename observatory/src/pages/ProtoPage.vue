@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import { Code, ExternalLink, GitBranch, LoaderCircle, Play, RotateCw, Square, Trash2 } from "@lucide/vue";
 import DeleteProtoDialog from "@/components/protos/DeleteProtoDialog.vue";
+import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Button } from "@/components/ui/button";
@@ -74,6 +75,7 @@ onUnmounted(() => {
             <component :is="ICONS.proto" class="size-5 shrink-0 text-primary" aria-hidden="true" />
             <h1 class="truncate text-2xl font-semibold tracking-tight">{{ proto.name }}</h1>
             <ProtoStatus :status="proto.status" />
+            <PrivilegedBadge :proto="proto" />
             <StateBadge :state="proto.session" :label="`${t('session.label')} · ${t(`session.${proto.session}`, proto.session)}`" class="hidden sm:inline-flex" />
           </div>
           <div class="ml-auto flex items-center gap-1.5">

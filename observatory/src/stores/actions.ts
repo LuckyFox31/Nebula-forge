@@ -10,6 +10,7 @@ import {
   isMcpAction,
   isPluginAction,
   isDeletion,
+  isPrivilegedAction,
   isPulsarsSwitch,
   isSkillAction,
   isSkillUpdate,
@@ -179,6 +180,7 @@ function actionPath({ action, proto, service, volumes = [], pulsar, guest, skill
   if (action === "volume-delete") return `/volumes/${encodeURIComponent(volumes[0]!)}/delete`;
   if (action === "volume-prune") return "/volumes/prune";
   const name = encodeURIComponent(proto!);
+  if (isPrivilegedAction(action)) return `/protos/${name}/privileged/${action.slice("privileged-".length)}`;
   const verb = sessionAction(action);
   if (verb) return `/sessions/${name}/${verb}`;
   if (action === "create") return "/protos";

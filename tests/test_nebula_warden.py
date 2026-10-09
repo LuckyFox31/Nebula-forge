@@ -379,7 +379,8 @@ class WardenTest(unittest.TestCase):
         self.activity = self.root / "activity.db"
         db = sqlite3.connect(self.activity)
         db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
-                   "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT)")
+                   "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT, "
+                   "reason TEXT)")
         db.commit()
         db.close()
         self.docker = FakeDocker(self.root / "docker.sock")
@@ -417,6 +418,7 @@ class WardenTest(unittest.TestCase):
             enclosure_container = nebula-enclosure-{{proto}}
             nebula_cli = {fake_cli}
             command_timeout = 3
+            privileged_file = {self.root / "privileged.json"}
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -470,6 +472,20 @@ class WardenTest(unittest.TestCase):
 
     def forwarded(self, method, path):
         return self.docker.received(method, path)
+
+    def make_privileged(self, *protos):
+        """The Privileged Protos, as nebula writes them (ADR 0030)."""
+        (self.root / "privileged.json").write_text(json.dumps({
+            "privileged": {proto: {"since": "2026-10-01T00:00:00Z", "reason": None} for proto in protos},
+            "requests": {},
+        }))
+
+    def reasons(self):
+        db = sqlite3.connect(self.activity)
+        try:
+            return [row[0] for row in db.execute("SELECT reason FROM activity ORDER BY id")]
+        finally:
+            db.close()
 
 
 def compose_container(proto, service, folder, **host):
@@ -963,6 +979,11 @@ class CreationPolicy(ProtoObjects):
         self.assertIn(f"web: volumes: {self.shop}/escape/keys: mounts {self.shop}/escape/keys, that is {outside}/keys, "
                       "out of the folder of the Proto; mount a folder of the Proto (./data:/data) or a named volume instead", message)
 
+    def test_tells_how_to_ask_for_a_privileged_proto(self):
+        message = self.assertRefused("POST", "/containers/create?name=shop-web-1",
+                                     compose_container("shop", "web", self.shop, Privileged=True))
+        self.assertIn("nebula privileged request shop --reason", message)
+
     def test_says_the_service_the_key_why_and_the_fix_and_writes_activity(self):
         status, answer = self.create(Privileged=True, Binds=["/run/docker.sock:/var/run/docker.sock"])
         self.assertEqual(status, 403)
@@ -972,7 +993,8 @@ class CreationPolicy(ProtoObjects):
             "  web: privileged: gives the container root on the server; remove it",
             "  web: volumes: /run/docker.sock: mounts /run/docker.sock, the socket of Docker: the container would "
             "drive Docker, and so be root on the server; remove this mount",
-            "If the Proto truly needs it, ask the owner of Nebula to make it a Privileged Proto, which lifts these restrictions.",
+            "If shop truly needs it, ask for a Privileged Proto, which lifts these restrictions: nebula privileged "
+            "request shop --reason '<why>'; the owner of Nebula approves it from the Observatory.",
         ])
         self.assertEqual(answer["message"], expected)
         self.assertEqual(self.activity_entries(), [("docker", "shop", "web", "docker", "failed", expected)])
@@ -1030,6 +1052,70 @@ class CreationPolicy(ProtoObjects):
         self.assertRefused("DELETE", "/images/shop-admin-web", says=["is not of the Proto shop"])
         self.docker.add_image("shop-api", {PROJECT: "shop"})
         self.assertRefused("DELETE", "/images/shop-api?force=1", says=["with force is refused"])
+
+class PrivilegedProto(ProtoObjects):
+    """A Privileged Proto (ADR 0030): its project has the rights of Docker whole, and only its project."""
+
+    def created(self):
+        """The body of the last creation of a container Docker received."""
+        return self.docker.received("POST", "/containers/create")[-1][3]
+
+    def test_lets_a_privileged_proto_create_what_the_creation_policy_refuses(self):
+        self.make_privileged("shop")
+        for host in ({"Privileged": True}, {"CapAdd": ["SYS_ADMIN"]}, {"NetworkMode": "host"}, {"PidMode": "host"},
+                     {"Binds": ["/run/docker.sock:/var/run/docker.sock", "/:/host"]}, {"NetworkMode": "proxy"},
+                     {"SecurityOpt": ["seccomp=unconfined"]}, {"Binds": ["blog_data:/data"]}):
+            with self.subTest(host=host):
+                self.assertRelayed("POST", "/containers/create?name=shop-web-1", 201,
+                                   compose_container("shop", "web", self.shop, **host))
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/exec", 201, {"Cmd": ["sh"], "Privileged": True})
+        self.assertRelayed("POST", "/networks/create", 201, compose_network("shop", Driver="macvlan"))
+        self.assertRelayed("POST", "/volumes/create", 201,
+                           compose_volume("shop", DriverOpts={"type": "none", "o": "bind", "device": "/srv"}))
+        self.assertRelayed("POST", "/build?networkmode=host", 200, b"")
+        self.assertEqual(self.activity_entries(), [])
+        # Another Proto keeps the policy.
+        self.assertRefused("POST", "/containers/create?name=blog-web-1",
+                           compose_container("blog", "web", self.protos_dir / "blog", Privileged=True), proto="blog")
+
+    def test_runs_out_of_userns_remap_what_docker_refuses_in_it_and_nothing_else(self):
+        self.make_privileged("shop")
+        for host in ({"Privileged": True}, {"NetworkMode": "host"}, {"PidMode": "host"},
+                     {"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]},
+                     {"Mounts": [{"Type": "bind", "Source": "/run/docker.sock", "Target": "/var/run/docker.sock"}]}):
+            with self.subTest(host=host):
+                self.create(**host)
+                self.assertEqual(self.created()["HostConfig"]["UsernsMode"], "host")
+        self.create(CapAdd=["NET_ADMIN"])
+        self.assertEqual(self.created()["HostConfig"]["UsernsMode"], "")
+        self.create(Privileged=True, UsernsMode="private")
+        self.assertEqual(self.created()["HostConfig"]["UsernsMode"], "private")
+
+    def test_keeps_a_privileged_proto_to_its_own_project(self):
+        self.make_privileged("shop")
+        self.assertRefused("POST", "/containers/create?name=blog-web-1",
+                           compose_container("blog", "web", self.protos_dir / "blog", Privileged=True))
+        self.assertRefused("POST", f"/containers/{self.blog_web}/stop")
+        self.assertRefused("POST", "/networks/create", compose_network("shop", Name="blog_default"))
+        self.assertRefused("POST", "/volumes/create", compose_volume("shop", Name="proto-blog"))
+        status, listed = self.request("GET", f"{API}/containers/json?all=1")
+        self.assertEqual([container["Id"] for container in listed], [self.shop_web])
+
+    def test_takes_a_grant_and_a_revocation_into_account_at_once(self):
+        privileged = compose_container("shop", "web", self.shop, Privileged=True)
+        self.assertRefused("POST", "/containers/create?name=shop-web-1", privileged)
+        self.make_privileged("shop")
+        self.assertRelayed("POST", "/containers/create?name=shop-web-1", 201, privileged)
+        self.make_privileged()
+        self.assertRefused("POST", "/containers/create?name=shop-web-1", privileged)
+
+    def test_makes_no_proto_privileged_from_a_state_it_cannot_read(self):
+        privileged = compose_container("shop", "web", self.shop, Privileged=True)
+        for text in ("{", '{"privileged": ["shop"]}', '["shop"]', '{"privileged": "shop"}'):
+            with self.subTest(text=text):
+                (self.root / "privileged.json").write_text(text)
+                self.assertRefused("POST", "/containers/create?name=shop-web-1", privileged)
+
 
 class CommandsTest(WardenTest):
     """A socket of commands, as the nebula of an enclosure reaches it."""
@@ -1144,11 +1230,40 @@ class Commands(CommandsTest):
         ):
             with self.subTest(arguments=arguments):
                 message = self.assertCommandRefused(*arguments, says=[says, "refused in the enclosure of shop",
-                                                                      "proto show, start, stop, restart, expose, unexpose"])
+                                                                      "proto show, start, stop, restart, expose, unexpose, "
+                                                                      "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
         self.assertEqual(len(self.activity_entries()), 17)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
+
+    def test_relays_a_request_for_a_privileged_proto_and_writes_it_in_activity_with_its_reason(self):
+        result = self.nebula("privileged", "request", "shop", "--reason", "it runs Docker in Docker")
+        self.assertEqual(result.returncode, 0, result)
+        self.nebula("privileged", "request", "--reason=-x", "--", "shop")
+        self.assertEqual(self.cli_called(), [
+            ["privileged", "request", "--origin=session", "--reason=it runs Docker in Docker", "--", "shop"],
+            ["privileged", "request", "--origin=session", "--reason=-x", "--", "shop"],
+        ])
+        self.assertEqual(self.activity_entries()[0], ("privileged-request", "shop", None, "session", "succeeded", None))
+        self.assertEqual(self.reasons(), ["it runs Docker in Docker", "-x"])
+
+    def test_refuses_a_request_for_another_proto_and_what_the_owner_alone_decides(self):
+        self.assertCommandRefused("privileged", "request", "blog", "--reason", "why", says=["acts on shop alone"])
+        for arguments in (("privileged", "approve", "shop"), ("privileged", "grant", "shop"), ("privileged", "deny", "shop"),
+                          ("privileged", "revoke", "blog"), ("privileged", "list")):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["from the Observatory alone, with the password",
+                                                            "privileged request"])
+        self.assertEqual(self.nebula("privileged", "request", "shop").returncode, 2)
+        # Activity keeps one line of 500 characters at most, as the CLI does.
+        for reason in ("", "  ", "x" * 501, "two\nlines", "a\x1b[2Jb"):
+            with self.subTest(reason=reason):
+                result = self.nebula("privileged", "request", "shop", "--reason", reason)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("--reason", result.stderr)
+        self.assertEqual(self.cli_called(), [])
+        self.assertEqual(self.reasons(), [None] * len(self.activity_entries()))
 
     def test_knows_the_proto_by_its_socket(self):
         self.assertEqual(self.nebula("proto", "start", "blog", proto="blog").returncode, 0)
@@ -1295,7 +1410,8 @@ class NurseryCommands(CommandsTest):
 
     def assertNurseryRefused(self, *arguments, says=()):
         return self.assertCommandRefused(*arguments, proto="nursery",
-                                         says=["refused in the Nursery", "proto create and proto list", *says])
+                                         says=["refused in the Nursery", "proto create, proto list and privileged request",
+                                               *says])
 
     def test_relays_the_creation_and_the_list_of_the_protos_to_the_cli(self):
         cases = (
@@ -1359,6 +1475,18 @@ class NurseryCommands(CommandsTest):
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
         self.assertEqual(len(self.activity_entries()), 16)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+
+    def test_relays_a_request_for_a_privileged_proto_on_the_proto_it_names(self):
+        result = self.nursery("privileged", "request", "blog", "--reason", "the network of the server")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.cli_called(),
+                         [["privileged", "request", "--origin=nursery", "--reason=the network of the server", "--", "blog"]])
+        self.assertEqual(self.activity_entries(), [("privileged-request", "blog", None, "nursery", "succeeded", None)])
+        self.assertEqual(self.reasons(), ["the network of the server"])
+        self.cli_calls.unlink()
+        for arguments in (("privileged", "approve", "blog"), ("privileged", "grant", "blog"), ("privileged", "list")):
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=["from the Observatory alone, with the password"])
 
     def test_passes_no_option_the_nursery_does_not_offer(self):
         for arguments in (("proto", "create"), ("proto", "create", "a", "b"), ("proto", "list", "extra"),

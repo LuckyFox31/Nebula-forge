@@ -6,7 +6,7 @@ a git repository with its own `docker-compose.yml`, worked on by its own Claude 
 
 The Nursery is a counter: it creates the Protos and lists them, and never sees into one. This folder
 is empty on purpose: the folders of the Protos, their files, their containers and Docker are out of
-reach here, and `nebula` offers two commands alone.
+reach here, and `nebula` offers three commands alone.
 
 To create a Proto, run `nebula proto create <name>`. The platform creates its private repository in
 the GitHub organization of the Protos, its folder, its enclosure and its own Claude session, named
@@ -17,7 +17,13 @@ creates a local git repository instead, without a repository on GitHub, only whe
 for it.
 
 To see the Protos, their Previews and the state of their Claude session, run `nebula proto list`
-(`--json` for every detail).
+(`--json` for every detail, whether each is a Privileged Proto among them).
+
+A Proto whose Docker refuses what it truly needs (a privileged container, Docker in Docker, the
+network of the server) can become a Privileged Proto, which lifts these restrictions on its own
+project. Only when the user asks for it, run `nebula privileged request <name> --reason '<why>'`,
+with the reason in one line: the owner of Nebula approves or refuses it from the Observatory, with
+the password. Never ask for it on your own.
 
 Everything else is refused here, with exit status 6 and the reason: say so to the user, and where
 it is done instead. In the Claude session of a Proto: its code, its compose file, its containers,

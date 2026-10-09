@@ -4,6 +4,9 @@
     nebula proto show <proto> [--json]
     nebula proto start|stop|restart <proto>
     nebula proto expose|unexpose <proto> <service>
+    nebula privileged request <proto> --reason <why>
+                                 ask for the Proto to become a Privileged Proto, which the owner of Nebula approves or
+                                 refuses from the Observatory (ADR 0030)
     nebula github token          the token of the repository of the Proto, valid one hour, which gh and git ask for
                                  (ADR 0028)
     nebula --help                what the enclosure may ask, on its Proto alone

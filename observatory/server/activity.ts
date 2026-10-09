@@ -36,19 +36,20 @@ export function openActivityStore(path: string): ActivityStore {
   // Added after the first journals were written: the volumes of an action on them, as a JSON array,
   // the Pulsar of an action on one, the Guest of an action on one, the Protos it was given, as a
   // JSON array, the Skills of an action on them, as a JSON array, the source they came from, the MCP
-  // server of an action on one, the plugin or the marketplace of an action on one, and who asked for it
-  // (ActivityOrigin): the nebula CLI writes in this journal too, these columns only, once the Observatory created them.
+  // server of an action on one, the plugin or the marketplace of an action on one, who asked for it
+  // (ActivityOrigin), and the reason of a request for a Privileged Proto: the nebula CLI and the warden write in this
+  // journal too, these columns only, once the Observatory created them.
   const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
-  for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source", "mcp", "plugin", "marketplace", "origin"]) {
+  for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source", "mcp", "plugin", "marketplace", "origin", "reason"]) {
     if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE activity ADD COLUMN ${column} TEXT`);
   }
 
   const insert = db.prepare(
-    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
   const purge = db.prepare("DELETE FROM activity WHERE at < ?");
   const select = db.prepare(
-    "SELECT id, at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
+    "SELECT id, at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, result, error FROM activity ORDER BY at DESC, id DESC LIMIT ?",
   );
 
   return {
@@ -63,15 +64,17 @@ export function openActivityStore(path: string): ActivityStore {
       const mcp = entry.mcp ?? null;
       const plugin = entry.plugin ?? null;
       const marketplace = entry.marketplace ?? null;
-      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, entry.result, entry.error) as {
+      const reason = entry.reason ?? null;
+      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, entry.result, entry.error) as {
         id: number;
       };
       return { id, ...entry, origin };
     },
     list(now) {
       purge.run(now - ACTIVITY_RETENTION_MS);
-      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skills" | "source" | "mcp" | "plugin" | "marketplace" | "origin"> & {
+      const rows = select.all(MAX_ENTRIES) as unknown as (Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skills" | "source" | "mcp" | "plugin" | "marketplace" | "origin" | "reason"> & {
         origin: ActivityOrigin | null;
+        reason: string | null;
         volumes: string | null;
         pulsar: string | null;
         guest: string | null;
@@ -83,7 +86,7 @@ export function openActivityStore(path: string): ActivityStore {
         marketplace: string | null;
       })[];
       // Each absent when the action has none, as ActionTarget has it.
-      return rows.map(({ volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, ...entry }) => ({
+      return rows.map(({ volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, ...entry }) => ({
         ...entry,
         origin: origin ?? "observatory",
         ...(volumes === null ? {} : { volumes: JSON.parse(volumes) as string[] }),
@@ -95,6 +98,7 @@ export function openActivityStore(path: string): ActivityStore {
         ...(mcp === null ? {} : { mcp }),
         ...(plugin === null ? {} : { plugin }),
         ...(marketplace === null ? {} : { marketplace }),
+        ...(reason === null ? {} : { reason }),
       }));
     },
     close() {

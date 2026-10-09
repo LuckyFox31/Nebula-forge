@@ -1,4 +1,4 @@
-import type { CliProto, PreviewProposal, ProtoService } from "../shared/protos.ts";
+import type { CliProto, PreviewProposal, PrivilegeVerb, ProtoService } from "../shared/protos.ts";
 import { inUse } from "../shared/docker.ts";
 import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsars.ts";
 import { pulseReport } from "./data.ts";
@@ -64,6 +64,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "session stop":
     case "session restart":
       return session(state, words[1]!, names[0]!, now);
+    case "privileged approve":
+    case "privileged deny":
+    case "privileged grant":
+    case "privileged revoke":
+      return privilege(state, words[1] as PrivilegeVerb, names[0]!);
     case "docker clean":
       if (flags.includes("--dry-run")) return json(state.clean);
       state.clean = { images: { count: 0, bytes: 0 }, containers: { count: 0, bytes: 0 }, build_cache: { count: 0, bytes: 0 }, total: 0 };
@@ -199,6 +204,25 @@ function createProto(state: DemoState, name: string): string {
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
   return `Created the Proto ${name}: its Claude session is ready.\n`;
+}
+
+/** What the owner decides of a Privileged Proto, with the refusals of the real CLI. */
+function privilege(state: DemoState, verb: PrivilegeVerb, name: string): string {
+  const proto = findProto(state, name);
+  const request = proto.privileged_request ?? null;
+  if ((verb === "approve" || verb === "deny") && !request) {
+    throw new DemoError(`there is no request to make ${name} a Privileged Proto: nebula privileged list`);
+  }
+  if ((verb === "approve" || verb === "grant") && proto.privileged) throw new DemoError(`${name} is already a Privileged Proto`);
+  if (verb === "revoke" && !proto.privileged) throw new DemoError(`${name} is not a Privileged Proto`);
+  proto.privileged_request = null;
+  if (verb === "deny") return `Refused the request to make ${name} a Privileged Proto\n`;
+  proto.privileged = verb !== "revoke";
+  if (proto.privileged) return `${name} is now a Privileged Proto: its Docker has no creation policy, on its own project\n`;
+  // Its containers, made with its rights, are removed.
+  for (const service of proto.services) service.state = "absent";
+  proto.status = "stopped";
+  return `Revoked the Privileged Proto ${name}: removed its containers, made with its rights; start it again, its compose file meets the creation policy once more\n`;
 }
 
 /** The level of --proto: null for --global, else a Proto that exists. */

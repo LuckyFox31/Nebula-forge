@@ -9,6 +9,7 @@ import LiveDot from "@/components/LiveDot.vue";
 import NebulaLogo from "@/components/NebulaLogo.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
 import ProtoRowMenu from "@/components/protos/ProtoRowMenu.vue";
+import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
 import RestartNeeded from "@/components/RestartNeeded.vue";
 import Sparkline from "@/components/Sparkline.vue";
@@ -108,6 +109,7 @@ onUnmounted(() => {
                   <LiveDot :state="proto.error ? 'unreadable' : proto.status" />
                   {{ proto.name }}
                 </RouterLink>
+                <PrivilegedBadge :proto="proto" class="mt-1" />
               </TableCell>
               <TableCell><ProtoStatus :status="proto.status" /></TableCell>
               <TableCell class="text-muted-foreground">{{ servicesOf(proto) }}</TableCell>
@@ -158,6 +160,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-2">
               <LiveDot :state="proto.error ? 'unreadable' : proto.status" />
               <RouterLink :to="{ name: 'proto', params: { name: proto.name } }" class="min-w-0 flex-1 truncate font-medium">{{ proto.name }}</RouterLink>
+              <PrivilegedBadge :proto="proto" />
               <ProtoStatus :status="proto.status" />
               <ProtoRowMenu :proto="proto" />
             </div>
