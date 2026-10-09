@@ -19,12 +19,11 @@ export interface Page<T> {
   page: number;
   /** How many pages there are: at least one, even empty. */
   pages: number;
-  total: number;
 }
 
 /** The page of the list at the given number, pages of the given size. */
 export function paginate<T>(items: T[], page: number, size: number): Page<T> {
   const pages = Math.max(1, Math.ceil(items.length / size));
   const shown = Math.min(Math.max(1, page), pages);
-  return { items: items.slice((shown - 1) * size, shown * size), page: shown, pages, total: items.length };
+  return { items: items.slice((shown - 1) * size, shown * size), page: shown, pages };
 }

@@ -74,10 +74,10 @@ function origin(marketplace: Marketplace): string {
 const PAGE_SIZE = 10;
 const query = ref("");
 const page = ref(1);
-const found = computed(() =>
+const matching = computed(() =>
   (config.value?.available ?? []).filter((plugin) => matches([plugin.name, plugin.description, plugin.marketplace], query.value)),
 );
-const shown = computed(() => paginate(found.value, page.value, PAGE_SIZE));
+const visible = computed(() => paginate(matching.value, page.value, PAGE_SIZE));
 watch(query, () => (page.value = 1));
 
 /** Whether the Proto declares any marketplace or plugin, in a file it may commit. */
@@ -210,7 +210,7 @@ onMounted(() => store.load(props.proto));
         <section v-if="config && config.available.length" class="grid gap-3 pt-2" :aria-labelledby="`${id}-available`">
           <div class="flex flex-wrap items-baseline justify-between gap-2">
             <h3 :id="`${id}-available`" class="text-sm font-medium">{{ t("plugins.available") }}</h3>
-            <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ t("plugins.results", { n: found.length }, found.length) }}</p>
+            <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ t("plugins.results", { n: matching.length }, matching.length) }}</p>
           </div>
           <div class="relative">
             <Label :for="`${id}-search`" class="sr-only">{{ t("plugins.search") }}</Label>
@@ -226,9 +226,9 @@ onMounted(() => store.load(props.proto));
               :placeholder="t('plugins.searchPlaceholder')"
             />
           </div>
-          <p v-if="found.length === 0" class="text-sm text-muted-foreground">{{ t("plugins.noMatch", { query: query.trim() }) }}</p>
+          <p v-if="matching.length === 0" class="text-sm text-muted-foreground">{{ t("plugins.noMatch", { query: query.trim() }) }}</p>
           <ul v-else class="grid gap-2">
-            <li v-for="plugin in shown.items" :key="plugin.id" class="grid gap-2 rounded-lg border border-dashed p-3">
+            <li v-for="plugin in visible.items" :key="plugin.id" class="grid gap-2 rounded-lg border border-dashed p-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="grid min-w-0 flex-1 gap-1">
                   <div class="flex flex-wrap items-center gap-2">
@@ -247,7 +247,7 @@ onMounted(() => store.load(props.proto));
               </p>
             </li>
           </ul>
-          <ListPager :page="shown.page" :pages="shown.pages" @update:page="(next: number) => (page = next)" />
+          <ListPager :page="visible.page" :pages="visible.pages" @update:page="(next: number) => (page = next)" />
         </section>
         <p v-else-if="config && config.marketplaces.length" class="text-xs text-muted-foreground">{{ t("plugins.noneAvailable") }}</p>
       </CardContent>

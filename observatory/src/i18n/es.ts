@@ -561,7 +561,7 @@ const es: Messages = {
     title: "Alertas",
     lostAccess: "Estos Invitados ya no abren las Previews compartidas con ellos: prolongue su acceso, o quítelos.",
     seeGuests: "Ver los Invitados",
-    privilegeRequests: "Apruebe o rechace cada una desde la página de su Proto, con la contraseña.",
+    privilegeRequests: "Aprueba o rechaza cada una desde la página de su Proto, con la contraseña.",
     privilegeRequest: "{name} pide convertirse en Privileged Proto",
     memoryLimits: "Estos Protos alcanzaron su límite de memoria: un contenedor que lo supera se detiene a la fuerza. Súbelo desde la página del Proto, o busca lo que crece.",
     memoryKilled: "{name} alcanzó su límite de memoria | {name} alcanzó su límite de memoria en las últimas 24 horas: {count} proceso detenido | {name} alcanzó su límite de memoria en las últimas 24 horas: {count} procesos detenidos",
@@ -602,7 +602,7 @@ const es: Messages = {
     deny: "Rechazar",
     grant: "Hacerlo privilegiado",
     revoke: "Revocar",
-    approveWarning: "Aprobar da a los contenedores de {name} root en el servidor. Apruebe solo una solicitud que espere.",
+    approveWarning: "Aprobar da a los contenedores de {name} root en el servidor. Aprueba solo una solicitud que esperes.",
     approveOne: "Aprobar la solicitud de {name}",
     denyOne: "Rechazar la solicitud de {name}",
     dialog: {

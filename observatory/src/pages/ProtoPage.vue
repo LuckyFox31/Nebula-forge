@@ -149,21 +149,21 @@ onUnmounted(() => {
             </Button>
           </div>
         </div>
-        <nav class="mt-2" :aria-label="t('proto.tabs.label')">
+        <nav class="-mb-px mt-2" :aria-label="t('proto.tabs.label')">
           <FadeScroll axis="x">
-          <div class="flex gap-1">
-          <RouterLink
-            v-for="tab in tabs"
-            :key="tab.route"
-            :to="{ name: tab.route, params: { name: proto.name } }"
-            class="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors"
-            :class="tab.active.includes(String(route.name)) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
-            :aria-current="tab.active.includes(String(route.name)) ? 'page' : undefined"
-          >
-            <component :is="tab.icon" class="size-4" aria-hidden="true" />
-            {{ tab.label }}
-          </RouterLink>
-          </div>
+            <div class="flex gap-1">
+              <RouterLink
+                v-for="tab in tabs"
+                :key="tab.route"
+                :to="{ name: tab.route, params: { name: proto.name } }"
+                class="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors"
+                :class="tab.active.includes(String(route.name)) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+                :aria-current="tab.active.includes(String(route.name)) ? 'page' : undefined"
+              >
+                <component :is="tab.icon" class="size-4" aria-hidden="true" />
+                {{ tab.label }}
+              </RouterLink>
+            </div>
           </FadeScroll>
         </nav>
         </div>

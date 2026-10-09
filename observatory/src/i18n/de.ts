@@ -555,13 +555,13 @@ const de: Messages = {
   alerts: {
     groups: {
       privileged: "Anfragen für ein Privileged Proto",
-      memory: "Speicherobergrenzen",
+      memory: "Speichergrenzen",
       guests: "Zugang der Gäste",
     },
     title: "Warnungen",
     lostAccess: "Diese Gäste öffnen die mit ihnen geteilten Previews nicht mehr: Verlängern Sie ihren Zugang oder entfernen Sie sie.",
     seeGuests: "Gäste anzeigen",
-    privilegeRequests: "Genehmigen oder lehnen Sie jede auf der Seite ihres Protos ab, mit dem Passwort.",
+    privilegeRequests: "Genehmige oder lehne jede auf der Seite ihres Protos ab, mit dem Passwort.",
     privilegeRequest: "{name} möchte ein Privileged Proto werden",
     memoryLimits: "Diese Protos haben ihre Speichergrenze erreicht: ein Container, der sie überschreitet, wird beendet. Erhöhe sie auf der Seite des Protos, oder finde, was wächst.",
     memoryKilled: "{name} hat seine Speichergrenze erreicht | {name} hat in den letzten 24 Stunden seine Speichergrenze erreicht: {count} Prozess beendet | {name} hat in den letzten 24 Stunden seine Speichergrenze erreicht: {count} Prozesse beendet",
@@ -602,7 +602,7 @@ const de: Messages = {
     deny: "Ablehnen",
     grant: "Privilegiert machen",
     revoke: "Widerrufen",
-    approveWarning: "Eine Genehmigung gibt den Containern von {name} Root auf dem Server. Genehmigen Sie nur eine Anfrage, die Sie erwarten.",
+    approveWarning: "Eine Genehmigung gibt den Containern von {name} Root auf dem Server. Genehmige nur eine Anfrage, die du erwartest.",
     approveOne: "Die Anfrage von {name} genehmigen",
     denyOne: "Die Anfrage von {name} ablehnen",
     dialog: {

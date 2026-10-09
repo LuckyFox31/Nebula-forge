@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { ShieldAlert, ShieldCheck, ShieldQuestion, TriangleAlert, X } from "@lucide/vue";
+import { ShieldAlert, ShieldCheck, TriangleAlert, X } from "@lucide/vue";
 import type { PrivilegeVerb, Proto } from "../../../shared/protos";
 import PrivilegeDialog from "@/components/privileged/PrivilegeDialog.vue";
 import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
-import { Badge } from "@/components/ui/badge";
+import PrivilegeRequestItem from "@/components/privileged/PrivilegeRequestItem.vue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatMoment, formatRelative } from "@/lib/format";
 import { useActionsStore } from "@/stores/actions";
 
 // Whether a Proto is a Privileged Proto (ADR 0030), the request waiting for the owner, and what the owner decides of
@@ -40,33 +39,20 @@ function decide(chosen: PrivilegeVerb) {
       <CardDescription>{{ proto.privileged ? t("privileged.privilegedDescription") : t("privileged.isolatedDescription") }}</CardDescription>
     </CardHeader>
     <CardContent class="grid gap-3">
-      <div v-if="request" class="grid gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3 sm:p-4" role="group" :aria-labelledby="`request-${proto.name}`">
-        <div class="flex items-start gap-3">
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary" aria-hidden="true">
-            <ShieldQuestion class="size-4" />
-          </span>
-          <div class="grid min-w-0 flex-1 gap-1.5">
-            <p :id="`request-${proto.name}`" class="text-sm font-medium">{{ t("privileged.requestTitle") }}</p>
-            <blockquote class="border-l-2 pl-3 text-sm wrap-anywhere">{{ request.reason }}</blockquote>
-            <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <Badge variant="secondary" class="font-normal">{{ t(`activity.origins.${request.origin}`) }}</Badge>
-              <time :datetime="request.at" :title="formatMoment(request.at)">{{ formatRelative(Date.parse(request.at)) }}</time>
-            </p>
-          </div>
-        </div>
+      <PrivilegeRequestItem v-if="request" :request="request" :title="t('privileged.requestTitle')">
         <p class="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="note">
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
           <span class="min-w-0">{{ t("privileged.approveWarning", { name: proto.name }) }}</span>
         </p>
-      </div>
+      </PrivilegeRequestItem>
       <p v-else-if="proto.privileged" class="text-sm text-muted-foreground">{{ t("privileged.revokeHint") }}</p>
       <p v-else class="text-sm text-muted-foreground">{{ t("privileged.howToAsk", { name: proto.name }) }}</p>
       <div class="flex flex-wrap gap-2">
         <template v-if="request">
-          <Button variant="destructive" size="sm" :disabled="busy" :aria-label="t('privileged.approveOne', { name: proto.name })" @click="decide('approve')">
+          <Button variant="destructive" size="sm" class="max-sm:h-11" :disabled="busy" :aria-label="t('privileged.approveOne', { name: proto.name })" @click="decide('approve')">
             <ShieldAlert />{{ t("privileged.approve") }}
           </Button>
-          <Button variant="outline" size="sm" :disabled="busy" :aria-label="t('privileged.denyOne', { name: proto.name })" @click="decide('deny')">
+          <Button variant="outline" size="sm" class="max-sm:h-11" :disabled="busy" :aria-label="t('privileged.denyOne', { name: proto.name })" @click="decide('deny')">
             <X />{{ t("privileged.deny") }}
           </Button>
         </template>

@@ -17,7 +17,7 @@ const { t } = useI18n();
     <template #title>{{ guest.email }}</template>
     <p class="text-sm text-muted-foreground">{{ t("guests.lostAccess", { ended: guestEndRelative(guest, now), protos: guest.protos.join(", ") }) }}</p>
     <template #action>
-      <Button variant="outline" size="sm" :aria-label="t('guests.extendOne', { email: guest.email })" @click="$emit('extend')">
+      <Button variant="outline" size="sm" class="max-sm:h-11" :aria-label="t('guests.extendOne', { email: guest.email })" @click="$emit('extend')">
         <CalendarClock />
         {{ t("guests.extend") }}
       </Button>

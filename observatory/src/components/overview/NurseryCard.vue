@@ -15,6 +15,7 @@ import { useProtosStore } from "@/stores/protos";
 const { t } = useI18n();
 const protos = useProtosStore();
 const DOES = ["create", "list", "privileged"] as const;
+const EXAMPLES = ["create", "list", "privileged"] as const;
 
 async function copy(text: string) {
   try {
@@ -70,7 +71,7 @@ async function copy(text: string) {
       <section class="grid gap-2 border-t pt-4">
         <h3 class="text-sm font-medium">{{ t("nursery.examplesTitle") }}</h3>
         <ul class="grid grid-cols-1 gap-1.5">
-          <li v-for="example in DOES" :key="example" class="min-w-0">
+          <li v-for="example in EXAMPLES" :key="example" class="min-w-0">
             <button
               type="button"
               class="group flex min-h-11 w-full items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-left text-sm transition-colors hover:border-primary/40 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"

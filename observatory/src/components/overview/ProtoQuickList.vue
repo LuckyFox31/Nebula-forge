@@ -36,7 +36,7 @@ function services(proto: Proto) {
       </div>
       <StateBadge v-if="proto.error" state="unreadable" :label="t('status.unreadable')" />
       <ProtoStatus v-else :status="proto.status" />
-      <Button as-child variant="outline" size="sm" class="shrink-0">
+      <Button as-child variant="outline" size="sm" class="shrink-0 max-sm:size-11">
         <RouterLink :to="{ name: 'proto', params: { name: proto.name } }" :aria-label="t('protoRow.open', { name: proto.name })">
           <span class="hidden sm:inline">{{ t("protoRow.openShort") }}</span>
           <ChevronRight />

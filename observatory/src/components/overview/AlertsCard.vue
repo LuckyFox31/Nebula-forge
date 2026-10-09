@@ -2,16 +2,17 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ArrowRight, MemoryStick, ShieldQuestion, TriangleAlert } from "@lucide/vue";
+import { ArrowRight, MemoryStick, TriangleAlert } from "@lucide/vue";
 import { type Guest, hasLostAccess } from "../../../shared/guests";
 import { memoryAlert } from "../../../shared/protos";
 import AlertItem from "@/components/AlertItem.vue";
 import ExtendGuestDialog from "@/components/guests/ExtendGuestDialog.vue";
 import LostAccessAlert from "@/components/guests/LostAccessAlert.vue";
+import PrivilegeRequestItem from "@/components/privileged/PrivilegeRequestItem.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatMoment, formatRelative, formatShare } from "@/lib/format";
+import { formatShare } from "@/lib/format";
 import { useGuestsStore } from "@/stores/guests";
 import { useProtosStore } from "@/stores/protos";
 
@@ -54,24 +55,22 @@ onUnmounted(() => clearInterval(ticker));
           <h3 id="alerts-privileged" class="text-sm font-medium">{{ t("alerts.groups.privileged") }}</h3>
           <p class="text-sm text-muted-foreground">{{ t("alerts.privilegeRequests") }}</p>
         </div>
-        <AlertItem v-for="proto in requests" :key="proto.name" :icon="ShieldQuestion" tone="primary">
-          <template #title>{{ t("alerts.privilegeRequest", { name: proto.name }) }}</template>
-          <blockquote class="border-l-2 pl-3 text-sm wrap-anywhere text-foreground/90">{{ proto.privileged_request!.reason }}</blockquote>
-          <template #meta>
-            <Badge variant="secondary" class="font-normal">{{ t(`activity.origins.${proto.privileged_request!.origin}`) }}</Badge>
-            <time :datetime="proto.privileged_request!.at" :title="formatMoment(proto.privileged_request!.at)">
-              {{ formatRelative(Date.parse(proto.privileged_request!.at), now) }}
-            </time>
-          </template>
+        <PrivilegeRequestItem
+          v-for="proto in requests"
+          :key="proto.name"
+          :request="proto.privileged_request!"
+          :title="t('alerts.privilegeRequest', { name: proto.name })"
+          :now="now"
+        >
           <template #action>
-            <Button as-child size="sm">
+            <Button as-child size="sm" class="max-sm:h-11">
               <RouterLink :to="{ name: 'proto', params: { name: proto.name } }" :aria-label="t('alerts.reviewOne', { name: proto.name })">
                 {{ t("alerts.review") }}
                 <ArrowRight />
               </RouterLink>
             </Button>
           </template>
-        </AlertItem>
+        </PrivilegeRequestItem>
       </section>
 
       <section v-if="full.length > 0" class="grid gap-2" aria-labelledby="alerts-memory">
@@ -87,7 +86,7 @@ onUnmounted(() => clearInterval(ticker));
             <template v-else>{{ t("alerts.memoryNear", { name: proto.name, share: formatShare(proto.memory!.used ?? 0, proto.memory!.limit ?? 1) }) }}</template>
           </template>
           <template #action>
-            <Button as-child variant="outline" size="sm">
+            <Button as-child variant="outline" size="sm" class="max-sm:h-11">
               <RouterLink :to="{ name: 'proto', params: { name: proto.name } }" :aria-label="t('protoRow.open', { name: proto.name })">
                 {{ t("alerts.openProto") }}
                 <ArrowRight />

@@ -11,13 +11,13 @@ const { t } = useI18n();
 
 <template>
   <nav v-if="pages > 1" class="flex items-center justify-between gap-2" :aria-label="t('common.pagination')">
-    <Button variant="outline" size="sm" :disabled="page <= 1" :aria-label="t('common.previousPage')" @click="emit('update:page', page - 1)">
+    <Button variant="outline" size="sm" class="max-sm:size-11" :disabled="page <= 1" @click="emit('update:page', page - 1)">
       <ChevronLeft />
-      <span class="hidden sm:inline">{{ t("common.previousPage") }}</span>
+      <span class="sr-only sm:not-sr-only">{{ t("common.previousPage") }}</span>
     </Button>
     <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ t("common.pageOf", { page, pages }) }}</p>
-    <Button variant="outline" size="sm" :disabled="page >= pages" :aria-label="t('common.nextPage')" @click="emit('update:page', page + 1)">
-      <span class="hidden sm:inline">{{ t("common.nextPage") }}</span>
+    <Button variant="outline" size="sm" class="max-sm:size-11" :disabled="page >= pages" @click="emit('update:page', page + 1)">
+      <span class="sr-only sm:not-sr-only">{{ t("common.nextPage") }}</span>
       <ChevronRight />
     </Button>
   </nav>
