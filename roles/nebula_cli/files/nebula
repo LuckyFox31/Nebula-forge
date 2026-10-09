@@ -342,6 +342,9 @@ DEFAULT_PROTO_MEMORY = "50%"
 OOM_SCORE_ADJ = 500
 # The smallest ceiling a Proto may have: below it, its enclosure alone could not run Claude.
 MIN_PROTO_MEMORY = 512 * 2**20
+# The processes the kernel killed in a slice count as recent for this long: the counter of systemd lives as long as the
+# slice, so nebula keeps the last value it saw and when it grew (oom_file).
+OOM_RECENT = datetime.timedelta(hours=24)
 MEMORY_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:([KMGT])(?:i?B)?|B)?", re.IGNORECASE)
 MEMORY_UNITS = {"": 1, "K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}
 MEMORY_SHARE = re.compile(r"(\d+(?:\.\d+)?)%")
@@ -518,6 +521,7 @@ def load_config():
             "limits_file": pathlib.Path(section.get("limits_file", str(pathlib.Path.home() / ".config/nebula/limits.json"))),
             "cgroup_root": pathlib.Path(section.get("cgroup_root", "/sys/fs/cgroup")),
             "meminfo_file": pathlib.Path(section.get("meminfo_file", "/proc/meminfo")),
+            "oom_file": pathlib.Path(section.get("oom_file", str(pathlib.Path.home() / ".local/state/nebula/oom-kills.json"))),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
     except KeyError as missing:
@@ -728,6 +732,7 @@ def create_proto(name, config, local=False):
     # A Proto of that name left behind by hand: the new one is never privileged without the owner.
     forget_privileged(name, config)
     forget_limit(name, config)
+    forget_oom_kills(name, config)
     if local:
         create_local_repository(folder)
     else:
@@ -944,9 +949,9 @@ never renamed nor removed:
                                        when the memory of the server cannot be read
        "custom": false,                whether it is its own (nebula proto limit), or the default
        "default": 4294967296,          the ceiling of every Proto without its own; null as limit
-       "used": 1073741824,             what they use now; null while none of them runs
-       "oom_kills": 0}}],              the processes killed for going beyond the ceiling, since the first of
-                                       them started
+       "used": 1073741824,             what they use now, without the cache of files the kernel takes back
+                                       first; null while none of them runs
+       "oom_kills": 0}}],              the processes killed for going beyond the ceiling in the last 24 hours
    "nursery": {"session": "active",    the state of the Claude session of the Nursery
                "session_started": "2026-10-04T12:00:01.250000Z"}}
 """
@@ -1071,7 +1076,7 @@ def show_proto(name, as_json, config):
         ceiling = "its own" if memory["custom"] else "the default"
         print(f"Memory: {used}, of a ceiling of {format_bytes(memory['limit'])} ({ceiling})")
     if memory["oom_kills"]:
-        print(f"Reached its ceiling of memory: {memory['oom_kills']} process(es) killed")
+        print(f"Reached its ceiling of memory in the last 24 hours: {memory['oom_kills']} process(es) killed")
     if proto["github"]:
         print(f"GitHub: {proto['github']}")
 
@@ -2669,6 +2674,7 @@ def delete(name, volumes, config):
     forget_proto_tokens(name, config)
     forget_privileged(name, config)
     forget_limit(name, config)
+    forget_oom_kills(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -2809,24 +2815,112 @@ def write_limits(memory, config):
 
 
 def memory_state(name, limits, config):
-    """The memory of a Proto as nebula proto list --json gives it: its ceiling, what its slice uses, and the processes
-    the kernel killed in it for going beyond the ceiling."""
+    """The memory of a Proto as nebula proto list --json gives it: its ceiling, what its slice uses, without the cache of
+    files the kernel takes back before it kills (inactive_file), and the processes the kernel killed in it lately for
+    going beyond the ceiling."""
     total = memory_total(config)
     default = parse_memory(config["proto_memory_default"], total)
     own = limits.get(name)
-    # systemd nests a-b.slice in a.slice, at each dash of its name.
-    parts = proto_slice(name, config)[:-len(".slice")].split("-")
-    folder = config["cgroup_root"].joinpath(*("-".join(parts[:index + 1]) + ".slice" for index in range(len(parts))))
-    used, killed = None, 0
+    folder = slice_folder(name, config)
+    used, counter = None, None
     with contextlib.suppress(OSError, ValueError):
         used = int((folder / "memory.current").read_text())
+    if used is not None:
+        with contextlib.suppress(OSError, ValueError):
+            for line in (folder / "memory.stat").read_text().splitlines():
+                key, _, value = line.partition(" ")
+                if key == "inactive_file":
+                    used = max(used - int(value), 0)
     with contextlib.suppress(OSError, ValueError):
         for line in (folder / "memory.events").read_text().splitlines():
             key, _, value = line.partition(" ")
             if key == "oom_kill":
-                killed = int(value)
+                counter = int(value)
     return {"limit": own if own is not None else default, "custom": own is not None, "default": default,
-            "used": used, "oom_kills": killed}
+            "used": used, "oom_kills": recent_oom_kills(name, counter, config)}
+
+
+def slice_folder(name, config):
+    """The control group of the slice of a Proto: systemd nests a-b.slice in a.slice, at each dash of its name."""
+    parts = proto_slice(name, config)[:-len(".slice")].split("-")
+    return config["cgroup_root"].joinpath(*("-".join(parts[:index + 1]) + ".slice" for index in range(len(parts))))
+
+
+@contextlib.contextmanager
+def oom_lock(config):
+    """One reader of the counters of the killed processes at a time: each may write what it saw. Without a lock (a
+    state folder that cannot be written), the counters are read all the same."""
+    path = config["oom_file"]
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(f"{path}.lock", "w")
+    except OSError:
+        yield
+        return
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_oom_state(config):
+    """What nebula saw of the processes killed in the slices: {proto: {"counter": n, "kills": [[at, n]...]}}; a file
+    that cannot be read is only a cache lost."""
+    try:
+        state = json.loads(config["oom_file"].read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict):
+        return {}
+    valid = {}
+    for name, entry in state.items():
+        with contextlib.suppress(TypeError, ValueError, KeyError, AttributeError):
+            counter = entry["counter"]
+            kills = [[datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc), count]
+                     for at, count in entry["kills"]]
+            if (isinstance(counter, int) and counter >= 0
+                    and all(isinstance(count, int) and count > 0 for _, count in kills)):
+                valid[name] = {"counter": counter, "kills": kills}
+    return valid
+
+
+def write_oom_state(state, config):
+    entries = {name: {"counter": entry["counter"],
+                      "kills": [[at.strftime("%Y-%m-%dT%H:%M:%SZ"), count] for at, count in entry["kills"]]}
+               for name, entry in sorted(state.items())}
+    with contextlib.suppress(OSError):
+        write_atomically(config["oom_file"], json.dumps(entries, indent=2) + "\n", 0o600)
+
+
+def recent_oom_kills(name, counter, config):
+    """The processes the kernel killed in the slice of a Proto in the last 24 hours. The counter of memory.events (None
+    without a slice) counts them since systemd made the slice, which it removes once nothing of the Proto runs: nebula
+    keeps the last value it saw, and dates each growth when it sees it."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with oom_lock(config):
+        state = read_oom_state(config)
+        entry = state.get(name, {"counter": 0, "kills": []})
+        kills = [kill for kill in entry["kills"] if now - kill[0] < OOM_RECENT]
+        # Without a slice, the next one counts from zero; a counter below the last seen is that of a new slice.
+        seen = counter or 0
+        grown = seen - entry["counter"] if seen >= entry["counter"] else seen
+        if grown > 0:
+            kills.append([now, grown])
+        updated = {"counter": seen, "kills": kills}
+        if updated != entry:
+            if seen or kills:
+                state[name] = updated
+            else:
+                state.pop(name, None)
+            write_oom_state(state, config)
+    return sum(count for _, count in kills)
+
+
+def forget_oom_kills(name, config):
+    """Forgets the processes killed in a Proto deleted: a new Proto of its name starts without them."""
+    with oom_lock(config):
+        state = read_oom_state(config)
+        if state.pop(name, None) is not None:
+            write_oom_state(state, config)
 
 
 def set_limit(proto, memory, origin, config):

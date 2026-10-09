@@ -548,7 +548,7 @@ const en = {
     privilegeRequests: "These Protos ask to become Privileged Protos: approve or refuse each from its page, with the password.",
     privilegeRequest: "{name} asks to become a Privileged Proto",
     memoryLimits: "These Protos reached their ceiling of memory: a container that goes beyond it is killed. Raise it from the page of the Proto, or find what grows.",
-    memoryKilled: "{name} reached its ceiling of memory | {name} reached its ceiling of memory: {count} process killed | {name} reached its ceiling of memory: {count} processes killed",
+    memoryKilled: "{name} reached its ceiling of memory | {name} reached its ceiling of memory in the last 24 hours: {count} process killed | {name} reached its ceiling of memory in the last 24 hours: {count} processes killed",
     memoryNear: "{name} uses {share} of its ceiling of memory",
   },
   memory: {
@@ -556,7 +556,7 @@ const en = {
     description: "Its Claude session and its containers together, under a ceiling: a container that goes beyond it is killed, never another Proto nor Nebula.",
     nothingRuns: "Nothing runs",
     used: "{used} of {limit}",
-    killed: "It reached its ceiling | It reached its ceiling: {count} process killed. Raise it, or find what grows. | It reached its ceiling: {count} processes killed. Raise it, or find what grows.",
+    killed: "It reached its ceiling | It reached its ceiling in the last 24 hours: {count} process killed. Raise it, or find what grows. | It reached its ceiling in the last 24 hours: {count} processes killed. Raise it, or find what grows.",
     near: "It uses most of its ceiling: a container that goes beyond it will be killed.",
     own: "Its own ceiling. The default one of every Proto: {default}.",
     default: "The default ceiling of every Proto.",

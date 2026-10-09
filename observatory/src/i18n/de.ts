@@ -546,7 +546,7 @@ const de: Messages = {
     privilegeRequests: "Diese Protos möchten Privileged Protos werden: genehmige oder lehne jede Anfrage auf ihrer Seite ab, mit dem Passwort.",
     privilegeRequest: "{name} möchte ein Privileged Proto werden",
     memoryLimits: "Diese Protos haben ihre Speichergrenze erreicht: ein Container, der sie überschreitet, wird beendet. Erhöhe sie auf der Seite des Protos, oder finde, was wächst.",
-    memoryKilled: "{name} hat seine Speichergrenze erreicht | {name} hat seine Speichergrenze erreicht: {count} Prozess beendet | {name} hat seine Speichergrenze erreicht: {count} Prozesse beendet",
+    memoryKilled: "{name} hat seine Speichergrenze erreicht | {name} hat in den letzten 24 Stunden seine Speichergrenze erreicht: {count} Prozess beendet | {name} hat in den letzten 24 Stunden seine Speichergrenze erreicht: {count} Prozesse beendet",
     memoryNear: "{name} nutzt {share} seiner Speichergrenze",
   },
   memory: {
@@ -554,7 +554,7 @@ const de: Messages = {
     description: "Seine Claude-Sitzung und seine Container zusammen, unter einer Grenze: ein Container, der sie überschreitet, wird beendet, nie ein anderes Proto oder Nebula.",
     nothingRuns: "Nichts läuft",
     used: "{used} von {limit}",
-    killed: "Es hat seine Grenze erreicht | Es hat seine Grenze erreicht: {count} Prozess beendet. Erhöhe sie, oder finde, was wächst. | Es hat seine Grenze erreicht: {count} Prozesse beendet. Erhöhe sie, oder finde, was wächst.",
+    killed: "Es hat seine Grenze erreicht | Es hat in den letzten 24 Stunden seine Grenze erreicht: {count} Prozess beendet. Erhöhe sie, oder finde, was wächst. | Es hat in den letzten 24 Stunden seine Grenze erreicht: {count} Prozesse beendet. Erhöhe sie, oder finde, was wächst.",
     near: "Es nutzt fast seine ganze Grenze: ein Container, der sie überschreitet, wird beendet.",
     own: "Seine eigene Grenze. Die aller Protos: {default}.",
     default: "Die Grenze aller Protos.",

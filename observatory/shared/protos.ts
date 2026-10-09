@@ -52,9 +52,9 @@ export interface ProtoMemory {
   custom: boolean;
   /** The ceiling of every Proto without its own; null as limit. */
   default: number | null;
-  /** What its enclosure and its containers use now; null while none of them runs. */
+  /** What its enclosure and its containers use now, without the cache of files the kernel takes back first; null while none of them runs. */
   used: number | null;
-  /** The processes the kernel killed for going beyond the ceiling, since the first of them started. */
+  /** The processes the kernel killed for going beyond the ceiling in the last 24 hours. */
   oom_kills: number;
 }
 

@@ -546,7 +546,7 @@ const fr: Messages = {
     privilegeRequests: "Ces Protos demandent à devenir des Privileged Protos : approuvez ou refusez chacun depuis sa page, avec le mot de passe.",
     privilegeRequest: "{name} demande à devenir un Privileged Proto",
     memoryLimits: "Ces Protos ont atteint leur plafond de mémoire : un conteneur qui le dépasse est tué. Relevez-le depuis la page du Proto, ou cherchez ce qui grossit.",
-    memoryKilled: "{name} a atteint son plafond de mémoire | {name} a atteint son plafond de mémoire : {count} processus tué | {name} a atteint son plafond de mémoire : {count} processus tués",
+    memoryKilled: "{name} a atteint son plafond de mémoire | {name} a atteint son plafond de mémoire ces dernières 24 heures : {count} processus tué | {name} a atteint son plafond de mémoire ces dernières 24 heures : {count} processus tués",
     memoryNear: "{name} utilise {share} de son plafond de mémoire",
   },
   memory: {
@@ -554,7 +554,7 @@ const fr: Messages = {
     description: "Sa session Claude et ses conteneurs réunis, sous un plafond : un conteneur qui le dépasse est tué, jamais un autre Proto ni Nebula.",
     nothingRuns: "Rien ne tourne",
     used: "{used} sur {limit}",
-    killed: "Il a atteint son plafond | Il a atteint son plafond : {count} processus tué. Relevez-le, ou cherchez ce qui grossit. | Il a atteint son plafond : {count} processus tués. Relevez-le, ou cherchez ce qui grossit.",
+    killed: "Il a atteint son plafond | Il a atteint son plafond ces dernières 24 heures : {count} processus tué. Relevez-le, ou cherchez ce qui grossit. | Il a atteint son plafond ces dernières 24 heures : {count} processus tués. Relevez-le, ou cherchez ce qui grossit.",
     near: "Il utilise presque tout son plafond : un conteneur qui le dépasse sera tué.",
     own: "Son propre plafond. Celui de tous les Protos : {default}.",
     default: "Le plafond de tous les Protos.",

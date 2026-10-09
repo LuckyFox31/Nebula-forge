@@ -546,7 +546,7 @@ const es: Messages = {
     privilegeRequests: "Estos Protos piden convertirse en Privileged Protos: aprueba o rechaza cada uno desde su página, con la contraseña.",
     privilegeRequest: "{name} pide convertirse en Privileged Proto",
     memoryLimits: "Estos Protos alcanzaron su límite de memoria: un contenedor que lo supera se detiene a la fuerza. Súbelo desde la página del Proto, o busca lo que crece.",
-    memoryKilled: "{name} alcanzó su límite de memoria | {name} alcanzó su límite de memoria: {count} proceso detenido | {name} alcanzó su límite de memoria: {count} procesos detenidos",
+    memoryKilled: "{name} alcanzó su límite de memoria | {name} alcanzó su límite de memoria en las últimas 24 horas: {count} proceso detenido | {name} alcanzó su límite de memoria en las últimas 24 horas: {count} procesos detenidos",
     memoryNear: "{name} usa {share} de su límite de memoria",
   },
   memory: {
@@ -554,7 +554,7 @@ const es: Messages = {
     description: "Su sesión de Claude y sus contenedores juntos, bajo un límite: un contenedor que lo supera se detiene a la fuerza, nunca otro Proto ni Nebula.",
     nothingRuns: "Nada se ejecuta",
     used: "{used} de {limit}",
-    killed: "Alcanzó su límite | Alcanzó su límite: {count} proceso detenido. Súbelo, o busca lo que crece. | Alcanzó su límite: {count} procesos detenidos. Súbelo, o busca lo que crece.",
+    killed: "Alcanzó su límite | Alcanzó su límite en las últimas 24 horas: {count} proceso detenido. Súbelo, o busca lo que crece. | Alcanzó su límite en las últimas 24 horas: {count} procesos detenidos. Súbelo, o busca lo que crece.",
     near: "Usa casi todo su límite: un contenedor que lo supere se detendrá a la fuerza.",
     own: "Su propio límite. El de todos los Protos: {default}.",
     default: "El límite de todos los Protos.",

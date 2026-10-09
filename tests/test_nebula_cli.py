@@ -2503,14 +2503,67 @@ class NebulaCliTest(unittest.TestCase):
     def test_gives_what_the_slice_of_a_proto_uses_and_the_processes_killed_beyond_its_ceiling(self):
         self.add_proto("my-shop")
         folder = self.slice_folder("my-shop")
-        (folder / "memory.current").write_text(f"{3 * 2**30}\n")
+        # The cache of files the kernel takes back before it kills does not count (inactive_file).
+        (folder / "memory.current").write_text(f"{3 * 2**30 + 2**29}\n")
+        (folder / "memory.stat").write_text(f"anon {2 * 2**30}\nfile {2**30}\nactive_file {2**29}\n"
+                                            f"inactive_file {2**29}\n")
         (folder / "memory.events").write_text("low 0\nhigh 0\nmax 12\noom 2\noom_kill 3\noom_group_kill 0\n")
         memory = self.list_json()[0]["memory"]
         self.assertEqual(memory, {"limit": 4 * 2**30, "custom": False, "default": 4 * 2**30, "used": 3 * 2**30,
                                   "oom_kills": 3})
         shown = self.nebula("proto", "show", "my-shop").stdout
         self.assertIn("Memory: 3.0 GiB used, of a ceiling of 4.0 GiB (the default)", shown)
-        self.assertIn("Reached its ceiling of memory: 3 process(es) killed", shown)
+        self.assertIn("Reached its ceiling of memory in the last 24 hours: 3 process(es) killed", shown)
+
+    def oom_events(self, proto, killed):
+        (self.slice_folder(proto) / "memory.events").write_text(f"oom 0\noom_kill {killed}\n")
+
+    def oom_state(self):
+        return json.loads((self.home / ".local/state/nebula/oom-kills.json").read_text())
+
+    def test_counts_only_the_processes_killed_in_the_last_24_hours(self):
+        # The counter of memory.events lives as long as the slice: a Proto killed once would stay killed for good.
+        self.add_proto("shop")
+        self.oom_events("shop", 3)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 3)
+        state = self.oom_state()
+        state["shop"]["kills"][0][0] = "2020-01-01T00:00:00Z"
+        (self.home / ".local/state/nebula/oom-kills.json").write_text(json.dumps(state))
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 0)
+        self.assertNotIn("Reached its ceiling", self.nebula("proto", "show", "shop").stdout)
+        self.assertEqual(self.oom_state(), {"shop": {"counter": 3, "kills": []}})
+        # Only what the counter grew by since is new.
+        self.oom_events("shop", 5)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 2)
+
+    def test_counts_the_processes_killed_in_a_new_slice_of_the_proto(self):
+        # systemd removes the slice once nothing of the Proto runs; the next one counts from zero.
+        self.add_proto("shop")
+        self.oom_events("shop", 4)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 4)
+        self.oom_events("shop", 1)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 5)
+        shutil.rmtree(self.cgroup_root)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 5)
+        self.oom_events("shop", 2)
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 7)
+
+    def test_reads_the_memory_even_when_what_it_saw_of_the_killed_processes_is_lost(self):
+        self.add_proto("shop")
+        self.oom_events("shop", 1)
+        state = self.home / ".local/state/nebula/oom-kills.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text("{")
+        self.assertEqual(self.list_json()[0]["memory"]["oom_kills"], 1)
+
+    def test_forgets_the_processes_killed_in_a_deleted_proto(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.oom_events("shop", 2)
+        self.oom_events("blog", 1)
+        self.list_json()
+        self.assertEqual(self.nebula("proto", "delete", "shop").returncode, 0)
+        self.assertEqual(set(self.oom_state()), {"blog"})
 
     def test_forgets_the_ceiling_of_a_deleted_proto(self):
         self.add_proto("shop")

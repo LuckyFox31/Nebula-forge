@@ -19,7 +19,7 @@ const GIB = 2 ** 30;
 export const DEMO_MEMORY = 16 * GIB;
 export const DEMO_PROTO_MEMORY = 8 * GIB;
 
-/** The memory of a Proto of the demo: its own ceiling when given, what it uses, the processes killed for going beyond it. */
+/** The memory of a Proto of the demo: its own ceiling when given, what it uses, the processes killed for going beyond it in the last 24 hours. */
 function memory(used: number | null, own: number | null = null, killed = 0) {
   return { limit: own ?? DEMO_PROTO_MEMORY, custom: own !== null, default: DEMO_PROTO_MEMORY, used: used === null ? null : Math.round(used), oom_kills: killed };
 }
