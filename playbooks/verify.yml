@@ -117,7 +117,7 @@
     verify_limits_dir: "{{ nebula_cli_protos_dir }}/{{ verify_limits_proto }}"
     verify_limits_image: busybox:1.37
     verify_limits_bytes: 536870912
-    verify_limits_slice: "{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-{{ verify_limits_proto | replace('-', '_') }}.slice"
+    verify_limits_slice: "{{ resources_slices_parent }}-{{ verify_limits_proto | replace('-', '_') }}.slice"
     verify_limits_dropin: "{{ resources_units_dir }}/{{ verify_limits_slice }}.d/60-nebula-limit.conf"
     # Two local Protos, each with its Claude session in its enclosure (ADR 0027), deleted at the end.
     verify_enclosure_a: nebula-verify-enclosure-a

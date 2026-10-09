@@ -5,10 +5,12 @@
 # another Proto nor the platform. All the Protos together never take the reserve of the platform.
 
 # The slices of Nebula, at the top of the tree of systemd, next to system.slice and user.slice: nebula.slice holds that of
-# the Protos and that of the containers of the platform. Each Proto gets <protos slice>-<proto>.slice, its dashes as
-# underscores: systemd nests a slice in the one its name begins with, up to a dash.
+# the Protos and that of the containers of the platform. Each Proto gets <slices parent>-<proto>.slice, its dashes as
+# underscores: systemd nests a slice in the one its name begins with, up to a dash. The nebula CLI, the warden and
+# nebula-proto-limits read the parent without its suffix.
 resources_nebula_slice: nebula.slice
-resources_protos_slice: nebula-protos.slice
+resources_slices_parent: nebula-protos
+resources_protos_slice: "{{ resources_slices_parent }}.slice"
 # The ceiling of memory of a Proto without its own, as systemd reads MemoryMax=: a size (4G) or a share of the memory
 # of the server (50%). Generous: it only stops a runaway Proto. Set Proto by Proto from the Observatory.
 resources_proto_memory_max: "{{ nebula_proto_memory_max | default('50%') }}"
@@ -32,7 +34,9 @@ resources_platform_memory_low: 256M
 # every ancestor of theirs, without which the kernel ignores it: user.slice, user-<uid>.slice, user@<uid>.service.
 resources_observatory_memory_low: 256M
 resources_warden_memory_low: 64M
-resources_dev_memory_low: 320M
+resources_dev_memory_low: >-
+  {{ ((resources_observatory_memory_low | ansible.builtin.human_to_bytes
+       + resources_warden_memory_low | ansible.builtin.human_to_bytes) / 1048576) | round(0, 'ceil') | int }}M
 
 # The ceilings of the Protos that have their own, written by the nebula CLI as dev (nebula proto limit): root gives them
 # to systemd with nebula-proto-limits each time the file changes.

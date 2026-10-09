@@ -21,7 +21,7 @@
 
 - name: Create the folder of the settings shared by the slices of every Proto
   ansible.builtin.file:
-    path: "{{ resources_units_dir }}/{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-.slice.d"
+    path: "{{ resources_units_dir }}/{{ resources_slices_parent }}-.slice.d"
     state: directory
     owner: root
     group: root
@@ -30,7 +30,7 @@
 - name: Write the default ceiling of memory of every Proto
   ansible.builtin.template:
     src: proto-default.conf.j2
-    dest: "{{ resources_units_dir }}/{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-.slice.d/50-nebula-default.conf"
+    dest: "{{ resources_units_dir }}/{{ resources_slices_parent }}-.slice.d/50-nebula-default.conf"
     owner: root
     group: root
     mode: "0644"

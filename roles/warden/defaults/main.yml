@@ -42,7 +42,7 @@ warden_command_timeout: 900
 # each creation, so that a grant or a revocation counts at once.
 warden_privileged_file: "{{ nebula_cli_privileged_file }}"
 # The slices of the Protos and the score of their containers for the killer of the kernel (resources role, ADR 0032).
-warden_slices_parent: "{{ resources_protos_slice | regex_replace('[.]slice$', '') }}"
+warden_slices_parent: "{{ resources_slices_parent }}"
 warden_oom_score_adj: "{{ resources_proto_oom_score_adj }}"
 # What the warden keeps when a Proto runs away (resources role, ADR 0032).
 warden_memory_low: "{{ resources_warden_memory_low }}"

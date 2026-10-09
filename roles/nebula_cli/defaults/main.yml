@@ -58,7 +58,7 @@ nebula_cli_privileged_file: /home/dev/.config/nebula/privileged.json
 # root gives them to systemd (resources role). The enclosures have the score of the containers of the Protos for the
 # killer of the kernel.
 nebula_cli_limits_file: /home/dev/.config/nebula/limits.json
-nebula_cli_slices_parent: "{{ resources_protos_slice | regex_replace('[.]slice$', '') }}"
+nebula_cli_slices_parent: "{{ resources_slices_parent }}"
 nebula_cli_proto_memory_default: "{{ resources_proto_memory_max }}"
 nebula_cli_oom_score_adj: "{{ resources_proto_oom_score_adj }}"
 
