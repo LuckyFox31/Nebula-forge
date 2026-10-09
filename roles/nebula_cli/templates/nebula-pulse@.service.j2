@@ -1,16 +1,20 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # A Pulse of a Pulsar, as a user unit of {{ nebula_cli_user }}, started by nebula pulsar run: its timer
 # runs it ({{ nebula_cli_pulse_unit }}-start@<proto>.<pulsar>.service). The runner waits for the other
-# Pulses of the Proto, clones it, runs the Pulsar in the clone, removes what it started and writes its
-# report: nebula pulse list.
+# Pulses of the Proto, clones it, runs the Pulsar in a throwaway enclosure of the Proto on the clone (ADR 0018,
+# ADR 0027), removes what it started and writes its report: nebula pulse list. The enclosure gets the tokens of
+# the MCP servers of its Proto and the global ones (ADR 0022), which the runner reads; the runner itself none.
 [Unit]
 Description=Nebula: a Pulse of the Pulsar %i
+# Its enclosure reaches Docker through the sockets the warden opens for its clone.
+Wants={{ nebula_cli_warden_service }}
+After={{ nebula_cli_warden_service }}
 
 [Service]
 Type=oneshot
-# The global tokens of the MCP servers (ADR 0022), if any: a claude Pulsar uses the MCP servers as the sessions do.
-# The runner adds those of its Proto alone.
-EnvironmentFile=-{{ nebula_cli_mcp_tokens_file }}
 ExecStart={{ nebula_cli_binary }} pulse run %i
+# A Pulse stopped with its runner (nebula pulsar delete, a stop of the unit): its enclosure, which the client
+# of Docker would leave running, goes too; the next Pulse removes the rest.
+ExecStopPost=-/usr/bin/docker rm --force --volumes {{ nebula_cli_enclosure_container | replace('{proto}', '%i') }}
 # The runner stops the Pulse at the maximum duration of its Pulsar.
 TimeoutStartSec=infinity

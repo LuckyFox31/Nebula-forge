@@ -258,6 +258,7 @@ const es: Messages = {
       docker: "Por Docker",
       session: "Desde su sesión de Claude",
       nursery: "Desde la Nursery",
+      pulse: "Desde un Pulse",
     },
     guest: "Invitado",
     filterProto: "Proto",

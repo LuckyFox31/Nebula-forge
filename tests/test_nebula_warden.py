@@ -374,6 +374,7 @@ class WardenTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.protos_dir = self.root / "protos"
         self.sockets_dir = self.root / "run"
+        self.clones_dir = self.root / "clones"
         for proto in self.PROTOS:
             (self.protos_dir / proto).mkdir(parents=True)
         self.activity = self.root / "activity.db"
@@ -411,6 +412,7 @@ class WardenTest(unittest.TestCase):
         config.write_text(textwrap.dedent(f"""\
             [warden]
             protos_dir = {self.protos_dir}
+            clones_dir = {self.clones_dir}
             sockets_dir = {self.sockets_dir}
             docker_socket = {self.root / "docker.sock"}
             activity_file = {self.activity}
@@ -1117,6 +1119,95 @@ class PrivilegedProto(ProtoObjects):
                 self.assertRefused("POST", "/containers/create?name=shop-web-1", privileged)
 
 
+class PulseObjects(ProtoObjects):
+    """The clone of the Pulsar nightly of shop, while a Pulse of it runs, and what its stack holds in Docker."""
+
+    PULSE = "shop.nightly"
+    PROJECT = "pulse_shop_nightly"
+
+    def setUp(self):
+        super().setUp()
+        self.clone = self.clones_dir / self.PULSE
+        self.clone.mkdir(parents=True)
+        self.wait_for(lambda: self.socket(self.PULSE).exists() and self.commands_socket(self.PULSE).exists(),
+                      "the sockets of the Pulse")
+        self.pulse_web = self.docker.add_container(f"{self.PROJECT}-web-1", {PROJECT: self.PROJECT, SERVICE: "web"})
+        self.pulse_network = self.docker.add_network(f"{self.PROJECT}_default", {PROJECT: self.PROJECT})
+        self.docker.add_volume(f"{self.PROJECT}_data", {PROJECT: self.PROJECT})
+
+    def create_in_pulse(self, folder=None, **host):
+        body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(folder or self.clone)), **host)
+        return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
+
+
+class PulseSockets(PulseObjects):
+    def test_opens_the_sockets_of_a_pulse_with_its_clone_and_closes_them_with_it(self):
+        self.assertEqual(oct(self.socket(self.PULSE).stat().st_mode & 0o777), "0o666")
+        self.assertEqual(self.request("GET", f"{API}/_ping", proto=self.PULSE)[0], 200)
+        shutil.rmtree(self.clone)
+        self.wait_for(lambda: not (self.sockets_dir / self.PULSE).exists(), "the end of the sockets of the Pulse")
+        # The Proto keeps its own.
+        self.assertTrue(self.socket("shop").exists())
+
+    def test_opens_no_socket_for_what_is_not_the_clone_of_a_pulsar(self):
+        for name in ("shop", "Blog.daily", "shop.night_ly", "shop.nightly.old", ".shop.nightly"):
+            (self.clones_dir / name).mkdir()
+        (self.clones_dir / "blog.audit").write_text("not a folder")
+        (self.clones_dir / "blog.weekly").mkdir()
+        self.wait_for(lambda: self.socket("blog.weekly").exists(), "the socket of blog.weekly")
+        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()),
+                         ["blog", "blog.weekly", "nursery", "shop", "shop.nightly"])
+
+
+class PulseScope(PulseObjects):
+    def test_reaches_the_project_of_the_pulse_alone_never_that_of_its_proto(self):
+        status, containers = self.request("GET", f"{API}/containers/json?all=1", proto=self.PULSE)
+        self.assertEqual([container["Id"] for container in containers], [self.pulse_web])
+        status, volumes = self.request("GET", f"{API}/volumes", proto=self.PULSE)
+        self.assertEqual([volume["Name"] for volume in volumes["Volumes"]], [f"{self.PROJECT}_data"])
+        self.assertRelayed("POST", f"/containers/{self.pulse_web}/stop", proto=self.PULSE)
+        for ref in (self.shop_web, "shop-web-1"):
+            with self.subTest(ref=ref):
+                self.assertRefused("POST", f"/containers/{ref}/stop", proto=self.PULSE,
+                                   says=["is not of the Pulse shop.nightly", self.PROJECT])
+        self.assertRefused("GET", "/networks/proto-shop", proto=self.PULSE, says=["is not of the Pulse shop.nightly"])
+        # Nor does the Proto reach the stack of its Pulse.
+        self.assertRefused("POST", f"/containers/{self.pulse_web}/stop", says=["is not of the Proto shop"])
+
+    def test_creates_in_the_project_of_the_pulse_and_mounts_its_clone_alone(self):
+        self.assertEqual(self.create_in_pulse()[0], 201)
+        status, answer = self.create_in_pulse(folder=self.shop)
+        self.assertEqual(status, 403)
+        self.assertIn("out of the folder of the Proto", answer["message"])
+        body = compose_container("shop", "web", pathlib.Path(os.path.realpath(self.clone)))
+        self.assertRefused("POST", "/containers/create?name=shop-web-2", body, proto=self.PULSE,
+                           says=["of the Compose project shop", self.PROJECT])
+        self.assertRefused("POST", "/networks/create", compose_network("shop", "back"), proto=self.PULSE,
+                           says=["of the Compose project shop"])
+        network = compose_network(self.PROJECT, "back", Name="shop_back")
+        self.assertRefused("POST", "/networks/create", network, proto=self.PULSE, says=[f"{self.PROJECT}_<key>"])
+        self.assertEqual(self.request("POST", f"{API}/networks/create", compose_network(self.PROJECT, "back"),
+                                      proto=self.PULSE)[0], 201)
+
+    def test_applies_the_creation_policy_of_its_proto_and_writes_its_refusals_on_it(self):
+        status, answer = self.create_in_pulse(Privileged=True)
+        self.assertEqual(status, 403)
+        self.assertIn("privileged", answer["message"])
+        self.assertEqual(self.activity_entries()[-1][:5], ("docker", "shop", "web", "docker", "failed"))
+        self.make_privileged("shop")
+        self.assertEqual(self.create_in_pulse(Privileged=True)[0], 201)
+
+    def test_joins_the_enclosure_of_the_pulse_to_the_networks_of_its_project_alone(self):
+        enclosure = self.docker.add_container("nebula-enclosure-shop.nightly", {"nebula.enclosure": "shop.nightly"})
+        session = self.docker.add_container("nebula-enclosure-shop", {"nebula.enclosure": "shop"})
+        key, network = self.docker.find("networks", self.pulse_network)
+        network["Containers"][self.pulse_web] = {"Name": f"{self.PROJECT}-web-1"}
+        self.docker.containers[self.pulse_web]["NetworkSettings"]["Networks"][f"{self.PROJECT}_default"] = {"NetworkID": key}
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.pulse_web}/start", proto=self.PULSE)[0], 204)
+        self.assertEqual(sorted(self.docker.containers[enclosure]["NetworkSettings"]["Networks"]), [f"{self.PROJECT}_default"])
+        self.assertEqual(self.docker.containers[session]["NetworkSettings"]["Networks"], {})
+
+
 class CommandsTest(WardenTest):
     """A socket of commands, as the nebula of an enclosure reaches it."""
 
@@ -1519,6 +1610,32 @@ def compose_installed():
 
 
 @unittest.skipUnless(compose_installed(), "needs the docker CLI and its compose plugin")
+class PulseCommands(CommandsTest):
+    """The socket of commands of a Pulse: it asks nothing of the platform, the token of its repository included."""
+
+    def setUp(self):
+        super().setUp()
+        (self.clones_dir / "shop.nightly").mkdir(parents=True)
+        self.wait_for(lambda: self.commands_socket("shop.nightly").exists(), "the socket of commands of the Pulse")
+
+    def test_refuses_everything_a_pulse_asks_and_writes_it_in_activity_on_its_proto(self):
+        for arguments in (("github", "token"), ("proto", "show", "shop"), ("proto", "expose", "shop", "web"),
+                          ("privileged", "request", "shop", "--reason", "Docker in Docker"), ("pulsar", "list"),
+                          ("proto", "create", "notes")):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop.nightly",
+                                          says=["refused in the Pulse shop.nightly", "runner of Nebula alone"])
+        entries = self.activity_entries()
+        self.assertEqual(len(entries), 6)
+        self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_explains_why_without_writing_activity(self):
+        result = self.nebula("--help", proto="shop.nightly")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("asks nothing of the platform", result.stdout)
+        self.assertEqual(self.activity_entries(), [])
+
+
 class ComposeThroughTheWarden(WardenTest):
     """docker compose itself, pointed at the socket of shop, as in the enclosure of the Proto."""
 

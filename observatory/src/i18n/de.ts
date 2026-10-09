@@ -258,6 +258,7 @@ const de: Messages = {
       docker: "Über Docker",
       session: "Aus seiner Claude-Sitzung",
       nursery: "Aus der Nursery",
+      pulse: "Aus einem Pulse",
     },
     guest: "Gast",
     filterProto: "Proto",

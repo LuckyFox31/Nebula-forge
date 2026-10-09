@@ -4,7 +4,8 @@ nebula, a pair of sockets per Proto.
 
     nebula-warden                serve: one socket of Docker and one socket of commands per Proto,
                                  <sockets_dir>/<proto>/docker.sock and commands.sock, for as long as the folder of
-                                 the Proto exists; and the socket of commands of the Nursery alone,
+                                 the Proto exists; the same pair per Pulse, <sockets_dir>/<proto>.<pulsar>, for as
+                                 long as its clone exists; and the socket of commands of the Nursery alone,
                                  <sockets_dir>/nursery/commands.sock
 
 docker and docker compose, pointed at the socket of a Proto (DOCKER_HOST=unix://.../docker.sock), work as
@@ -68,6 +69,14 @@ Proto, the token of a repository and the actions on a Proto included: the Nurser
 creation, request and refusal is written in Activity, with the origin nursery, a request with its reason; the list is
 not.
 
+A Pulse of a Pulsar runs in a throwaway enclosure of its Proto, on the clone of the Pulsar, <clones_dir>/<proto>.<pulsar>
+(ADR 0018): the warden opens its pair of sockets while the clone is there. Its Docker reaches the Compose project of the
+Pulse alone, pulse_<proto>_<pulsar>, never that of its Proto, follows mounts into the clone alone, and joins its
+enclosure to the networks of that project; the creation policy is that of its Proto, a Privileged Proto included, and
+its refusals are written in Activity on its Proto. Its nebula (role pulse) is refused everything, with exit status 6:
+the runner of nebula alone decides what leaves the clone, and pushes with the token of the repository, which the Pulse
+never gets. Each refusal is written in Activity, with the origin pulse.
+
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
 a user unit of dev (warden role). Only the Python standard library is used.
 """
@@ -97,6 +106,11 @@ CONFIG_FILE = "/etc/nebula/warden.conf"
 # A Proto name is also a subdomain and a systemd instance (nebula CLI); the Nursery is never a Proto.
 NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 NURSERY = "nursery"
+# A Pulse (ADR 0018) runs in a throwaway enclosure of its Proto, on the clone of its Pulsar, <clones_dir>/<proto>.<pulsar>:
+# its sockets are <sockets_dir>/<proto>.<pulsar>, for as long as the clone exists, and its Docker reaches the Compose
+# project of the Pulse alone, as nebula names it. No Proto nor Pulsar name holds a dot.
+PULSE_NAME = "{proto}.{pulsar}"
+PULSE_PROJECT = "pulse_{proto}_{pulsar}"
 
 SOCKET_NAME = "docker.sock"
 PROJECT_LABEL = "com.docker.compose.project"
@@ -125,6 +139,11 @@ SESSION_ROLE = "session"
 COMMAND_ACTION = "nebula"
 # The caller of the socket of commands of the Nursery, in its enclosure: the origin of what it asks, in Activity.
 NURSERY_ROLE = "nursery"
+# The caller of the socket of commands of a Pulse, in its throwaway enclosure: it asks nothing of the platform. What
+# leaves its clone is decided by the runner of nebula, which pushes and opens the draft pull request (ADR 0018).
+PULSE_ROLE = "pulse"
+PULSE_REASON = ("a Pulse asks nothing of the platform: it works in its clone, and the runner of Nebula alone decides "
+                "what leaves it, a draft pull request at most; the rest is done from the Observatory")
 # The exit status of a command refused in an enclosure, and of one the warden could not read.
 REFUSED_STATUS = 6
 USAGE_STATUS = 2
@@ -226,6 +245,7 @@ def load_config():
         section = parser["warden"]
         return {
             "protos_dir": pathlib.Path(section["protos_dir"]),
+            "clones_dir": pathlib.Path(section["clones_dir"]),
             "sockets_dir": pathlib.Path(section["sockets_dir"]),
             "docker_socket": section["docker_socket"],
             "activity_file": pathlib.Path(section["activity_file"]),
@@ -400,11 +420,20 @@ def labels_of(item):
 class Scope:
     """What the socket of a Proto reaches: the objects of its Compose project, and the network of its Previews."""
 
-    def __init__(self, proto, config):
+    def __init__(self, proto, config, pulsar=None):
         self.proto = proto
         self.config = config
-        self.folder = config["protos_dir"] / proto
-        self.enclosure_name = config["enclosure_container"].format(proto=proto)
+        if pulsar is None:
+            self.name, self.project, self.folder = proto, proto, config["protos_dir"] / proto
+            self.subject = f"the Proto {proto}"
+        else:
+            # A Pulse of a Pulsar of the Proto (ADR 0018): its own project, its clone, its throwaway enclosure; the
+            # creation policy of its Proto, whose Activity notes its refusals.
+            self.name = PULSE_NAME.format(proto=proto, pulsar=pulsar)
+            self.project = PULSE_PROJECT.format(proto=proto, pulsar=pulsar)
+            self.folder = config["clones_dir"] / self.name
+            self.subject = f"the Pulse {self.name}"
+        self.enclosure_name = config["enclosure_container"].format(proto=self.name)
 
     # The Docker of the server, asked by the warden itself.
     def docker(self, method, path, body=None):
@@ -426,7 +455,7 @@ class Scope:
         return json.loads(data) if data.strip() else None
 
     def owns(self, item):
-        return labels_of(item).get(PROJECT_LABEL) == self.proto
+        return labels_of(item).get(PROJECT_LABEL) == self.project
 
     def privileged(self):
         """Whether the Proto is a Privileged Proto (ADR 0030), as nebula writes it in its state file: read at each
@@ -446,20 +475,23 @@ class Scope:
         """The container, None when Docker knows none of that name; refused when it is of another project."""
         container = self.docker("GET", f"/containers/{urllib.parse.quote(ref, safe='')}/json")
         if container is not None and not self.owns(container):
-            raise Refusal(f"the container {ref} is not of the Proto {self.proto}: the Docker of a Proto only reaches "
-                          f"the containers of its Compose project, {self.proto}. Act on the containers of "
-                          f"{self.proto} only: docker compose ps lists them.")
+            raise Refusal(f"the container {ref} is not of {self.subject}: the Docker of {self.subject} only reaches "
+                          f"the containers of its Compose project, {self.project}. Act on the containers of "
+                          f"{self.project} only: docker compose ps lists them.")
         return container
 
     def network_owned(self, network):
-        previews = network.get("Name") == PROTO_NETWORK.format(proto=self.proto) and labels_of(network).get(PROTO_LABEL) == self.proto
+        # A Pulse has no Preview: its stack is never served by Traefik.
+        previews = (self.project == self.proto and network.get("Name") == PROTO_NETWORK.format(proto=self.proto)
+                    and labels_of(network).get(PROTO_LABEL) == self.proto)
         return self.owns(network) or previews
 
     def network(self, ref):
         network = self.docker("GET", f"/networks/{urllib.parse.quote(ref, safe='')}")
         if network is not None and not self.network_owned(network):
-            raise Refusal(f"the network {ref} is not of the Proto {self.proto}: the Docker of a Proto only reaches the "
-                          f"networks of its Compose project, {self.proto}, and proto-{self.proto} of its Previews. "
+            previews = f", and proto-{self.proto} of its Previews" if self.project == self.proto else ""
+            raise Refusal(f"the network {ref} is not of {self.subject}: the Docker of {self.subject} only reaches the "
+                          f"networks of its Compose project, {self.project}{previews}. "
                           "Remove it from the compose file: the services of a compose file share its default network, "
                           "and nebula proto expose connects a service to Traefik.")
         return network
@@ -467,8 +499,8 @@ class Scope:
     def volume(self, ref):
         volume = self.docker("GET", f"/volumes/{urllib.parse.quote(ref, safe='')}")
         if volume is not None and not self.owns(volume):
-            raise Refusal(f"the volume {ref} is not of the Proto {self.proto}: the Docker of a Proto only reaches the "
-                          f"volumes of its Compose project, {self.proto}. Remove external and name: from the volume in "
+            raise Refusal(f"the volume {ref} is not of {self.subject}: the Docker of {self.subject} only reaches the "
+                          f"volumes of its Compose project, {self.project}. Remove external and name: from the volume in "
                           "the compose file: Docker Compose then creates the volume of the Proto.")
         return volume
 
@@ -492,14 +524,14 @@ class Scope:
             network = self.docker("GET", f"/networks/{urllib.parse.quote(name, safe='')}")
             if network is not None and self.owns(network):
                 self.docker("POST", f"/networks/{urllib.parse.quote(name, safe='')}/connect", {"Container": enclosure["Id"]})
-                log(f"{self.proto}: joined its enclosure to {name}")
+                log(f"{self.name}: joined its enclosure to {name}")
 
     def leave_network(self, network):
         enclosure = self.enclosure()
         if enclosure is not None and enclosure["Id"] in (network.get("Containers") or {}):
             self.docker("POST", f"/networks/{urllib.parse.quote(network['Id'], safe='')}/disconnect",
                         {"Container": enclosure["Id"], "Force": True})
-            log(f"{self.proto}: took its enclosure out of {network.get('Name')}")
+            log(f"{self.name}: took its enclosure out of {network.get('Name')}")
 
     def exec_container(self, ref):
         instance = self.docker("GET", f"/exec/{urllib.parse.quote(ref, safe='')}/json")
@@ -659,27 +691,28 @@ def refused_creation(what, name, proto, lines):
     ])
 
 
-def project_refusal(what, name, labels, proto):
-    """Refuses an object that would not be of the Compose project of the Proto."""
-    project = labels.get(PROJECT_LABEL)
-    if project == proto:
+def project_refusal(what, name, labels, scope):
+    """Refuses an object that would not be of the Compose project of the Proto, or of the Pulse."""
+    project, expected = labels.get(PROJECT_LABEL), scope.project
+    if project == expected:
         return
     if project is None:
-        raise Refusal(f"the {what} {name} of {proto} is refused: it has no label {PROJECT_LABEL}={proto}, so it would "
-                      f"not be of the Proto. Create it with docker compose in the folder of the Proto, or add "
-                      f"--label {PROJECT_LABEL}={proto}.", labels.get(SERVICE_LABEL))
-    raise Refusal(f"the {what} {name} of {proto} is refused: it would be of the Compose project {project}, while the "
-                  f"Docker of a Proto only reaches the project named after it, {proto}. Remove name: from the compose "
-                  "file, and the -p option or COMPOSE_PROJECT_NAME.", labels.get(SERVICE_LABEL))
+        raise Refusal(f"the {what} {name} of {scope.name} is refused: it has no label {PROJECT_LABEL}={expected}, so it "
+                      f"would not be of {scope.subject}. Create it with docker compose in its folder, or add "
+                      f"--label {PROJECT_LABEL}={expected}.", labels.get(SERVICE_LABEL))
+    raise Refusal(f"the {what} {name} of {scope.name} is refused: it would be of the Compose project {project}, while "
+                  f"the Docker of {scope.subject} only reaches its own project, {expected}. Remove name: from the "
+                  "compose file, and the -p option or COMPOSE_PROJECT_NAME.", labels.get(SERVICE_LABEL))
 
 
-def name_refusal(what, name, proto):
-    """Refuses a network or a volume named out of the Proto: Docker Compose names them <project>_<key>, and a
+def name_refusal(what, name, scope):
+    """Refuses a network or a volume named out of the project: Docker Compose names them <project>_<key>, and a
     name of another Proto (blog_default, proto-blog) would be taken from it."""
-    if not name.startswith(f"{proto}_"):
-        raise Refusal(f"the {what} {name} of {proto} is refused: its name is not of the Proto, and could be that of "
-                      f"another Proto. Docker Compose names it {proto}_<key>: remove name: from the {what} in the "
-                      "compose file.")
+    project = scope.project
+    if not name.startswith(f"{project}_"):
+        raise Refusal(f"the {what} {name} of {scope.name} is refused: its name is not of {scope.subject}, and could be "
+                      f"that of another Proto. Docker Compose names it {project}_<key>: remove name: from the {what} "
+                      "in the compose file.")
 
 
 def scoped_filters(query, proto):
@@ -768,7 +801,7 @@ def keep_listed(owned):
 
 def list_containers(exchange, match):
     scope = exchange.scope
-    exchange.query = scoped_filters(exchange.query, scope.proto)
+    exchange.query = scoped_filters(exchange.query, scope.project)
     exchange.rewrite = keep_listed(scope.owns)
 
 
@@ -779,7 +812,7 @@ def list_networks(exchange, match):
 
 def list_volumes(exchange, match):
     scope = exchange.scope
-    exchange.query = scoped_filters(exchange.query, scope.proto)
+    exchange.query = scoped_filters(exchange.query, scope.project)
 
     def rewrite(data):
         return {**data, "Volumes": [volume for volume in data.get("Volumes") or [] if scope.owns(volume)]}
@@ -787,7 +820,7 @@ def list_volumes(exchange, match):
 
 
 def events(exchange, match):
-    exchange.query = scoped_filters(exchange.query, exchange.scope.proto)
+    exchange.query = scoped_filters(exchange.query, exchange.scope.project)
 
 
 def needs_host_users(host):
@@ -805,7 +838,7 @@ def create_container(exchange, match):
     labels = body.get("Labels") or {}
     service = labels.get(SERVICE_LABEL)
     name = exchange.query.get("name", [""])[-1] or service or "without a name"
-    project_refusal("container", name, labels, scope.proto)
+    project_refusal("container", name, labels, scope)
     if scope.privileged():
         host = body.get("HostConfig") or {}
         if not host.get("UsernsMode") and needs_host_users(host):
@@ -832,8 +865,8 @@ def create_network(exchange, match):
     body = exchange.json_body()
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
-    project_refusal("network", name, labels, scope.proto)
-    name_refusal("network", name, scope.proto)
+    project_refusal("network", name, labels, scope)
+    name_refusal("network", name, scope)
     if scope.privileged():
         return
     where = labels.get(NETWORK_LABEL) or name
@@ -863,8 +896,8 @@ def create_volume(exchange, match):
     body = exchange.json_body()
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
-    project_refusal("volume", name, labels, scope.proto)
-    name_refusal("volume", name, scope.proto)
+    project_refusal("volume", name, labels, scope)
+    name_refusal("volume", name, scope)
     if scope.privileged():
         return
     if refusal := scope.driver_refusal(body.get("Driver"), body.get("DriverOpts")):
@@ -893,7 +926,7 @@ def delete_image(exchange, match):
     if image is None:
         return
     if not scope.owns(image):
-        raise Refusal(f"the image {name} is not of the Proto {scope.proto}: only the images docker compose built for it "
+        raise Refusal(f"the image {name} is not of {scope.subject}: only the images docker compose built for it "
                       "are its own. docker compose down --rmi local removes them.")
     if exchange.query.get("force", [""])[-1] in ("1", "true", "True"):
         raise Refusal(f"removing the image {name} with force is refused: it would untag it while a container of "
@@ -963,7 +996,7 @@ class Connection(socketserver.StreamRequestHandler):
                 if not self.exchange(head):
                     return
             except (OSError, ValueError) as error:
-                log(f"{self.server.proto}: {head.line}: {error}")
+                log(f"{self.server.scope.name}: {head.line}: {error}")
                 return
 
     def answer(self, status, reason, message, keep):
@@ -989,7 +1022,7 @@ class Connection(socketserver.StreamRequestHandler):
         exchange = Exchange(method, path, urllib.parse.parse_qs(url.query, keep_blank_values=True), scope)
         try:
             if found is None:
-                raise Refusal(f"the Docker of the Proto {scope.proto} does not offer {method} {path}: only what docker "
+                raise Refusal(f"the Docker of {scope.subject} does not offer {method} {path}: only what docker "
                               "compose and the usual docker commands use (ps, logs, exec, build, pull, inspect, cp, "
                               "down -v), on the containers, networks and volumes of the Proto.")
             check, needs_body, match = found
@@ -1010,7 +1043,7 @@ class Connection(socketserver.StreamRequestHandler):
 
     def refuse(self, method, path, refusal, keep):
         scope = self.server.scope
-        log(f"{scope.proto}: refused {method} {path}: {refusal.message}")
+        log(f"{scope.name}: refused {method} {path}: {refusal.message}")
         record_refusal(scope.proto, refusal.service, refusal.message, scope.config)
         self.answer(403, "Forbidden", refusal.message, keep)
 
@@ -1042,7 +1075,7 @@ class Connection(socketserver.StreamRequestHandler):
                 try:
                     exchange.after()
                 except Unreachable as error:
-                    log(f"{self.server.scope.proto}: {head.line}: {error}")
+                    log(f"{self.server.scope.name}: {head.line}: {error}")
             if status == 101:
                 self.wfile.write(encode_head(response.line, response.headers))
                 self.wfile.flush()
@@ -1312,6 +1345,13 @@ def nursery_command(_, arguments):
             None)
 
 
+def pulse_command(name, arguments):
+    """Refuses whatever a Pulse asks, but its help: raises Answer."""
+    if not [argument for argument in arguments if not argument.startswith("-")]:
+        raise Answer(0, stdout=f"nebula in the Pulse {name}: {PULSE_REASON}.\n")
+    raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Pulse {name}: {PULSE_REASON}.")
+
+
 class Role:
     """Who calls a socket of commands: the origin of what it asks in Activity, what it may ask, and whether it has a
     socket of Docker, that of its Proto."""
@@ -1324,6 +1364,7 @@ class Role:
 
 SESSION = Role(SESSION_ROLE, session_command, docker=True)
 NURSERY_COUNTER = Role(NURSERY_ROLE, nursery_command, docker=False)
+PULSE = Role(PULSE_ROLE, pulse_command, docker=True)
 
 
 def run_cli(proto, command, config):
@@ -1363,7 +1404,7 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.connection.settimeout(REQUEST_TIMEOUT)
             arguments = self.read_request()
             self.connection.settimeout(None)
-            command, action, proto, service, reason = server.role.command(server.proto, arguments)
+            command, action, proto, service, reason = server.role.command(server.name, arguments)
             if command == GITHUB_TOKEN:
                 self.reply(*server.github_token())
                 return
@@ -1404,14 +1445,15 @@ class CommandConnection(socketserver.StreamRequestHandler):
 
 
 class CommandsSocket(socketserver.ThreadingUnixStreamServer):
-    """A socket of commands: the role of its caller, and the Proto it is of, None for the Nursery."""
+    """A socket of commands: the role of its caller, and the Proto it is of, that of a Pulse included; None for the
+    Nursery."""
 
     daemon_threads = True
 
     def __init__(self, path, name, role, config):
         self.name = name
         self.role = role
-        self.proto = name if role.docker else None
+        self.proto = name.split(".")[0] if role.docker else None
         self.config = config
         self.token = None
         self.token_lock = threading.Lock()
@@ -1438,8 +1480,8 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
 
 
 class Warden:
-    """The sockets of each Proto, opened when its folder appears, closed when it goes; and that of the Nursery, always
-    open."""
+    """The sockets of each Proto, opened when its folder appears, closed when it goes; those of each Pulse, while its
+    clone is there; and that of the Nursery, always open."""
 
     def __init__(self, config):
         self.config = config
@@ -1454,9 +1496,21 @@ class Warden:
             log(f"cannot list the Protos in {self.config['protos_dir']}: {error}")
             return set(self.sockets) - {NURSERY}
 
+    def pulses(self):
+        """The Pulses whose clone is there, <proto>.<pulsar>: running, or kept after a Pulse that did not pass."""
+        folder = self.config["clones_dir"]
+        try:
+            names = [path.name for path in folder.iterdir() if path.is_dir()] if folder.is_dir() else []
+        except OSError as error:
+            log(f"cannot list the clones of the Pulses in {folder}: {error}")
+            return {name for name in self.sockets if "." in name}
+        return {name for name in names
+                if len(parts := name.split(".")) == 2 and all(NAME_PATTERN.fullmatch(part) for part in parts)}
+
     def wanted(self):
-        """The role of the caller of each folder of sockets: the session of each Proto, and the Nursery."""
-        return {**{proto: SESSION for proto in self.protos()}, NURSERY: NURSERY_COUNTER}
+        """The role of the caller of each folder of sockets: the session of each Proto, each Pulse, and the Nursery."""
+        return {**{proto: SESSION for proto in self.protos()}, **{name: PULSE for name in self.pulses()},
+                NURSERY: NURSERY_COUNTER}
 
     def open(self, name, role):
         folder = self.config["sockets_dir"] / name
@@ -1464,7 +1518,9 @@ class Warden:
         folder.chmod(0o755)
         sockets = [(COMMANDS_SOCKET_NAME, lambda path: CommandsSocket(path, name, role, self.config))]
         if role.docker:
-            sockets.insert(0, (SOCKET_NAME, lambda path: ProtoSocket(path, Scope(name, self.config))))
+            proto, _, pulsar = name.partition(".")
+            scope = Scope(proto, self.config, pulsar or None)
+            sockets.insert(0, (SOCKET_NAME, lambda path: ProtoSocket(path, scope)))
         servers = []
         try:
             for socket_name, create in sockets:

@@ -61,7 +61,7 @@ Les moments où un Pulsar se répète (toutes les heures, chaque jour, certains 
 _À éviter_ : cron, schedule, horaire, récurrence
 
 **Pulse** :
-Une exécution d'un Pulsar, avec son statut et son rapport.
+Une exécution d'un Pulsar, avec son statut et son rapport, dans une enceinte jetable de son Proto qui ne voit que le clone du Pulsar (ADR 0018).
 _À éviter_ : run, exécution, lancement
 
 **Skill** :

@@ -210,6 +210,10 @@ FAKE_DOCKER = """\
 #!/bin/sh
 echo "docker $* @ $PWD${DOCKER_HOST:+ via $DOCKER_HOST}" >> "$FAKE_LOG"
 for last; do :; done
+if [ "$1" = stop ] || [ "$1" = rm ]; then
+  [ -f "$FAKE_RUNNING_ENCLOSURES/$last" ] && kill -TERM -"$(cat "$FAKE_RUNNING_ENCLOSURES/$last")" 2>/dev/null
+  exit 0
+fi
 case "$1 $2" in
   "network create"|"network connect"|"network disconnect"|"network rm")
     if [ -n "$FAKE_NETWORK_FAILS" ]; then
@@ -411,6 +415,10 @@ esac
 # with chown and stat of the container: the owners it gives are kept in the JSON file FAKE_OWNERS, files of
 # the tests never change hands. With --userns host, as root of the server, nothing stops it: write
 # permission is given back to its folders first. Fails as Docker does when FAKE_DOCKER_RUN_FAILS is set.
+# The enclosure of a Pulse runs its command in place too, in its --workdir, a folder it mounts at the same path, with
+# the environment a container has: its --env alone (a name alone taken from that of docker), and the FAKE_ settings,
+# the PATH of the tests and their PULSE_ values, which a command reads as from a file of the clone; its process group
+# noted in FAKE_RUNNING_ENCLOSURES/<name>, for docker stop and rm.
 FAKE_DOCKER_RUN = """\
 #!PYTHON
 import os, pathlib, subprocess, sys
@@ -418,6 +426,44 @@ args = sys.argv[2:]
 if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
     print(os.environ["FAKE_DOCKER_RUN_FAILS"], file=sys.stderr)
     sys.exit(125)
+if "ENCLOSURE_IMAGE" in args:
+    image = args.index("ENCLOSURE_IMAGE")
+    options, command = args[:image], args[image + 1:]
+    flags = {"--rm", "--init", "--read-only", "--interactive"}
+    environment = {key: value for key, value in os.environ.items()
+                   if key.startswith(("FAKE_", "PULSE_")) or key in ("PATH", "TMPDIR")}
+    name = workdir = None
+    mounted = []
+    index = 0
+    while index < len(options):
+        option = options[index]
+        if option in flags:
+            index += 1
+            continue
+        value = options[index + 1]
+        if option == "--env":
+            key, equal, given = value.partition("=")
+            if equal:
+                environment[key] = given
+            elif key in os.environ:
+                environment[key] = os.environ[key]
+        elif option == "--name":
+            name = value
+        elif option == "--workdir":
+            workdir = value
+        elif option == "--mount":
+            fields = dict(field.partition("=")[::2] for field in value.split(","))
+            mounted.append((fields["src"], fields["dst"]))
+        index += 2
+    assert (workdir, workdir) in mounted, f"{workdir} is not mounted at the same path: {mounted}"
+    environment["PWD"] = workdir
+    process = subprocess.Popen(command, cwd=workdir, env=environment, start_new_session=True)
+    running = pathlib.Path(os.environ["FAKE_RUNNING_ENCLOSURES"])
+    running.mkdir(exist_ok=True)
+    (running / name).write_text(str(process.pid))
+    code = process.wait()
+    (running / name).unlink(missing_ok=True)
+    sys.exit(128 - code if code < 0 else code)
 mounts, host, index = [], False, 0
 while not args[index].startswith("busybox:"):
     if args[index] == "--volume":
@@ -450,16 +496,20 @@ environment = {**os.environ, "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}"}
 sys.exit(subprocess.run(args[index + 1:], env=environment).returncode)
 """
 
-# chown and stat of the containers: "chown -h <uid>:<gid> <path>..." notes the owners in FAKE_OWNERS, and
+# chown and stat of the containers: "chown -h <uid>:<gid> <path>..." notes the owners in FAKE_OWNERS, one at a time, and
 # "stat -c %u:%g <path>" prints them, else the real ones.
 FAKE_CONTAINER_CHOWN = """\
 #!PYTHON
-import json, os, pathlib, sys
+import fcntl, json, os, pathlib, sys
 args = [arg for arg in sys.argv[1:] if arg != "-h"]
 path = pathlib.Path(os.environ["FAKE_OWNERS"])
-owners = json.loads(path.read_text()) if path.exists() else {}
-owners.update({os.path.abspath(file): args[0] for file in args[1:]})
-path.write_text(json.dumps(owners))
+# Two Pulses may give their clones at the same time: one change of the file at a time, replaced whole.
+with open(f"{path}.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    owners = json.loads(path.read_text()) if path.exists() else {}
+    owners.update({os.path.abspath(file): args[0] for file in args[1:]})
+    path.with_suffix(".new").write_text(json.dumps(owners))
+    path.with_suffix(".new").replace(path)
 """
 FAKE_CONTAINER_STAT = """\
 #!PYTHON
@@ -815,7 +865,7 @@ class NebulaCliTest(unittest.TestCase):
                              ("fake-docker-run", FAKE_DOCKER_RUN), ("container/chown", FAKE_CONTAINER_CHOWN),
                              ("container/stat", FAKE_CONTAINER_STAT)):
             (bin_dir / name).parent.mkdir(exist_ok=True)
-            (bin_dir / name).write_text(script.replace("PYTHON", sys.executable))
+            (bin_dir / name).write_text(script.replace("PYTHON", sys.executable).replace("ENCLOSURE_IMAGE", ENCLOSURE_IMAGE))
             (bin_dir / name).chmod(0o755)
         (bin_dir / "fake-gh-pr").write_text(FAKE_GH_PR.replace("PYTHON", sys.executable))
         (bin_dir / "fake-gh-pr").chmod(0o755)
@@ -886,6 +936,7 @@ class NebulaCliTest(unittest.TestCase):
             "FAKE_DOCKER_ROOT": str(self.docker_root),
             "FAKE_OWNERS": str(self.owners),
             "FAKE_ENCLOSURE_ENV": str(self.root / "enclosure.env"),
+            "FAKE_RUNNING_ENCLOSURES": str(self.root / "running-enclosures"),
             "XDG_RUNTIME_DIR": str(self.runtime),
             # The temporary clones of nebula skill: none is left behind.
             "TMPDIR": str(self.root / "tmp"),
@@ -4107,6 +4158,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse(clone.exists())
         self.assertIn("docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans",
                       "\n".join(self.calls()))
+        self.assertIn("docker rm --force --volumes nebula-enclosure-shop.nightly", "\n".join(self.calls()))
 
     def test_refuses_to_delete_a_pulsar_that_does_not_exist(self):
         self.add_proto("shop")
@@ -4163,6 +4215,9 @@ class NebulaCliTest(unittest.TestCase):
         }
 
     def pulse(self, *args, **env):
+        if args[:1] == ("run",):
+            # The sockets the warden opens for the clone of the Pulse: nebula only waits for them to be there.
+            self.open_warden_socket(".".join(args[1:3]))
         return self.nebula("pulse", *args, **env)
 
     def pulse_ids(self, *args):
@@ -4209,15 +4264,122 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(report["id"], result.stdout)
         self.assertIn("success", result.stdout)
 
-    def test_gives_the_pulse_the_tokens_of_its_proto_with_the_global_ones_of_its_unit(self):
+    def enclosure_run(self):
+        """The arguments of docker run of the enclosure of the Pulse: its options, then its command."""
+        runs = [call.rsplit(" @ ", 1)[0].split(" ")[2:] for call in self.calls()
+                if call.startswith("docker run ") and ENCLOSURE_IMAGE in call]
+        self.assertEqual(len(runs), 1, self.calls())
+        image = runs[0].index(ENCLOSURE_IMAGE)
+        return runs[0][:image], runs[0][image + 1:]
+
+    def pulse_home(self, instance="shop.nightly"):
+        return self.pulses / "homes" / instance
+
+    def test_runs_a_pulse_in_a_throwaway_enclosure_of_its_proto_on_its_clone(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo hello")
+        self.log.write_text("")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options, command = self.enclosure_run()
+        self.assertEqual(command, ["bash", "-c", "echo", "hello"])
+        clone = str(self.clone())
+        self.assertEqual(self.options(options, "--name"), ["nebula-enclosure-shop.nightly"])
+        self.assertEqual(self.options(options, "--workdir"), [clone])
+        # Hardened as the enclosure of its Proto.
+        self.assertNotIn("--userns", options)
+        self.assertNotIn("--privileged", options)
+        self.assertEqual(self.options(options, "--cap-drop"), ["ALL"])
+        self.assertEqual(self.options(options, "--cap-add"), ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"])
+        self.assertEqual(self.options(options, "--security-opt"), ["no-new-privileges"])
+        for flag in ("--read-only", "--rm", "--interactive"):
+            self.assertIn(flag, options)
+        self.assertEqual(self.options(options, "--network"), ["nebula-enclosure-shop.nightly"])
+        environment = self.options(options, "--env")
+        self.assertIn("COMPOSE_PROJECT_NAME=pulse_shop_nightly", environment)
+        self.assertIn("DOCKER_HOST=unix:///run/nebula-warden/docker.sock", environment)
+        self.assertFalse([value for value in environment if "TOKEN" in value or "GH_" in value])
+        # Its clone at its own path, in place of the folder of the Proto; a home and sockets of its own.
+        mounts = self.mounts(options)
+        self.assertEqual(mounts[clone], (clone, False))
+        self.assertEqual(mounts[str(self.home)], (str(self.pulse_home()), False))
+        self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop.nightly"), False))
+        self.assertNotIn(str(folder), [source for source, _ in mounts.values()])
+        self.assertNotIn(str(self.home_of("shop")), [source for source, _ in mounts.values()])
+        self.assertEqual(self.report()["output"], "hello\n")
+        # Its own network, created before it, removed after it, with the enclosure.
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
+        run = next(index for index, call in enumerate(calls) if ENCLOSURE_IMAGE in call)
+        created = calls.index("docker network create --label nebula.enclosure=shop.nightly nebula-enclosure-shop.nightly")
+        removed = calls.index("docker rm --force --volumes nebula-enclosure-shop.nightly")
+        self.assertLess(created, run)
+        self.assertLess(run, removed)
+        self.assertLess(removed, calls.index("docker network rm nebula-enclosure-shop.nightly"))
+        self.assertFalse((self.root / "networks" / "nebula-enclosure-shop.nightly").exists())
+        self.assertFalse(self.pulse_home().exists())
+
+    def test_gives_the_clone_to_the_root_of_the_containers_during_the_pulse_and_back_to_dev_after(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command='cat "$FAKE_OWNERS"; exit 1')
+        self.pulse("run", "shop", "nightly")
+        report = self.report()
+        clone = str(self.clone())
+        during = json.loads(report["output"].splitlines()[0])
+        self.assertEqual(during[os.path.join(clone, "README")], f"{USERNS_UID}:{USERNS_UID}")
+        # Kept after a failure, for the runner and the next Pulse: dev's again.
+        after = json.loads(self.owners.read_text())
+        self.assertEqual(after[os.path.join(clone, "README")], f"{os.getuid()}:{os.getgid()}")
+        self.assertTrue(self.clone().exists())
+
+    def test_gives_the_enclosure_of_a_pulse_a_home_of_its_own_without_the_history_of_its_proto(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        (self.home / ".claude.json").write_text(json.dumps({
+            "oauthAccount": {"emailAddress": "owner@example.com"}, "numStartups": 3,
+            "projects": {str(self.protos / "shop"): {"history": ["secret"]}, str(self.protos / "blog"): {}},
+            "mcpServers": {"docs": {"type": "http", "url": "https://docs.example.com/mcp"}},
+        }))
+        self.create_pulsar(command=f'cat "{self.pulse_home()}/.claude.json"')
+        self.pulse("run", "shop", "nightly")
+        config = json.loads(self.report()["output"])
+        self.assertEqual(config["oauthAccount"], {"emailAddress": "owner@example.com"})
+        self.assertEqual(config["mcpServers"], {"docs": {"type": "http", "url": "https://docs.example.com/mcp"}})
+        self.assertEqual(config["projects"], {str(self.clone()): {"hasTrustDialogAccepted": True}})
+        self.assertFalse(self.pulse_home().exists())
+
+    def test_removes_the_enclosure_its_network_and_its_home_after_a_failed_pulse(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="exit 3")
+        result = self.pulse("run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.report()["exit_code"], 3)
+        self.assertIn("docker rm --force --volumes nebula-enclosure-shop.nightly", "\n".join(self.calls()))
+        self.assertFalse((self.root / "networks" / "nebula-enclosure-shop.nightly").exists())
+        self.assertFalse(self.pulse_home().exists())
+
+    def test_fails_a_pulse_when_the_warden_has_no_sockets_for_its_clone(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo ran")
+        result = self.nebula("pulse", "run", "shop", "nightly")
+        self.assertEqual(result.returncode, 1)
+        report = self.report()
+        self.assertEqual(report["status"], "failure")
+        self.assertIn("the warden has no socket of Docker for shop.nightly", report["output"])
+        self.assertNotIn("ran", report["output"].splitlines())
+        self.assertFalse([call for call in self.calls() if ENCLOSURE_IMAGE in call])
+
+    def test_gives_the_pulse_the_tokens_of_its_proto_with_the_global_ones(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
         self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="global"\n')
         (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_DB="shop db"\n')
         (self.mcp_proto_tokens / "blog.env").write_text('NEBULA_MCP_BLOG="blog only"\n')
         self.create_pulsar(command='echo "db=$NEBULA_MCP_DB"; echo "docs=$NEBULA_MCP_DOCS"; echo "blog=$NEBULA_MCP_BLOG"')
-        # Its unit loads the global tokens (EnvironmentFile=): the runner adds those of its Proto, never another's.
-        self.pulse("run", "shop", "nightly", NEBULA_MCP_DOCS="global")
+        # The enclosure gets the global tokens and those of its Proto, by name, never those of another Proto.
+        self.pulse("run", "shop", "nightly", NEBULA_MCP_BLOG="of the runner")
         self.assertEqual(self.report()["output"].splitlines(), ["db=shop db", "docs=global", "blog="])
+        options, _ = self.enclosure_run()
+        self.assertEqual(sorted(value for value in self.options(options, "--env") if value.startswith("NEBULA_MCP_")),
+                         ["NEBULA_MCP_DB", "NEBULA_MCP_DOCS"])
 
     def test_gives_the_command_the_clone_as_its_working_directory_whatever_it_inherits(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
@@ -4285,13 +4447,20 @@ class NebulaCliTest(unittest.TestCase):
         folder = self.add_github_proto("shop", {"README": "pushed\n"})
         self.create_pulsar()
         self.log.write_text("")
-        self.pulse("run", "shop", "nightly")
-        docker = [call for call in self.calls() if call.startswith("docker ")]
-        self.assertEqual(docker, [
-            "docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans"
-            f" @ {os.path.realpath(self.clone())}",
-        ])
-        self.assertNotIn(str(folder.resolve()), "\n".join(docker))
+        self.pulse("run", "shop", "nightly", FAKE_VOLUMES="pulse_shop_nightly_data")
+        calls = [call.rsplit(" @ ", 1) for call in self.calls() if call.startswith("docker ")]
+        # By its project alone, out of the clone whose compose file the Pulse wrote; its volumes by their label too.
+        down = ["docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans",
+                os.path.realpath(self.pulses)]
+        self.assertEqual([call for call in calls if call[0].startswith("docker compose ")], [down])
+        self.assertIn("docker volume ls --quiet --filter label=com.docker.compose.project=pulse_shop_nightly",
+                      [call[0] for call in calls])
+        self.assertIn("docker volume rm pulse_shop_nightly_data", [call[0] for call in calls])
+        self.assertNotIn(str(folder.resolve()), "\n".join(call[0] for call in calls))
+        # Stopped before the clone goes back to dev: none of its containers writes in it any more.
+        give_back = max(index for index, call in enumerate(calls) if call[0].startswith("docker run ")
+                        and "--userns host" in call[0])
+        self.assertLess(calls.index(down), give_back)
 
     def test_removes_the_clone_of_a_successful_pulse(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
@@ -4320,8 +4489,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(report["status"], "success")
         self.assertNotIn("stale", report["output"])
         # What the stack of the failed Pulse may still hold goes before its clone.
-        down = f"docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans @ {os.path.realpath(self.clone())}"
-        self.assertEqual([call for call in self.calls() if call.startswith("docker ")], [down, down])
+        down = f"docker compose --project-name pulse_shop_nightly down --volumes --remove-orphans @ {os.path.realpath(self.pulses)}"
+        self.assertEqual([call for call in self.calls() if call.startswith("docker compose ")], [down, down])
         self.assertFalse(self.clone().exists())
 
     def test_skips_a_pulse_on_an_empty_repository(self):
@@ -4356,6 +4525,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("started", report["output"])
         self.assertNotIn("finished", report["output"])
         self.assertTrue(self.clone().exists())
+        # The enclosure is stopped, with what the command started in it: the client of Docker alone would leave it.
+        self.assertIn("docker stop --time 10 nebula-enclosure-shop.nightly", "\n".join(self.calls()))
         self.assertIn("down --volumes", "\n".join(self.calls()))
 
     def test_keeps_the_last_64_kib_of_the_output(self):
@@ -5309,6 +5480,7 @@ class NebulaCliTest(unittest.TestCase):
 
     def start_pulse(self, proto="shop", name="nightly"):
         """A Pulse run in the background, as its service runs it: wait for its end with communicate()."""
+        self.open_warden_socket(f"{proto}.{name}")
         return subprocess.Popen(
             [sys.executable, CLI, "pulse", "run", proto, name],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.root, env=self.env,
