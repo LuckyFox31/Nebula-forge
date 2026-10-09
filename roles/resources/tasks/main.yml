@@ -112,6 +112,15 @@
     - "{{ resources_limits_path }}"
   notify: Apply the ceilings of the Protos
 
+# On a fresh server in --check mode, the units are not written yet: systemd would not find them.
+- name: Read whether the units that give systemd the ceilings of the Protos are written
+  ansible.builtin.stat:
+    path: "{{ resources_units_dir }}/{{ item }}"
+  loop:
+    - "{{ resources_limits_service }}"
+    - "{{ resources_limits_path }}"
+  register: resources_limits_units
+
 # The service at each boot, in case the file changed while the server was down; the path unit at each change.
 - name: Apply the ceilings of the Protos at each boot and each change of their file
   ansible.builtin.systemd_service:
@@ -121,11 +130,10 @@
   loop:
     - "{{ resources_limits_service }}"
     - "{{ resources_limits_path }}"
-  # On a fresh server in --check mode, the units are not written yet.
-  ignore_errors: "{{ ansible_check_mode }}"
+  when: resources_limits_units.results | rejectattr('stat.exists') | list | length == 0
 
 - name: Watch the file of the ceilings of the Protos
   ansible.builtin.systemd_service:
     name: "{{ resources_limits_path }}"
     state: started
-  ignore_errors: "{{ ansible_check_mode }}"
+  when: resources_limits_units.results | rejectattr('stat.exists') | list | length == 0
