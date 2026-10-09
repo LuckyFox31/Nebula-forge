@@ -715,7 +715,9 @@ class Sockets(WardenTest):
         (self.protos_dir / "Not_A_Name").mkdir()
         (self.protos_dir / "CLAUDE.md").write_text("instructions")
         (self.protos_dir / "late").mkdir()
-        self.wait_for(lambda: self.socket("late").exists(), "the socket of late")
+        # The warden opens the sockets of the Proto, then those of its code-server: both before the list is read.
+        self.wait_for(lambda: self.socket("late").exists() and self.socket("late+code-server").exists(),
+                      "the sockets of late and of its code-server")
         self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()),
                          ["blog", "blog+code-server", "late", "late+code-server", "nursery", "shop", "shop+code-server"])
         # The Nursery has its socket of commands alone: no Docker, a folder of a Proto or not.
