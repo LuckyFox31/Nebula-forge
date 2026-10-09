@@ -68,10 +68,10 @@ onMounted(load);
         <h1 class="text-2xl font-semibold tracking-tight">{{ t("volumes.title") }}</h1>
         <p class="text-sm text-muted-foreground">{{ t("volumes.description") }}</p>
       </div>
-      <div class="flex items-center gap-2">
-        <div class="relative">
+      <div class="flex w-full items-center gap-2 sm:w-auto">
+        <div class="relative min-w-0 flex-1 sm:flex-none">
           <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input v-model="filter" type="search" :aria-label="t('volumes.filter')" :placeholder="t('volumes.filter')" class="w-56 pl-8" />
+          <Input v-model="filter" type="search" :aria-label="t('volumes.filter')" :placeholder="t('volumes.filter')" class="w-full pl-8 sm:w-56" />
         </div>
         <Button variant="outline" :disabled="loading" @click="load">
           <RefreshCw :class="{ 'animate-spin': loading }" />

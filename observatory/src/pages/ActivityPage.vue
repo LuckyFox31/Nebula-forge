@@ -128,8 +128,8 @@ onMounted(load);
       <p class="max-w-md text-sm text-muted-foreground">{{ t("activity.empty") }}</p>
     </Card>
     <Card v-else-if="entries" class="py-2 card-elevated">
-      <CardContent class="px-2">
-        <Table>
+      <CardContent class="px-0">
+        <Table class="[&_td:first-child:not([colspan])]:pl-4 [&_td:last-child:not([colspan])]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4">
           <TableHeader>
             <TableRow>
               <TableHead class="w-56" :aria-sort="oldestFirst ? 'ascending' : 'descending'">
@@ -185,8 +185,8 @@ onMounted(load);
                 </TableCell>
               </motion.tr>
               <TableRow v-if="entry.error && opened.has(entry.id)" class="hover:bg-transparent">
-                <TableCell colspan="3" class="pt-0">
-                  <pre class="rounded-md border border-destructive/30 bg-destructive/5 p-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{{ entry.error }}</pre>
+                <TableCell colspan="3" class="p-0">
+                  <pre class="bg-destructive/5 px-4 py-2.5 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-destructive">{{ entry.error }}</pre>
                 </TableCell>
               </TableRow>
             </template>

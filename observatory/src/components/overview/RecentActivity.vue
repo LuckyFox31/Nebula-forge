@@ -51,7 +51,7 @@ watch(
         <Skeleton v-for="index in 4" :key="index" class="h-5 w-full" />
       </div>
       <p v-else-if="entries.length === 0" class="text-sm text-muted-foreground">{{ t("overview.noActivity") }}</p>
-      <ul v-else class="grid gap-1.5">
+      <ul v-else class="grid grid-cols-1 gap-1.5">
         <li v-for="entry in entries" :key="entry.id" class="flex items-center gap-2 text-sm">
           <LiveDot :state="entry.result === 'failed' ? 'failed' : 'succeeded'" />
           <span class="min-w-0 flex-1 truncate" :title="entry.error ?? undefined">{{ actionLabel(entry) }}</span>

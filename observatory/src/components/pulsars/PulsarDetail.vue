@@ -78,9 +78,9 @@ defineExpose({ load });
 
 <template>
   <div class="grid content-start gap-4">
-    <Card class="gap-4 card-elevated">
+    <Card class="@container gap-4 card-elevated">
       <CardHeader class="flex flex-wrap items-start justify-between gap-3">
-        <div class="grid gap-1.5">
+        <div class="grid min-w-0 gap-1.5">
           <CardTitle class="flex flex-wrap items-center gap-2 text-lg">
             <component :is="ICONS.pulsar" class="size-4 text-primary" aria-hidden="true" />
             {{ pulsar.name }}
@@ -91,7 +91,7 @@ defineExpose({ load });
           <CardDescription class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <CalendarClock class="size-4" aria-hidden="true" />
             <span class="font-medium text-foreground">{{ phrase ?? t("planning.modes.advanced") }}</span>
-            <code class="text-xs">{{ pulsar.schedule }}</code>
+            <code class="text-xs wrap-anywhere">{{ pulsar.schedule }}</code>
             <template v-if="pulsar.next">· {{ t("pulsars.next", { time: formatMoment(pulsar.next) }) }}</template>
           </CardDescription>
         </div>
@@ -118,8 +118,8 @@ defineExpose({ load });
           </Button>
         </div>
       </CardHeader>
-      <CardContent class="grid gap-4 lg:grid-cols-[1fr_16rem]">
-        <pre class="max-h-40 overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs break-words whitespace-pre-wrap">{{ pulsar.kind === "claude" ? pulsar.prompt : pulsar.command }}</pre>
+      <CardContent class="grid grid-cols-1 gap-4 *:min-w-0 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
+        <pre class="max-h-40 overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs wrap-anywhere whitespace-pre-wrap">{{ pulsar.kind === "claude" ? pulsar.prompt : pulsar.command }}</pre>
         <dl class="grid content-start grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
           <dt class="text-muted-foreground">{{ t("pulsars.changes") }}</dt>
           <dd>{{ pulsar.modify ? t("pulsars.changesModify", { name: pulsar.name }) : t("pulsars.changesNone") }}</dd>
@@ -132,7 +132,7 @@ defineExpose({ load });
             <dd class="tabular-nums">{{ pulsar.max_turns }}</dd>
           </template>
         </dl>
-        <p v-if="allPaused" class="text-sm text-warning lg:col-span-2">{{ t("pulsars.pausedNote") }}</p>
+        <p v-if="allPaused" class="text-sm text-warning @2xl:col-span-2">{{ t("pulsars.pausedNote") }}</p>
       </CardContent>
     </Card>
 

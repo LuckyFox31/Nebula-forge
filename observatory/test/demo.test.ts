@@ -347,6 +347,8 @@ describe("demo nebula CLI", () => {
     plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
     expect(plugins.plugins.some((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toBe(false);
     expect(plugins.available.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);
+    // Enough to show the search and the pages of the available plugins.
+    expect(plugins.available.length).toBeGreaterThan(20);
     expect((await request("/api/configurations/global/plugins/marketplaces/mattpocock/remove", { method: "POST" })).status).toBe(200);
     plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
     expect(plugins.marketplaces.some((marketplace) => marketplace.name === "mattpocock")).toBe(false);
