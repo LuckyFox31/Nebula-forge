@@ -9,7 +9,8 @@
 # again, a test Proto it creates through the Observatory, with its repository and its Claude session,
 # then deletes with its repository, test Pulsars it runs, each Pulse in a throwaway enclosure, then deletes
 # with their reports, on test
-# Protos it removes, one of them with a test repository whose draft pull request it closes before
+# Protos it removes, one of them with a test repository, where a shell Pulsar and a claude Pulsar (a real claude -p
+# on sonnet) open draft pull requests, which it closes before
 # deleting the repository, all the Pulsars it pauses then resumes through the Observatory (a Pulse
 # of another Proto due meanwhile is skipped, and noted), notifications of test Pulses sent to the
 # phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
@@ -126,6 +127,11 @@
     verify_enclosure_a_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_a) }}"
     verify_enclosure_b_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_enclosure_b) }}"
     verify_enclosure_secret: only for the enclosure of B
+    # The page the Preview of A serves, before and after Claude changes it from the enclosure.
+    verify_enclosure_page_before: Served before the change of the enclosure
+    verify_enclosure_page_after: Served after the change of the enclosure
+    verify_enclosure_preview_host: "{{ verify_enclosure_a }}.{{ nebula_domain }}"
+    verify_enclosure_reason: Requested by the verification of Nebula
     # The enclosure of the Nursery, and the Proto it creates, deleted at the end (ADR 0029).
     verify_nursery_enclosure: "{{ nebula_cli_enclosure_container | replace('{proto}', claude_nursery_instance) }}"
     verify_nursery_proto: nebula-verify-nursery
@@ -166,6 +172,11 @@
     verify_pulsar_pr_name: verify-pr
     verify_pulsar_pr_branch: "pulsar/{{ verify_pulsar_pr_name }}"
     verify_pulsar_pr_notify_unit: "{{ monitoring_pulse_notify_unit }}@{{ verify_pulsar_pr_proto }}.{{ verify_pulsar_pr_name }}.pull-request.service"
+    # On the same Proto, a claude Pulsar that may modify, run at once: a real claude -p writes a file in its throwaway
+    # enclosure, and the runner opens its own draft pull request on pulsar/<name>. Haiku only reads (nebula pulsar).
+    verify_pulsar_pr_claude_name: verify-claude-pr
+    verify_pulsar_pr_claude_branch: "pulsar/{{ verify_pulsar_pr_claude_name }}"
+    verify_pulsar_pr_claude_file: pulse-claude.txt
     # A test repository of GitHub with a Skill, created by the verification, installed globally by
     # nebula skill, then the Skill removed and the repository deleted (ADR 0021).
     verify_skill_repository: "{{ nebula_github_org }}/nebula-verify-skills"
@@ -4270,8 +4281,11 @@
 
     # Two local Protos, A and B, each with its Claude session in its enclosure. From the enclosure of A, docker
     # compose works on A, and Claude removes the node_modules a container of A wrote as another user; the folder
-    # of B, its containers and the token of Cloudflare of the Guests are out of reach. The nebula of the enclosure
-    # exposes a Preview of A through the warden, and is refused B and the Guests. Both are deleted at the end.
+    # of B, its containers, the token of Cloudflare of the Guests and the other secrets of the platform are out of
+    # reach. The nebula of the enclosure exposes a Preview of A through the warden, whose page changes as soon as
+    # Claude changes its file, asks for A to become a Privileged Proto, and is refused B, the Guests, the deletion of
+    # A and the approval of its request. Remote Control runs without any option that would lift the lock of
+    # defaultMode. Both are deleted at the end, the request with A.
     - name: Check that the session of a Proto runs in its enclosure, and reaches nothing out of its Proto
       become: true
       become_user: "{{ claude_user }}"
@@ -4298,6 +4312,7 @@
                 services:
                   web:
                     image: {{ verify_docker_test_image }}
+                    volumes: ["./site:/usr/share/nginx/html:ro"]
                   deps:
                     image: {{ verify_docker_test_image }}
                     working_dir: /app
@@ -4344,6 +4359,14 @@
           changed_when: true
           failed_when: false
 
+        - name: From the enclosure of A, write the page of its Preview, as Claude does
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", sh, -c,
+                   "mkdir -p site && echo '{{ verify_enclosure_page_before }}' > site/index.html"]
+          register: verify_enclosure_page
+          changed_when: true
+          failed_when: false
+
         - name: From the enclosure of A, start the containers of A
           ansible.builtin.command:
             argv: [docker, exec, "{{ verify_enclosure_a_name }}", docker, compose, up, --detach, --wait]
@@ -4375,26 +4398,80 @@
           changed_when: false
           failed_when: false
 
-        - name: From the enclosure of A, expose a Preview of A with nebula, read it, then stop exposing it
+        - name: From the enclosure of A, expose a Preview of A with nebula, and read it
           ansible.builtin.command:
             argv: "{{ ['docker', 'exec', verify_enclosure_a_name, 'nebula', 'proto', item[0], verify_enclosure_a] + item[1:] }}"
           loop:
             - [show]
             - [expose, web, --port, "80"]
             - [show, --json]
-            - [unexpose, web]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_enclosure_commands
           changed_when: item[0] != 'show'
           failed_when: false
 
-        - name: From the enclosure of A, ask nebula to stop B and to invite a Guest
+        - name: Through Traefik, wait for the Preview of A to serve its page
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_enclosure_preview_host }}' http://127.0.0.1/
+          register: verify_enclosure_preview_before
+          until: verify_enclosure_page_before in verify_enclosure_preview_before.stdout
+          retries: 15
+          delay: 1
+          changed_when: false
+          failed_when: false
+
+        # The folder of the Proto is mounted in the container of the Preview: what Claude changes is served at once.
+        - name: From the enclosure of A, change the page of its Preview
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", sh, -c,
+                   "echo '{{ verify_enclosure_page_after }}' > site/index.html"]
+          register: verify_enclosure_page_changed
+          changed_when: true
+          failed_when: false
+
+        - name: Through Traefik, read the Preview of A once its page changed
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_enclosure_preview_host }}' http://127.0.0.1/
+          register: verify_enclosure_preview_after
+          until: verify_enclosure_page_after in verify_enclosure_preview_after.stdout
+          retries: 10
+          delay: 1
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of A, stop exposing the Preview of A
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", nebula, proto, unexpose, "{{ verify_enclosure_a }}", web]
+          register: verify_enclosure_unexpose
+          changed_when: verify_enclosure_unexpose.rc == 0
+          failed_when: false
+
+        - name: From the enclosure of A, ask for A to become a Privileged Proto
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_enclosure_a_name }}", nebula, privileged, request, "{{ verify_enclosure_a }}",
+                   --reason, "{{ verify_enclosure_reason }}"]
+          register: verify_enclosure_request
+          changed_when: verify_enclosure_request.rc == 0
+          failed_when: false
+
+        - name: As dev, read the requests of Privileged Protos
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, list, --json]
+          register: verify_enclosure_privileged
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of A, ask nebula to stop B, to invite a Guest, to delete A and to approve its request
           ansible.builtin.command:
             argv: "{{ ['docker', 'exec', verify_enclosure_a_name, 'nebula'] + item }}"
           loop:
             - [proto, stop, "{{ verify_enclosure_b }}"]
             - [guests, write, --expect, none]
+            - [proto, delete, "{{ verify_enclosure_a }}"]
+            - [privileged, approve, "{{ verify_enclosure_a }}"]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_enclosure_commands_refused
@@ -4413,6 +4490,11 @@
             - cat {{ traefik_dns_token_file }}
             - touch /etc/claude-code/managed-settings.json
             - touch /usr/local/bin/escape
+            - cat {{ nebula_cli_github_app_key }}
+            - cat {{ backup_config }}
+            - cat {{ nebula_cli_mcp_tokens_file }}
+            - ls {{ nebula_cli_mcp_tokens_dir }}
+            - touch {{ nebula_cli_privileged_file }}
           register: verify_enclosure_refused
           changed_when: false
           failed_when: false
@@ -4431,9 +4513,17 @@
             verify_enclosure_works_rc: "{{ verify_enclosure_works.results | map(attribute='rc') | list }}"
             verify_enclosure_refused_rc: "{{ verify_enclosure_refused.results | map(attribute='rc') | list }}"
             verify_enclosure_commands_rc: "{{ verify_enclosure_commands.results | map(attribute='rc') | list }}"
+            verify_enclosure_cmd: "{{ (verify_enclosure_inspect.stdout | from_json)[0].Config.Cmd | default([], true) }}"
+            verify_enclosure_requests: >-
+              {{ (verify_enclosure_privileged.stdout | default('{}', true) | from_json).requests | default([])
+                 | selectattr('proto', 'equalto', verify_enclosure_a) | list }}
           ansible.builtin.assert:
             that:
               - verify_enclosure_uid.stdout | trim == docker_userns_uid | string
+              # The managed settings lock defaultMode against every setting, never against an option of the command
+              # line (#139): Remote Control runs without one.
+              - "'remote-control' in verify_enclosure_cmd"
+              - verify_enclosure_cmd | select('match', '--(permission-mode|dangerously)') | list == []
               - verify_enclosure_host.UsernsMode == ''
               - not verify_enclosure_host.Privileged
               - verify_enclosure_host.ReadonlyRootfs
@@ -4455,12 +4545,22 @@
               - "'is not of the Proto ' ~ verify_enclosure_a in verify_enclosure_refused.results[3].stderr"
               - verify_enclosure_refused_rc[4:] | select('equalto', 0) | list == []
               - verify_enclosure_b_running.stdout_lines | length == 1
-              - verify_enclosure_commands_rc == [0, 0, 0, 0]
+              - verify_enclosure_commands_rc == [0, 0, 0]
               - "verify_enclosure_commands.results[0].stdout is search('^' ~ verify_enclosure_a ~ ': ')"
               - "((verify_enclosure_commands.results[2].stdout or '{}') | from_json).get('previews', []) | map(attribute='service') | list == ['web']"
-              - verify_enclosure_commands_refused.results | map(attribute='rc') | list == [6, 6]
+              - verify_enclosure_page.rc == 0
+              - verify_enclosure_page_before in verify_enclosure_preview_before.stdout
+              - verify_enclosure_page_changed.rc == 0
+              - verify_enclosure_page_after in verify_enclosure_preview_after.stdout
+              - verify_enclosure_unexpose.rc == 0
+              - verify_enclosure_request.rc == 0
+              - verify_enclosure_requests | map(attribute='origin') | list == ['session']
+              - verify_enclosure_requests | map(attribute='reason') | list == [verify_enclosure_reason]
+              - verify_enclosure_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6]
               - "'acts on ' ~ verify_enclosure_a ~ ' alone' in verify_enclosure_commands_refused.results[0].stderr"
               - "'the Guests are managed from the Observatory' in verify_enclosure_commands_refused.results[1].stderr"
+              - "'a Proto is deleted from the Observatory alone' in verify_enclosure_commands_refused.results[2].stderr"
+              - "'from the Observatory alone, with the password' in verify_enclosure_commands_refused.results[3].stderr"
             fail_msg: >-
               the enclosure of {{ verify_enclosure_a }} runs as {{ verify_enclosure_uid.stdout | trim }} on the server
               (expected {{ docker_userns_uid }}) with {{ verify_enclosure_host | to_json }}; docker compose up from
@@ -4470,13 +4570,21 @@
               user and the default mode: {{ verify_enclosure_works_rc }}
               {{ verify_enclosure_works.results | map(attribute='stdout') | list }}
               {{ verify_enclosure_works.results | map(attribute='stderr') | list }}; reading B, listing the Protos,
-              the containers, stopping B, the token of the Guests, the DNS token, the managed settings and the root
-              file system: {{ verify_enclosure_refused_rc }}
+              the containers, stopping B, the token of the Guests, the DNS token, the managed settings, the root
+              file system, the key of the GitHub App, the backup settings, the tokens of the MCP servers and the
+              Privileged Protos: {{ verify_enclosure_refused_rc }}
               {{ verify_enclosure_refused.results | map(attribute='stdout') | list }}; the containers of B running:
-              {{ verify_enclosure_b_running.stdout_lines }}; nebula proto show, expose, show --json and unexpose of
+              {{ verify_enclosure_b_running.stdout_lines }}; nebula proto show, expose and show --json of
               A: {{ verify_enclosure_commands_rc }} {{ verify_enclosure_commands.results | map(attribute='stdout') | list }}
-              {{ verify_enclosure_commands.results | map(attribute='stderr') | list }}; nebula proto stop of B and
-              nebula guests write: {{ verify_enclosure_commands_refused.results | map(attribute='rc') | list }}
+              {{ verify_enclosure_commands.results | map(attribute='stderr') | list }}; the page of the Preview of A
+              through Traefik, before and after its change ({{ verify_enclosure_page.rc }}
+              {{ verify_enclosure_page_changed.rc }}): {{ verify_enclosure_preview_before.stdout | default('') }} /
+              {{ verify_enclosure_preview_after.stdout | default('') }}; nebula proto unexpose of A:
+              {{ verify_enclosure_unexpose.rc }} {{ verify_enclosure_unexpose.stderr }}; the request of a Privileged
+              Proto from the session: {{ verify_enclosure_request.rc }} {{ verify_enclosure_request.stderr }}, waiting
+              as {{ verify_enclosure_requests }}; Remote Control runs {{ verify_enclosure_cmd }}; nebula proto stop of
+              B, nebula guests write, nebula proto delete and nebula privileged approve of A:
+              {{ verify_enclosure_commands_refused.results | map(attribute='rc') | list }}
               {{ verify_enclosure_commands_refused.results | map(attribute='stderr') | list }}
               (site.yml --tags enclosure,claude,nebula_cli,warden)
             quiet: true
@@ -4861,8 +4969,9 @@
         quiet: true
 
     # From the enclosure of the Nursery, a local Proto is created and listed: it gets its folder, its enclosure and
-    # its Claude session. Its folder, the other Protos, Docker and the rest of nebula stay out of reach. Deleted at
-    # the end, with its enclosure.
+    # its Claude session. The Nursery asks for it to become a Privileged Proto, the request waiting for the owner; its
+    # folder, the other Protos, Docker, the approval and the rest of nebula stay out of reach. Deleted at the end, with
+    # its enclosure and its request.
     - name: Check that the Nursery creates and lists the Protos, and sees into none
       become: true
       become_user: "{{ claude_user }}"
@@ -4911,13 +5020,30 @@
           changed_when: false
           failed_when: false
 
-        - name: From the enclosure of the Nursery, ask nebula for the test Proto and for a token of GitHub
+        # The promise of the phase from the phone: the Nursery asks, the owner alone decides (ADR 0030).
+        - name: From the enclosure of the Nursery, ask for the test Proto to become a Privileged Proto
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_nursery_enclosure }}", nebula, privileged, request, "{{ verify_nursery_proto }}",
+                   --reason, "{{ verify_enclosure_reason }}"]
+          register: verify_nursery_request
+          changed_when: verify_nursery_request.rc == 0
+          failed_when: false
+
+        - name: As dev, read the requests of Privileged Protos after the one of the Nursery
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, list, --json]
+          register: verify_nursery_privileged
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of the Nursery, ask nebula for the test Proto, for a token of GitHub and to approve its request
           ansible.builtin.command:
             argv: "{{ ['docker', 'exec', verify_nursery_enclosure, 'nebula'] + item }}"
           loop:
             - [proto, show, "{{ verify_nursery_proto }}"]
             - [proto, start, "{{ verify_nursery_proto }}"]
             - [github, token]
+            - [privileged, approve, "{{ verify_nursery_proto }}"]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_nursery_commands_refused
@@ -4928,6 +5054,12 @@
           vars:
             verify_nursery_listed: "{{ (verify_nursery_commands.results[2].stdout or '{}') | from_json }}"
             verify_nursery_refused_rc: "{{ verify_nursery_refused.results | map(attribute='rc') | list }}"
+            verify_nursery_requests: >-
+              {{ (verify_nursery_privileged.stdout | default('{}', true) | from_json).requests | default([])
+                 | selectattr('proto', 'equalto', verify_nursery_proto) | list }}
+            verify_nursery_privileged_protos: >-
+              {{ (verify_nursery_privileged.stdout | default('{}', true) | from_json).privileged | default([])
+                 | map(attribute='proto') | list }}
           ansible.builtin.assert:
             that:
               - verify_nursery_commands.results | map(attribute='rc') | list == [0, 0, 0]
@@ -4939,8 +5071,12 @@
               - verify_nursery_refused_rc[:4] | select('equalto', 0) | list == []
               - verify_nursery_refused.results[4].rc == 0
               - verify_nursery_refused.results[4].stdout_lines | reject('equalto', 'CLAUDE.md') | list == []
-              - verify_nursery_commands_refused.results | map(attribute='rc') | list == [6, 6, 6]
+              - verify_nursery_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6]
               - "'refused in the Nursery' in verify_nursery_commands_refused.results[0].stderr"
+              - "'from the Observatory alone, with the password' in verify_nursery_commands_refused.results[3].stderr"
+              - verify_nursery_request.rc == 0
+              - verify_nursery_requests | map(attribute='origin') | list == ['nursery']
+              - verify_nursery_proto not in verify_nursery_privileged_protos
             fail_msg: >-
               nebula proto create, list and list --json from the Nursery:
               {{ verify_nursery_commands.results | map(attribute='rc') | list }}
@@ -4950,8 +5086,11 @@
               {{ verify_nursery_proto_session.status.ActiveState | default('missing') }} and
               {{ verify_nursery_proto_session.status.UnitFileState | default('missing') }}; reading the test Proto, the
               folder of the Protos, Docker, writing its instructions and listing the work folder: {{ verify_nursery_refused_rc }}
-              {{ verify_nursery_refused.results | map(attribute='stdout') | list }}; nebula proto show, start and
-              github token: {{ verify_nursery_commands_refused.results | map(attribute='rc') | list }}
+              {{ verify_nursery_refused.results | map(attribute='stdout') | list }}; the request of a Privileged Proto
+              from the Nursery: {{ verify_nursery_request.rc }} {{ verify_nursery_request.stderr }}, waiting as
+              {{ verify_nursery_requests }}, Privileged Protos {{ verify_nursery_privileged_protos }}; nebula proto
+              show, start, github token and privileged approve:
+              {{ verify_nursery_commands_refused.results | map(attribute='rc') | list }}
               {{ verify_nursery_commands_refused.results | map(attribute='stderr') | list }}
               (site.yml --tags claude,nebula_cli,warden)
             quiet: true
@@ -7313,6 +7452,90 @@
               journalctl -u {{ verify_pulsar_pr_notify_unit }}.
             quiet: true
 
+        # The promise of the phase from the phone (#132): Claude changes the clone in its enclosure, never pushes, and
+        # the runner of the platform opens the draft pull request with the token of the repository alone.
+        - name: As dev, create a claude Pulsar that may modify on the test Proto
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_pulsar_pr_proto }}"
+              - "{{ verify_pulsar_pr_claude_name }}"
+              - --claude
+              - >-
+                Create the file {{ verify_pulsar_pr_claude_file }} at the root of this repository, holding the single
+                line {{ verify_pulsar_claude_token }}, and change nothing else. Then reply with a single line: Done.
+              - --schedule
+              - "{{ verify_pulsar_pr_schedule.stdout }}"
+              - --modify
+              - --model
+              - sonnet
+              - --max-turns
+              - "10"
+              - --timeout
+              - "10"
+          register: verify_pulsar_pr_claude_create
+          changed_when: true
+
+        - name: As dev, run a Pulse of the claude Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_claude_name }}"]
+          register: verify_pulsar_pr_claude_run
+          changed_when: true
+          failed_when: false
+
+        - name: As dev, list the Pulses of the claude Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_claude_name }}", --json]
+          register: verify_pulsar_pr_claude_pulses
+          changed_when: false
+
+        - name: Note the last Pulse of the claude Pulsar that may modify
+          ansible.builtin.set_fact:
+            verify_pulsar_pr_claude_report: "{{ (verify_pulsar_pr_claude_pulses.stdout | from_json).pulses | first | default({}) }}"
+
+        - name: As dev, read the draft pull request of the claude Pulsar on GitHub
+          ansible.builtin.shell: >-
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
+            gh pr view {{ verify_pulsar_pr_claude_report.pull_request | default('none', true) }}
+            --repo {{ verify_pulsar_pr_repository }} --json isDraft,state,headRefName,baseRefName,files
+          register: verify_pulsar_pr_claude_view
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, read the commit of main on GitHub, after the claude Pulse
+          ansible.builtin.shell: >-
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
+            gh api repos/{{ verify_pulsar_pr_repository }}/branches/main --jq .commit.sha
+          register: verify_pulsar_pr_claude_main
+          changed_when: false
+
+        - name: Assert that the claude Pulse opened its own draft pull request with the file Claude wrote, and main is intact
+          vars:
+            verify_pulsar_pr_claude: "{{ verify_pulsar_pr_claude_view.stdout | default('{}', true) | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_pulsar_pr_claude_run.rc == 0
+              - verify_pulsar_pr_claude_report.kind | default('') == 'claude'
+              - verify_pulsar_pr_claude_report.status | default('') == 'success'
+              - verify_pulsar_pr_claude_report.pull_request | default('', true) is match('https://github\.com/' ~ verify_pulsar_pr_repository ~ '/pull/\d+$')
+              - verify_pulsar_pr_claude_report.pull_request != verify_pulsar_pr_reports[0].pull_request
+              - verify_pulsar_pr_claude.isDraft | default(false)
+              - verify_pulsar_pr_claude.state | default('') == 'OPEN'
+              - verify_pulsar_pr_claude.headRefName | default('') == verify_pulsar_pr_claude_branch
+              - verify_pulsar_pr_claude.baseRefName | default('') == 'main'
+              - verify_pulsar_pr_claude.files | default([]) | map(attribute='path') | list == [verify_pulsar_pr_claude_file]
+              - verify_pulsar_pr_claude_main.stdout == verify_pulsar_pr_main_before.stdout
+            fail_msg: >-
+              The claude Pulse that may modify should succeed and open a draft pull request from
+              {{ verify_pulsar_pr_claude_branch }} to main holding {{ verify_pulsar_pr_claude_file }} alone, main
+              untouched. nebula pulse run: {{ verify_pulsar_pr_claude_run.rc }} {{ verify_pulsar_pr_claude_run.stdout }}
+              {{ verify_pulsar_pr_claude_run.stderr }}; its report: {{ verify_pulsar_pr_claude_report }}; the pull
+              request: {{ verify_pulsar_pr_claude_view.stdout }} {{ verify_pulsar_pr_claude_view.stderr }}; main went
+              from {{ verify_pulsar_pr_main_before.stdout }} to {{ verify_pulsar_pr_claude_main.stdout }}.
+            quiet: true
+
       always:
         - name: As dev, delete the Pulsar that may modify
           ansible.builtin.command:
@@ -7320,6 +7543,14 @@
           register: verify_pulsar_pr_delete
           changed_when: true
           failed_when: verify_pulsar_pr_delete.rc != 0 and verify_pulsar_pr_create.rc | default(1) == 0
+
+        - name: As dev, delete the claude Pulsar that may modify
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulsar, delete, "{{ verify_pulsar_pr_proto }}", "{{ verify_pulsar_pr_claude_name }}"]
+          register: verify_pulsar_pr_claude_delete
+          changed_when: true
+          failed_when: >-
+            verify_pulsar_pr_claude_delete.rc != 0 and verify_pulsar_pr_claude_create.rc | default(1) == 0
 
         - name: As dev, list the pull requests of the branch of the Pulsar
           ansible.builtin.shell: >-
