@@ -14,6 +14,24 @@ Jusqu'ici, un seul code-server tournait sur le serveur, sous `dev`, ouvert sur n
 
 L'instance unique est retirée : le rôle `code_server` arrête et désinstalle le paquet, retire son drop-in, sa configuration chez `dev` et sa règle UFW ; plus rien n'écoute pour code-server sur le serveur.
 
+## Amendement : les labels Traefik d'un Proto sont filtrés (#170)
+
+Traefik lit les labels de tous les conteneurs, quel qu'en soit l'auteur. Le compose d'un Proto, ou une image qu'il construit (un `LABEL` de Dockerfile, que le conteneur hérite), pouvait donc déclarer sa propre route : `Host(nebula.<domaine>)` ou `code.<domaine>/<autre-proto>/` sur l'entrée `websecure`, sans le middleware des Devices. Plus spécifique que la route de la plateforme, elle servait à un Device une fausse page de connexion de l'Observatory, dont le mot de passe approuve les Privileged Protos.
+
+**Un conteneur de Proto ne porte aucun label `traefik.*`, sauf exactement ceux d'une Preview** tels que `nebula proto expose` les écrit dans l'override (ADR 0005) : `traefik.enable=true`, `traefik.docker.network=proto-<proto>`, puis la route `Host(<sous-domaine>.<domaine>)`, son service et son port, sans entrée nommée (donc sur `web` seule, derrière le tunnel et Access), sans middleware ni TLS. Le sous-domaine doit être valide, non réservé (`code`, `nebula`, `dash`, `vpn`, `admin`, `nursery`), et n'être ni le nom d'un autre Proto ni celui d'une de ses Previews. La clé est comparée sans la casse, comme Traefik la lit. Un label de plus ou de moins, une seconde route, un routeur TCP : refusé. Un Pulse n'a pas de Preview : aucun label `traefik.*`.
+
+- **Le gardien** (ADR 0026) le vérifie à chaque création de conteneur, sur les labels de la demande et ceux de l'image : refus en 403, une ligne `<service>: labels: …` et une entrée dans l'Activity. Il connaît le domaine par `warden.conf`. C'est lui qui tient la règle : tout compose de Proto, même lancé par la plateforme, passe par son socket.
+- **Le garde-fou de la CLI** (ADR 0025) le vérifie sur chaque service du compose effectif, override compris, avant `expose`, `unexpose`, `start`, `restart`, et dans le rapport de `nebula proto migrate` : code de sortie 5, même explication, entrée dans l'Activity. Il ne voit pas les labels d'une image ; le gardien les voit.
+- **Le fichier de l'override n'est pas une source de confiance** : il est dans le dossier du Proto, que l'enceinte écrit. Seule la forme des labels compte, jamais ce que le fichier affirme.
+- **Le code-server d'un Proto n'est pas concerné** : ses labels sont posés par la CLI de la plateforme, par `docker run` sur le Docker du serveur, sans passer par le gardien ni par un compose.
+- **Un Privileged Proto y est soumis aussi** (ADR 0030) : les routes de Traefik ne sont pas son projet mais les noms d'hôtes de la plateforme, et aucun usage n'en a besoin. Le refus ne propose donc pas de demander un Privileged Proto, sauf pour les autres lignes que celui-ci lèverait.
+
+Options écartées pour cet amendement :
+
+- Ne refuser que les routes sur `websecure`, ou sur les hôtes de la plateforme : écarté, une liste noire laisse passer ce qu'elle n'a pas prévu (un middleware, une règle `HostRegexp`, un routeur TCP, un service qui pointe ailleurs) ; la forme exacte de l'override est connue et suffit.
+- Une contrainte du fournisseur `docker` de Traefik (`constraints`, sur un label de la plateforme) : écarté, le compose d'un Proto peut poser ce label comme les autres.
+- Comparer les labels à ceux du fichier de l'override : écarté, l'enceinte écrit ce fichier ; seule la forme des labels et la propriété du sous-domaine sont vérifiables.
+
 ## Considered Options
 
 - **Brancher chaque code-server sur le réseau `devices`** de la phase 13, comme le dit la spec : écarté. Sur ce réseau, l'Observatory écoute côté serveur et le pare-feu lui ouvre son port : le code-server d'un Proto, et donc une extension piégée, joindrait l'Observatory en direct, sans le middleware des Devices, et les code-servers des autres Protos. Un réseau par code-server, partagé avec Traefik seul, garde la promesse du réseau réservé (Traefik seul en face) sans relier deux Protos ni un Proto à la plateforme.
@@ -32,6 +50,7 @@ L'instance unique est retirée : le rôle `code_server` arrête et désinstalle 
 - Un code-server qui s'arrête de lui-même ne laisse rien dans l'Activity : seuls le démarrage et l'arrêt demandés y sont. L'Observatory le voit arrêté au relevé suivant (`code_server` dans `nebula proto list --json`).
 - Un Device qui garde un onglet ouvert le garde en vie : code-server compte une connexion ouverte comme une activité.
 - Ce que le terminal de code-server lance dans le conteneur s'arrête avec lui. Ses extensions, réglages et l'historique de son terminal restent dans le dossier personnel de l'enceinte, partagé avec la session, sauvegardé et supprimé avec le Proto.
-- Les labels d'un conteneur sont lus par Traefik quel qu'en soit l'auteur : le compose d'un Proto pourrait déclarer une route sur `websecure` pour `code.<domaine>`, comme il le pourrait déjà pour `nebula.<domaine>`. Le middleware des Devices ne s'applique qu'aux routes qui le nomment. Cette limite, antérieure à cet ADR, n'est pas traitée ici : seul le gardien pourrait refuser des labels `traefik.*` sur `websecure`.
+- Les labels d'un conteneur sont lus par Traefik quel qu'en soit l'auteur, et le middleware des Devices ne s'applique qu'aux routes qui le nomment : le gardien et le garde-fou refusent donc tout label `traefik.*` d'un conteneur de Proto autre que ceux de sa Preview (amendement ci-dessus, #170).
+- Un Proto dont l'override, forgé depuis son enceinte, revendique le sous-domaine d'une Preview d'un autre Proto se voit refuser ses conteneurs ; à l'inverse, un Proto qui revendique ainsi un sous-domaine libre le prend, comme `nebula proto expose` le lui aurait donné. Un conteneur arrêté garde les labels avec lesquels il a été créé : seul un nouveau conteneur est vérifié, et un conteneur créé avant cet amendement avec une route à lui doit être recréé (`nebula proto restart`) pour être refusé.
 - Les ACL qui gardent à `dev` l'accès aux dossiers des Protos (ADR 0027) restent : la CLI de la plateforme, sous `dev`, lit encore leurs compose et leurs dépôts.
 - Révise l'ADR 0010 (l'empreinte n'est plus chez `dev`, mais lue par chaque code-server), l'ADR 0024 (code-server n'écoute plus du côté serveur de `devices`) et clôt les limites transitoires des ADR 0022, 0027, 0028 et 0030 sur code-server sous `dev`.

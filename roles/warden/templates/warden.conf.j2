@@ -4,6 +4,9 @@
 # One folder per Proto: the warden opens a socket of Docker and a socket of commands for each, and follows mounts
 # into it.
 protos_dir = {{ warden_protos_dir }}
+# The domain of the Previews, <subdomain>.<domain>: a container of a Proto carries the labels of Traefik of its Preview on
+# it, and no other (ADR 0031).
+domain = {{ warden_domain }}
 # One clone per Pulsar whose Pulse runs, or did not pass, <proto>.<pulsar>: the warden opens the same pair of sockets for
 # each, and follows mounts into it (ADR 0018).
 clones_dir = {{ warden_clones_dir }}
