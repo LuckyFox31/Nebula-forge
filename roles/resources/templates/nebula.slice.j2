@@ -1,0 +1,10 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The slices of Nebula (ADR 0031): {{ resources_protos_slice }}, that of every Proto, and {{ resources_platform_slice }}, that
+# of the containers of the platform. It protects the memory of the platform, which the kernel only grants when each
+# ancestor protects as much.
+#   systemd-cgls /{{ resources_nebula_slice }}
+[Unit]
+Description=Nebula: the Protos and the containers of the platform
+
+[Slice]
+MemoryLow={{ resources_platform_memory_low }}

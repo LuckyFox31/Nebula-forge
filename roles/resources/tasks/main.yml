@@ -1,0 +1,131 @@
+---
+# The slices of the Protos and of the platform (ADR 0031), before any container runs in them: Docker would create them
+# without their limits.
+- name: Write the slice of Nebula
+  ansible.builtin.template:
+    src: nebula.slice.j2
+    dest: "{{ resources_units_dir }}/{{ resources_nebula_slice }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the slices
+
+- name: Write the slice of the Protos, under the reserve of the platform
+  ansible.builtin.template:
+    src: protos.slice.j2
+    dest: "{{ resources_units_dir }}/{{ resources_protos_slice }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the slices
+
+- name: Create the folder of the settings shared by the slices of every Proto
+  ansible.builtin.file:
+    path: "{{ resources_units_dir }}/{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-.slice.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the default ceiling of memory of every Proto
+  ansible.builtin.template:
+    src: proto-default.conf.j2
+    dest: "{{ resources_units_dir }}/{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-.slice.d/50-nebula-default.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the slices
+
+- name: Write the slice of the containers of the platform
+  ansible.builtin.template:
+    src: platform.slice.j2
+    dest: "{{ resources_units_dir }}/{{ resources_platform_slice }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the slices
+
+# The Observatory and the warden protect their memory in their units (observatory and warden roles): the kernel only
+# grants it when each ancestor of theirs protects as much.
+- name: Read the user id of dev
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ claude_user }}"
+    fail_key: false
+
+- name: Create the folders of the settings of the ancestors of the units of dev
+  ansible.builtin.file:
+    path: "{{ resources_units_dir }}/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ resources_dev_units }}"
+  when: resources_dev_uid | length > 0
+
+- name: Protect the memory of the Observatory and the warden in each ancestor of their units
+  ansible.builtin.template:
+    src: dev-memory-low.conf.j2
+    dest: "{{ resources_units_dir }}/{{ item }}.d/50-nebula-platform.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ resources_dev_units }}"
+  when: resources_dev_uid | length > 0
+  notify: Apply the slices
+
+- name: Install nebula-proto-limits
+  ansible.builtin.copy:
+    src: nebula-proto-limits
+    dest: "{{ resources_limits_binary }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Apply the ceilings of the Protos
+
+- name: Create the configuration directory of Nebula
+  ansible.builtin.file:
+    path: "{{ resources_limits_config | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure nebula-proto-limits
+  ansible.builtin.template:
+    src: proto-limits.conf.j2
+    dest: "{{ resources_limits_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the ceilings of the Protos
+
+- name: Write the units that give systemd the ceilings of the Protos
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ resources_units_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - "{{ resources_limits_service }}"
+    - "{{ resources_limits_path }}"
+  notify: Apply the ceilings of the Protos
+
+# The service at each boot, in case the file changed while the server was down; the path unit at each change.
+- name: Apply the ceilings of the Protos at each boot and each change of their file
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: true
+  loop:
+    - "{{ resources_limits_service }}"
+    - "{{ resources_limits_path }}"
+  # On a fresh server in --check mode, the units are not written yet.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Watch the file of the ceilings of the Protos
+  ansible.builtin.systemd_service:
+    name: "{{ resources_limits_path }}"
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"

@@ -1,0 +1,7 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The ceiling of memory of every Proto without its own (ADR 0031): its enclosure and its containers together. A process
+# that would go beyond it is killed, in this Proto alone; never moved to the swap, where the Proto would crawl instead.
+# nebula proto limit gives a Proto its own: 60-nebula-limit.conf, in the folder of its slice, comes after this file.
+[Slice]
+MemoryMax={{ resources_proto_memory_max }}
+MemorySwapMax=0

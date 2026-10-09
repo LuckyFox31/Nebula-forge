@@ -1,0 +1,11 @@
+---
+# The settings of a slice or of a unit count once systemd reloads them; a slice that runs then gets them at once.
+- name: Apply the slices
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Apply the ceilings of the Protos
+  ansible.builtin.systemd_service:
+    name: "{{ resources_limits_service }}"
+    state: started
+    daemon_reload: true

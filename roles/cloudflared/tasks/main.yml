@@ -23,6 +23,8 @@
     env:
       TUNNEL_TOKEN: "{{ cloudflared_token }}"
     restart_policy: unless-stopped
+    # In the slice of the platform: its memory protected, its weight on the processor high (ADR 0031).
+    cgroup_parent: "{{ resources_platform_slice }}"
     networks:
       - name: "{{ cloudflared_network }}"
         ipv4_address: "{{ cloudflared_address }}"

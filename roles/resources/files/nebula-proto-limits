@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""nebula-proto-limits: gives systemd the ceilings of memory of the Protos, as root (resources role, ADR 0031).
+
+    nebula-proto-limits          apply the limits file: a drop-in per Proto that has its own ceiling, none for
+                                 the others, which keep the default one; then the ceiling of each slice that runs
+
+The enclosure of a Proto, its containers and those of its Pulses run in the slice of systemd of the Proto,
+<slices_parent>-<proto>.slice (its dashes as underscores), whose ceiling of memory is the default one of every Proto
+(a drop-in of <slices_parent>-.slice.d, written by Ansible), unless nebula proto limit gave it its own. nebula, as
+dev, writes those in the limits file, {"memory": {"<proto>": <bytes>}}; dev may not change a unit of systemd, so this
+command, run by root each time the file changes (nebula-proto-limits.path), writes for each such Proto a drop-in of its
+slice, <slice>.d/60-nebula-limit.conf, which comes after the default one, removes those of the Protos that have none
+any more, reloads systemd, then sets the new ceiling of each slice that runs at once, for this boot only: the drop-ins
+hold it for the next.
+
+The file is written by dev: each entry is checked, a Proto name and a size between the smallest ceiling and the
+memory of the server; an entry that is not is left out, and noted. A file it cannot read changes nothing.
+
+Its settings are read from /etc/nebula/proto-limits.conf, or from the file named by NEBULA_PROTO_LIMITS_CONFIG. Only
+the Python standard library is used.
+"""
+
+import configparser
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+CONFIG_FILE = "/etc/nebula/proto-limits.conf"
+# A Proto name, as nebula checks it.
+NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# The drop-in of a slice with its own ceiling: after 50-nebula-default.conf of the default one, and after
+# 50-MemoryMax.conf, which systemctl set-property --runtime writes.
+DROPIN = "60-nebula-limit.conf"
+HEADER = "# Managed by nebula-proto-limits (nebula-forge): the ceiling of memory of a Proto, set by nebula proto limit\n"
+# The smallest ceiling, as nebula checks it.
+MIN_MEMORY = 512 * 2**20
+
+
+def log(message):
+    print(f"nebula-proto-limits: {message}", file=sys.stderr, flush=True)
+
+
+def load_config():
+    path = os.environ.get("NEBULA_PROTO_LIMITS_CONFIG", CONFIG_FILE)
+    parser = configparser.ConfigParser(interpolation=None)
+    if not parser.read(path):
+        sys.exit(f"nebula-proto-limits: cannot read its settings in {path}")
+    try:
+        section = parser["limits"]
+        return {
+            "limits_file": pathlib.Path(section["limits_file"]),
+            "slices_parent": section["slices_parent"],
+            "units_dir": pathlib.Path(section["units_dir"]),
+            "cgroup_root": pathlib.Path(section["cgroup_root"]),
+            "meminfo_file": pathlib.Path(section["meminfo_file"]),
+            "default_memory": section["default_memory"],
+        }
+    except KeyError as missing:
+        sys.exit(f"nebula-proto-limits: {path} lacks {missing} in its [limits] section")
+
+
+def proto_slice(proto, config):
+    """The slice of a Proto, as nebula and the warden name it."""
+    return f"{config['slices_parent']}-{proto.replace('-', '_')}.slice"
+
+
+def cgroup_folder(unit, config):
+    """The control group of a slice: systemd nests a-b.slice in a.slice, at each dash of its name."""
+    parts = unit[:-len(".slice")].split("-")
+    return config["cgroup_root"].joinpath(*("-".join(parts[:index + 1]) + ".slice" for index in range(len(parts))))
+
+
+def memory_total(config):
+    try:
+        for line in config["meminfo_file"].read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def wanted_limits(config):
+    """The ceilings of the limits file that may be applied, {slice: bytes}; None when the file cannot be read."""
+    path = config["limits_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        log(f"cannot read {path}, so nothing changes: {error}")
+        return None
+    memory = state.get("memory") if isinstance(state, dict) else None
+    if not isinstance(memory, dict):
+        log(f"{path} has no object memory, so nothing changes")
+        return None
+    total = memory_total(config)
+    wanted = {}
+    for proto, size in memory.items():
+        if not isinstance(proto, str) or not NAME_PATTERN.fullmatch(proto):
+            log(f"left out {proto!r}: not the name of a Proto")
+        elif not isinstance(size, int) or isinstance(size, bool) or size < MIN_MEMORY:
+            log(f"left out the ceiling of {proto}: {size!r} is not a size of {MIN_MEMORY} bytes at least")
+        elif total is not None and size > total:
+            log(f"left out the ceiling of {proto}: {size} bytes is more than the memory of the server")
+        else:
+            wanted[proto_slice(proto, config)] = size
+    return wanted
+
+
+def dropin_text(size):
+    return f"{HEADER}[Slice]\nMemoryMax={size}\n"
+
+
+def systemctl(*arguments):
+    result = subprocess.run(["systemctl", *arguments], capture_output=True, text=True)
+    if result.returncode != 0:
+        log(f"systemctl {' '.join(arguments)} failed: {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def apply(config):
+    """Writes the drop-ins the limits file asks for, removes the others; returns the slices whose ceiling changed."""
+    wanted = wanted_limits(config)
+    if wanted is None:
+        return None
+    units = config["units_dir"]
+    changed = {}
+    for path in units.glob(f"{config['slices_parent']}-*.slice.d/{DROPIN}"):
+        unit = path.parent.name[:-len(".d")]
+        if unit not in wanted:
+            path.unlink()
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+            changed[unit] = None
+    for unit, size in sorted(wanted.items()):
+        path = units / f"{unit}.d" / DROPIN
+        text = dropin_text(size)
+        try:
+            if path.read_text() == text:
+                continue
+        except OSError:
+            pass
+        path.parent.mkdir(mode=0o755, exist_ok=True)
+        temporary = path.with_name(f".{DROPIN}.new")
+        temporary.write_text(text)
+        temporary.chmod(0o644)
+        os.replace(temporary, path)
+        changed[unit] = size
+    return changed
+
+
+def main():
+    config = load_config()
+    changed = apply(config)
+    if not changed:
+        return 0
+    status = 0 if systemctl("daemon-reload") else 1
+    # A slice that runs gets its new ceiling at once; one that does not reads its drop-ins when it starts.
+    for unit, size in sorted(changed.items()):
+        print(f"nebula-proto-limits: {unit}: " + (f"MemoryMax={size}" if size else "the default ceiling"))
+        if cgroup_folder(unit, config).is_dir():
+            if not systemctl("set-property", "--runtime", unit, f"MemoryMax={size or config['default_memory']}"):
+                status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

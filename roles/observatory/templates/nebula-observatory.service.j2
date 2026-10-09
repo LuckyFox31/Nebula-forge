@@ -23,6 +23,10 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=always
 RestartSec=5
+# The owner stops a runaway Proto from it: its memory is protected, its weight on the processor high (resources role,
+# ADR 0031).
+MemoryLow={{ observatory_memory_low }}
+CPUWeight={{ observatory_cpu_weight }}
 
 [Install]
 WantedBy=default.target

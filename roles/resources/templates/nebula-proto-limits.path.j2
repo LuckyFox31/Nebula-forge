@@ -1,0 +1,11 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Each change of the ceilings of the Protos, written by nebula as {{ claude_user }}, starts {{ resources_limits_service }} (ADR 0031).
+[Unit]
+Description=Nebula: watch the ceilings of memory of the Protos
+
+[Path]
+PathChanged={{ resources_limits_file }}
+Unit={{ resources_limits_service }}
+
+[Install]
+WantedBy=multi-user.target
