@@ -4,7 +4,10 @@
 # One folder per Proto: the warden opens a socket of Docker and a socket of commands for each, and follows mounts
 # into it.
 protos_dir = {{ warden_protos_dir }}
-# <sockets_dir>/<proto>/docker.sock and commands.sock: the sockets of each Proto.
+# One clone per Pulsar whose Pulse runs, or did not pass, <proto>.<pulsar>: the warden opens the same pair of sockets for
+# each, and follows mounts into it (ADR 0018).
+clones_dir = {{ warden_clones_dir }}
+# <sockets_dir>/<proto>/docker.sock and commands.sock: the sockets of each Proto, and <proto>.<pulsar> of each Pulse.
 sockets_dir = {{ warden_sockets_dir }}
 # The Docker of the server, to which the warden relays what it lets through.
 docker_socket = {{ warden_docker_socket }}
@@ -12,7 +15,8 @@ docker_socket = {{ warden_docker_socket }}
 activity_file = {{ warden_activity_file }}
 # How often, in seconds, it looks for the Protos created or deleted.
 scan_interval = {{ warden_scan_interval }}
-# The enclosure of each Proto ({proto}: its name), which the warden joins to the networks of its project.
+# The enclosure of each Proto ({proto}: its name, <proto>.<pulsar> for a Pulse), which the warden joins to the networks
+# of its project.
 enclosure_container = {{ warden_enclosure_container }}
 # The nebula CLI of the platform, which runs the commands of the enclosures, and how long one may run, in seconds.
 nebula_cli = {{ warden_nebula_cli }}

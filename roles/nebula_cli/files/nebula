@@ -102,10 +102,10 @@
     nebula pulsar delete <proto> <name>
                                  delete a Pulsar, its timer, and what its last Pulse left
     nebula pulse run <proto> <pulsar>
-                                 run a Pulse of a Pulsar now, and write its report: one Pulse at
-                                 a time per Proto, skipped while the previous one of its Pulsar runs
-                                 tells the phone when it fails, or opens or updates its draft pull
-                                 request
+                                 run a Pulse of a Pulsar now, in a throwaway enclosure of its Proto on
+                                 a fresh clone, and write its report: one Pulse at a time per Proto,
+                                 skipped while the previous one of its Pulsar runs; tells the phone
+                                 when it fails, or opens or updates its draft pull request
     nebula pulse list [<proto> [<pulsar>]] [--json]
                                  list the Pulses, newest first: see nebula pulse list --help
     nebula pulse show <id> [--json]
@@ -2034,6 +2034,9 @@ CLAUDE_LOGIN = ".claude/.credentials.json"
 # The label of the enclosure of a Proto, and of its network.
 ENCLOSURE_LABEL = "nebula.enclosure"
 ENCLOSURE_NETWORK = "nebula-enclosure-{proto}"
+# A Pulse runs in a throwaway enclosure of its Proto (ADR 0018): its container, its network and its sockets of the
+# warden are named after its clone. No Proto nor Pulsar name holds a dot: never the name of a Proto.
+PULSE_ENCLOSURE = "{proto}.{pulsar}"
 # What the platform enforces in the ~/.claude.json of each enclosure, at each start: the trust of the folder of its
 # Proto, the confirmation of Remote Control, and the global MCP servers, those of dev (ADR 0022). What Claude knows
 # of the account of dev is taken at the first start, with the history of the Proto: of the other Protos, nothing.
@@ -2250,9 +2253,10 @@ def mount_option(source, target, read_only=False):
     return f"type=bind,src={source},dst={target}" + (",readonly" if read_only else "")
 
 
-def enclosure_options(name, folder, socket_dir, mounts, tokens, config):
-    """The options of docker create of the enclosure of a Proto, or of the Nursery: the Nursery has no folder of a
-    Proto to manage, hence no capability, no Docker and no git of GitHub."""
+def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=None):
+    """The options of docker create of the enclosure of a Proto, of a Pulse (its home given), or of the Nursery: the
+    Nursery has no folder of a Proto to manage, hence no capability, no Docker and no git of GitHub."""
+    source = home or enclosure_home(name, config)
     home = pathlib.Path.home()
     is_proto = name != NURSERY
     options = ["--rm", "--name", enclosure_name(name, config), "--hostname", name, "--init",
@@ -2263,7 +2267,7 @@ def enclosure_options(name, folder, socket_dir, mounts, tokens, config):
                 "--tmpfs", "/tmp:rw,exec,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev",
                 # Remote Control redraws its screen on its output every second: never kept by Docker.
                 "--log-driver", "none"]
-    for mount in [mount_option(enclosure_home(name, config), home),
+    for mount in [mount_option(source, home),
                   mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
                   mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
                   mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
@@ -3380,30 +3384,40 @@ def reports_folder(config):
     return config["pulses_dir"] / "reports"
 
 
-def remove_stack(proto, name, folder):
-    """Removes what the stack of a Pulse left, volumes included, by its own compose project: the
-    one of the Proto is never named."""
-    return run(
-        "docker", "compose", "--project-name", compose_project(proto, name),
-        "down", "--volumes", "--remove-orphans", cwd=folder,
-    )
+def remove_stack(proto, name, config):
+    """Removes what the stack of a Pulse left, volumes included, by its own compose project: the one of the Proto is
+    never named. Out of the clone, whose compose file the Pulse wrote: by the labels of the project alone. Returns
+    what could not be removed, or None."""
+    project = compose_project(proto, name)
+    result = run("docker", "compose", "--project-name", project, "down", "--volumes", "--remove-orphans",
+                 cwd=config["pulses_dir"])
+    if result.returncode != 0:
+        return result.stderr.strip()
+    # Without its compose file, Docker Compose may not know every volume of the project: by their label.
+    result = run("docker", "volume", "ls", "--quiet", "--filter", f"label={PROJECT_LABEL}={project}")
+    volumes = result.stdout.split() if result.returncode == 0 else []
+    if result.returncode == 0 and volumes:
+        result = run("docker", "volume", "rm", *volumes)
+    return result.stderr.strip() if result.returncode != 0 else None
 
 
 def remove_pulse_leftovers(proto, name, config):
-    """The stack and the clone a stopped or failed Pulse left: without its clone, a Pulse left nothing."""
+    """The enclosure, the stack and the clone a stopped or failed Pulse left: without its clone nor the home of its
+    enclosure, a Pulse left nothing, its unit removing an enclosure stopped with its runner."""
     clone = clone_folder(proto, name, config)
-    if not clone.is_dir():
+    if not (clone.is_dir() or pulse_home(proto, name, config).exists()):
         return
-    result = remove_stack(proto, name, clone)
-    if result.returncode != 0:
-        raise NebulaError(f"could not remove the stack of the last Pulse of {name}: {result.stderr.strip()}")
-    erase_folder(clone)
+    errors = close_pulse_enclosure(proto, name, clone, config)
+    if errors:
+        raise NebulaError(f"could not remove what the last Pulse of {name} left: {'; '.join(errors)}")
+    if clone.is_dir():
+        erase_folder(clone)
 
 
 def pulse_environment(proto, config):
     """gh and git of the runner with a token of the GitHub App limited to the repository of the Proto (ADR 0028),
-    asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it in its environment; until
-    it runs in an enclosure of its own (#149), it runs as dev, which reads the key of the App."""
+    asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it: it runs in its enclosure,
+    whose nebula is refused the token by the warden."""
     return github_environment(proto_github_token(proto, config)["token"])
 
 
@@ -3418,7 +3432,8 @@ def clone_proto(proto, folder, clone, repository, config):
             return f"nebula: could not clone {repository}: {error}"
         result = run("gh", "repo", "clone", repository, str(clone), env=environment)
     else:
-        result = run("git", "clone", "--quiet", "--", str(folder), str(clone))
+        # Without hard links: the clone changes hands for its Pulse, never the objects of the Proto with it.
+        result = run("git", "clone", "--quiet", "--no-hardlinks", "--", str(folder), str(clone))
     if result.returncode != 0:
         return f"nebula: could not clone {repository or folder}: {result.stderr.strip()}"
     if not repository:
@@ -3504,6 +3519,9 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, conf
     if branch == base.branch:
         raise NebulaError(f"{branch} is the default branch of {repository}: nothing was pushed")
     write_atomically(clone / ".git/config", base.git_config.decode(), 0o644)
+    # Nor the objects of another repository of the server, which the Pulse could have pointed git of the runner at.
+    for path in (".git/objects/info/alternates", ".git/objects/info/http-alternates", ".git/commondir"):
+        (clone / path).unlink(missing_ok=True)
     if checked_git(clone, "read the changes of the Pulse", "status", "--porcelain", "--untracked-files=all").strip():
         checked_git(clone, "add the changes of the Pulse", "add", "--all")
         checked_git(clone, "commit the changes of the Pulse", "commit", "--quiet", "--no-verify",
@@ -3537,30 +3555,133 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, conf
     return url
 
 
-def run_in_clone(command, clone, project, minutes, tokens, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
-    """Runs the command in the clone, as dev, at most so many minutes, with the tokens of the MCP servers of its
-    Proto besides the global ones its unit loads (ADR 0022). Returns the status and the exit code."""
+class PulseEnclosure(typing.NamedTuple):
+    """The throwaway enclosure of a Pulse, ready to run: its container, the options of docker run, and the tokens of
+    the MCP servers it gets by name."""
+
+    container: str
+    options: list
+    tokens: dict
+
+
+def pulse_enclosure(proto, name):
+    """The name of the enclosure of a Pulse, of its sockets of the warden and of its network: that of its clone."""
+    return PULSE_ENCLOSURE.format(proto=proto, pulsar=name)
+
+
+def pulse_home(proto, name, config):
+    """The home of the throwaway enclosure of a Pulse: never that of the enclosure of its Proto, nor its history."""
+    return config["pulses_dir"] / "homes" / pulse_enclosure(proto, name)
+
+
+# Gives a clone ($1) and every file in it to a user ($2) and a group ($3): to the root of the containers before its
+# Pulse, back to dev after it, whoever wrote them meanwhile.
+GIVE_CLONE_SCRIPT = 'find "$1" -exec chown -h "$2:$3" {} +\n'
+
+
+def give_clone(clone, user, group):
+    result = in_container(GIVE_CLONE_SCRIPT, clone, user, group, mounts=[clone])
+    if result.returncode != 0:
+        raise NebulaError(f"could not give the clone {clone} to {user}: {result.stderr.strip()}")
+
+
+def prepare_pulse_home(proto, name, clone, config):
+    """A new home for the enclosure of a Pulse, given to the root of the containers: in its ~/.claude.json, what Claude
+    knows of the account of dev but the Protos, and what the platform enforces, the trust of the clone included."""
+    home = pulse_home(proto, name, config)
+    home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        for folder in (home, home.parent / f".{home.name}.new"):
+            if folder.exists():
+                erase_folder(folder)
+        staging = home.parent / f".{home.name}.new"
+        staging.mkdir(mode=0o700)
+        dev_config = read_dev_claude_config()
+        seed = {key: value for key, value in dev_config.items() if key not in FOREIGN_KEYS}
+        (staging / ".claude.json").write_text(json.dumps(enclosure_claude_config(seed, clone, dev_config), indent=2) + "\n")
+        (staging / ".claude.json").chmod(0o600)
+    except OSError as error:
+        raise NebulaError(f"could not make the home of the enclosure of the Pulse: {error}") from None
+    result = in_container(GIVE_HOME_SCRIPT, staging, home, config["userns_uid"], mounts=[home.parent])
+    if result.returncode != 0:
+        raise NebulaError(f"could not make the home of the enclosure of the Pulse: {result.stderr.strip()}")
+    return home
+
+
+def open_pulse_enclosure(proto, name, clone, config):
+    """Readies the throwaway enclosure of a Pulse (ADR 0018, ADR 0027): the enclosure of its Proto, hardened alike, but
+    on the clone, mounted at its own path, with a home of its own, its own network and the sockets the warden opens for
+    the clone: its Docker reaches the Compose project of the Pulse alone, and its nebula is refused everything, the
+    token of the repository included. The clone goes to the root of the containers until the Pulse ends."""
+    enclosure = pulse_enclosure(proto, name)
+    socket_dir = warden_socket_dir(enclosure, config)
+    home = prepare_pulse_home(proto, name, clone, config)
+    give_clone(clone, config["userns_uid"], config["userns_gid"])
+    network = enclosure_network(enclosure)
+    if not docker_network_exists(network):
+        result = run("docker", "network", "create", "--label", f"{ENCLOSURE_LABEL}={enclosure}", network)
+        if result.returncode != 0 and not docker_network_exists(network):
+            raise NebulaError(f"could not create the network of the enclosure of the Pulse: {result.stderr.strip()}")
+    tokens = proto_tokens(config, proto)
+    mounts = [mount_option(clone, clone), *share_with_enclosures(config)]
+    options = enclosure_options(enclosure, clone, socket_dir, mounts, tokens, config, home=home)
+    options += ["--interactive", "--env", f"COMPOSE_PROJECT_NAME={compose_project(proto, name)}"]
+    return PulseEnclosure(enclosure_name(enclosure, config), options, tokens)
+
+
+def close_pulse_enclosure(proto, name, clone, config):
+    """Removes the enclosure of a Pulse, its anonymous volumes, the stack it started, its network and its home, and
+    gives the clone back to dev, whatever the Pulse did: each step is tried, the stack stopped before the clone changes
+    hands. Returns what could not be done."""
+    enclosure = pulse_enclosure(proto, name)
+    errors = []
+    container = enclosure_name(enclosure, config)
+    result = run("docker", "rm", "--force", "--volumes", container)
+    if result.returncode != 0 and "no such container" not in result.stderr.lower():
+        errors.append(f"could not remove the enclosure {container}: {result.stderr.strip()}")
+    if error := remove_stack(proto, name, config):
+        errors.append(f"could not remove the stack of the Pulse: {error}")
+    network = enclosure_network(enclosure)
+    if docker_network_exists(network):
+        result = run("docker", "network", "rm", network)
+        if result.returncode != 0:
+            errors.append(f"could not remove the network {network}: {result.stderr.strip()}")
+    for step, path, action in (("erase the home of the enclosure", pulse_home(proto, name, config), erase_folder),
+                               ("give the clone back to dev", clone,
+                                lambda folder: give_clone(folder, os.getuid(), os.getgid()))):
+        if path.exists():
+            try:
+                action(path)
+            except NebulaError as error:
+                errors.append(f"could not {step}: {error}")
+    return errors
+
+
+def run_in_enclosure(command, enclosure, minutes, config, stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL):
+    """Runs the command in the enclosure of the Pulse, in the clone, at most so many minutes, with the tokens of the
+    MCP servers of its Proto (ADR 0022). Returns the status and the exit code: that of the command, 125 and above
+    when Docker could not run it."""
     try:
         process = subprocess.Popen(
-            # PWD too: inherited, it names where the runner was started, and the command would trust it.
-            command, cwd=clone, env={**os.environ, **tokens, "PWD": str(clone), "COMPOSE_PROJECT_NAME": project},
-            stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
+            ["docker", "run", *enclosure.options, config["enclosure_image"], *command],
+            # By name: Docker takes their values from its own environment, never from its command line.
+            env={**os.environ, **enclosure.tokens}, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
         )
     except OSError as error:
-        raise NebulaError(f"could not run {command[0]}: {error}") from None
+        raise NebulaError(f"could not run docker: {error}") from None
     try:
         code = process.wait(timeout=minutes * 60)
         return ("success" if code == 0 else "failure"), code
     except subprocess.TimeoutExpired:
-        signal_group(process, signal.SIGTERM)
+        # The enclosure, with what the command left running in it: the client of Docker alone would leave it.
+        run("docker", "stop", "--time", "10", enclosure.container)
         try:
-            process.wait(timeout=10)
+            process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             signal_group(process, signal.SIGKILL)
             process.wait()
         return "timeout", None
     finally:
-        # What the command left running in the background goes with it.
         signal_group(process, signal.SIGKILL)
 
 
@@ -3610,17 +3731,16 @@ def joined(*texts):
     return "".join(text if text.endswith("\n") else f"{text}\n" for text in texts if text)
 
 
-def run_claude(proto, pulsar, clone, config, output, messages):
-    """Runs the prompt of the Pulsar with claude -p in the clone. Returns the status, the exit code,
-    the turns of Claude, and the text of the report: its final message, or what it printed."""
+def run_claude(proto, pulsar, clone, enclosure, config, output, messages):
+    """Runs the prompt of the Pulsar with claude -p in the clone, in the enclosure of the Pulse. Returns the status,
+    the exit code, the turns of Claude, and the text of the report: its final message, or what it printed."""
     errors = output.with_suffix(".errors")
     try:
         with tempfile.TemporaryFile() as stdin, open(output, "wb") as stdout, open(errors, "wb") as stderr:
             stdin.write(pulsar["prompt"].encode())
             stdin.seek(0)
-            status, code = run_in_clone(claude_command(proto, pulsar, clone, config), clone,
-                                        compose_project(proto, pulsar["name"]), pulsar["timeout"],
-                                        read_tokens(config, proto), stdout, stderr, stdin)
+            status, code = run_in_enclosure(claude_command(proto, pulsar, clone, config), enclosure,
+                                            pulsar["timeout"], config, stdout, stderr, stdin)
         result = None if status == "timeout" else claude_result(output)
         if result is None:
             return status if status == "timeout" else "failure", code, None, joined(output_tail(output), output_tail(errors))
@@ -3782,8 +3902,9 @@ def write_report(pulse_id, proto, pulsar, started, config, status, reason=None, 
 
 
 def run_pulse_locked(proto, pulsar, config):
-    """A Pulse: a fresh clone of the Proto, the command in it, then the stack of the Pulse removed
-    and its report written. The folder of the Proto is only read (ADR 0018). Returns its status."""
+    """A Pulse: a fresh clone of the Proto, the command in it, in a throwaway enclosure of the Proto, then the
+    enclosure and the stack of the Pulse removed and its report written. The folder of the Proto is only read
+    (ADR 0018). Returns its status."""
     name = pulsar["name"]
     started = datetime.datetime.now(datetime.timezone.utc)
     clock = time.monotonic()
@@ -3804,19 +3925,22 @@ def run_pulse_locked(proto, pulsar, config):
             status, reason = "skipped", "empty repository"
         else:
             base = prepare_clone(folder, clone)
-            if pulsar["kind"] == "claude":
-                status, code, turns, text = run_claude(proto, pulsar, clone, config, output, messages)
-            else:
-                with open(output, "wb") as file:
-                    status, code = run_in_clone(["bash", "-c", pulsar["command"]], clone,
-                                                compose_project(proto, name), pulsar["timeout"],
-                                                read_tokens(config, proto), file)
+            try:
+                enclosure = open_pulse_enclosure(proto, name, clone, config)
+                if pulsar["kind"] == "claude":
+                    status, code, turns, text = run_claude(proto, pulsar, clone, enclosure, config, output, messages)
+                else:
+                    with open(output, "wb") as file:
+                        status, code = run_in_enclosure(["bash", "-c", pulsar["command"]], enclosure, pulsar["timeout"],
+                                                        config, file)
+            finally:
+                # In success as in failure: nothing of the enclosure is left, and the runner gets the clone back.
+                closing = close_pulse_enclosure(proto, name, clone, config)
+                messages += [f"nebula: {error}" for error in closing]
+            if closing and status == "success":
+                status = "failure"
             if status == "timeout":
                 messages.append(f"nebula: stopped after {pulsar['timeout']} minutes, the maximum duration of the Pulse")
-            result = remove_stack(proto, name, clone)
-            if result.returncode != 0:
-                status = "failure" if status == "success" else status
-                messages.append(f"nebula: could not remove the stack of the Pulse: {result.stderr.strip()}")
             if status == "success" and pulsar["modify"]:
                 text = output_tail(output) if text is None else text
                 body = pull_request_body(pulse_id, proto, pulsar, started, round(time.monotonic() - clock), turns, text)

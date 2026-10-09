@@ -260,6 +260,7 @@ const en = {
       docker: "Through Docker",
       session: "From its Claude session",
       nursery: "From the Nursery",
+      pulse: "From a Pulse",
     },
     guest: "Guest",
     filterProto: "Proto",
