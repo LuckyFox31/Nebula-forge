@@ -13,6 +13,16 @@ import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const GIB = 2 ** 30;
+
+/** The memory of the server of the demo, and the ceiling of every Proto without its own: half of it (ADR 0031). */
+export const DEMO_MEMORY = 16 * GIB;
+export const DEMO_PROTO_MEMORY = 8 * GIB;
+
+/** The memory of a Proto of the demo: its own ceiling when given, what it uses, the processes killed for going beyond it. */
+function memory(used: number | null, own: number | null = null, killed = 0) {
+  return { limit: own ?? DEMO_PROTO_MEMORY, custom: own !== null, default: DEMO_PROTO_MEMORY, used: used === null ? null : Math.round(used), oom_kills: killed };
+}
 const GITHUB = "https://github.com/nebula-protos";
 
 function preview(service: string, subdomain: string, port: number) {
@@ -33,6 +43,7 @@ function protos(now: number): DemoProto[] {
       session: "active",
       session_started: started,
       github: `${GITHUB}/first-light`,
+      memory: memory(0.4 * GIB),
       ports: { web: [5173] },
     },
     {
@@ -50,6 +61,8 @@ function protos(now: number): DemoProto[] {
       session: "active",
       session_started: started,
       github: `${GITHUB}/shop`,
+      // Given more than the default: its worker builds large exports.
+      memory: memory(3.2 * GIB, 12 * GIB),
       ports: { web: [3000], api: [8080, 9229], db: [5432], worker: [] },
     },
     {
@@ -65,6 +78,8 @@ function protos(now: number): DemoProto[] {
       previews: [preview("api", "atlas", 4000)],
       session: "failed",
       github: `${GITHUB}/atlas`,
+      // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone.
+      memory: memory(1.9 * GIB, 2 * GIB, 3),
       // Asked by its Claude session, after the warden refused its tiles: waiting for the owner.
       privileged_request: {
         reason: "tiles renders the maps with Docker in Docker, which needs a privileged container",
@@ -85,6 +100,7 @@ function protos(now: number): DemoProto[] {
       previews: [preview("web", "blog", 4321)],
       session: "inactive",
       github: `${GITHUB}/blog`,
+      memory: memory(null),
       ports: { web: [4321], db: [5432] },
     },
     {
@@ -97,6 +113,7 @@ function protos(now: number): DemoProto[] {
       session: "inactive",
       github: null,
       privileged: true,
+      memory: memory(0.6 * GIB),
       ports: { app: [8000] },
     },
     {
@@ -109,6 +126,7 @@ function protos(now: number): DemoProto[] {
       session: "active",
       session_started: started,
       github: `${GITHUB}/sketch`,
+      memory: memory(0.3 * GIB),
       ports: {},
     },
   ];

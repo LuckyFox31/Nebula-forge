@@ -147,6 +147,9 @@ export function isPrivilegedAction(action: ActivityAction): action is Privileged
   return (PRIVILEGED_ACTIONS as readonly string[]).includes(action);
 }
 
+/** The ceiling of memory of a Proto (ADR 0031), its own or the default one again: a route on the Proto. */
+export const RESOURCE_ACTIONS = ["memory-limit"] as const;
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -168,6 +171,7 @@ export const ACTIVITY_ACTIONS = [
   ...SKILL_ACTIONS,
   ...CONFIG_ACTIONS,
   ...PRIVILEGED_ACTIONS,
+  ...RESOURCE_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
 ] as const;

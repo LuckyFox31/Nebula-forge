@@ -22,7 +22,7 @@ import {
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
-import { PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
+import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
@@ -278,6 +278,19 @@ export function createApp({
       return act(c, { action: `session-${action}`, proto, service: null }, ["session", action, "--", proto]);
     });
   }
+
+  // The ceiling of memory of a Proto, its enclosure and its containers together (ADR 0031): its own, in bytes, or the
+  // default one of every Proto again (null). The CLI checks it against the memory of the server.
+  api.post("/protos/:name/memory-limit", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { memory?: unknown } | null;
+    const memory = body?.memory;
+    if (memory !== null && !(typeof memory === "number" && Number.isSafeInteger(memory) && memory >= MIN_PROTO_MEMORY)) {
+      return c.json({ error: `Give a ceiling of ${MIN_PROTO_MEMORY / 2 ** 20} MiB at least, in bytes, or null for the default one.` }, 400);
+    }
+    const choice = memory === null ? ["--default"] : [`--memory=${memory}`];
+    return act(c, { action: "memory-limit", proto, service: null }, ["proto", "limit", OBSERVATORY_ORIGIN_OPTION, ...choice, "--", proto]);
+  });
 
   // What the owner decides of a Privileged Proto (ADR 0030): approve or refuse its request, make it one without a
   // request, revoke it. Each needs the password typed again, besides the session: a Device left unlocked, or a session

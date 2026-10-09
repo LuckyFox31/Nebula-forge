@@ -38,6 +38,38 @@ export interface CliProto {
   privileged?: boolean;
   /** The request to make it one, waiting for the owner; null without one, absent from an older CLI. */
   privileged_request?: PrivilegeRequest | null;
+  /** Its memory, its enclosure and its containers together (ADR 0031); absent from an older CLI. */
+  memory?: ProtoMemory | null;
+}
+
+/** The memory of a Proto, as nebula proto list --json gives it, in bytes. */
+export interface ProtoMemory {
+  /** Its ceiling: a container that would go beyond it is killed; null when the CLI cannot read the memory of the server. */
+  limit: number | null;
+  /** Whether the ceiling is its own (nebula proto limit), or the default one of every Proto. */
+  custom: boolean;
+  /** The ceiling of every Proto without its own; null as limit. */
+  default: number | null;
+  /** What its enclosure and its containers use now; null while none of them runs. */
+  used: number | null;
+  /** The processes the kernel killed for going beyond the ceiling, since the first of them started. */
+  oom_kills: number;
+}
+
+/** The smallest ceiling of memory a Proto may have, as the CLI checks it: 512 MiB. */
+export const MIN_PROTO_MEMORY = 512 * 2 ** 20;
+/** From this share of its ceiling on, a Proto is shown near it. */
+export const NEAR_MEMORY_LIMIT = 0.9;
+
+/**
+ * Whether a Proto reached its ceiling of memory: killed when the kernel killed a process of it for going beyond it, near
+ * when it uses most of it; null otherwise, and without a ceiling known.
+ */
+export function memoryAlert(memory: ProtoMemory | null | undefined): "killed" | "near" | null {
+  if (!memory) return null;
+  if (memory.oom_kills > 0) return "killed";
+  if (memory.limit && memory.used !== null && memory.used >= memory.limit * NEAR_MEMORY_LIMIT) return "near";
+  return null;
 }
 
 /** A request to make a Proto a Privileged Proto, as nebula proto list --json gives it. */
@@ -74,6 +106,8 @@ export interface Proto extends CliProto, RestartNeeded {
   codeServerUrl: string;
   privileged: boolean;
   privileged_request: PrivilegeRequest | null;
+  /** null when an older CLI does not tell. */
+  memory: ProtoMemory | null;
 }
 
 /** The Nursery, as nebula proto list --json gives it. */
