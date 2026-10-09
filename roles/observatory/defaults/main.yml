@@ -92,6 +92,6 @@ observatory_scrypt_n: 32768
 observatory_scrypt_r: 8
 observatory_scrypt_p: 1
 
-# What the Observatory keeps when a Proto runs away (resources role, ADR 0031).
+# What the Observatory keeps when a Proto runs away (resources role, ADR 0032).
 observatory_memory_low: "{{ resources_observatory_memory_low }}"
 observatory_cpu_weight: "{{ resources_platform_cpu_weight }}"

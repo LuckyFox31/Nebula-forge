@@ -1,5 +1,5 @@
 ---
-# The resources of the Protos and of the platform (ADR 0031). Each Proto has a slice of systemd, a child of
+# The resources of the Protos and of the platform (ADR 0032). Each Proto has a slice of systemd, a child of
 # resources_protos_slice, that holds its enclosure, its containers and those of its Pulses (the nebula CLI and the warden
 # put them there): its ceiling of memory holds them all, and a container that would go beyond it is killed, never
 # another Proto nor the platform. All the Protos together never take the reserve of the platform.

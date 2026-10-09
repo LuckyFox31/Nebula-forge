@@ -886,7 +886,7 @@ class NebulaCliTest(unittest.TestCase):
         self.guests = self.home / ".config/nebula/guests.json"
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.privileged_file = self.home / ".config/nebula/privileged.json"
-        # The resources of the Protos (ADR 0031): a server of 8 GiB, and the control groups of systemd.
+        # The resources of the Protos (ADR 0032): a server of 8 GiB, and the control groups of systemd.
         self.limits_file = self.home / ".config/nebula/limits.json"
         self.cgroup_root = self.root / "cgroup"
         self.meminfo = self.root / "meminfo"
@@ -959,7 +959,7 @@ class NebulaCliTest(unittest.TestCase):
 
     def calls(self):
         """The calls of the fake commands, without the socket of the warden through which nebula launches the compose file of
-        each Proto (ADR 0031): raw_calls keeps it."""
+        each Proto (ADR 0032): raw_calls keeps it."""
         return [re.sub(rf" via unix://{re.escape(str(self.runtime))}/nebula-warden/[^/ ]+/docker\.sock$", "", call)
                 for call in self.raw_calls()]
 
@@ -977,7 +977,7 @@ class NebulaCliTest(unittest.TestCase):
     def add_proto(self, name, override=None, warden=True):
         folder = self.protos / name
         (folder / ".git").mkdir(parents=True)
-        # The warden opens a socket of Docker for each Proto: nebula launches its compose file through it (ADR 0031).
+        # The warden opens a socket of Docker for each Proto: nebula launches its compose file through it (ADR 0032).
         if warden:
             warden_socket = self.runtime / "nebula-warden" / name / "docker.sock"
             warden_socket.parent.mkdir(parents=True, exist_ok=True)
@@ -2393,7 +2393,7 @@ class NebulaCliTest(unittest.TestCase):
             "github": f"https://github.com/{ORG}/shop",
             "privileged": False,
             "privileged_request": None,
-            # Half of the 8 GiB of the server, nothing running (ADR 0031).
+            # Half of the 8 GiB of the server, nothing running (ADR 0032).
             "memory": {"limit": 4 * 2**30, "custom": False, "default": 4 * 2**30, "used": None, "oom_kills": 0},
         }])
 
@@ -2433,7 +2433,7 @@ class NebulaCliTest(unittest.TestCase):
             "Memory: nothing runs, of a ceiling of 4.0 GiB (the default)",
         ])
 
-    # --- The resources of the Protos (ADR 0031) ---------------------------------------
+    # --- The resources of the Protos (ADR 0032) ---------------------------------------
 
     def limits(self):
         return json.loads(self.limits_file.read_text())["memory"] if self.limits_file.exists() else {}
@@ -2516,7 +2516,7 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertIn("cannot read the ceilings of the Protos", result.stderr)
 
     def test_launches_the_compose_file_of_a_proto_through_its_warden_whoever_asks(self):
-        # The warden puts each container into the slice of the Proto (ADR 0031): from a terminal and from the Observatory
+        # The warden puts each container into the slice of the Proto (ADR 0032): from a terminal and from the Observatory
         # too, not only from the enclosure.
         self.add_compose_proto("shop")
         socket = f"unix://{self.runtime / 'nebula-warden' / 'shop' / 'docker.sock'}"

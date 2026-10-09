@@ -36,7 +36,7 @@
                                  set the ceiling of memory of a Proto, for its enclosure and its containers
                                  together (512M, 4G...); a container that would go beyond it is killed
     nebula proto limit <proto> --default [--origin O]
-                                 give it back the ceiling of every Proto (ADR 0031)
+                                 give it back the ceiling of every Proto (ADR 0032)
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -182,7 +182,7 @@ warden relays the command of an enclosure, each of which writes its own actions 
 
 nebula launches the compose file of a Proto through the socket of Docker the warden opens for it (ADR 0026), whoever
 asks: the warden puts each container into the slice of systemd of the Proto, <slices_parent>-<proto>.slice, where its
-enclosure runs too, under the ceiling of memory of the Proto (ADR 0031). nebula writes the ceilings set by nebula proto
+enclosure runs too, under the ceiling of memory of the Proto (ADR 0032). nebula writes the ceilings set by nebula proto
 limit in their file; a unit of root (resources role) gives them to systemd.
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
@@ -321,7 +321,7 @@ NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "u
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
 
-# The resources of the Protos (ADR 0031): the enclosure of a Proto, its containers and those of its Pulses are in the
+# The resources of the Protos (ADR 0032): the enclosure of a Proto, its containers and those of its Pulses are in the
 # slice of systemd of the Proto, a child of <slices_parent>.slice, under its ceiling of memory: the default one (a size
 # or a share of the memory of the server, as systemd reads MemoryMax=), or its own, set by nebula proto limit and kept
 # in the limits file, which a unit of root gives to systemd (resources role). The dashes of a Proto name become
@@ -922,7 +922,7 @@ never renamed nor removed:
        "reason": "it runs Docker in Docker",
        "origin": "session",            who asked: cli, session or nursery
        "at": "2026-10-04T12:00:01Z"},
-     "memory": {                       its enclosure and its containers together, in bytes (ADR 0031)
+     "memory": {                       its enclosure and its containers together, in bytes (ADR 0032)
        "limit": 4294967296,            its ceiling: a container that would go beyond it is killed; null
                                        when the memory of the server cannot be read
        "custom": false,                whether it is its own (nebula proto limit), or the default
@@ -2311,7 +2311,7 @@ def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=Non
     is_proto = name != NURSERY
     options = ["--rm", "--name", enclosure_name(name, config), "--hostname", name, "--init",
                "--label", f"{ENCLOSURE_LABEL}={name}", "--network", enclosure_network(name),
-               # In the slice of its Proto, with the containers of its project, under its ceiling of memory (ADR 0031).
+               # In the slice of its Proto, with the containers of its project, under its ceiling of memory (ADR 0032).
                "--cgroup-parent", proto_slice(name, config), "--oom-score-adj", str(config["oom_score_adj"]),
                "--cap-drop", "ALL"]
     options += [option for capability in ENCLOSURE_CAPABILITIES if is_proto for option in ("--cap-add", capability)]
@@ -2535,12 +2535,13 @@ never renamed nor removed:
 """
 
 
-# --- The resources of the Protos (ADR 0031) -------------------------------------------------------------
+# --- The resources of the Protos (ADR 0032) -------------------------------------------------------------
 
 
 def proto_slice(name, config):
-    """The slice of systemd of a Proto, of the Nursery, or of the Proto of a Pulse (<proto>.<pulsar>)."""
-    return f"{config['slices_parent']}-{name.split('.')[0].replace('-', '_')}.slice"
+    """The slice of systemd of a Proto, of the Nursery, or of the Proto of a Pulse (<proto>.<pulsar>) or of another
+    container of the Proto (<proto>+<role>, code-server)."""
+    return f"{config['slices_parent']}-{re.split(r'[.+]', name)[0].replace('-', '_')}.slice"
 
 
 def memory_total(config):
@@ -2716,7 +2717,7 @@ def is_privileged(proto, config):
 def launch_through_warden(proto, config):
     """Launches the compose file of a Proto through the socket of Docker the warden opens for it, as its enclosure
     does, whoever asks: the warden puts each container into the slice of the Proto, under its ceiling of memory (ADR
-    0031), and, for a Privileged Proto, runs out of userns-remap the containers Docker refuses in it, which the Docker of
+    0032), and, for a Privileged Proto, runs out of userns-remap the containers Docker refuses in it, which the Docker of
     the server, asked straight, would refuse."""
     if not os.environ.get(COMPOSE_HOST_VARIABLE):
         os.environ[COMPOSE_HOST_VARIABLE] = f"unix://{warden_socket_dir(proto, config) / WARDEN_SOCKET}"
@@ -5905,7 +5906,7 @@ def parse_arguments():
                         "nothing a second time",
     )
     limit_parser = actions.add_parser(
-        "limit", help="set the ceiling of memory of a Proto, its enclosure and its containers together (ADR 0031)",
+        "limit", help="set the ceiling of memory of a Proto, its enclosure and its containers together (ADR 0032)",
     )
     limit_parser.add_argument("proto")
     limit_choice = limit_parser.add_mutually_exclusive_group(required=True)

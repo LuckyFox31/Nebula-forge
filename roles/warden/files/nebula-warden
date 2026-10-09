@@ -37,7 +37,7 @@ Each container the warden creates for a Proto, or for one of its Pulses, goes in
 <slices_parent>-<proto>.slice (its dashes as underscores), where its enclosure runs too: the ceiling of memory of the
 Proto holds them all, and a container that would go beyond it is killed, never another Proto nor the platform. Its
 score for the killer of the kernel is raised, so that a container of a Proto goes first when the server lacks memory
-(ADR 0031). A compose file may name no other control group.
+(ADR 0032). A compose file may name no other control group.
 
 The enclosure of the Proto, the container its Claude session runs in (nebula session run), is of no project:
 the Proto never reaches it. When a container of the project starts, the warden joins the enclosure to the
@@ -220,7 +220,7 @@ PRIVILEGED_NOTE = ("If {proto} truly needs it, ask for a Privileged Proto, which
 # in the users of the server, as before userns-remap, unless it chooses its own (ADR 0030).
 USERNS_HOST = "host"
 
-# The resources of a Proto (ADR 0031): its slice of systemd, a child of this one, holds its enclosure and every container
+# The resources of a Proto (ADR 0032): its slice of systemd, a child of this one, holds its enclosure and every container
 # of its project and of its Pulses, under its ceiling of memory; and their score for the killer of the kernel, raised so
 # that a container of a Proto goes before the platform. The dashes of a Proto name become underscores: a dash in the name
 # of a slice makes a slice of a slice. A Proto name holds no underscore, so no two Protos share a slice.
@@ -278,8 +278,9 @@ def load_config():
 
 
 def proto_slice(proto, config):
-    """The slice of systemd of a Proto, as nebula names it."""
-    return f"{config['slices_parent']}-{proto.replace('-', '_')}.slice"
+    """The slice of systemd of a Proto, as nebula names it: that of its Pulses (<proto>.<pulsar>) and of its other
+    containers (<proto>+<role>, code-server) too."""
+    return f"{config['slices_parent']}-{re.split(r'[.+]', proto)[0].replace('-', '_')}.slice"
 
 
 def log(message):
@@ -872,7 +873,7 @@ def create_container(exchange, match):
         lines = [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
         if lines:
             raise Refusal(refused_creation("container", name, scope.proto, lines), service)
-    # The resources of the Proto (ADR 0031), a Privileged Proto included: its slice, under its ceiling of memory, and a
+    # The resources of the Proto (ADR 0032), a Privileged Proto included: its slice, under its ceiling of memory, and a
     # score that makes the killer of the kernel take a container of a Proto first. A higher score asked is kept.
     host["CgroupParent"] = scope.slice
     asked = host.get("OomScoreAdj")

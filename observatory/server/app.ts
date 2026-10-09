@@ -279,7 +279,7 @@ export function createApp({
     });
   }
 
-  // The ceiling of memory of a Proto, its enclosure and its containers together (ADR 0031): its own, in bytes, or the
+  // The ceiling of memory of a Proto, its enclosure and its containers together (ADR 0032): its own, in bytes, or the
   // default one of every Proto again (null). The CLI checks it against the memory of the server.
   api.post("/protos/:name/memory-limit", async (c) => {
     const proto = c.req.param("name");

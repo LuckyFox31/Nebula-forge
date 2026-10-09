@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { formatBytes, formatShare } from "@/lib/format";
 import { useActionsStore } from "@/stores/actions";
 
-// The memory of a Proto, its Claude session and its containers together (ADR 0031): what they use under its ceiling,
+// The memory of a Proto, its Claude session and its containers together (ADR 0032): what they use under its ceiling,
 // whether it reached it, and its ceiling, its own or the default one of every Proto, set here.
 const props = defineProps<{ proto: Proto }>();
 const { t } = useI18n();

@@ -7,7 +7,7 @@ Un Proto emballé (une fuite de mémoire, un build qui s'emballe, une boucle de 
 - **son enceinte** : `nebula session run` la lance avec `--cgroup-parent` (la Nursery a la sienne, `nebula-protos-nursery.slice`, `nursery` n'étant jamais un nom de Proto) ;
 - **ses conteneurs** : le gardien remplace le `CgroupParent` de chaque conteneur qu'il crée pour le projet du Proto, Privileged Proto compris ; un compose ne peut nommer aucun autre groupe de contrôle ;
 - **ses Pulses** : l'enceinte jetable et les conteneurs du projet `pulse_<proto>_<pulsar>` vont dans la tranche de leur Proto, et comptent dans son plafond ;
-- tout autre conteneur que le gardien crée sur le socket du Proto (code-server par enceinte, #150, s'il passe par lui).
+- ses autres conteneurs, code-server par enceinte compris (ADR 0031) : la tranche se déduit du nom du Proto avant `.` (un Pulse) ou `+` (un rôle, `<proto>+code-server`), dans la CLI comme dans le gardien ; un conteneur que la CLI lance elle-même pour un Proto prend `--cgroup-parent` et `--oom-score-adj` comme l'enceinte.
 
 Pour que les conteneurs lancés depuis l'Observatory ou un terminal y entrent aussi, **la CLI lance désormais le compose d'un Proto par le socket Docker du gardien, quelle que soit l'origine** (`start`, `restart`, `expose`, `unexpose`), comme elle le faisait déjà pour une enceinte et un Privileged Proto : le compose passe donc aussi par la politique du gardien, plus stricte que le garde-fou de la CLI (ADR 0026). `stop`, `delete`, la révocation d'un Privileged Proto et les conteneurs éphémères de la CLI restent sur le Docker du serveur : ils ne créent aucun conteneur de Proto.
 

@@ -62,7 +62,7 @@
       tags: security
     - role: docker
       tags: docker
-    # After docker, before any container: the slices of the Protos and of the platform, and their ceilings (ADR 0031).
+    # After docker, before any container: the slices of the Protos and of the platform, and their ceilings (ADR 0032).
     - role: resources
       tags: resources
     - role: traefik

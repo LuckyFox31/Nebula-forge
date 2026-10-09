@@ -13,7 +13,7 @@ import { useGuestsStore } from "@/stores/guests";
 import { useProtosStore } from "@/stores/protos";
 
 // What needs the owner, shown only while something does: the requests to make a Proto a Privileged Proto (ADR 0030),
-// decided on the page of each Proto, the Protos that reached their ceiling of memory, or nearly (ADR 0031), and the
+// decided on the page of each Proto, the Protos that reached their ceiling of memory, or nearly (ADR 0032), and the
 // Guests whose access ended while they still have Protos.
 const { t } = useI18n();
 const guests = useGuestsStore();

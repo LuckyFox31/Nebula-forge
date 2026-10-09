@@ -109,7 +109,7 @@
     verify_privileged_dir: "{{ nebula_cli_protos_dir }}/{{ verify_privileged_proto }}"
     verify_privileged_reason: verify.yml checks the Privileged Proto
     # A test Proto with the smallest ceiling of memory, whose container fills the memory until the kernel kills it, in
-    # the slice of the Proto alone (ADR 0031); deleted at the end, its ceiling with it.
+    # the slice of the Proto alone (ADR 0032); deleted at the end, its ceiling with it.
     verify_limits_proto: nebula-verify-limits
     verify_limits_dir: "{{ nebula_cli_protos_dir }}/{{ verify_limits_proto }}"
     verify_limits_image: busybox:1.37
@@ -4057,7 +4057,7 @@
               {{ verify_privileged_cleanup.stderr }} {{ verify_privileged_left.stdout }} {{ verify_privileged_left.stderr }}
             quiet: true
 
-    # --- The resources of the Protos (ADR 0031) ----------------------------------
+    # --- The resources of the Protos (ADR 0032) ----------------------------------
 
     - name: Read whether a Proto has the name of the test Proto of the resources
       ansible.builtin.stat:

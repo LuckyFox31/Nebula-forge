@@ -1141,7 +1141,7 @@ class PulseObjects(ProtoObjects):
 
 
 class Resources(PulseObjects):
-    """The resources of a Proto (ADR 0031): each container of its project, or of its Pulses, goes into its slice."""
+    """The resources of a Proto (ADR 0032): each container of its project, or of its Pulses, goes into its slice."""
 
     def created(self):
         return self.docker.received("POST", "/containers/create")[-1][3]

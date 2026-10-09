@@ -20,7 +20,7 @@ RuntimeDirectoryPreserve=yes
 Restart=always
 RestartSec=2
 # The Protos lose Docker without it: its memory is protected, its weight on the processor high, when a Proto runs away
-# (resources role, ADR 0031).
+# (resources role, ADR 0032).
 MemoryLow={{ warden_memory_low }}
 CPUWeight={{ warden_cpu_weight }}
 

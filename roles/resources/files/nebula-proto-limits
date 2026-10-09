@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nebula-proto-limits: gives systemd the ceilings of memory of the Protos, as root (resources role, ADR 0031).
+"""nebula-proto-limits: gives systemd the ceilings of memory of the Protos, as root (resources role, ADR 0032).
 
     nebula-proto-limits          apply the limits file: a drop-in per Proto that has its own ceiling, none for
                                  the others, which keep the default one; then the ceiling of each slice that runs

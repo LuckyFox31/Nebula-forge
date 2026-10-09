@@ -1,5 +1,5 @@
 ---
-# The slices of the Protos and of the platform (ADR 0031), before any container runs in them: Docker would create them
+# The slices of the Protos and of the platform (ADR 0032), before any container runs in them: Docker would create them
 # without their limits.
 - name: Write the slice of Nebula
   ansible.builtin.template:

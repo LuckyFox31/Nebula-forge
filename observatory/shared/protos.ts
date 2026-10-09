@@ -38,7 +38,7 @@ export interface CliProto {
   privileged?: boolean;
   /** The request to make it one, waiting for the owner; null without one, absent from an older CLI. */
   privileged_request?: PrivilegeRequest | null;
-  /** Its memory, its enclosure and its containers together (ADR 0031); absent from an older CLI. */
+  /** Its memory, its enclosure and its containers together (ADR 0032); absent from an older CLI. */
   memory?: ProtoMemory | null;
 }
 

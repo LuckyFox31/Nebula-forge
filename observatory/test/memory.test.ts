@@ -9,7 +9,7 @@ import { installFakeNebula, proto } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 import { memoryAlert, type ProtoMemory } from "../shared/protos.ts";
 
-// The ceiling of memory of a Proto (ADR 0031): listed with what it uses and the processes the kernel killed for going
+// The ceiling of memory of a Proto (ADR 0032): listed with what it uses and the processes the kernel killed for going
 // beyond it, set Proto by Proto through the CLI, and signalled once reached.
 
 const GIB = 2 ** 30;

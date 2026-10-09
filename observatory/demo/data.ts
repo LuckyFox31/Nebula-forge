@@ -15,7 +15,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const GIB = 2 ** 30;
 
-/** The memory of the server of the demo, and the ceiling of every Proto without its own: half of it (ADR 0031). */
+/** The memory of the server of the demo, and the ceiling of every Proto without its own: half of it (ADR 0032). */
 export const DEMO_MEMORY = 16 * GIB;
 export const DEMO_PROTO_MEMORY = 8 * GIB;
 
