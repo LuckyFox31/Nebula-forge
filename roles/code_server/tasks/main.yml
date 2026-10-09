@@ -67,12 +67,18 @@
     purge: true
   when: code_server_former_binary.stat.exists
 
-# Its drop-in, its settings and their digest of the password, and its package.
+- name: Find the packages the former code-server of the server was installed from
+  ansible.builtin.find:
+    paths: "{{ code_server_former_download_dir }}"
+    patterns: code-server_*.deb
+  register: code_server_former_packages
+
+# Its drop-in, its settings and their digest of the password, and its packages.
 - name: Remove what the former code-server of the server left
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
-  loop: "{{ code_server_former_paths }}"
+  loop: "{{ code_server_former_paths + code_server_former_packages.files | map(attribute='path') | list }}"
   notify: Make systemd forget the former code-server of the server
 
 - name: Read the rules of the firewall

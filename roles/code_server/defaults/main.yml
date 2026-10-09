@@ -1,15 +1,7 @@
 ---
 # code-server runs in the enclosure of each Proto (ADR 0031): a container of the image of the enclosures (enclosure
-# role), which installs this version, started on demand by the Observatory through nebula code-server start.
-# Pinned on purpose: bump the version and the checksums together, by hand. The checksums are the
-# digests GitHub shows for the assets of the release (gh release view --repo coder/code-server).
-code_server_version: 4.139.1
-code_server_checksums:
-  amd64: sha256:9f841557bfb5926eadce253a6c899b064cc9919f91cafb7b676245919d1a68a3
-  arm64: sha256:05dc61157214a7bc4ca2106e66e7a6314244c6cb743471ba87e4233c0c80888a
-code_server_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
-code_server_deb: "code-server_{{ code_server_version }}_{{ code_server_arch }}.deb"
-code_server_url: "https://github.com/coder/code-server/releases/download/v{{ code_server_version }}/{{ code_server_deb }}"
+# role, which installs and pins it), started on demand by the Observatory through nebula code-server start. This role
+# serves it, and removes the single code-server that ran on the server before.
 
 # Served by Traefik on code.<domain>/<proto>/, on the entry point of the Devices only (WireGuard).
 code_server_host: "code.{{ nebula_domain }}"
@@ -33,12 +25,13 @@ code_server_observatory_url: "https://{{ observatory_host }}"
 
 # The single code-server that ran on the server as dev, before ADR 0031: its unit, its package, its settings, its
 # drop-in and its rules in the firewall go.
-code_server_former_user: dev
+code_server_former_user: "{{ claude_user }}"
 code_server_former_service: "code-server@{{ code_server_former_user }}.service"
 code_server_former_paths:
   - "/etc/systemd/system/{{ code_server_former_service }}.d"
   - "/home/{{ code_server_former_user }}/.config/code-server/config.yaml"
-  - "/var/cache/nebula/{{ code_server_deb }}"
+# Where its packages were downloaded: each code-server_*.deb there goes.
+code_server_former_download_dir: /var/cache/nebula
 code_server_former_ufw_comments:
   - code-server from Traefik
   - code-server from the proxy network
