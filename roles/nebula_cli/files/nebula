@@ -32,6 +32,11 @@
                                  that of its Proto (ADR 0022). Changes nothing a second time, takes an
                                  interrupted run up again; exit status 1 while a volume, a Proto or a token is
                                  left to migrate
+    nebula proto limit <proto> --memory <size> [--origin O]
+                                 set the ceiling of memory of a Proto, for its enclosure and its containers
+                                 together (512M, 4G...); a container that would go beyond it is killed
+    nebula proto limit <proto> --default [--origin O]
+                                 give it back the ceiling of every Proto (ADR 0031)
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -175,6 +180,11 @@ prints one line per refusal (service, key, why, fix), and how to ask for a Privi
 origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session when the
 warden relays the command of an enclosure, each of which writes its own actions in Activity itself).
 
+nebula launches the compose file of a Proto through the socket of Docker the warden opens for it (ADR 0026), whoever
+asks: the warden puts each container into the slice of systemd of the Proto, <slices_parent>-<proto>.slice, where its
+enclosure runs too, under the ceiling of memory of the Proto (ADR 0031). nebula writes the ceilings set by nebula proto
+limit in their file; a unit of root (resources role) gives them to systemd.
+
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
 deleted Proto leaves the Guests it was shared with.
@@ -311,6 +321,23 @@ NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "u
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
 
+# The resources of the Protos (ADR 0031): the enclosure of a Proto, its containers and those of its Pulses are in the
+# slice of systemd of the Proto, a child of <slices_parent>.slice, under its ceiling of memory: the default one (a size
+# or a share of the memory of the server, as systemd reads MemoryMax=), or its own, set by nebula proto limit and kept
+# in the limits file, which a unit of root gives to systemd (resources role). The dashes of a Proto name become
+# underscores in the name of its slice: a dash makes a slice of a slice; no Proto name holds an underscore.
+SLICES_PARENT = "nebula-protos"
+DEFAULT_PROTO_MEMORY = "50%"
+# A container of a Proto has at least this score for the killer of the kernel: when the server lacks memory, it goes
+# before the platform.
+OOM_SCORE_ADJ = 500
+# The smallest ceiling a Proto may have: below it, its enclosure alone could not run Claude.
+MIN_PROTO_MEMORY = 512 * 2**20
+MEMORY_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:([KMGT])(?:i?B)?|B)?", re.IGNORECASE)
+MEMORY_UNITS = {"": 1, "K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}
+MEMORY_SHARE = re.compile(r"(\d+(?:\.\d+)?)%")
+LIMIT_ACTION = "memory-limit"
+
 # A Pulsar has a timer and a service of dev, instances of templates installed by Ansible: the timer
 # holds Persistent=true, and nebula writes its schedule in a drop-in of the instance.
 PULSE_UNIT = "nebula-pulse@{proto}.{pulsar}"
@@ -436,7 +463,7 @@ class Preview(typing.NamedTuple):
 
 def load_config():
     path = os.environ.get("NEBULA_CONFIG", CONFIG_FILE)
-    parser = configparser.ConfigParser()
+    parser = configparser.ConfigParser(interpolation=None)
     if not parser.read(path):
         raise NebulaError(f"cannot read the settings of nebula in {path}")
     try:
@@ -471,6 +498,12 @@ def load_config():
             "github_app_key": pathlib.Path(section["github_app_key"]),
             "github_api": section.get("github_api", GITHUB_API).rstrip("/"),
             "managed_settings": managed_settings(section["managed_settings"], path),
+            "slices_parent": section.get("slices_parent", SLICES_PARENT),
+            "proto_memory_default": section.get("proto_memory_default", DEFAULT_PROTO_MEMORY),
+            "limits_file": pathlib.Path(section.get("limits_file", str(pathlib.Path.home() / ".config/nebula/limits.json"))),
+            "cgroup_root": pathlib.Path(section.get("cgroup_root", "/sys/fs/cgroup")),
+            "meminfo_file": pathlib.Path(section.get("meminfo_file", "/proc/meminfo")),
+            "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
@@ -679,6 +712,7 @@ def create_proto(name, config, local=False):
     folder = config["protos_dir"] / name
     # A Proto of that name left behind by hand: the new one is never privileged without the owner.
     forget_privileged(name, config)
+    forget_limit(name, config)
     if local:
         create_local_repository(folder)
     else:
@@ -887,7 +921,15 @@ never renamed nor removed:
      "privileged_request": {           the request to make it one, waiting for the owner; else null
        "reason": "it runs Docker in Docker",
        "origin": "session",            who asked: cli, session or nursery
-       "at": "2026-10-04T12:00:01Z"}}],
+       "at": "2026-10-04T12:00:01Z"},
+     "memory": {                       its enclosure and its containers together, in bytes (ADR 0031)
+       "limit": 4294967296,            its ceiling: a container that would go beyond it is killed; null
+                                       when the memory of the server cannot be read
+       "custom": false,                whether it is its own (nebula proto limit), or the default
+       "default": 4294967296,          the ceiling of every Proto without its own; null as limit
+       "used": 1073741824,             what they use now; null while none of them runs
+       "oom_kills": 0}}],              the processes killed for going beyond the ceiling, since the first of
+                                       them started
    "nursery": {"session": "active",    the state of the Claude session of the Nursery
                "session_started": "2026-10-04T12:00:01.250000Z"}}
 """
@@ -961,11 +1003,12 @@ def proto_repository(proto, folder, config):
     return repository if name is not None and name.lower() == repository.lower() else None
 
 
-def describe_proto(folder, config, privileged=None):
-    """A Proto as nebula proto list --json gives it; privileged: the state of the Privileged Protos, read once for
-    all of them."""
+def describe_proto(folder, config, privileged=None, limits=None):
+    """A Proto as nebula proto list --json gives it; privileged and limits: the state of the Privileged Protos and the
+    ceilings of memory, read once for all of them."""
     services, error = compose_state(folder)
     privileged = privileged if privileged is not None else read_privileged(config)
+    limits = limits if limits is not None else read_limits(config)
     request = privileged["requests"].get(folder.name)
     return {
         "name": folder.name,
@@ -978,6 +1021,7 @@ def describe_proto(folder, config, privileged=None):
         "github": github_repository(folder),
         "privileged": folder.name in privileged["privileged"],
         "privileged_request": None if request is None else {key: request[key] for key in ("reason", "origin", "at")},
+        "memory": memory_state(folder.name, limits, config),
     }
 
 
@@ -1000,13 +1044,20 @@ def show_proto(name, as_json, config):
         print("Privileged Proto: its Docker has no creation policy, on its own project (ADR 0030)")
     elif proto["privileged_request"]:
         print(f"Asked to become a Privileged Proto: {proto['privileged_request']['reason']}")
+    memory = proto["memory"]
+    if memory["limit"] is not None:
+        used = "nothing runs" if memory["used"] is None else f"{format_bytes(memory['used'])} used"
+        ceiling = "its own" if memory["custom"] else "the default"
+        print(f"Memory: {used}, of a ceiling of {format_bytes(memory['limit'])} ({ceiling})")
+    if memory["oom_kills"]:
+        print(f"Reached its ceiling of memory: {memory['oom_kills']} process(es) killed")
     if proto["github"]:
         print(f"GitHub: {proto['github']}")
 
 
 def list_protos_json(config):
-    privileged = read_privileged(config)
-    protos = [describe_proto(folder, config, privileged) for folder in proto_folders(config["protos_dir"])]
+    privileged, limits = read_privileged(config), read_limits(config)
+    protos = [describe_proto(folder, config, privileged, limits) for folder in proto_folders(config["protos_dir"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
 
@@ -1271,8 +1322,7 @@ def check_compose(folder, compose, action, service, origin, config):
     asked, which write it themselves."""
     lines = compose_refusals(folder, compose, config)
     if not lines:
-        if is_privileged(folder.name, config):
-            launch_through_warden(folder.name, config)
+        launch_through_warden(folder.name, config)
         return
     message = "\n".join([
         f"the compose file of {folder.name} is refused: it would give a container root on the server, or "
@@ -2261,6 +2311,8 @@ def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=Non
     is_proto = name != NURSERY
     options = ["--rm", "--name", enclosure_name(name, config), "--hostname", name, "--init",
                "--label", f"{ENCLOSURE_LABEL}={name}", "--network", enclosure_network(name),
+               # In the slice of its Proto, with the containers of its project, under its ceiling of memory (ADR 0031).
+               "--cgroup-parent", proto_slice(name, config), "--oom-score-adj", str(config["oom_score_adj"]),
                "--cap-drop", "ALL"]
     options += [option for capability in ENCLOSURE_CAPABILITIES if is_proto for option in ("--cap-add", capability)]
     options += ["--security-opt", "no-new-privileges", "--read-only",
@@ -2415,6 +2467,7 @@ def delete(name, volumes, config):
     remove_enclosure(name, config)
     forget_proto_tokens(name, config)
     forget_privileged(name, config)
+    forget_limit(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -2482,6 +2535,141 @@ never renamed nor removed:
 """
 
 
+# --- The resources of the Protos (ADR 0031) -------------------------------------------------------------
+
+
+def proto_slice(name, config):
+    """The slice of systemd of a Proto, of the Nursery, or of the Proto of a Pulse (<proto>.<pulsar>)."""
+    return f"{config['slices_parent']}-{name.split('.')[0].replace('-', '_')}.slice"
+
+
+def memory_total(config):
+    """The memory of the server, in bytes; None when it cannot be read."""
+    try:
+        for line in config["meminfo_file"].read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def parse_memory(text, total):
+    """A size of memory, in bytes: 512M, 4G, 4GiB, 1.5G or bytes, or a share of the memory of the server (50%), as
+    systemd reads MemoryMax=; None when it is neither, or a share of a memory unknown."""
+    text = str(text).strip()
+    if share := MEMORY_SHARE.fullmatch(text):
+        return None if total is None else int(total * float(share.group(1)) / 100)
+    if size := MEMORY_SIZE.fullmatch(text):
+        return int(float(size.group(1)) * MEMORY_UNITS[(size.group(2) or "").upper()])
+    return None
+
+
+def format_bytes(size):
+    for unit, factor in (("GiB", 2**30), ("MiB", 2**20)):
+        if size >= factor:
+            return f"{size / factor:.1f} {unit}"
+    return f"{size} B"
+
+
+@contextlib.contextmanager
+def limits_lock(config):
+    """One change of the ceilings at a time: each reads the file before it writes it."""
+    path = config["limits_file"]
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_limits(config):
+    """The ceilings of memory of the Protos that have their own: {proto: bytes}."""
+    path = config["limits_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read the ceilings of the Protos in {path}: {error}") from None
+    memory = state.get("memory") if isinstance(state, dict) else None
+    if not isinstance(memory, dict) or not all(
+            NAME_PATTERN.fullmatch(name) and isinstance(size, int) and not isinstance(size, bool) and size > 0
+            for name, size in memory.items()):
+        raise NebulaError(f"cannot read the ceilings of the Protos in {path}: memory must be an object of sizes in "
+                          "bytes, by name of Proto")
+    return memory
+
+
+def write_limits(memory, config):
+    """Writes the ceilings: the unit of root that watches the file gives them to systemd (resources role)."""
+    write_atomically(config["limits_file"], json.dumps({"memory": dict(sorted(memory.items()))}, indent=2) + "\n", 0o600)
+
+
+def memory_state(name, limits, config):
+    """The memory of a Proto as nebula proto list --json gives it: its ceiling, what its slice uses, and the processes
+    the kernel killed in it for going beyond the ceiling."""
+    total = memory_total(config)
+    default = parse_memory(config["proto_memory_default"], total)
+    own = limits.get(name)
+    # systemd nests a-b.slice in a.slice, at each dash of its name.
+    parts = proto_slice(name, config)[:-len(".slice")].split("-")
+    folder = config["cgroup_root"].joinpath(*("-".join(parts[:index + 1]) + ".slice" for index in range(len(parts))))
+    used, killed = None, 0
+    with contextlib.suppress(OSError, ValueError):
+        used = int((folder / "memory.current").read_text())
+    with contextlib.suppress(OSError, ValueError):
+        for line in (folder / "memory.events").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key == "oom_kill":
+                killed = int(value)
+    return {"limit": own if own is not None else default, "custom": own is not None, "default": default,
+            "used": used, "oom_kills": killed}
+
+
+def set_limit(proto, memory, origin, config):
+    """Gives a Proto its own ceiling of memory, or the default one back (memory None)."""
+    try:
+        existing_proto(proto, config)
+        size = None
+        if memory is not None:
+            total = memory_total(config)
+            size = None if MEMORY_SHARE.fullmatch(memory.strip()) else parse_memory(memory, total)
+            if size is None:
+                raise NebulaError(f"{memory} is not a size of memory: give one such as 512M, 4G or 4GiB")
+            if size < MIN_PROTO_MEMORY:
+                raise NebulaError(f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
+                                  f"{format_bytes(MIN_PROTO_MEMORY)} at least")
+            if total is not None and size > total:
+                raise NebulaError(f"{format_bytes(size)} is more than the memory of the server, {format_bytes(total)}")
+        with limits_lock(config):
+            limits = read_limits(config)
+            if size is None:
+                limits.pop(proto, None)
+            else:
+                limits[proto] = size
+            write_limits(limits, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(LIMIT_ACTION, proto, None, origin, str(error), config)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(LIMIT_ACTION, proto, None, origin, None, config)
+    if size is None:
+        default = parse_memory(config["proto_memory_default"], memory_total(config))
+        shown = format_bytes(default) if default is not None else config["proto_memory_default"]
+        print(f"{proto} has the default ceiling of memory again: {shown}")
+    else:
+        print(f"{proto} has a ceiling of memory of {format_bytes(size)}, its enclosure and its containers together")
+
+
+def forget_limit(name, config):
+    """Forgets the ceiling of a Proto deleted, or of a name about to be that of a new one."""
+    with limits_lock(config):
+        limits = read_limits(config)
+        if limits.pop(name, None) is not None:
+            write_limits(limits, config)
+
+
 def privileged_note(proto):
     """What a refusal of the guard or of the warden says of the Privileged Proto."""
     return (f"If {proto} truly needs it, ask for a Privileged Proto, which lifts these restrictions: nebula privileged "
@@ -2526,9 +2714,10 @@ def is_privileged(proto, config):
 
 
 def launch_through_warden(proto, config):
-    """Launches the compose file of a Privileged Proto through the socket of Docker the warden opens for it, as its
-    enclosure does: the warden runs out of userns-remap the containers Docker refuses in it, which the Docker of the
-    server, asked straight, would refuse."""
+    """Launches the compose file of a Proto through the socket of Docker the warden opens for it, as its enclosure
+    does, whoever asks: the warden puts each container into the slice of the Proto, under its ceiling of memory (ADR
+    0031), and, for a Privileged Proto, runs out of userns-remap the containers Docker refuses in it, which the Docker of
+    the server, asked straight, would refuse."""
     if not os.environ.get(COMPOSE_HOST_VARIABLE):
         os.environ[COMPOSE_HOST_VARIABLE] = f"unix://{warden_socket_dir(proto, config) / WARDEN_SOCKET}"
 
@@ -5715,6 +5904,18 @@ def parse_arguments():
                         "guard would refuse, and move the MCP tokens of the Protos into their own files; changes "
                         "nothing a second time",
     )
+    limit_parser = actions.add_parser(
+        "limit", help="set the ceiling of memory of a Proto, its enclosure and its containers together (ADR 0031)",
+    )
+    limit_parser.add_argument("proto")
+    limit_choice = limit_parser.add_mutually_exclusive_group(required=True)
+    limit_choice.add_argument("--memory", metavar="SIZE",
+                              help=f"its own ceiling: 512M, 4G, 4GiB...; {format_bytes(MIN_PROTO_MEMORY)} at least, the "
+                                   "memory of the server at most")
+    limit_choice.add_argument("--default", action="store_true", help="the ceiling of every Proto, again")
+    limit_parser.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                              help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
+                                   "actions in Activity")
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -6206,6 +6407,8 @@ def main():
             logs(arguments.proto, arguments.service, arguments.tail, arguments.follow, config)
         elif arguments.action == "delete":
             delete(arguments.proto, arguments.volumes, config)
+        elif arguments.action == "limit":
+            set_limit(arguments.proto, None if arguments.default else arguments.memory, arguments.origin, config)
         elif arguments.action == "migrate":
             return migrate(config)
         elif arguments.action == "show":

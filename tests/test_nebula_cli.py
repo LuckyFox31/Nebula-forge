@@ -16,6 +16,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -885,6 +886,11 @@ class NebulaCliTest(unittest.TestCase):
         self.guests = self.home / ".config/nebula/guests.json"
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.privileged_file = self.home / ".config/nebula/privileged.json"
+        # The resources of the Protos (ADR 0031): a server of 8 GiB, and the control groups of systemd.
+        self.limits_file = self.home / ".config/nebula/limits.json"
+        self.cgroup_root = self.root / "cgroup"
+        self.meminfo = self.root / "meminfo"
+        self.meminfo.write_text("MemTotal:        8388608 kB\nMemFree:         4194304 kB\n")
         self.skills = self.home / ".claude/skills"
         self.mcp_tokens = self.home / ".config/nebula/mcp.env"
         self.mcp_proto_tokens = self.home / ".config/nebula/mcp"
@@ -922,6 +928,8 @@ class NebulaCliTest(unittest.TestCase):
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
             f"nursery_name = Nursery\nnursery_instructions = {self.nursery_instructions}\n"
             f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
+            f"limits_file = {self.limits_file}\ncgroup_root = {self.cgroup_root}\nmeminfo_file = {self.meminfo}\n"
+            "proto_memory_default = 50%\n"
         )
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -950,6 +958,12 @@ class NebulaCliTest(unittest.TestCase):
         )
 
     def calls(self):
+        """The calls of the fake commands, without the socket of the warden through which nebula launches the compose file of
+        each Proto (ADR 0031): raw_calls keeps it."""
+        return [re.sub(rf" via unix://{re.escape(str(self.runtime))}/nebula-warden/[^/ ]+/docker\.sock$", "", call)
+                for call in self.raw_calls()]
+
+    def raw_calls(self):
         return self.log.read_text().splitlines()
 
     def gh_tokens(self):
@@ -960,9 +974,14 @@ class NebulaCliTest(unittest.TestCase):
     def claude_config(self):
         return json.loads((self.home / ".claude.json").read_text())
 
-    def add_proto(self, name, override=None):
+    def add_proto(self, name, override=None, warden=True):
         folder = self.protos / name
         (folder / ".git").mkdir(parents=True)
+        # The warden opens a socket of Docker for each Proto: nebula launches its compose file through it (ADR 0031).
+        if warden:
+            warden_socket = self.runtime / "nebula-warden" / name / "docker.sock"
+            warden_socket.parent.mkdir(parents=True, exist_ok=True)
+            warden_socket.touch()
         if override is not None:
             (folder / "compose.override.yml").write_text(textwrap.dedent(override))
         return folder
@@ -1241,8 +1260,8 @@ class NebulaCliTest(unittest.TestCase):
 
     # --- proto expose ---------------------------------------------------------
 
-    def add_compose_proto(self, name, compose="services:\n  web:\n    image: nginx\n"):
-        folder = self.add_proto(name)
+    def add_compose_proto(self, name, compose="services:\n  web:\n    image: nginx\n", warden=True):
+        folder = self.add_proto(name, warden=warden)
         (folder / "docker-compose.yml").write_text(compose)
         (folder / ".git" / "info").mkdir()
         return folder
@@ -2374,6 +2393,8 @@ class NebulaCliTest(unittest.TestCase):
             "github": f"https://github.com/{ORG}/shop",
             "privileged": False,
             "privileged_request": None,
+            # Half of the 8 GiB of the server, nothing running (ADR 0031).
+            "memory": {"limit": 4 * 2**30, "custom": False, "default": 4 * 2**30, "used": None, "oom_kills": 0},
         }])
 
     def test_lists_the_protos_in_json_in_order_of_their_names(self):
@@ -2409,7 +2430,116 @@ class NebulaCliTest(unittest.TestCase):
             "  web: running (healthy)",
             f"Preview: https://shop.{DOMAIN} -> web:80",
             "Claude session: active",
+            "Memory: nothing runs, of a ceiling of 4.0 GiB (the default)",
         ])
+
+    # --- The resources of the Protos (ADR 0031) ---------------------------------------
+
+    def limits(self):
+        return json.loads(self.limits_file.read_text())["memory"] if self.limits_file.exists() else {}
+
+    def slice_folder(self, proto):
+        """The control group of the slice of a Proto, as systemd nests it."""
+        folder = self.cgroup_root / "nebula.slice" / "nebula-protos.slice" / f"nebula-protos-{proto.replace('-', '_')}.slice"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def test_sets_the_ceiling_of_memory_of_a_proto_and_gives_the_default_one_back(self):
+        self.add_proto("my-shop")
+        self.add_proto("blog")
+        result = self.nebula("proto", "limit", "my-shop", "--memory", "2G")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("my-shop has a ceiling of memory of 2.0 GiB", result.stdout)
+        self.assertEqual(self.nebula("proto", "limit", "blog", "--memory", "1536MiB").returncode, 0)
+        self.assertEqual(self.limits(), {"blog": 1536 * 2**20, "my-shop": 2 * 2**30})
+        self.assertEqual(oct(self.limits_file.stat().st_mode & 0o777), "0o600")
+        listed = {proto["name"]: proto["memory"] for proto in self.list_json()}
+        self.assertEqual(listed["my-shop"], {"limit": 2 * 2**30, "custom": True, "default": 4 * 2**30, "used": None,
+                                             "oom_kills": 0})
+        result = self.nebula("proto", "limit", "my-shop", "--default")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("my-shop has the default ceiling of memory again: 4.0 GiB", result.stdout)
+        self.assertEqual(self.limits(), {"blog": 1536 * 2**20})
+
+    def test_refuses_a_ceiling_that_is_not_a_size_within_the_memory_of_the_server(self):
+        self.add_proto("shop")
+        self.open_activity()
+        for size, says in (("lots", "is not a size of memory"), ("50%", "is not a size of memory"),
+                           ("256M", "is too little for a Proto"), ("9G", "is more than the memory of the server, 8.0 GiB")):
+            with self.subTest(size=size):
+                result = self.nebula("proto", "limit", "shop", "--memory", size)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(says, result.stderr)
+        self.assertEqual(self.nebula("proto", "limit", "nope", "--memory", "1G").returncode, 1)
+        self.assertEqual(self.nebula("proto", "limit", "shop").returncode, 2)
+        self.assertEqual(self.limits(), {})
+        self.assertEqual({(entry["action"], entry["result"]) for entry in self.activity_entries()},
+                         {("memory-limit", "failed")})
+
+    def test_writes_the_ceiling_in_activity_unless_the_observatory_asks(self):
+        self.add_proto("shop")
+        self.open_activity()
+        self.assertEqual(self.nebula("proto", "limit", "shop", "--memory", "1G").returncode, 0)
+        self.assertEqual(self.nebula("proto", "limit", "--origin=observatory", "shop", "--default").returncode, 0)
+        self.assertEqual([(entry["action"], entry["proto"], entry["origin"], entry["result"]) for entry in self.activity_entries()],
+                         [("memory-limit", "shop", "cli", "succeeded")])
+
+    def test_gives_what_the_slice_of_a_proto_uses_and_the_processes_killed_beyond_its_ceiling(self):
+        self.add_proto("my-shop")
+        folder = self.slice_folder("my-shop")
+        (folder / "memory.current").write_text(f"{3 * 2**30}\n")
+        (folder / "memory.events").write_text("low 0\nhigh 0\nmax 12\noom 2\noom_kill 3\noom_group_kill 0\n")
+        memory = self.list_json()[0]["memory"]
+        self.assertEqual(memory, {"limit": 4 * 2**30, "custom": False, "default": 4 * 2**30, "used": 3 * 2**30,
+                                  "oom_kills": 3})
+        shown = self.nebula("proto", "show", "my-shop").stdout
+        self.assertIn("Memory: 3.0 GiB used, of a ceiling of 4.0 GiB (the default)", shown)
+        self.assertIn("Reached its ceiling of memory: 3 process(es) killed", shown)
+
+    def test_forgets_the_ceiling_of_a_deleted_proto(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.assertEqual(self.nebula("proto", "limit", "shop", "--memory", "1G").returncode, 0)
+        self.assertEqual(self.nebula("proto", "limit", "blog", "--memory", "1G").returncode, 0)
+        result = self.nebula("proto", "delete", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.limits(), {"blog": 2**30})
+
+    def test_refuses_to_read_a_limits_file_it_cannot_trust(self):
+        self.add_proto("shop")
+        self.limits_file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{", '{"memory": []}', '{"memory": {"shop": "4G"}}', '{"memory": {"../x": 1}}'):
+            with self.subTest(text=text):
+                self.limits_file.write_text(text)
+                result = self.nebula("proto", "list", "--json")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("cannot read the ceilings of the Protos", result.stderr)
+
+    def test_launches_the_compose_file_of_a_proto_through_its_warden_whoever_asks(self):
+        # The warden puts each container into the slice of the Proto (ADR 0031): from a terminal and from the Observatory
+        # too, not only from the enclosure.
+        self.add_compose_proto("shop")
+        socket = f"unix://{self.runtime / 'nebula-warden' / 'shop' / 'docker.sock'}"
+        for origin in ("cli", "observatory"):
+            with self.subTest(origin=origin):
+                self.log.write_text("")
+                result = self.start_with(f"--origin={origin}", web={"image": "nginx"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ups = [call for call in self.raw_calls() if call.startswith("docker compose up ")]
+                self.assertTrue(ups)
+                self.assertEqual([call for call in ups if not call.endswith(f" via {socket}")], [])
+
+    def test_runs_each_enclosure_in_the_slice_of_its_proto_with_a_raised_score(self):
+        self.add_proto("my-shop")
+        result = self.run_session("my-shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options = self.docker_create()
+        self.assertEqual(self.options(options, "--cgroup-parent"), ["nebula-protos-my_shop.slice"])
+        self.assertEqual(self.options(options, "--oom-score-adj"), ["500"])
+        self.log.write_text("")
+        result = self.run_nursery()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.options(self.docker_create(), "--cgroup-parent"), ["nebula-protos-nursery.slice"])
 
     def test_refuses_to_show_a_proto_that_does_not_exist(self):
         result = self.nebula("proto", "show", "nope")
@@ -3165,7 +3295,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
 
     def test_waits_for_the_socket_of_the_warden_and_fails_clearly_without_it(self):
-        self.add_proto("shop")
+        self.add_proto("shop", warden=False)
         result = self.nebula("session", "run", "shop")
         self.assertEqual(result.returncode, 1)
         self.assertIn("the warden has no socket of Docker for shop", result.stderr)
@@ -7755,20 +7885,18 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("nebula privileged request shop --reason", refused.stderr)
         self.privileged("grant", "shop")
         socket = self.runtime / "nebula-warden" / "shop" / "docker.sock"
-        socket.parent.mkdir(parents=True)
-        socket.touch()
         self.log.write_text("")
         result = self.start_with(web=privileged)
         self.assertEqual(result.returncode, 0, result.stderr)
         # Through the warden, which runs out of userns-remap what Docker refuses in it (ADR 0030).
-        self.assertTrue([call for call in self.compose_calls() if " up " in call and call.endswith(f" via unix://{socket}")],
-                        self.compose_calls())
+        self.assertTrue([call for call in self.raw_calls() if " up " in call and call.endswith(f" via unix://{socket}")],
+                        self.raw_calls())
         self.privileged("revoke", "shop")
         self.log.write_text("")
         self.assert_launch_refused(self.start_with(web=privileged), "web: privileged: ")
 
     def test_a_privileged_proto_is_never_launched_without_the_warden(self):
-        self.add_compose_proto("shop")
+        self.add_compose_proto("shop", warden=False)
         self.privileged("grant", "shop")
         result = self.start_with(web={"image": "docker:dind", "privileged": True})
         self.assertEqual(result.returncode, 1)

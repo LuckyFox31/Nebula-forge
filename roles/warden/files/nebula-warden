@@ -189,6 +189,7 @@ PLATFORM_PROTO_ACTIONS = {
     "delete": "a Proto is deleted from the Observatory alone",
     "migrate": "the platform alone migrates the Protos",
     "logs": "docker compose logs prints them, in the folder of the Proto",
+    "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
@@ -223,7 +224,7 @@ USERNS_HOST = "host"
 # of its project and of its Pulses, under its ceiling of memory; and their score for the killer of the kernel, raised so
 # that a container of a Proto goes before the platform. The dashes of a Proto name become underscores: a dash in the name
 # of a slice makes a slice of a slice. A Proto name holds no underscore, so no two Protos share a slice.
-SLICES_PARENT = "nebula_protos"
+SLICES_PARENT = "nebula-protos"
 OOM_SCORE_ADJ = 500
 
 # What the warden reads at once: a request or a response it rewrites, a line of their head.

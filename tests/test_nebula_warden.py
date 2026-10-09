@@ -1149,19 +1149,19 @@ class Resources(PulseObjects):
     def test_puts_each_container_of_a_proto_into_its_slice_with_a_raised_score(self):
         self.assertEqual(self.create()[0], 201)
         self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj")],
-                         ["nebula_protos-shop.slice", 500])
+                         ["nebula-protos-shop.slice", 500])
         self.assertEqual(self.create("blog")[0], 201)
-        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-blog.slice")
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-blog.slice")
 
     def test_names_the_slice_of_a_proto_with_dashes_as_underscores(self):
         (self.protos_dir / "my-shop").mkdir()
         self.wait_for(lambda: self.socket("my-shop").exists(), "the socket of my-shop")
         self.assertEqual(self.create("my-shop")[0], 201)
-        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-my_shop.slice")
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-my_shop.slice")
 
     def test_puts_the_containers_of_a_pulse_into_the_slice_of_its_proto(self):
         self.assertEqual(self.create_in_pulse()[0], 201)
-        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-shop.slice")
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-shop.slice")
 
     def test_keeps_a_higher_score_and_raises_a_lower_one(self):
         self.create(OomScoreAdj=800)
@@ -1170,8 +1170,8 @@ class Resources(PulseObjects):
         self.assertEqual(self.created()["HostConfig"]["OomScoreAdj"], 500)
 
     def test_accepts_the_slice_of_the_proto_and_refuses_any_other_control_group(self):
-        self.assertEqual(self.create(CgroupParent="nebula_protos-shop.slice")[0], 201)
-        for parent in ("system.slice", "nebula_protos-blog.slice", "nebula_protos.slice"):
+        self.assertEqual(self.create(CgroupParent="nebula-protos-shop.slice")[0], 201)
+        for parent in ("system.slice", "nebula-protos-blog.slice", "nebula-protos.slice"):
             with self.subTest(parent=parent):
                 self.assertRefused("POST", "/containers/create?name=shop-web-1",
                                    compose_container("shop", "web", self.shop, CgroupParent=parent),
@@ -1181,7 +1181,7 @@ class Resources(PulseObjects):
         self.make_privileged("shop")
         self.assertEqual(self.create(Privileged=True, CgroupParent="system.slice")[0], 201)
         self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj", "UsernsMode")],
-                         ["nebula_protos-shop.slice", 500, "host"])
+                         ["nebula-protos-shop.slice", 500, "host"])
 
 
 class PulseSockets(PulseObjects):
@@ -1357,6 +1357,7 @@ class Commands(CommandsTest):
             (("proto", "list", "--json"), "the Nursery"),
             (("proto", "logs", "shop", "web"), "docker compose logs"),
             (("proto", "migrate"), "the platform"),
+            (("proto", "limit", "shop", "--memory", "64G"), "the ceiling of memory of a Proto is set from the Observatory"),
             (("session", "restart", "shop"), "the Claude sessions"),
             (("docker", "clean"), "docker compose down"),
             (("volume", "delete", "blog_data"), "docker compose down"),
@@ -1368,7 +1369,7 @@ class Commands(CommandsTest):
                                                                       "proto show, start, stop, restart, expose, unexpose, "
                                                                       "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 17)
+        self.assertEqual(len(self.activity_entries()), 18)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
