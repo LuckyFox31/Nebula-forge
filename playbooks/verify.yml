@@ -17,7 +17,9 @@
 # file nebula proto expose refuses, then deleted, a test Proto started through the warden, whose privileged
 # compose file and actions on a test container of another project it refuses, both then removed, a test Proto
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
-# with the password, then refuses again once the Observatory revoked it, then deleted (twenty-four more entries in
+# with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
+# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted
+# (twenty-six more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -223,11 +225,20 @@
       - .venv/lib/site.py
     verify_first_light_host: "{{ first_light_name }}.{{ nebula_domain }}"
     verify_code_server_url: "https://{{ code_server_host }}"
-    # Opened by the verification, then the folder code-server had open is opened again.
-    verify_code_server_folder: /home/dev
+    # Two local Protos; the code-server of A is started by the Observatory, stopped by it, then started again with a
+    # short idle timeout until it stops itself (ADR 0031). Both deleted at the end.
+    verify_code_a: nebula-verify-code-a
+    verify_code_b: nebula-verify-code-b
+    verify_code_a_dir: "{{ nebula_cli_protos_dir }}/{{ verify_code_a }}"
+    verify_code_b_dir: "{{ nebula_cli_protos_dir }}/{{ verify_code_b }}"
+    verify_code_a_name: "{{ nebula_cli_code_server_container | replace('{proto}', verify_code_a) }}"
+    verify_code_a_url: "{{ verify_code_server_url }}/{{ verify_code_a }}/"
+    verify_code_secret: only for B, never for the code-server of A
+    # Short, for the verification: more than the 60 seconds code-server demands.
+    verify_code_idle: 70
     verify_observatory_url: "https://{{ observatory_host }}"
     # The services of the Devices, which only the Devices reach (ADR 0017), and the path each one
-    # answers on without a session.
+    # answers on without a session: code.<domain>/ is the route that sends a Device to the Observatory.
     verify_devices_services:
       - name: code-server
         host: "{{ code_server_host }}"
@@ -235,15 +246,9 @@
       - name: the Observatory
         host: "{{ observatory_host }}"
         url: "{{ verify_observatory_url }}/api/session"
-    # The same services, asked directly where they listen, and what they answer without a session:
-    # code-server sends to its login page, the Observatory serves nothing, a request that changes
-    # something included.
+    # The Observatory, asked directly where it listens, and what it answers without a session: nothing, a request
+    # that changes something included. code-server listens on the server no more: each runs in its container (ADR 0031).
     verify_devices_direct:
-      - name: code-server
-        port: "{{ code_server_port }}"
-        method: GET
-        path: /
-        status: "302"
       - name: the Observatory
         port: "{{ observatory_port }}"
         method: GET
@@ -521,16 +526,13 @@
           (site.yml --tags traefik), it holds: {{ verify_devices_network.stdout.split()[2:] }}
         quiet: true
 
-    - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and code-server and the Observatory from Traefik
+    - name: Assert that the firewall refuses everything but WireGuard, SSH from the Devices, and the Observatory from Traefik
       vars:
         verify_expected_rules:
           - "ufw allow {{ security_wireguard_port }}/udp comment 'WireGuard'"
           - >-
             ufw allow in on {{ security_wireguard_interface }} from {{ security_wireguard_network }}
             to any port 22 proto tcp comment 'SSH from the Devices'
-          - >-
-            ufw allow from {{ verify_devices_clients }} to {{ verify_devices_address }}
-            port {{ code_server_port }} proto tcp comment '{{ code_server_ufw_comment }}'
           - >-
             ufw allow from {{ verify_devices_clients }} to {{ verify_devices_address }}
             port {{ observatory_port }} proto tcp comment '{{ observatory_ufw_comment }}'
@@ -1053,26 +1055,36 @@
           expected {{ cloudflare_wireguard_address }}
         quiet: true
 
-    - name: Read the state of code-server
-      ansible.builtin.systemd_service:
-        name: "{{ code_server_service }}"
-      register: verify_code_server_service
+    # code-server runs in the enclosure of each Proto (ADR 0031): the single one of the server is gone.
+    - name: Read whether the former code-server of the server, and the settings of the code-servers, are there
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/bin/code-server
+        - "{{ code_server_settings }}"
+      register: verify_code_server_files
 
-    - name: Assert that code-server runs as dev and starts at boot
+    - name: Assert that the former code-server is gone, and that the root of the containers alone reads the settings
+      vars:
+        verify_code_server_settings_stat: "{{ verify_code_server_files.results[1].stat }}"
       ansible.builtin.assert:
         that:
-          - verify_code_server_service.status.UnitFileState == 'enabled'
-          - verify_code_server_service.status.ActiveState == 'active'
-          - verify_code_server_service.status.User == 'dev'
+          - not verify_code_server_files.results[0].stat.exists
+          - verify_code_server_settings_stat.exists
+          - verify_code_server_settings_stat.pw_name == 'root'
+          - verify_code_server_settings_stat.gid == docker_userns_uid | int
+          - verify_code_server_settings_stat.mode == '0640'
         fail_msg: >-
-          {{ code_server_service }} is {{ verify_code_server_service.status.UnitFileState | default('missing') }}
-          and {{ verify_code_server_service.status.ActiveState | default('missing') }},
-          as {{ verify_code_server_service.status.User | default('nobody') }}
+          /usr/bin/code-server exists: {{ verify_code_server_files.results[0].stat.exists }};
+          {{ code_server_settings }}: {{ verify_code_server_settings_stat.pw_name | default('missing') }}
+          {{ verify_code_server_settings_stat.gid | default('') }} {{ verify_code_server_settings_stat.mode | default('') }},
+          expected root {{ docker_userns_uid }} 0640 (site.yml --tags code_server)
         quiet: true
 
     # validate_certs is on: the certificate must be a valid one for code.<domain>. The first one
-    # can take a minute to come from Let's Encrypt.
-    - name: From the Mac, through WireGuard, open code-server in HTTPS without a password
+    # can take a minute to come from Let's Encrypt. Out of the code-server of a Proto, code.<domain> sends a Device to
+    # the Observatory.
+    - name: From the Mac, through WireGuard, open code.<domain>
       ansible.builtin.uri:
         url: "{{ verify_code_server_url }}/"
         follow_redirects: none
@@ -1081,101 +1093,16 @@
       connection: local
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
-      register: verify_code_server_anonymous
-      until: verify_code_server_anonymous.status == 302
+      register: verify_code_server_root
+      until: verify_code_server_root.status == 302
       retries: 12
       delay: 5
 
-    - name: Assert that code-server asks for the password
+    - name: Assert that code.<domain> sends a Device to the list of the Protos of the Observatory
       ansible.builtin.assert:
-        that: verify_code_server_anonymous.location is search('/login$')
-        fail_msg: "code-server does not ask for a password: {{ verify_code_server_anonymous.location | default('no redirection') }}"
+        that: verify_code_server_root.location == verify_observatory_url ~ '/protos'
+        fail_msg: "code.<domain> sends to {{ verify_code_server_root.location | default('nowhere') }}"
         quiet: true
-
-    - name: From the Mac, log in to code-server with the password of the Vault
-      ansible.builtin.uri:
-        url: "{{ verify_code_server_url }}/login"
-        method: POST
-        body_format: form-urlencoded
-        body:
-          password: "{{ nebula_code_server_password }}"
-        follow_redirects: none
-        status_code: [302]
-      delegate_to: localhost
-      connection: local
-      vars:
-        ansible_python_interpreter: "{{ ansible_playbook_python }}"
-      register: verify_code_server_login
-      no_log: true
-
-    # code-server remembers the last folder opened: the one in the address, when there is one.
-    # Opening it again then sends to it. The folder that was open is opened again at the end.
-    - name: Check that code-server opens the folder given in the address
-      vars:
-        ansible_python_interpreter: "{{ ansible_playbook_python }}"
-        verify_code_server_cookie:
-          # Without following the redirection, uri gives the raw Set-Cookie header, not cookies_string.
-          Cookie: "{{ verify_code_server_login.set_cookie | regex_search('code-server-session=[^;]+') }}"
-      block:
-        - name: From the Mac, read the folder code-server has open
-          ansible.builtin.uri:
-            url: "{{ verify_code_server_url }}/"
-            headers: "{{ verify_code_server_cookie }}"
-            follow_redirects: none
-            status_code: [200, 302]
-          delegate_to: localhost
-          connection: local
-          register: verify_code_server_before
-          no_log: true
-
-        - name: From the Mac, open a folder given in the address
-          ansible.builtin.uri:
-            url: "{{ verify_code_server_url }}/?folder={{ verify_code_server_folder | urlencode }}"
-            headers: "{{ verify_code_server_cookie }}"
-            follow_redirects: none
-            return_content: true
-          delegate_to: localhost
-          connection: local
-          register: verify_code_server_folder_page
-          no_log: true
-
-        - name: From the Mac, open code-server again without a folder
-          ansible.builtin.uri:
-            url: "{{ verify_code_server_url }}/"
-            headers: "{{ verify_code_server_cookie }}"
-            follow_redirects: none
-            status_code: [302]
-          delegate_to: localhost
-          connection: local
-          register: verify_code_server_after
-          no_log: true
-
-        - name: Assert that code-server opened the folder given in the address
-          ansible.builtin.assert:
-            that:
-              - verify_code_server_folder_page.content is search('vscode-workbench-web-configuration')
-              - >-
-                verify_code_server_after.location | urlsplit('query') | replace('%2F', '/')
-                == 'folder=' ~ verify_code_server_folder
-            fail_msg: >-
-              code-server did not open {{ verify_code_server_folder }}: it sends to
-              {{ verify_code_server_after.location | default('nowhere') }}
-            quiet: true
-
-      always:
-        # "ew" tells code-server that no folder was open.
-        - name: From the Mac, open again the folder code-server had open
-          ansible.builtin.uri:
-            url: >-
-              {{ verify_code_server_before.location
-                 if verify_code_server_before.status | default(0) == 302
-                 else verify_code_server_url ~ '/?ew=true' }}
-            headers: "{{ verify_code_server_cookie }}"
-            follow_redirects: none
-          delegate_to: localhost
-          connection: local
-          no_log: true
-          when: verify_code_server_before.status is defined
 
     # A container of the proxy network reaches port 443 of Traefik, and could ask it for code.<domain>
     # or nebula.<domain>: only the WireGuard network gets in (ADR 0017). The Mac reaches them through
@@ -4309,6 +4236,340 @@
             fail_msg: >-
               {{ verify_enclosure_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
               remains after nebula proto delete: {{ verify_enclosure_cleanup.results | map(attribute='stderr') | list }}
+            quiet: true
+
+    # --- The code-server of each Proto (ADR 0031) ----------------------------------
+
+    - name: Read whether a Proto has the name of a test Proto of code-server
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      become: true
+      loop:
+        - "{{ verify_code_a_dir }}"
+        - "{{ verify_code_b_dir }}"
+      register: verify_code_existing
+
+    - name: Assert that no Proto has the name of a test Proto of code-server
+      ansible.builtin.assert:
+        that: verify_code_existing.results | selectattr('stat.exists') | list == []
+        fail_msg: >-
+          {{ verify_code_existing.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          exists: remove it before running the verification
+        quiet: true
+
+    # Two local Protos, A and B. The Observatory starts the code-server of A, which answers through Traefik from the
+    # Mac, with the password, on its own prefix; Traefik refuses it to a container. In its container, code-server sees
+    # A alone: the folder of B, its file and the commands of nebula on B are out of reach. The Observatory stops it;
+    # code.<domain>/<A>/ then sends to the page of A in the Observatory. Started again with a short idle timeout, it
+    # stops itself once no Device is on it. Both Protos are deleted at the end, the network of the code-server too.
+    - name: Check that the code-server of a Proto runs in its container, sees its Proto alone, and stops once idle
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        - name: As dev, create the two test Protos of code-server
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ item }}"]
+          loop:
+            - "{{ verify_code_a }}"
+            - "{{ verify_code_b }}"
+          changed_when: true
+
+        - name: As dev, write a file of B
+          ansible.builtin.copy:
+            content: "{{ verify_code_secret }}\n"
+            dest: "{{ verify_code_b_dir }}/secret.txt"
+            mode: "0644"
+
+        - name: From the Mac, log in to the Observatory to open code-server
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_login
+          no_log: true
+
+        - name: From the Mac, start the code-server of A from the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_code_a }}/code-server/start"
+            method: POST
+            headers:
+              Cookie: "{{ verify_code_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_code_login.json.csrfToken }}"
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_started
+          no_log: true
+
+        # Traefik reads the labels of the new container within seconds.
+        - name: From the Mac, through WireGuard, open the code-server of A without a password
+          ansible.builtin.uri:
+            url: "{{ verify_code_a_url }}"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_anonymous
+          until: verify_code_anonymous.status == 302 and verify_code_anonymous.location is search('login')
+          retries: 12
+          delay: 5
+
+        - name: From the Mac, log in to the code-server of A with the password of the Vault
+          ansible.builtin.uri:
+            url: "{{ verify_code_a_url }}login"
+            method: POST
+            body_format: form-urlencoded
+            body:
+              password: "{{ nebula_code_server_password }}"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_login_code
+          no_log: true
+
+        - name: From the Mac, open the folder of A in its code-server
+          ansible.builtin.uri:
+            url: "{{ verify_code_a_url }}?folder={{ verify_code_a_dir | urlencode }}"
+            headers:
+              # Without following the redirection, uri gives the raw Set-Cookie header, not cookies_string.
+              Cookie: "{{ verify_code_login_code.set_cookie | regex_search('code-server-session=[^;]+') }}"
+            follow_redirects: none
+            return_content: true
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_page
+          no_log: true
+
+        # It claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
+        - name: As dev, from a container of the proxy network, ask Traefik for the code-server of A
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --network={{ docker_proxy_network }}
+              - "{{ verify_docker_test_image }}"
+              - curl
+              - --silent
+              - --insecure
+              - --output
+              - /dev/null
+              - --max-time
+              - "15"
+              - --write-out
+              - "%{http_code}"
+              - --header
+              - "X-Forwarded-For: 10.8.0.2"
+              - --connect-to
+              - "{{ code_server_host }}:443:{{ traefik_container }}:443"
+              - "{{ verify_code_a_url }}"
+          register: verify_code_from_proxy
+          changed_when: false
+          failed_when: false
+
+        - name: Read the code-server of A as Docker runs it
+          ansible.builtin.command:
+            argv: [docker, container, inspect, "{{ verify_code_a_name }}"]
+          register: verify_code_inspect
+          changed_when: false
+
+        - name: Read the user of the server the code-server of A runs as
+          ansible.builtin.command:
+            argv: [ps, -o, uid=, -p, "{{ (verify_code_inspect.stdout | from_json)[0].State.Pid }}"]
+          register: verify_code_uid
+          changed_when: false
+
+        - name: From the code-server of A, try to reach B, its commands and the secrets of the platform
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_code_a_name }}", sh, -c, "{{ item }}"]
+          loop:
+            - ls {{ nebula_cli_protos_dir }}
+            - cat {{ verify_code_b_dir }}/secret.txt
+            - nebula proto show {{ verify_code_b }}
+            - nebula proto show {{ verify_code_a }}
+            - cat {{ observatory_config }}
+            - cat {{ nebula_cli_github_app_key }}
+          register: verify_code_reach
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, stop the code-server of A from the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_code_a }}/code-server/stop"
+            method: POST
+            headers:
+              Cookie: "{{ verify_code_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_code_login.json.csrfToken }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_stopped
+          no_log: true
+
+        - name: Read whether the code-server of A is gone
+          ansible.builtin.command:
+            argv: [docker, container, inspect, "{{ verify_code_a_name }}"]
+          register: verify_code_after_stop
+          changed_when: false
+          failed_when: false
+
+        # Its route went with its container: the route of code.<domain> sends to the page of A in the Observatory.
+        - name: From the Mac, open the code-server of A once stopped
+          ansible.builtin.uri:
+            url: "{{ verify_code_a_url }}"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_stopped_page
+          until: verify_code_stopped_page.location | default('') == verify_observatory_url ~ '/protos/' ~ verify_code_a
+          retries: 6
+          delay: 5
+
+        - name: As dev, start the code-server of A again, with a short idle timeout
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", code-server, start, --idle-timeout, "{{ verify_code_idle }}", "{{ verify_code_a }}"]
+          changed_when: true
+
+        - name: From the Mac, open the code-server of A once more
+          ansible.builtin.uri:
+            url: "{{ verify_code_a_url }}"
+            follow_redirects: none
+            status_code: [302]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_code_again
+          until: verify_code_again.location is search('login')
+          retries: 12
+          delay: 5
+
+        # code-server notes activity once a minute: without a Device on it, it stops itself after the minute and the
+        # idle timeout, and its container goes with it.
+        - name: Wait for the code-server of A to stop itself once idle
+          ansible.builtin.command:
+            argv: [docker, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ verify_code_a_name }}"]
+          register: verify_code_idle_stopped
+          until: verify_code_idle_stopped.rc != 0
+          retries: 36
+          delay: 10
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the code-server of A runs hardened in its container, answers the Devices alone, sees A alone, and stops
+          vars:
+            verify_code_host: "{{ (verify_code_inspect.stdout | from_json)[0].HostConfig }}"
+            verify_code_networks: "{{ (verify_code_inspect.stdout | from_json)[0].NetworkSettings.Networks.keys() | list }}"
+            verify_code_reach_rc: "{{ verify_code_reach.results | map(attribute='rc') | list }}"
+          ansible.builtin.assert:
+            that:
+              - verify_code_page.status == 200
+              - verify_code_page.content is search('vscode-workbench-web-configuration')
+              - verify_code_from_proxy.stdout == '403'
+              - verify_code_uid.stdout | trim == docker_userns_uid | string
+              - verify_code_host.UsernsMode == ''
+              - not verify_code_host.Privileged
+              - verify_code_host.ReadonlyRootfs
+              - verify_code_host.CapDrop == ['ALL']
+              - verify_code_host.SecurityOpt == ['no-new-privileges']
+              - traefik_devices_network not in verify_code_networks
+              - verify_code_reach.results[0].stdout_lines == [verify_code_a]
+              - verify_code_reach.results[1].rc != 0
+              - verify_code_secret not in verify_code_reach.results[1].stdout
+              - verify_code_reach.results[2].rc == 6
+              - verify_code_reach.results[3].rc == 0
+              - verify_code_reach_rc[4:] | select('equalto', 0) | list == []
+              - verify_code_after_stop.rc != 0
+              - verify_code_idle_stopped.rc != 0
+            fail_msg: >-
+              the folder of A in its code-server: {{ verify_code_page.status | default('no answer') }};
+              Traefik to a container of the proxy network: {{ verify_code_from_proxy.stdout }} (expected 403);
+              runs as {{ verify_code_uid.stdout | trim }} on the server (expected {{ docker_userns_uid }}) with
+              {{ verify_code_host | to_json }} on {{ verify_code_networks }}; the Protos it sees, the file of B,
+              nebula proto show of B and A, the settings of the Observatory and the key of the GitHub App:
+              {{ verify_code_reach_rc }} {{ verify_code_reach.results | map(attribute='stdout') | list }}
+              {{ verify_code_reach.results | map(attribute='stderr') | list }}; still there once stopped by the
+              Observatory: {{ verify_code_after_stop.rc == 0 }}; still there after {{ verify_code_idle }} seconds
+              idle: {{ verify_code_idle_stopped.rc == 0 }} (site.yml --tags code_server,enclosure,nebula_cli,warden)
+            quiet: true
+
+      always:
+        - name: From the Mac, log out of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers:
+              Cookie: "{{ verify_code_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_code_login.json.csrfToken }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_code_login.json.csrfToken is defined
+
+        - name: As dev, delete the test Protos of code-server, their code-servers and their networks
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}", --volumes]
+          loop:
+            - "{{ verify_code_a }}"
+            - "{{ verify_code_b }}"
+          register: verify_code_cleanup
+          changed_when: verify_code_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the code-server of A and its network are gone
+          ansible.builtin.command:
+            argv: [docker, "{{ item }}", inspect, "{{ nebula_cli_code_server_container | replace('{proto}', verify_code_a) }}"]
+          loop:
+            - container
+            - network
+          register: verify_code_gone
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the test Protos of code-server are gone, with the code-server of A and its network
+          ansible.builtin.assert:
+            that:
+              - verify_code_cleanup.results | map(attribute='rc') | list == [0, 0]
+              - verify_code_gone.results | map(attribute='rc') | select('equalto', 0) | list == []
+            fail_msg: >-
+              nebula proto delete: {{ verify_code_cleanup.results | map(attribute='stderr') | list }};
+              the code-server of A and its network remain: {{ verify_code_gone.results | map(attribute='rc') | list }}
             quiet: true
 
     # --- The Nursery, a counter (ADR 0029) ------------------------------------

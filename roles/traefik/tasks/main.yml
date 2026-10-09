@@ -95,7 +95,8 @@
     mode: "0644"
   notify: Load the new order of Docker
 
-# Joined by Traefik alone: code-server and the Observatory listen on its server side (ADR 0024).
+# Joined by Traefik alone: the Observatory listens on its server side (ADR 0024). The code-server of each Proto is
+# on a network of its own, shared with Traefik alone (ADR 0031).
 # The nebula CLI never connects a Proto to it.
 - name: Create the network of the services of the Devices
   community.docker.docker_network:

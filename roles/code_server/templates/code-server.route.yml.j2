@@ -1,19 +1,27 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
-# code-server runs on the server, not in a container: its route is here, not in labels.
-# Entry point websecure only: {{ code_server_host }} is served to the Devices, through WireGuard,
-# never through the tunnel. A container of the proxy network, or of the network of a Proto, reaches
-# websecure too: the middleware lets the Devices only in (ADR 0017).
+# The code-server of each Proto is served on {{ code_server_host }}/<proto>/ by the labels of its container, while it runs
+# (nebula code-server start, ADR 0031). Out of them, this route, the lowest of {{ code_server_host }}, sends a Device to
+# the Observatory: to the page of the Proto for {{ code_server_host }}/<proto>/..., where its code-server starts again, or
+# to the list of the Protos. Entry point websecure only, through the middleware of the Devices first: a container that
+# reaches Traefik, or the server itself, gets a 403 (ADR 0017).
 http:
   routers:
     code-server:
       rule: "Host(`{{ code_server_host }}`)"
+      priority: 1
       entryPoints:
         - websecure
       middlewares:
         - {{ code_server_middleware }}
-      service: code-server
-  services:
-    code-server:
-      loadBalancer:
-        servers:
-          - url: "http://{{ code_server_address }}:{{ code_server_port }}"
+        - code-server-to-proto
+        - code-server-to-protos
+      service: noop@internal
+  middlewares:
+    code-server-to-proto:
+      redirectRegex:
+        regex: "^https://[^/]+/([a-z0-9-]+)(?:[/?#].*)?$"
+        replacement: "{{ code_server_observatory_url }}/protos/${1}"
+    code-server-to-protos:
+      redirectRegex:
+        regex: "^https://[^/]+/.*$"
+        replacement: "{{ code_server_observatory_url }}/protos"

@@ -1,4 +1,6 @@
 ---
+# code-server runs in the enclosure of each Proto (ADR 0031): a container of the image of the enclosures (enclosure
+# role), which installs this version, started on demand by the Observatory through nebula code-server start.
 # Pinned on purpose: bump the version and the checksums together, by hand. The checksums are the
 # digests GitHub shows for the assets of the release (gh release view --repo coder/code-server).
 code_server_version: 4.139.1
@@ -8,26 +10,36 @@ code_server_checksums:
 code_server_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
 code_server_deb: "code-server_{{ code_server_version }}_{{ code_server_arch }}.deb"
 code_server_url: "https://github.com/coder/code-server/releases/download/v{{ code_server_version }}/{{ code_server_deb }}"
-code_server_download_dir: /var/cache/nebula
 
-# code-server runs as dev, with the unit the package ships (code-server@<user>).
-code_server_user: dev
-code_server_service: "code-server@{{ code_server_user }}.service"
-code_server_config: "/home/{{ code_server_user }}/.config/code-server/config.yaml"
-
-# Served by Traefik on code.<domain>, on the entry point of the Devices only (WireGuard).
+# Served by Traefik on code.<domain>/<proto>/, on the entry point of the Devices only (WireGuard).
 code_server_host: "code.{{ nebula_domain }}"
-code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
 # Lets the Devices only in: a container that reaches Traefik, or the server itself, is refused (ADR 0017).
 code_server_middleware: "{{ traefik_devices_middleware }}"
 
-# code-server listens on the server side of the network of the services of the Devices, which
-# Traefik alone joins (ADR 0024): no container of a Proto reaches it, even directly. Never on
-# loopback (out of reach of Traefik) nor on a public address. The address is read from Docker: if
-# that network is ever recreated, run the code_server role again.
-code_server_network: "{{ traefik_devices_network }}"
-# The comment of its rule in the firewall, and the ones it had before, removed when found.
-code_server_ufw_comment: code-server from Traefik
+# The settings of the code-server of every Proto: the SHA-256 digest of the one password (ADR 0010), mounted read only
+# into each code-server, readable by root and by the root of the containers alone (userns-remap), never by an
+# enclosure of a session, which does not mount it.
+code_server_settings: /etc/nebula/code-server/config.yaml
+code_server_settings_group: "{{ docker_userns_uid }}"
+# How long a code-server stays without a Device on it before it stops itself, in seconds (more than 60, as code-server
+# demands): its container goes, the extensions and settings stay in the home of the enclosure of its Proto.
+code_server_idle_timeout: 1800
+
+# What code.<domain> serves out of the prefix of a running code-server, to the Devices alone: a redirection to the page
+# of the Proto in the Observatory (code.<domain>/<proto>/... while its code-server is stopped), or to its list of the
+# Protos. A file route, below the routes of the code-servers, which come from the labels of their containers.
+code_server_route: "{{ traefik_dynamic_dir }}/code-server.yml"
+code_server_observatory_url: "https://{{ observatory_host }}"
+
+# The single code-server that ran on the server as dev, before ADR 0031: its unit, its package, its settings, its
+# drop-in and its rules in the firewall go.
+code_server_former_user: dev
+code_server_former_service: "code-server@{{ code_server_former_user }}.service"
+code_server_former_paths:
+  - "/etc/systemd/system/{{ code_server_former_service }}.d"
+  - "/home/{{ code_server_former_user }}/.config/code-server/config.yaml"
+  - "/var/cache/nebula/{{ code_server_deb }}"
 code_server_former_ufw_comments:
+  - code-server from Traefik
   - code-server from the proxy network
-code_server_port: 8080
+code_server_former_port: 8080

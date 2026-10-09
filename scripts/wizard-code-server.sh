@@ -184,7 +184,7 @@ finish() {
 
 
 # Human steps of code-server: the DNS token of Traefik and the password of code-server in the
-# Vault, the DNS records of the Devices, Traefik and code-server on the server, first login,
+# Vault, the DNS records of the Devices, Traefik and the settings of code-server on the server, first answer,
 # verification. Run it from the Mac, connected to the WireGuard VPN, after
 # scripts/wizard-cloudflare.sh, at any time: it keeps what is already done.
 #
@@ -245,12 +245,13 @@ banner "Nebula · code-server, in HTTPS through WireGuard"
 
 # ── What and why ─────────────────────────────────────────────────────────
 stage "What we are about to do"
-say "VS Code in the browser will open on ${BOLD}https://$CODE${RESET}, from your Devices only:"
+say "VS Code in the browser will open on ${BOLD}https://$CODE/<proto>/${RESET}, from your Devices only:"
 step "${BOLD}$CODE${RESET} and ${BOLD}nebula.$DOMAIN${RESET} point to 10.8.0.1, the address of the"
 say "    server in the VPN: outside the VPN, nothing answers;"
 step "${BOLD}Traefik${RESET} gets a certificate for *.$DOMAIN from Let's Encrypt, by writing a DNS"
 say "    record at Cloudflare: no port to open for that;"
-step "${BOLD}code-server${RESET} runs as dev and asks for a password."
+step "${BOLD}code-server${RESET} runs in the enclosure of each Proto, started from the Observatory, and asks"
+say "    for a password, the same for every Proto."
 say ""
 say "Two secrets go in the Vault:"
 step "a ${BOLD}DNS token${RESET}, limited to the DNS of $DOMAIN. It goes to the server, for Traefik."
@@ -354,10 +355,10 @@ fi
 pause "Press Enter to continue"
 
 # ── Server ───────────────────────────────────────────────────────────────
-stage "Start Traefik in HTTPS and code-server on the server (Ansible)"
+stage "Start Traefik in HTTPS and set up code-server (Ansible)"
 say "The main playbook, limited to two roles, goes through WireGuard:"
 step "traefik: the entry point of the Devices on 10.8.0.1:443, and the certificate;"
-step "code_server: code-server as dev, behind Traefik on $CODE."
+step "code_server: the settings of the code-server of each Proto, and the route of $CODE."
 note "Traefik restarts: the Previews pause for a few seconds."
 say ""
 if ! confirm "Run ansible-playbook site.yml --tags traefik,code_server now?"; then
@@ -370,7 +371,7 @@ fi
 pause "Done. Press Enter to continue"
 
 # ── First login ──────────────────────────────────────────────────────────
-stage "First login to code-server"
+stage "First answer of $CODE"
 # Before its record existed, code.<domain> fell under the wildcard, through Cloudflare: a resolver
 # may still hold that answer for a few minutes (Cloudflare then shows error 1002).
 say "Waiting for this Mac to resolve $CODE to 10.8.0.1..."
@@ -388,16 +389,16 @@ else
   say "    sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
 fi
 note "The first certificate can take a minute or two: if the browser warns, wait and reload."
-open_url "https://$CODE/?folder=/home/dev"
-step "Type the password of code-server."
-step "VS Code opens on ${BOLD}/home/dev${RESET}: the folder given by ?folder= in the address."
-say "    Any folder of the server opens the same way, a Proto for instance:"
-say "    https://$CODE/?folder=/home/dev/protos/<name>"
-step "Try it on your phone too, with its WireGuard tunnel on."
+open_url "https://$CODE/"
+step "The browser goes from $CODE to the Observatory, ${BOLD}nebula.$DOMAIN${RESET}, which answers once its"
+say "    own wizard has run: until then, the browser shows that it cannot reach it. That is expected."
+step "code-server itself opens from the page of a Proto in the Observatory, on"
+say "    https://$CODE/<proto>/: it asks for the password, starts in the enclosure of the Proto,"
+say "    and stops itself after half an hour without a Device on it."
 say ""
 note "If $CODE does not resolve on a network, its router may refuse DNS answers with a private"
 note "address (DNS rebinding protection): allow $DOMAIN there, or use another DNS server."
-pause "Press Enter when VS Code is open"
+pause "Press Enter when the certificate of $CODE is accepted"
 
 # ── Verify ───────────────────────────────────────────────────────────────
 stage "Full verification"
@@ -409,10 +410,11 @@ if [[ -n "${NEBULA_INSTALL_WIZARD:-}" ]]; then
 fi
 say "The verification playbook checks what was promised, among the rest:"
 step "$CODE and nebula.$DOMAIN resolve to 10.8.0.1;"
-step "$CODE answers in HTTPS with a valid certificate, and asks for the password;"
-step "code-server opens the folder given in the address;"
+step "$CODE answers in HTTPS with a valid certificate;"
+step "the code-server of a test Proto opens from the Observatory, asks for the password, sees its Proto alone,"
+say "    and stops itself once idle;"
 step "Cloudflare does not serve $CODE, and no TCP port answers on the public IP."
-note "Keep the WireGuard tunnel active on the Mac during this test (about two minutes)."
+note "Keep the WireGuard tunnel active on the Mac during this test."
 say ""
 if ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
   printf '\n  %s✓%s Everything is verified.\n' "$GREEN" "$RESET"

@@ -8,20 +8,20 @@ traefik_image: traefik:v3.7.13
 traefik_container: traefik
 traefik_network: "{{ docker_proxy_network }}"
 
-# The services of the Devices (code-server, the Observatory) listen on the server side of this
+# The Observatory, the service of the Devices on the server, listens on the server side of this
 # network, which Traefik alone joins: no Proto is ever connected to it, so no container of a Proto
 # reaches them, even directly (ADR 0024). Traefik keeps the proxy network as its default gateway.
 traefik_devices_network: devices
 
 traefik_config: /etc/traefik/traefik.yml
 
-# The services of the Devices (code-server, then the Observatory) are served in HTTPS on the
+# The services of the Devices (the code-server of each Proto, the Observatory) are served in HTTPS on the
 # WireGuard address of the server only: nothing reaches them from the public IP (ADR 0002).
 traefik_wireguard_address: 10.8.0.1
 traefik_wireguard_service: wg-quick@wg0.service
 
-# Routes that are not containers (code-server runs on the server itself): one file per service,
-# written by its role, read again by Traefik as soon as it changes.
+# Routes that are not labels of containers (the Observatory, the route of code.<domain> out of a
+# code-server): one file per service, written by its role, read again by Traefik as soon as it changes.
 traefik_dynamic_dir: /etc/traefik/dynamic
 
 # A container of the proxy network, or of the network of a Proto, reaches port 443 of Traefik too:

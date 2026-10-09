@@ -9,148 +9,89 @@
       scripts/wizard-code-server.sh walks you through it.
     quiet: true
 
-- name: Create the download directory of Nebula
+- name: Check that a code-server stops itself after more than a minute idle
+  ansible.builtin.assert:
+    that: code_server_idle_timeout | int > 60
+    fail_msg: "code_server_idle_timeout must be more than 60 seconds: code-server refuses less"
+    quiet: true
+
+# --- The code-server of every Proto (ADR 0031) ---------------------------------------------
+
+- name: Create the folder of the settings of code-server
   ansible.builtin.file:
-    path: "{{ code_server_download_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  register: code_server_download_dir_created
-
-# In --check mode on a fresh server, the directory does not exist: nothing to download into.
-- name: Download the package of code-server
-  ansible.builtin.get_url:
-    url: "{{ code_server_url }}"
-    dest: "{{ code_server_download_dir }}/{{ code_server_deb }}"
-    checksum: "{{ code_server_checksums[code_server_arch] }}"
-    owner: root
-    group: root
-    mode: "0644"
-  register: code_server_download
-  when: not (ansible_check_mode and code_server_download_dir_created is changed)
-
-# In --check mode, a new package was not downloaded: nothing to install yet.
-- name: Install code-server
-  ansible.builtin.apt:
-    deb: "{{ code_server_download_dir }}/{{ code_server_deb }}"
-  when: not ansible_check_mode or (code_server_download is not skipped and code_server_download is not changed)
-  notify: Restart code-server
-
-- name: Read the network of the services of the Devices
-  community.docker.docker_network_info:
-    name: "{{ code_server_network }}"
-  register: code_server_network_info
-  when: docker_available | default(true)
-
-# On a fresh server in --check mode, Docker and the network do not exist yet.
-- name: Note where code-server listens and who may reach it
-  ansible.builtin.set_fact:
-    code_server_address: "{{ code_server_network_info.network.IPAM.Config[0].Gateway | default('') }}"
-    code_server_clients: "{{ code_server_network_info.network.IPAM.Config[0].Subnet | default('') }}"
-
-- name: Configure code-server
-  when: code_server_address | length > 0
-  block:
-    # Both levels belong to dev: ~/.config may not exist yet.
-    - name: Create the configuration directory of code-server
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        owner: "{{ code_server_user }}"
-        group: "{{ code_server_user }}"
-        mode: "0700"
-      loop:
-        - "{{ code_server_config | dirname | dirname }}"
-        - "{{ code_server_config | dirname }}"
-
-    # Only a SHA-256 digest of the password reaches the server (ADR 0010).
-    - name: Write the configuration of code-server
-      ansible.builtin.template:
-        src: config.yaml.j2
-        dest: "{{ code_server_config }}"
-        owner: "{{ code_server_user }}"
-        group: "{{ code_server_user }}"
-        mode: "0600"
-      diff: false
-      notify: Restart code-server
-
-    # code-server listened on the proxy network before (ADR 0024): the rules of its former networks
-    # go, and any other one of code-server for an address it no longer listens on.
-    - name: Read the rules of the firewall
-      ansible.builtin.command: ufw show added
-      register: code_server_ufw_rules
-      changed_when: false
-      check_mode: false
-
-    - name: Remove the rules of code-server for a former network
-      community.general.ufw:
-        rule: allow
-        direction: in
-        from_ip: "{{ item | regex_search(' from (\\S+) ', '\\1') | first }}"
-        to_ip: "{{ item | regex_search(' to (\\S+) ', '\\1') | first }}"
-        port: "{{ code_server_port | string }}"
-        proto: tcp
-        delete: true
-      loop: >-
-        {{ code_server_ufw_rules.stdout_lines
-           | select('search', " comment '(" ~ (([code_server_ufw_comment] + code_server_former_ufw_comments) | map('regex_escape') | join('|')) ~ ")'$")
-           | reject('search', ' from ' ~ (code_server_clients | regex_escape) ~ ' to ' ~ (code_server_address | regex_escape) ~ ' ')
-           | list }}
-
-    # UFW refuses incoming traffic, containers included: let the network of the services of the
-    # Devices, so Traefik alone, reach code-server (ADR 0024).
-    - name: Let Traefik reach code-server
-      community.general.ufw:
-        rule: allow
-        direction: in
-        from_ip: "{{ code_server_clients }}"
-        to_ip: "{{ code_server_address }}"
-        port: "{{ code_server_port | string }}"
-        proto: tcp
-        comment: "{{ code_server_ufw_comment }}"
-
-    - name: Route code.<domain> to code-server, for the Devices only
-      ansible.builtin.template:
-        src: code-server.route.yml.j2
-        dest: "{{ code_server_route }}"
-        owner: root
-        group: root
-        mode: "0644"
-
-# code-server listens on the network of the services of the Devices, which Docker creates when it
-# starts.
-- name: Create the drop-in directory of code-server
-  ansible.builtin.file:
-    path: "/etc/systemd/system/{{ code_server_service }}.d"
+    path: "{{ code_server_settings | dirname }}"
     state: directory
     owner: root
     group: root
     mode: "0755"
 
-- name: Start code-server after Docker
-  ansible.builtin.copy:
-    content: |
-      # Managed by Ansible (nebula-forge) — do not edit by hand
-      # code-server listens on a network of Docker, which Docker creates: start it after Docker.
-      [Unit]
-      Wants=docker.service
-      After=docker.service
-    dest: "/etc/systemd/system/{{ code_server_service }}.d/nebula.conf"
+# Only a SHA-256 digest of the password reaches the server (ADR 0010). The root of the containers reads it in each
+# code-server, by its group: neither dev nor an enclosure of a session mounts it. A running code-server reads a new
+# password once started again: nebula code-server stop, or idle.
+- name: Write the settings of code-server
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ code_server_settings }}"
+    owner: root
+    group: "{{ code_server_settings_group }}"
+    mode: "0640"
+  diff: false
+
+# Read again by Traefik as soon as it changes: no restart.
+- name: Send what code.<domain> serves out of a running code-server to the Observatory, for the Devices only
+  ansible.builtin.template:
+    src: code-server.route.yml.j2
+    dest: "{{ code_server_route }}"
     owner: root
     group: root
     mode: "0644"
-  notify: Restart code-server
 
-- name: Check whether code-server is installed
+# --- The single code-server that ran on the server as dev, before ADR 0031 -------------------
+
+- name: Check whether the former code-server of the server is installed
   ansible.builtin.stat:
     path: /usr/bin/code-server
-  register: code_server_binary
+  register: code_server_former_binary
 
-- name: Start code-server now and at every boot
+- name: Stop the former code-server of the server for good
   ansible.builtin.systemd_service:
-    name: "{{ code_server_service }}"
-    enabled: true
-    state: started
-    daemon_reload: true
-  when: code_server_binary.stat.exists
+    name: "{{ code_server_former_service }}"
+    state: stopped
+    enabled: false
+  when: code_server_former_binary.stat.exists
+
+- name: Remove the package of the former code-server of the server
+  ansible.builtin.apt:
+    name: code-server
+    state: absent
+    purge: true
+  when: code_server_former_binary.stat.exists
+
+# Its drop-in, its settings and their digest of the password, and its package.
+- name: Remove what the former code-server of the server left
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ code_server_former_paths }}"
+  notify: Make systemd forget the former code-server of the server
+
+- name: Read the rules of the firewall
+  ansible.builtin.command: ufw show added
+  register: code_server_ufw_rules
+  changed_when: false
+  check_mode: false
+
+# Traefik reaches each code-server on its own network: nothing listens for it on the server any more.
+- name: Remove the rules of the former code-server of the server from the firewall
+  community.general.ufw:
+    rule: allow
+    direction: in
+    from_ip: "{{ item | regex_search(' from (\\S+) ', '\\1') | first }}"
+    to_ip: "{{ item | regex_search(' to (\\S+) ', '\\1') | first }}"
+    port: "{{ code_server_former_port | string }}"
+    proto: tcp
+    delete: true
+  loop: >-
+    {{ code_server_ufw_rules.stdout_lines
+       | select('search', " comment '(" ~ (code_server_former_ufw_comments | map('regex_escape') | join('|')) ~ ")'$")
+       | list }}
