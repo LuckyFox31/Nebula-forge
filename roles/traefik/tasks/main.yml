@@ -119,6 +119,8 @@
     image: "{{ traefik_image }}"
     restart_policy: unless-stopped
     userns_mode: host
+    # In the slice of the platform: its memory protected, its weight on the processor high (ADR 0032).
+    cgroup_parent: "{{ resources_platform_slice }}"
     networks:
       - name: "{{ traefik_network }}"
       - name: "{{ traefik_devices_network }}"

@@ -36,6 +36,7 @@ type Verb =
   | "deny"
   | "grant"
   | "revoke"
+  | "set"
   | "docker"
   | "nebula";
 
@@ -93,6 +94,7 @@ const VERBS: Record<ActivityAction, Verb> = {
   "privileged-deny": "deny",
   "privileged-grant": "grant",
   "privileged-revoke": "revoke",
+  "memory-limit": "set",
   docker: "docker",
   nebula: "nebula",
 };
@@ -141,6 +143,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
     return t(proto === null ? `activity.subjects.global${file}` : `activity.subjects.proto${file}`, { proto });
   }
   if (isPrivilegedAction(action)) return t(`activity.subjects.${PRIVILEGED_SUBJECTS[action]}`, { proto });
+  if (action === "memory-limit") return t("activity.subjects.memoryLimit", { proto });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });

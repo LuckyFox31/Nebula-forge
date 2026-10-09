@@ -53,6 +53,9 @@ const past = [
   { at: now - 24 * HOUR, action: "privileged-approve", proto: "notes", service: null, reason: "its app runs the code of its users in containers of their own: Docker in Docker", result: "succeeded", error: null },
   { at: now - 20 * HOUR, action: "expose", proto: "shop", service: "api", result: "succeeded", error: null },
   { at: now - 7 * HOUR, action: "pulsar-create", proto: "shop", service: null, pulsar: "deps-update", result: "succeeded", error: null },
+  // The owner gave shop more memory than the default, and held atlas to 2 GiB (ADR 0032).
+  { at: now - 6 * HOUR, action: "memory-limit", proto: "shop", service: null, result: "succeeded", error: null },
+  { at: now - 6 * HOUR + MINUTE, action: "memory-limit", proto: "atlas", service: null, result: "succeeded", error: null },
   { at: now - 5 * HOUR, action: "volume-delete", proto: null, service: null, volumes: ["atlas_pgdata"], result: "failed", error: "atlas_pgdata is used by the running container atlas-db-1: stop its Proto, then delete it" },
   { at: now - 4 * HOUR, action: "guest-invite", proto: null, service: null, guest: "alice@client.example", protos: ["shop"], result: "succeeded", error: null },
   { at: now - 3 * HOUR, action: "stop", proto: "blog", service: null, result: "succeeded", error: null },

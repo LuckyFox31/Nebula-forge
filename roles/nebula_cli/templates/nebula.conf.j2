@@ -61,3 +61,10 @@ code_server_host = {{ nebula_cli_code_server_host }}
 code_server_config = {{ nebula_cli_code_server_settings }}
 code_server_middleware = {{ nebula_cli_code_server_middleware }}
 code_server_idle_timeout = {{ nebula_cli_code_server_idle_timeout }}
+# The resources of the Protos (ADR 0032): the slice of each Proto is <slices_parent>-<proto>.slice; its ceiling of memory
+# is the default one, a size or a share of the memory of the server, unless nebula proto limit wrote its own in
+# limits_file. The enclosures have this score for the killer of the kernel.
+slices_parent = {{ nebula_cli_slices_parent }}
+proto_memory_default = {{ nebula_cli_proto_memory_default }}
+limits_file = {{ nebula_cli_limits_file }}
+oom_score_adj = {{ nebula_cli_oom_score_adj }}

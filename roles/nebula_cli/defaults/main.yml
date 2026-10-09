@@ -53,6 +53,15 @@ nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
 # creation of a Proto, never mounted in an enclosure, and backed up (backup role).
 nebula_cli_privileged_file: /home/dev/.config/nebula/privileged.json
 
+# The resources of the Protos (ADR 0032): the slice of each Proto, a child of this one, holds its enclosure and its
+# containers, under the default ceiling of memory or its own, which nebula proto limit writes in this file, backed up;
+# root gives them to systemd (resources role). The enclosures have the score of the containers of the Protos for the
+# killer of the kernel.
+nebula_cli_limits_file: /home/dev/.config/nebula/limits.json
+nebula_cli_slices_parent: "{{ resources_protos_slice | regex_replace('[.]slice$', '') }}"
+nebula_cli_proto_memory_default: "{{ resources_proto_memory_max }}"
+nebula_cli_oom_score_adj: "{{ resources_proto_oom_score_adj }}"
+
 # The configuration of Claude (ADR 0021): nebula config writes the CLAUDE.md and the settings.json of
 # dev, global or of a Proto, for the Observatory. It never changes what the claude role enforces in
 # ~/.claude/settings.json (claude_settings), and merges it into each write.

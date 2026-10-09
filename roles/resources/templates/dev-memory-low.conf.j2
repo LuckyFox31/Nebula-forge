@@ -1,0 +1,5 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The Observatory and the warden, user units of {{ claude_user }}, protect their memory (ADR 0032): the kernel only grants
+# it when each ancestor of theirs protects as much.
+[{{ 'Service' if item.endswith('.service') else 'Slice' }}]
+MemoryLow={{ resources_dev_memory_low }}

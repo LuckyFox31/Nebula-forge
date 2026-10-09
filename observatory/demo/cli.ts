@@ -1,4 +1,5 @@
-import type { CliProto, PreviewProposal, PrivilegeVerb, ProtoService } from "../shared/protos.ts";
+import { MIN_PROTO_MEMORY, type CliProto, type PreviewProposal, type PrivilegeVerb, type ProtoService } from "../shared/protos.ts";
+import { DEMO_MEMORY, DEMO_PROTO_MEMORY } from "./data.ts";
 import { inUse } from "../shared/docker.ts";
 import { PULSAR_MODELS, type CliPulsar, type PulseStatus } from "../shared/pulsars.ts";
 import { pulseReport } from "./data.ts";
@@ -67,6 +68,8 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "code-server start":
     case "code-server stop":
       return codeServer(state, words[1]!, names[0]!);
+    case "proto limit":
+      return limit(state, names[0]!, flags.includes("--default") ? null : Number(option("memory")));
     case "privileged approve":
     case "privileged deny":
     case "privileged grant":
@@ -203,10 +206,27 @@ function createProto(state: DemoState, name: string): string {
     previews: [],
     session: "active",
     github: `${GITHUB}/${name}`,
+    memory: { limit: DEMO_PROTO_MEMORY, custom: false, default: DEMO_PROTO_MEMORY, used: null, oom_kills: 0 },
     ports: {},
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
   return `Created the Proto ${name}: its Claude session is ready.\n`;
+}
+
+/** The ceiling of memory of a Proto, its own or the default one again, with the refusals of the real CLI. */
+function limit(state: DemoState, name: string, memory: number | null): string {
+  const proto = findProto(state, name);
+  const current = proto.memory ?? { limit: DEMO_PROTO_MEMORY, custom: false, default: DEMO_PROTO_MEMORY, used: null, oom_kills: 0 };
+  if (memory !== null && !(Number.isSafeInteger(memory) && memory >= MIN_PROTO_MEMORY)) {
+    throw new DemoError(`${memory} is too little for a Proto: its enclosure needs 512.0 MiB at least`);
+  }
+  if (memory !== null && memory > DEMO_MEMORY) {
+    throw new DemoError(`${(memory / 2 ** 30).toFixed(1)} GiB is more than the memory of the server, ${(DEMO_MEMORY / 2 ** 30).toFixed(1)} GiB`);
+  }
+  proto.memory = { ...current, limit: memory ?? DEMO_PROTO_MEMORY, custom: memory !== null };
+  return memory === null
+    ? `${name} has the default ceiling of memory again: ${(DEMO_PROTO_MEMORY / 2 ** 30).toFixed(1)} GiB\n`
+    : `${name} has a ceiling of memory of ${(memory / 2 ** 30).toFixed(1)} GiB, its enclosure and its containers together\n`;
 }
 
 /** What the owner decides of a Privileged Proto, with the refusals of the real CLI. */

@@ -2,17 +2,19 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ShieldQuestion, TriangleAlert } from "@lucide/vue";
+import { MemoryStick, ShieldQuestion, TriangleAlert } from "@lucide/vue";
 import { type Guest, hasLostAccess } from "../../../shared/guests";
+import { memoryAlert } from "../../../shared/protos";
 import ExtendGuestDialog from "@/components/guests/ExtendGuestDialog.vue";
 import LostAccessAlert from "@/components/guests/LostAccessAlert.vue";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatRelative } from "@/lib/format";
+import { formatRelative, formatShare } from "@/lib/format";
 import { useGuestsStore } from "@/stores/guests";
 import { useProtosStore } from "@/stores/protos";
 
 // What needs the owner, shown only while something does: the requests to make a Proto a Privileged Proto (ADR 0030),
-// decided on the page of each Proto, and the Guests whose access ended while they still have Protos.
+// decided on the page of each Proto, the Protos that reached their ceiling of memory, or nearly (ADR 0032), and the
+// Guests whose access ended while they still have Protos.
 const { t } = useI18n();
 const guests = useGuestsStore();
 const protos = useProtosStore();
@@ -22,6 +24,7 @@ const extending = ref(false);
 const chosen = ref<Guest | null>(null);
 const lost = computed(() => (guests.view?.guests ?? []).filter((guest) => hasLostAccess(guest, now.value)));
 const requests = computed(() => (protos.protos ?? []).filter((proto) => proto.privileged_request));
+const full = computed(() => (protos.protos ?? []).filter((proto) => memoryAlert(proto.memory)));
 
 function extend(guest: Guest) {
   chosen.value = guest;
@@ -33,7 +36,7 @@ onUnmounted(() => clearInterval(ticker));
 </script>
 
 <template>
-  <Card v-if="lost.length > 0 || requests.length > 0" class="gap-3 border-warning/40 card-elevated">
+  <Card v-if="lost.length > 0 || requests.length > 0 || full.length > 0" class="gap-3 border-warning/40 card-elevated">
     <CardHeader>
       <CardTitle class="flex items-center gap-2">
         <TriangleAlert class="size-4 text-warning" aria-hidden="true" />
@@ -57,6 +60,21 @@ onUnmounted(() => clearInterval(ticker));
           {{ t(`activity.origins.${proto.privileged_request!.origin}`) }} · {{ formatRelative(Date.parse(proto.privileged_request!.at), now) }}
         </span>
       </RouterLink>
+      <template v-if="full.length > 0">
+        <p class="text-sm text-muted-foreground">{{ t("alerts.memoryLimits") }}</p>
+        <RouterLink
+          v-for="proto in full"
+          :key="`memory-${proto.name}`"
+          :to="{ name: 'proto', params: { name: proto.name } }"
+          class="flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted/60"
+        >
+          <MemoryStick class="size-4 shrink-0 text-warning" aria-hidden="true" />
+          <span v-if="memoryAlert(proto.memory) === 'killed'">
+            {{ t("alerts.memoryKilled", { name: proto.name, count: proto.memory!.oom_kills }, proto.memory!.oom_kills) }}
+          </span>
+          <span v-else>{{ t("alerts.memoryNear", { name: proto.name, share: formatShare(proto.memory!.used ?? 0, proto.memory!.limit ?? 1) }) }}</span>
+        </RouterLink>
+      </template>
       <template v-if="lost.length > 0">
         <p class="text-sm text-muted-foreground">
           {{ t("alerts.lostAccess") }}

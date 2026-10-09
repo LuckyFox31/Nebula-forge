@@ -169,6 +169,18 @@ describe("demo nebula CLI", () => {
     expect(((await refused.json()) as { error: string }).error).toBe("atlas is not a Privileged Proto");
   });
 
+  it("gives each Proto its memory, one at its ceiling, and sets a ceiling then the default one again", async () => {
+    const protosOf = async () => ((await (await request("/api/protos")).json()) as ProtosState).protos;
+    const atlas = (await protosOf()).find((proto) => proto.name === "atlas")!;
+    expect(atlas.memory).toMatchObject({ custom: true, limit: 2 * 2 ** 30, oom_kills: 3 });
+    expect((await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: 4 * 2 ** 30 } })).status).toBe(200);
+    expect((await protosOf()).find((proto) => proto.name === "blog")!.memory).toMatchObject({ custom: true, limit: 4 * 2 ** 30 });
+    expect((await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: null } })).status).toBe(200);
+    expect((await protosOf()).find((proto) => proto.name === "blog")!.memory).toMatchObject({ custom: false, limit: 8 * 2 ** 30 });
+    const refused = await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: 64 * 2 ** 30 } });
+    expect(((await refused.json()) as { error: string }).error).toBe("64.0 GiB is more than the memory of the server, 16.0 GiB");
+  });
+
   it("creates a Pulsar, which then shows with the others", async () => {
     const response = await request("/api/protos/notes/pulsars", {
       method: "POST",

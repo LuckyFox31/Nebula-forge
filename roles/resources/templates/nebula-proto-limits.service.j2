@@ -1,0 +1,16 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Gives systemd the ceilings of memory of the Protos that {{ claude_user }} wrote with nebula proto limit (ADR 0032): started at
+# boot, and by {{ resources_limits_path }} at each change of {{ resources_limits_file }}.
+#   journalctl -u {{ resources_limits_service }}
+[Unit]
+Description=Nebula: give systemd the ceilings of memory of the Protos
+
+[Service]
+Type=oneshot
+ExecStart={{ resources_limits_binary }}
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

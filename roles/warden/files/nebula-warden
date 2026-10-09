@@ -34,6 +34,12 @@ and refuses everything else:
   cannot read them: the Docker of the server refuses their network of the server and their extended rights
   itself (docker role, ADR 0026).
 
+Each container the warden creates for a Proto, for one of its Pulses, or for its code-server, goes into the slice of
+systemd of that Proto, <slices_parent>-<proto>.slice (its dashes as underscores), where its enclosure and its
+code-server run too: the ceiling of memory of the Proto holds them all, and a container that would go beyond it is
+killed, never another Proto nor the platform. Its score for the killer of the kernel is raised, so that a container of
+a Proto goes first when the server lacks memory (ADR 0032). A compose file may name no other control group.
+
 The enclosure of the Proto, the container its Claude session runs in (nebula session run), and its code-server
 (nebula code-server start) are of no project: the Proto never reaches them. When a container of the project starts,
 the warden joins those of them that run to the networks of the project that container is on, so that Claude and the
@@ -196,6 +202,7 @@ PLATFORM_PROTO_ACTIONS = {
     "delete": "a Proto is deleted from the Observatory alone",
     "migrate": "the platform alone migrates the Protos",
     "logs": "docker compose logs prints them, in the folder of the Proto",
+    "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
@@ -225,6 +232,13 @@ PRIVILEGED_NOTE = ("If {proto} truly needs it, ask for a Privileged Proto, which
 # What Docker refuses to a container in the users of userns-remap: a container of a Privileged Proto that asks for it runs
 # in the users of the server, as before userns-remap, unless it chooses its own (ADR 0030).
 USERNS_HOST = "host"
+
+# The resources of a Proto (ADR 0032): its slice of systemd, a child of this one, holds its enclosure and every container
+# of its project and of its Pulses, under its ceiling of memory; and their score for the killer of the kernel, raised so
+# that a container of a Proto goes before the platform. The dashes of a Proto name become underscores: a dash in the name
+# of a slice makes a slice of a slice. A Proto name holds no underscore, so no two Protos share a slice.
+SLICES_PARENT = "nebula-protos"
+OOM_SCORE_ADJ = 500
 
 # What the warden reads at once: a request or a response it rewrites, a line of their head.
 MAX_BODY = 16 * 1024 * 1024
@@ -268,11 +282,19 @@ def load_config():
             "nebula_cli": section["nebula_cli"],
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
             "privileged_file": pathlib.Path(section["privileged_file"]),
+            "slices_parent": section.get("slices_parent", SLICES_PARENT),
+            "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
     except KeyError as missing:
         sys.exit(f"nebula-warden: {path} lacks {missing} in its [warden] section")
     except ValueError as error:
         sys.exit(f"nebula-warden: {path} mistypes a setting of its [warden] section: {error}")
+
+
+def proto_slice(proto, config):
+    """The slice of systemd of a Proto, as nebula names it: that of its Pulses (<proto>.<pulsar>) and of its other
+    containers (<proto>+<role>, code-server) too."""
+    return f"{config['slices_parent']}-{re.split(r'[.+]', proto)[0].replace('-', '_')}.slice"
 
 
 def log(message):
@@ -451,6 +473,8 @@ class Scope:
         self.enclosure_names = [config["enclosure_container"].format(proto=self.name)]
         if pulsar is None:
             self.enclosure_names.append(config["code_server_container"].format(proto=proto))
+        # A Pulse, and what the code-server creates, count in the resources of its Proto.
+        self.slice = proto_slice(proto, config)
 
     # The Docker of the server, asked by the warden itself.
     def docker(self, method, path, body=None):
@@ -622,10 +646,12 @@ class Scope:
                                    ("CapAdd", "cap_add", "gives the container powers of root on the server"),
                                    ("Devices", "devices", "gives the container devices of the server"),
                                    ("DeviceCgroupRules", "device_cgroup_rules", "lets the container use devices of the server"),
-                                   ("DeviceRequests", "devices", "gives the container devices of the server (GPUs)"),
-                                   ("CgroupParent", "cgroup_parent", "chooses the control group of the container, out of the Proto")):
+                                   ("DeviceRequests", "devices", "gives the container devices of the server (GPUs)")):
             if host.get(field):
                 yield key, reason, "remove it"
+        if host.get("CgroupParent") not in (None, "", self.slice):
+            yield ("cgroup_parent", "chooses the control group of the container, out of the Proto and its ceiling of memory",
+                   "remove it: the warden puts every container of the Proto in its slice")
         mode = host.get("NetworkMode") or "default"
         if mode in ("host", "bridge", "default"):
             reason = ("puts the container on the network of the server" if mode == "host"
@@ -862,15 +888,21 @@ def create_container(exchange, match):
     service = labels.get(SERVICE_LABEL)
     name = exchange.query.get("name", [""])[-1] or service or "without a name"
     project_refusal("container", name, labels, scope)
+    host = dict(body.get("HostConfig") or {})
     if scope.privileged():
-        host = body.get("HostConfig") or {}
         if not host.get("UsernsMode") and needs_host_users(host):
-            body["HostConfig"] = {**host, "UsernsMode": USERNS_HOST}
-            exchange.body = json.dumps(body).encode()
-        return
-    lines = [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
-    if lines:
-        raise Refusal(refused_creation("container", name, scope.proto, lines), service)
+            host["UsernsMode"] = USERNS_HOST
+    else:
+        lines = [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
+        if lines:
+            raise Refusal(refused_creation("container", name, scope.proto, lines), service)
+    # The resources of the Proto (ADR 0032), a Privileged Proto included: its slice, under its ceiling of memory, and a
+    # score that makes the killer of the kernel take a container of a Proto first. A higher score asked is kept.
+    host["CgroupParent"] = scope.slice
+    asked = host.get("OomScoreAdj")
+    host["OomScoreAdj"] = max(asked if isinstance(asked, int) else 0, scope.config["oom_score_adj"])
+    body["HostConfig"] = host
+    exchange.body = json.dumps(body).encode()
 
 
 def create_exec(exchange, match):
