@@ -95,17 +95,20 @@ describe("list of the Protos", () => {
     expect(fake.calls()).toEqual(["proto list --json"]);
   });
 
-  it("links to code-server opened on the folder of each Proto", async () => {
+  it("links each Proto to its own code-server, under its name, opened on its folder", async () => {
     const { cookie } = await signIn();
-    fake.setProtos([proto(), proto({ name: "blog", path: "/home/dev/protos/blog" })]);
+    fake.setProtos([proto({ code_server: "running" }), proto({ name: "blog", path: "/home/dev/protos/blog" })]);
     const { protos } = (await (await request("/api/protos", { cookie })).json()) as {
-      protos: { name: string; codeServerUrl: string }[];
+      protos: { name: string; codeServerUrl: string; code_server: string }[];
     };
     for (const { name, codeServerUrl } of protos) {
       const url = new URL(codeServerUrl);
       expect(url.origin).toBe(CODE_SERVER);
+      expect(url.pathname).toBe(`/${name}/`);
       expect(url.searchParams.get("folder")).toBe(`/home/dev/protos/${name}`);
     }
+    // Whether it runs, as the CLI tells; stopped from a CLI too old to tell.
+    expect(protos.map((entry) => entry.code_server)).toEqual(["running", "stopped"]);
   });
 
   it("gives the state of the session of the Nursery", async () => {

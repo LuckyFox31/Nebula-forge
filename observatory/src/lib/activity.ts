@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isCodeServerAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -48,6 +48,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "session-start": "start",
   "session-stop": "stop",
   "session-restart": "restart",
+  "code-server-start": "start",
+  "code-server-stop": "stop",
   create: "create",
   delete: "delete",
   "delete-with-volumes": "delete",
@@ -153,6 +155,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
   if (action === "volume-delete") return t("activity.subjects.volume", { volumes: volumes.join(", ") });
   if (action === "volume-prune") return t("activity.subjects.orphans", { volumes: volumes.join(", ") }, volumes.length);
   if (sessionAction(action)) return proto === NURSERY ? t("activity.subjects.nursery") : t("activity.subjects.session", { proto });
+  if (isCodeServerAction(action)) return t("activity.subjects.codeServer", { proto });
   if (action === "delete-with-volumes") return t("activity.subjects.withVolumes", { proto });
   // A command the Nursery asked for, on no Proto, that the warden refused (ADR 0029).
   if (action === "nebula" && proto === null) return t("activity.subjects.nursery");

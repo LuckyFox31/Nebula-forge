@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createI18n } from "vue-i18n";
+import { ACTIVITY_ORIGINS } from "../shared/activity.ts";
 import { initialLocale, LOCALES, MESSAGES } from "../src/i18n/locales.ts";
 
 // The four languages of the Observatory have exactly the same texts (ADR 0019): English is the source,
@@ -39,6 +41,17 @@ describe("locale files", () => {
     const translated = leaves(MESSAGES[locale] as Tree);
     for (const [key, text] of english) {
       expect(translated.get(key)!.split(" | ").length, `${locale}: ${key}`).toBe(text.split(" | ").length);
+    }
+  });
+});
+
+describe("the origins of Activity", () => {
+  // Activity shows activity.origins.<origin>, code-server included, whose key holds a dash.
+  it.each(LOCALES)("%s names each of them", (locale) => {
+    const i18n = createI18n({ legacy: false, locale, messages: MESSAGES, missingWarn: false, fallbackWarn: false });
+    for (const origin of ACTIVITY_ORIGINS) {
+      const key = `activity.origins.${origin}`;
+      expect(i18n.global.t(key), key).toBe(leaves(MESSAGES[locale] as Tree).get(key));
     }
   });
 });

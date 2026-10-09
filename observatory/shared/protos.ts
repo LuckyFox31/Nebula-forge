@@ -38,14 +38,19 @@ export interface CliProto {
   privileged?: boolean;
   /** The request to make it one, waiting for the owner; null without one, absent from an older CLI. */
   privileged_request?: PrivilegeRequest | null;
+  /** Whether its code-server runs (ADR 0031); absent from an older CLI. */
+  code_server?: CodeServerState;
 }
+
+/** Whether the code-server of a Proto runs: started on demand, it stops itself once idle. */
+export type CodeServerState = "running" | "stopped";
 
 /** A request to make a Proto a Privileged Proto, as nebula proto list --json gives it. */
 export interface PrivilegeRequest {
   /** Why it needs it, as the one who asked wrote it: one line. */
   reason: string;
-  /** Who asked: a terminal (cli), the Claude session of the Proto (session), or the Nursery. */
-  origin: "cli" | "session" | "nursery";
+  /** Who asked: a terminal (cli), the Claude session of the Proto (session), its code-server, or the Nursery. */
+  origin: "cli" | "session" | "code-server" | "nursery";
   /** When, in UTC. */
   at: string;
 }
@@ -67,11 +72,13 @@ export interface RestartNeeded {
 }
 
 /**
- * A Proto as the API serves it: with its link to code-server, opened on its folder, and whether its session must
- * restart; never privileged, and without a request, when an older CLI does not tell.
+ * A Proto as the API serves it: with the link to its own code-server, opened on its folder, whether that code-server
+ * runs, and whether its session must restart; never privileged, and without a request, when an older CLI does not tell.
  */
 export interface Proto extends CliProto, RestartNeeded {
+  /** https://code.<domain>/<proto>/?folder=<its folder>: served while its code-server runs (ADR 0031). */
   codeServerUrl: string;
+  code_server: CodeServerState;
   privileged: boolean;
   privileged_request: PrivilegeRequest | null;
 }

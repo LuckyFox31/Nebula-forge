@@ -151,6 +151,8 @@ const fr: Messages = {
     open: "Ouvrir {name}",
     previews: "Previews",
     code: "Code",
+    codeStop: "Arrêter le code-server de {name}",
+    codeHint: "code-server démarre à la demande, dans l'enceinte du Proto, et s'arrête de lui-même une fois inactif.",
     github: "GitHub",
   },
   errors: {
@@ -250,6 +252,7 @@ const fr: Messages = {
       privilegeDecision: "la demande de Privileged Proto de {proto}",
       privilegeGrant: "un Privileged Proto à {proto}",
       privileged: "le Privileged Proto {proto}",
+      codeServer: "le code-server de {proto}",
     },
     origins: {
       observatory: "Depuis l'Observatory",
@@ -259,6 +262,7 @@ const fr: Messages = {
       session: "Depuis sa session Claude",
       nursery: "Depuis la Nursery",
       pulse: "Depuis un Pulse",
+      "code-server": "Depuis son code-server",
     },
     guest: "Invité",
     filterProto: "Proto",

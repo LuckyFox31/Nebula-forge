@@ -153,6 +153,8 @@ const en = {
     open: "Open {name}",
     previews: "Previews",
     code: "Code",
+    codeStop: "Stop the code-server of {name}",
+    codeHint: "code-server starts on demand, in the enclosure of the Proto, and stops itself once idle.",
     github: "GitHub",
   },
   errors: {
@@ -252,6 +254,7 @@ const en = {
       privilegeDecision: "the request of {proto} for a Privileged Proto",
       privilegeGrant: "a Privileged Proto to {proto}",
       privileged: "the Privileged Proto {proto}",
+      codeServer: "the code-server of {proto}",
     },
     origins: {
       observatory: "From the Observatory",
@@ -261,6 +264,7 @@ const en = {
       session: "From its Claude session",
       nursery: "From the Nursery",
       pulse: "From a Pulse",
+      "code-server": "From its code-server",
     },
     guest: "Guest",
     filterProto: "Proto",

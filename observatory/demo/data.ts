@@ -49,6 +49,8 @@ function protos(now: number): DemoProto[] {
       previews: [preview("web", "shop", 3000), preview("api", "shop-api", 8080)],
       session: "active",
       session_started: started,
+      // Opened from the Observatory a moment ago: it stops itself once idle.
+      code_server: "running",
       github: `${GITHUB}/shop`,
       ports: { web: [3000], api: [8080, 9229], db: [5432], worker: [] },
     },

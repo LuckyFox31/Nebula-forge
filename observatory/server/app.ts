@@ -9,6 +9,7 @@ import {
   ALL_PULSARS,
   type ActionTarget,
   actionKey,
+  CODE_SERVER_ACTIONS,
   DOCKER_DISK,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
@@ -77,7 +78,7 @@ export interface AppOptions {
   publicDir?: string;
   /** The nebula CLI: found in the PATH by default. */
   cli?: string;
-  /** code-server, https://code.<domain>: each Proto links to it, opened on its folder. */
+  /** code-server, https://code.<domain>: each Proto links to its own, https://code.<domain>/<proto>/, opened on its folder. */
   codeServerUrl: string;
   /** The metrics of the server and of each Proto, sampled once a minute: live and as history. */
   metrics: Metrics;
@@ -276,6 +277,15 @@ export function createApp({
     api.post(`/sessions/:name/${action}`, (c) => {
       const proto = c.req.param("name");
       return act(c, { action: `session-${action}`, proto, service: null }, ["session", action, "--", proto]);
+    });
+  }
+
+  // The code-server of a Proto, in a container of its own (ADR 0031): started on demand, then opened by the Device at
+  // its address; it stops itself once idle, or when asked. Each start and stop is written in Activity.
+  for (const action of CODE_SERVER_ACTIONS) {
+    api.post(`/protos/:name/code-server/${action.slice("code-server-".length)}`, (c) => {
+      const proto = c.req.param("name");
+      return act(c, { action, proto, service: null }, ["code-server", action.slice("code-server-".length), "--", proto]);
     });
   }
 

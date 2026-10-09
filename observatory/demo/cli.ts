@@ -64,6 +64,9 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "session stop":
     case "session restart":
       return session(state, words[1]!, names[0]!, now);
+    case "code-server start":
+    case "code-server stop":
+      return codeServer(state, words[1]!, names[0]!);
     case "privileged approve":
     case "privileged deny":
     case "privileged grant":
@@ -329,6 +332,14 @@ function session(state: DemoState, verb: string, name: string, now: number): str
   if (verb === "stop") Object.assign(target, { session: "inactive", session_started: null });
   else if (verb === "restart" || target.session !== "active") Object.assign(target, { session: "active", session_started: new Date(now).toISOString() });
   return `The Claude session of ${name} is ${verb === "stop" ? "stopped" : "running"}.\n`;
+}
+
+function codeServer(state: DemoState, verb: string, name: string): string {
+  const proto = findProto(state, name);
+  // A start of a running code-server leaves it as it was, as the CLI does.
+  proto.code_server = verb === "start" ? "running" : "stopped";
+  const url = `https://code.${DEMO_DOMAIN}/${name}/`;
+  return verb === "start" ? `Started the code-server of ${name}: ${url}\n` : `Stopped the code-server of ${name}\n`;
 }
 
 function deleteVolume(state: DemoState, name: string): string {

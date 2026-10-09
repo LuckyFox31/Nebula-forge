@@ -22,7 +22,8 @@ export async function readProtos(cli: string, codeServerUrl: string, changes: ()
       ...proto,
       privileged: proto.privileged ?? false,
       privileged_request: proto.privileged_request ?? null,
-      codeServerUrl: codeServerLink(codeServerUrl, proto.path),
+      codeServerUrl: codeServerLink(codeServerUrl, proto.name, proto.path),
+      code_server: proto.code_server ?? "stopped",
       restartNeeded: restartNeeded(proto, Math.max(global ?? 0, protos[proto.name] ?? 0)),
     })),
     nursery: { ...nursery, restartNeeded: restartNeeded(nursery, global ?? 0) },
@@ -39,9 +40,9 @@ function restartNeeded(session: Pick<CliNursery, "session" | "session_started">,
   return !Number.isNaN(started) && started < changedAt;
 }
 
-/** code-server opened on a folder: its folder parameter. */
-function codeServerLink(codeServerUrl: string, folder: string): string {
-  const url = new URL(codeServerUrl);
+/** The code-server of a Proto, under the prefix of its name (ADR 0031), opened on its folder: its folder parameter. */
+export function codeServerLink(codeServerUrl: string, proto: string, folder: string): string {
+  const url = new URL(`${encodeURIComponent(proto)}/`, codeServerUrl.endsWith("/") ? codeServerUrl : `${codeServerUrl}/`);
   url.searchParams.set("folder", folder);
   return url.toString();
 }

@@ -94,8 +94,18 @@ describe("demo nebula CLI", () => {
     expect(protos.some((proto) => proto.error !== null)).toBe(true);
     expect(protos.some((proto) => proto.previews.length > 1)).toBe(true);
     expect(protos.some((proto) => proto.github === null)).toBe(true);
-    expect(protos.every((proto) => proto.codeServerUrl.startsWith("https://code.example.com/?folder="))).toBe(true);
+    expect(protos.every((proto) => proto.codeServerUrl.startsWith(`https://code.example.com/${proto.name}/?folder=`))).toBe(true);
+    expect(new Set(protos.map((proto) => proto.code_server))).toEqual(new Set(["running", "stopped"]));
     expect(nursery.session).toBe("active");
+  });
+
+  it("starts and stops the code-server of a Proto", async () => {
+    const codeServer = async () => (await json<ProtosState>("/api/protos")).protos.find((proto) => proto.name === "blog")!.code_server;
+    expect(await codeServer()).toBe("stopped");
+    expect((await request("/api/protos/blog/code-server/start", { method: "POST" })).status).toBe(200);
+    expect(await codeServer()).toBe("running");
+    expect((await request("/api/protos/blog/code-server/stop", { method: "POST" })).status).toBe(200);
+    expect(await codeServer()).toBe("stopped");
   });
 
   it("gives Pulsars, paused or not, each with its last Pulse, failed ones included", async () => {

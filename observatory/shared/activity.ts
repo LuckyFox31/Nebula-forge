@@ -24,6 +24,15 @@ export function sessionAction(action: ActivityAction): SessionAction | null {
   return action.startsWith("session-") ? (action.slice("session-".length) as SessionAction) : null;
 }
 
+/** The code-server of a Proto (ADR 0031): started on demand, it stops itself once idle, or when asked. */
+export const CODE_SERVER_ACTIONS = ["code-server-start", "code-server-stop"] as const;
+export type CodeServerAction = (typeof CODE_SERVER_ACTIONS)[number];
+
+/** Whether the action starts or stops the code-server of a Proto. */
+export function isCodeServerAction(action: ActivityAction): action is CodeServerAction {
+  return (CODE_SERVER_ACTIONS as readonly string[]).includes(action);
+}
+
 /** The birth and the end of a Proto: delete-with-volumes erases its volumes too, delete keeps them. */
 export const LIFECYCLE_ACTIONS = ["create", "delete", "delete-with-volumes"] as const;
 
@@ -153,11 +162,12 @@ export const DOCKER_ACTIONS = ["docker"] as const;
 /** A command of nebula the enclosure of a Proto asked for, and the warden refused (ADR 0027): written by the warden alone. */
 export const COMMAND_ACTIONS = ["nebula"] as const;
 
-/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews and the Claude sessions, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
+/** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews, the Claude sessions and the code-servers, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
   ...PREVIEW_ACTIONS,
   ...SESSION_ACTIVITY_ACTIONS,
+  ...CODE_SERVER_ACTIONS,
   ...LIFECYCLE_ACTIONS,
   ...DISK_ACTIONS,
   ...SINGLE_PULSAR_ACTIONS,
@@ -246,12 +256,13 @@ export function actionKey(target: ActionTarget): string {
 /**
  * Who asked for an action: the Observatory, which writes its own actions in Activity, a terminal through the
  * nebula CLI (cli), the Eyepiece, a Proto through its Docker (docker), the Claude session of a Proto from its
- * enclosure (session), the Nursery from its own (nursery), or a Pulse from its throwaway enclosure (pulse). The CLI
+ * enclosure (session), its code-server with the same rights (code-server, ADR 0031), the Nursery from its own
+ * (nursery), or a Pulse from its throwaway enclosure (pulse). The CLI
  * writes the refusals of its guard of the compose files, asked from a terminal or the Eyepiece; the warden those of the
  * requests of a Proto to its Docker (ADR 0026), and each command an enclosure asks for, refused or not (ADR 0027,
  * ADR 0029); a Pulse is refused every command (ADR 0018).
  */
-export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "nursery", "pulse"] as const;
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "code-server", "nursery", "pulse"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */
