@@ -6443,7 +6443,8 @@
               vars:
                 verify_pulsars_skipped_pulse: "{{ verify_pulsars_skipped.json.pulses[0] }}"
                 verify_pulsars_run_pulse: "{{ verify_pulsars_run_report.json.pulse }}"
-                verify_pulsars_entries: "{{ verify_pulsars_activity.json.entries[:4] }}"
+                # Those of the Observatory: the Pulse it ran writes the refusal of its own nebula too (origin pulse).
+                verify_pulsars_entries: "{{ (verify_pulsars_activity.json.entries | selectattr('origin', '==', 'observatory') | list)[:4] }}"
               ansible.builtin.assert:
                 that:
                   - verify_pulsars_paused.json.paused
