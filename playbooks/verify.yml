@@ -1489,14 +1489,18 @@
           register: verify_observatory_protos
 
         # The Observatory reads the Protos through nebula proto list --json: every folder is a card,
-        # with its link to code-server opened on it.
-        - name: Assert that the Observatory shows every Proto, with code-server opened on its folder
+        # with its link to the code-server of that Proto, under its prefix, opened on its folder.
+        - name: Assert that the Observatory shows every Proto, with its code-server opened on its folder
           ansible.builtin.assert:
             that:
               - verify_observatory_protos.json.protos | map(attribute='name') | sort
                 == verify_observatory_proto_dirs.files | map(attribute='path') | map('basename') | sort
               - verify_observatory_protos.json.protos | map(attribute='codeServerUrl')
-                | reject('match', '^' ~ (verify_code_server_url | regex_escape) ~ '/[?]folder=') | list == []
+                | map('regex_replace', '[?]folder=%2F.*$', '') | list
+                == verify_observatory_protos.json.protos | map(attribute='name')
+                | map('regex_replace', '^', verify_code_server_url ~ '/') | map('regex_replace', '$', '/') | list
+              - verify_observatory_protos.json.protos | map(attribute='codeServerUrl')
+                | reject('search', '/[?]folder=%2F') | list == []
               - verify_observatory_protos.json.protos | map(attribute='status')
                 | reject('in', ['running', 'stopped', 'partial']) | list == []
             fail_msg: >-
