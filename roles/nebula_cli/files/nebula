@@ -33,7 +33,7 @@
                                  interrupted run up again; exit status 1 while a volume, a Proto or a token is
                                  left to migrate
     nebula proto delete <proto> [--volumes]
-                                 delete a Proto: its Claude session, its Pulsars, its containers, its
+                                 delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
                                  only with --volumes; never its repository
     nebula session start <proto>
@@ -46,6 +46,13 @@
                                  hardened container that only sees its folder (ADR 0027); nursery runs the
                                  Nursery in its own, which sees no Proto: it creates and lists them by the
                                  warden alone (ADR 0029)
+    nebula code-server start <proto> [--idle-timeout SECONDS] [--json]
+                                 start the code-server of a Proto, unless it runs, in a container of the image of
+                                 the enclosures with the mounts of its enclosure and the sockets of the warden for
+                                 its code-server (ADR 0031), served on https://code.<domain>/<proto>/ to the Devices
+                                 alone; it stops itself once idle
+    nebula code-server stop <proto>
+                                 stop it now
     nebula github token [<proto>] [--json]
                                  print a token of the GitHub App of the platform, valid one hour: limited to
                                  the repository of the Proto, <organization>/<proto>, to push, pull and open
@@ -172,8 +179,9 @@ another container, the security_opt that turn off seccomp, AppArmor or no-new-pr
 docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
 that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). It
 prints one line per refusal (service, key, why, fix), and how to ask for a Privileged Proto, exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
-origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session when the
-warden relays the command of an enclosure, each of which writes its own actions in Activity itself).
+origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session or code-server when
+the warden relays the command of an enclosure or of a code-server, each of which writes its own actions in Activity
+itself).
 
 After each change of the Previews, and the deletion of a Proto, it starts the sync of the Guests with
 Cloudflare Access, a user unit of the Observatory: it never reaches Cloudflare itself (ADR 0020). A
@@ -293,16 +301,17 @@ PROTO_LABEL = "nebula.proto"
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
 # Who asks nebula for an action, as Activity names it: a terminal (cli), the Eyepiece, the Observatory, or the
-# Claude session of a Proto or the Nursery from its enclosure, through the warden (session, nursery). The Observatory
-# and the warden write the actions they ask for in Activity themselves, refused or not.
-ORIGINS = ("cli", "eyepiece", "observatory", "session", "nursery")
+# Claude session of a Proto, its code-server or the Nursery from its enclosure, through the warden (session,
+# code-server, nursery). The Observatory and the warden write the actions they ask for in Activity themselves, refused
+# or not.
+ORIGINS = ("cli", "eyepiece", "observatory", "session", "code-server", "nursery")
 DEFAULT_ORIGIN = "cli"
 # The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
 # of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
 # enclosure joins the networks of the containers it starts. The rest of Docker (Traefik, the networks of the Previews,
 # the throwaway containers of nebula) stays the platform's.
 COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
-SELF_RECORDING_ORIGINS = ("observatory", "session", "nursery")
+SELF_RECORDING_ORIGINS = ("observatory", "session", "code-server", "nursery")
 # The namespaces a container may share with the server (host) or another container (container:<name>):
 # the guard of the compose files lets a service share them only with a service of its own compose file.
 NAMESPACES = {"pid": "processes", "ipc": "shared memory", "uts": "host name", "userns_mode": "users",
@@ -461,6 +470,12 @@ def load_config():
             "docker_data_root": pathlib.Path(section["docker_data_root"]),
             "enclosure_image": section["enclosure_image"],
             "enclosure_container": section["enclosure_container"],
+            "code_server_container": section["code_server_container"],
+            "code_server_host": section["code_server_host"],
+            "code_server_config": pathlib.Path(section["code_server_config"]),
+            "code_server_middleware": section["code_server_middleware"],
+            "code_server_idle_timeout": int(section["code_server_idle_timeout"]),
+            "code_server_wait": float(section.get("code_server_wait", "60")),
             "enclosures_dir": pathlib.Path(section["enclosures_dir"]),
             "enclosure_managed_settings": pathlib.Path(section["enclosure_managed_settings"]),
             "platform_tools_dir": pathlib.Path(section["platform_tools_dir"]),
@@ -886,8 +901,10 @@ never renamed nor removed:
      "privileged": false,              whether it is a Privileged Proto (ADR 0030)
      "privileged_request": {           the request to make it one, waiting for the owner; else null
        "reason": "it runs Docker in Docker",
-       "origin": "session",            who asked: cli, session or nursery
-       "at": "2026-10-04T12:00:01Z"}}],
+       "origin": "session",            who asked: cli, session, code-server or nursery
+       "at": "2026-10-04T12:00:01Z"},
+     "code_server": "running"}],       whether its code-server runs (running), on
+                                       https://code.<domain>/<proto>/, or not (stopped)
    "nursery": {"session": "active",    the state of the Claude session of the Nursery
                "session_started": "2026-10-04T12:00:01.250000Z"}}
 """
@@ -961,11 +978,12 @@ def proto_repository(proto, folder, config):
     return repository if name is not None and name.lower() == repository.lower() else None
 
 
-def describe_proto(folder, config, privileged=None):
-    """A Proto as nebula proto list --json gives it; privileged: the state of the Privileged Protos, read once for
-    all of them."""
+def describe_proto(folder, config, privileged=None, code_servers=None):
+    """A Proto as nebula proto list --json gives it; privileged: the state of the Privileged Protos, and code_servers:
+    the Protos whose code-server runs, each read once for all of them."""
     services, error = compose_state(folder)
     privileged = privileged if privileged is not None else read_privileged(config)
+    code_servers = code_servers if code_servers is not None else running_code_servers()
     request = privileged["requests"].get(folder.name)
     return {
         "name": folder.name,
@@ -978,6 +996,7 @@ def describe_proto(folder, config, privileged=None):
         "github": github_repository(folder),
         "privileged": folder.name in privileged["privileged"],
         "privileged_request": None if request is None else {key: request[key] for key in ("reason", "origin", "at")},
+        "code_server": "running" if folder.name in code_servers else "stopped",
     }
 
 
@@ -996,6 +1015,8 @@ def show_proto(name, as_json, config):
         target = f"{preview['service']}:{preview['port']}" if preview["service"] else "a route nebula did not generate"
         print(f"Preview: {preview['url']} -> {target}")
     print(f"Claude session: {proto['session']}")
+    print(f"code-server: {proto['code_server']}"
+          + (f", on {code_server_url(proto['name'], config)}" if proto["code_server"] == "running" else ""))
     if proto["privileged"]:
         print("Privileged Proto: its Docker has no creation policy, on its own project (ADR 0030)")
     elif proto["privileged_request"]:
@@ -1006,7 +1027,8 @@ def show_proto(name, as_json, config):
 
 def list_protos_json(config):
     privileged = read_privileged(config)
-    protos = [describe_proto(folder, config, privileged) for folder in proto_folders(config["protos_dir"])]
+    code_servers = running_code_servers()
+    protos = [describe_proto(folder, config, privileged, code_servers) for folder in proto_folders(config["protos_dir"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
 
@@ -2253,20 +2275,23 @@ def mount_option(source, target, read_only=False):
     return f"type=bind,src={source},dst={target}" + (",readonly" if read_only else "")
 
 
-def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=None):
-    """The options of docker create of the enclosure of a Proto, of a Pulse (its home given), or of the Nursery: the
-    Nursery has no folder of a Proto to manage, hence no capability, no Docker and no git of GitHub."""
+def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=None, container=None, network=None,
+                      label=ENCLOSURE_LABEL):
+    """The options of docker create of the enclosure of a Proto, of a Pulse (its home given), of the code-server of a
+    Proto (its container, network and label given), or of the Nursery: the Nursery has no folder of a Proto to manage,
+    hence no capability, no Docker and no git of GitHub."""
     source = home or enclosure_home(name, config)
     home = pathlib.Path.home()
     is_proto = name != NURSERY
-    options = ["--rm", "--name", enclosure_name(name, config), "--hostname", name, "--init",
-               "--label", f"{ENCLOSURE_LABEL}={name}", "--network", enclosure_network(name),
+    options = ["--rm", "--name", container or enclosure_name(name, config), "--hostname", name, "--init",
+               "--label", f"{label}={name}", "--network", network or enclosure_network(name),
                "--cap-drop", "ALL"]
     options += [option for capability in ENCLOSURE_CAPABILITIES if is_proto for option in ("--cap-add", capability)]
     options += ["--security-opt", "no-new-privileges", "--read-only",
-                "--tmpfs", "/tmp:rw,exec,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev",
-                # Remote Control redraws its screen on its output every second: never kept by Docker.
-                "--log-driver", "none"]
+                "--tmpfs", "/tmp:rw,exec,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev"]
+    if container is None:
+        # Remote Control redraws its screen on its output every second: never kept by Docker.
+        options += ["--log-driver", "none"]
     for mount in [mount_option(source, home),
                   mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
                   mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
@@ -2366,6 +2391,179 @@ def enclosure_running(proto, config):
     return result.returncode == 0 and result.stdout.strip() == "true"
 
 
+# --- The code-server of a Proto (ADR 0031) ---------------------------------------------------------------
+#
+# code-server opens a Proto in a container of its own, of the image of the enclosures, hardened as its enclosure, with
+# the same mounts: the folder of the Proto at its own path, the home of its enclosure, the configuration of Claude
+# read only, and the sockets of the warden for its Proto, under the role code-server, with the rights of the session.
+# The Observatory starts it on demand; code-server stops itself once idle, and its container goes with it. Traefik
+# serves it on code.<domain>/<proto>/, to the Devices alone, through a network of its own that Traefik alone shares,
+# never that of another Proto, nor that of the Observatory. One password for all of them, of which code-server reads the
+# digest, read only.
+
+# The sockets of the warden for the code-server of a Proto: <sockets>/<proto>+code-server (warden role).
+CODE_SERVER_SOCKETS = "{proto}+code-server"
+CODE_SERVER_NETWORK = "nebula-code-{proto}"
+CODE_SERVER_LABEL = "nebula.code-server"
+CODE_SERVER_PORT = 8080
+# Where the container finds its settings: the digest of the password, written by Ansible (code_server role).
+CODE_SERVER_SETTINGS = "/etc/nebula-code-server/config.yaml"
+# code-server refuses an idle timeout of a minute or less.
+CODE_SERVER_MIN_IDLE = 61
+# The name of its route and of its middleware in Traefik: never that of a route of a Preview, named after a service.
+CODE_SERVER_ROUTER = "nebula-code-server-{proto}"
+
+
+def code_server_name(proto, config):
+    return config["code_server_container"].format(proto=proto)
+
+
+def code_server_url(proto, config):
+    return f"https://{config['code_server_host']}/{proto}/"
+
+
+def running_code_servers():
+    """The Protos whose code-server runs."""
+    result = run("docker", "container", "ls", "--filter", f"label={CODE_SERVER_LABEL}",
+                 "--format", f'{{{{.Label "{CODE_SERVER_LABEL}"}}}}')
+    return set(result.stdout.split()) if result.returncode == 0 else set()
+
+
+def code_server_labels(proto, config):
+    """The labels by which Traefik serves the code-server of a Proto: on code.<domain>/<proto>/, on the entry point of
+    the Devices alone, through the middleware of the Devices, the prefix taken off before code-server sees the path."""
+    router = CODE_SERVER_ROUTER.format(proto=proto)
+    prefix = f"/{proto}"
+    labels = {
+        "traefik.enable": "true",
+        "traefik.docker.network": CODE_SERVER_NETWORK.format(proto=proto),
+        f"traefik.http.routers.{router}.rule": f"Host(`{config['code_server_host']}`) && PathPrefix(`{prefix}/`)",
+        f"traefik.http.routers.{router}.entrypoints": "websecure",
+        f"traefik.http.routers.{router}.tls": "true",
+        f"traefik.http.routers.{router}.middlewares": f"{config['code_server_middleware']},{router}-prefix@docker",
+        f"traefik.http.routers.{router}.service": router,
+        f"traefik.http.middlewares.{router}-prefix.stripprefix.prefixes": prefix,
+        f"traefik.http.services.{router}.loadbalancer.server.port": str(CODE_SERVER_PORT),
+    }
+    return [option for key, value in labels.items() for option in ("--label", f"{key}={value}")]
+
+
+def connect_code_server_network(proto, config):
+    """Creates the network of the code-server of the Proto if it has none, and connects Traefik to it if it is not:
+    Traefik alone shares it with the code-server, below the proxy network, which stays its default gateway."""
+    network = CODE_SERVER_NETWORK.format(proto=proto)
+    if not docker_network_exists(network):
+        result = run("docker", "network", "create", "--label", f"{CODE_SERVER_LABEL}={proto}", network)
+        if result.returncode != 0 and not docker_network_exists(network):
+            raise NebulaError(f"could not create the network {network} of the code-server of {proto}: "
+                              f"{result.stderr.strip()}")
+    if network not in traefik_networks(config, required=True):
+        result = run("docker", "network", "connect", "--gw-priority", "-1", network, config["traefik_container"])
+        if result.returncode != 0:
+            raise NebulaError(f"could not connect Traefik to the network {network} of the code-server of {proto}: "
+                              f"{result.stderr.strip()}")
+    return network
+
+
+def code_server_ready(name, deadline):
+    """Waits for code-server to answer in its container; False when it stopped, or did not answer in time."""
+    while True:
+        result = run("docker", "exec", name, "curl", "--silent", "--fail", "--output", "/dev/null", "--max-time", "2",
+                     f"http://127.0.0.1:{CODE_SERVER_PORT}/healthz")
+        if result.returncode == 0:
+            return True
+        state = run("docker", "container", "inspect", "--format", "{{.State.Running}}", name)
+        if state.returncode != 0 or state.stdout.strip() != "true" or time.monotonic() > deadline:
+            return False
+        time.sleep(0.5)
+
+
+def idle_seconds(value):
+    if not value.isdigit() or int(value) < CODE_SERVER_MIN_IDLE:
+        raise argparse.ArgumentTypeError(f"invalid idle timeout '{value}': give {CODE_SERVER_MIN_IDLE} seconds or more")
+    return int(value)
+
+
+def start_code_server(proto, idle_timeout, as_json, config):
+    """Starts the code-server of a Proto, unless it runs already, and waits for it to answer: it stops itself after
+    idle_timeout seconds without a Device on it."""
+    folder = existing_proto(proto, config)
+    name = code_server_name(proto, config)
+    url = code_server_url(proto, config)
+    idle_timeout = config["code_server_idle_timeout"] if idle_timeout is None else idle_timeout
+    if proto in running_code_servers():
+        message = f"The code-server of {proto} runs: {url}"
+    else:
+        if not config["code_server_config"].is_file():
+            raise NebulaError(f"the settings of code-server are missing: {config['code_server_config']}; "
+                              "site.yml --tags code_server writes them")
+        socket_dir = warden_socket_dir(CODE_SERVER_SOCKETS.format(proto=proto), config)
+        prepare_enclosure_home(proto, folder, config)
+        network = connect_code_server_network(proto, config)
+        mounts = [mount_option(folder, folder), *share_with_enclosures(config),
+                  mount_option(config["code_server_config"], CODE_SERVER_SETTINGS, read_only=True)]
+        tokens = proto_tokens(config, proto)
+        # What a code-server that stopped badly left: docker run would refuse a second container of that name.
+        run("docker", "rm", "--force", name)
+        options = enclosure_options(proto, folder, socket_dir, mounts, tokens, config, container=name, network=network,
+                                    label=CODE_SERVER_LABEL)
+        command = ["code-server", "--config", CODE_SERVER_SETTINGS, "--bind-addr", f"0.0.0.0:{CODE_SERVER_PORT}",
+                   "--idle-timeout-seconds", str(idle_timeout), str(folder)]
+        result = subprocess.run(["docker", "run", "--detach", *options, *code_server_labels(proto, config),
+                                 config["enclosure_image"], *command],
+                                capture_output=True, text=True, env={**os.environ, **tokens})
+        if result.returncode != 0:
+            raise NebulaError(f"could not start the code-server of {proto}: {result.stderr.strip()}")
+        # Its terminal reaches the containers of its Proto by their names, already running ones included; the warden
+        # joins it to those started later.
+        found = run("docker", "network", "ls", "--quiet", "--filter", f"label={PROJECT_LABEL}={proto}")
+        for project_network in found.stdout.split() if found.returncode == 0 else []:
+            joined = run("docker", "network", "connect", project_network, name)
+            if joined.returncode != 0:
+                print(f"nebula: could not join {name} to {project_network}: {joined.stderr.strip()}", file=sys.stderr)
+        if not code_server_ready(name, time.monotonic() + config["code_server_wait"]):
+            logs = run("docker", "logs", "--tail", "20", name)
+            run("docker", "rm", "--force", name)
+            raise NebulaError(f"the code-server of {proto} did not answer within {config['code_server_wait']:g} "
+                              f"seconds: {(logs.stdout + logs.stderr).strip() or 'it printed nothing'}")
+        message = f"Started the code-server of {proto}: {url}, until it stays idle {idle_timeout} seconds"
+    if as_json:
+        print(json.dumps({"proto": proto, "url": url, "running": True}, indent=2))
+    else:
+        print(message)
+
+
+def stop_code_server(proto, config):
+    """Stops the code-server of a Proto: its container goes; its settings and extensions stay in the home of its
+    enclosure."""
+    existing_proto(proto, config)
+    name = code_server_name(proto, config)
+    if proto not in running_code_servers():
+        print(f"The code-server of {proto} does not run")
+        return
+    result = run("docker", "stop", "--time", "10", name)
+    if result.returncode != 0 and "No such container" not in result.stderr:
+        raise NebulaError(f"could not stop the code-server of {proto}: {result.stderr.strip()}")
+    run("docker", "rm", "--force", name)
+    print(f"Stopped the code-server of {proto}")
+
+
+def remove_code_server(proto, config):
+    """Removes the code-server of a deleted Proto, and its network, Traefik disconnected from it first."""
+    run("docker", "rm", "--force", code_server_name(proto, config))
+    network = CODE_SERVER_NETWORK.format(proto=proto)
+    if not docker_network_exists(network):
+        return
+    if network in traefik_networks(config, required=False):
+        result = run("docker", "network", "disconnect", network, config["traefik_container"])
+        if result.returncode != 0:
+            raise NebulaError(f"could not disconnect Traefik from the network {network}: {result.stderr.strip()}")
+    result = run("docker", "network", "rm", network)
+    if result.returncode != 0:
+        raise NebulaError(f"could not remove the network {network} of the code-server of {proto}: "
+                          f"{result.stderr.strip()}")
+
+
 def delete(name, volumes, config):
     """Deletes a Proto: its Claude session, its Pulsars, then its containers and its network, then its folder, which
     holds its Previews; then it leaves its Guests. Each step can be done again: a deletion that failed half way ends when asked again.
@@ -2385,6 +2583,8 @@ def delete(name, volumes, config):
     if result.returncode != 0:
         raise NebulaError(f"could not stop the Claude session of {name}: {result.stderr.strip()}")
     print(f"Stopped the Claude session of {name}")
+    # Its code-server too, and the network Traefik reached it by.
+    remove_code_server(name, config)
 
     # Then its Pulsars: none starts a Pulse on a Proto being deleted.
     delete_proto_pulsars(name, config)
@@ -2477,7 +2677,8 @@ never renamed nor removed:
    "requests": [                       the requests waiting for the owner, in order of the names of their Protos
     {"proto": "blog",
      "reason": "it needs the network of the server",
-     "origin": "session",              who asked: cli, session (the Claude session of the Proto) or nursery
+     "origin": "session",              who asked: cli, session (the Claude session of the Proto), code-server (its
+                                       code-server) or nursery
      "at": "2026-10-04T12:00:01Z"}]}   when, in UTC
 """
 
@@ -5639,7 +5840,7 @@ def turn_count(value):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,privileged,docker,volume,pulsar,pulse,guests,skill,config}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,code-server,privileged,docker,volume,pulsar,pulse,guests,skill,config}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)
     create_parser = actions.add_parser(
@@ -5739,6 +5940,23 @@ def parse_arguments():
                     "claude-rc@<proto> does",
     )
     session_run_parser.add_argument("proto", help=f"a Proto, or {NURSERY} for the Nursery")
+    code_server = commands.add_parser(
+        "code-server", help="start or stop the code-server of a Proto, in a container of the image of the enclosures, "
+                            "on https://code.<domain>/<proto>/ (ADR 0031)",
+    )
+    code_server_actions = code_server.add_subparsers(dest="action", required=True)
+    code_server_start = code_server_actions.add_parser(
+        "start", help="start it, unless it runs, and wait for it to answer; it stops itself once idle",
+    )
+    code_server_start.add_argument("proto")
+    code_server_start.add_argument(
+        "--idle-timeout", type=idle_seconds, metavar="SECONDS",
+        help="how long it stays without a Device on it before it stops itself; default: code_server_idle_timeout of "
+             "the settings of nebula",
+    )
+    code_server_start.add_argument("--json", action="store_true",
+                                   help='print {"proto", "url", "running"} in JSON, for the Observatory')
+    code_server_actions.add_parser("stop", help="stop it now").add_argument("proto")
     github = commands.add_parser("github", help="GitHub, through the GitHub App of the platform (ADR 0028)")
     github_actions = github.add_subparsers(dest="action", required=True)
     token_parser = github_actions.add_parser(
@@ -6172,6 +6390,10 @@ def main():
             run_enclosure(arguments.proto, config)
         elif arguments.command == "session":
             session_action(arguments.action, arguments.proto, config)
+        elif arguments.command == "code-server" and arguments.action == "start":
+            start_code_server(arguments.proto, arguments.idle_timeout, arguments.json, config)
+        elif arguments.command == "code-server":
+            stop_code_server(arguments.proto, config)
         elif arguments.command == "github":
             print_github_token(arguments.proto, arguments.admin, arguments.json, config)
         elif arguments.command == "privileged" and arguments.action == "list":

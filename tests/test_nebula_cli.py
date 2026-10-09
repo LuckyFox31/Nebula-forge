@@ -201,6 +201,7 @@ fi
 # another nebula does meanwhile. The networks live in the folder FAKE_NETWORKS, a file per network that
 # lists the containers connected to it: "network inspect" finds them, "network create", "connect",
 # "disconnect" and "rm" change them as Docker would, and fail with FAKE_NETWORK_FAILS when it is set;
+# "container ls --filter label=nebula.code-server" prints FAKE_CODE_SERVERS, the Protos whose code-server runs;
 # "container inspect" prints the networks of a container, proxy and those it is connected to, or fails
 # like for a missing container when FAKE_NO_TRAEFIK is set. "compose ps --quiet ... <service>" prints the
 # container <proto>-<service>-1 when the service is in FAKE_RUNNING; with FAKE_COMPOSE_UP_JOINS, "compose up"
@@ -301,6 +302,10 @@ if [ "$1 $2 $3" = "volume ls --format" ]; then
 fi
 if [ "$1 $2" = "volume ls" ]; then
   for volume in $FAKE_VOLUMES; do echo "$volume"; done
+  exit 0
+fi
+if [ "$1 $2 $3 $4" = "container ls --filter label=nebula.code-server" ]; then
+  for proto in $FAKE_CODE_SERVERS; do echo "$proto"; done
   exit 0
 fi
 if [ "$1 $2" = "container ls" ]; then
@@ -415,6 +420,7 @@ esac
 # with chown and stat of the container: the owners it gives are kept in the JSON file FAKE_OWNERS, files of
 # the tests never change hands. With --userns host, as root of the server, nothing stops it: write
 # permission is given back to its folders first. Fails as Docker does when FAKE_DOCKER_RUN_FAILS is set.
+# A container of the image of the enclosures started with --detach, a code-server, only prints its id.
 # The enclosure of a Pulse runs its command in place too, in its --workdir, a folder it mounts at the same path, with
 # the environment a container has: its --env alone (a name alone taken from that of docker), and the FAKE_ settings,
 # the PATH of the tests and their PULSE_ values, which a command reads as from a file of the clone; its process group
@@ -426,6 +432,10 @@ args = sys.argv[2:]
 if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
     print(os.environ["FAKE_DOCKER_RUN_FAILS"], file=sys.stderr)
     sys.exit(125)
+if "ENCLOSURE_IMAGE" in args and "--detach" in args:
+    # A code-server: started in the background, as Docker does; nothing of it runs here.
+    print("0123abcd")
+    sys.exit(0)
 if "ENCLOSURE_IMAGE" in args:
     image = args.index("ENCLOSURE_IMAGE")
     options, command = args[:image], args[image + 1:]
@@ -897,6 +907,7 @@ class NebulaCliTest(unittest.TestCase):
         self.tools = self.root / "opt/nebula-tools"
         self.runtime = self.root / "run"
         self.nursery_instructions = self.root / "etc/nursery/CLAUDE.md"
+        self.code_server_config = self.root / "etc/code-server/config.yaml"
         self.github = FakeGitHubApi()
         threading.Thread(target=self.github.serve_forever, daemon=True).start()
         self.addCleanup(self.github.server_close)
@@ -921,6 +932,9 @@ class NebulaCliTest(unittest.TestCase):
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
             f"nursery_name = Nursery\nnursery_instructions = {self.nursery_instructions}\n"
+            f"code_server_container = nebula-code-{{proto}}\ncode_server_host = code.{DOMAIN}\n"
+            f"code_server_config = {self.code_server_config}\ncode_server_middleware = devices-only@file\n"
+            "code_server_idle_timeout = 1800\ncode_server_wait = 1\n"
             f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
         )
         self.env = {
@@ -2374,6 +2388,7 @@ class NebulaCliTest(unittest.TestCase):
             "github": f"https://github.com/{ORG}/shop",
             "privileged": False,
             "privileged_request": None,
+            "code_server": "stopped",
         }])
 
     def test_lists_the_protos_in_json_in_order_of_their_names(self):
@@ -2409,6 +2424,7 @@ class NebulaCliTest(unittest.TestCase):
             "  web: running (healthy)",
             f"Preview: https://shop.{DOMAIN} -> web:80",
             "Claude session: active",
+            "code-server: stopped",
         ])
 
     def test_refuses_to_show_a_proto_that_does_not_exist(self):
@@ -2468,7 +2484,9 @@ class NebulaCliTest(unittest.TestCase):
         proto = self.list_json()[0]
         self.assertEqual((proto["status"], proto["services"], proto["error"], proto["previews"]),
                          ("stopped", [], None, []))
-        self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
+        # Docker is asked once for every Proto, which code-servers run; never for the compose file of this one.
+        self.assertEqual([call.split(" @ ")[0] for call in self.calls() if call.startswith("docker ")],
+                         ['docker container ls --filter label=nebula.code-server --format {{.Label "nebula.code-server"}}'])
 
     def test_says_why_docker_compose_cannot_read_a_proto(self):
         self.add_compose_proto("shop")
@@ -3329,6 +3347,170 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse(self.home_of("shop").exists())
         self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
 
+    # --- code-server start and stop: the code-server of a Proto (ADR 0031) -----------------
+
+    def start_code_server(self, *args, proto="shop", **env):
+        """nebula code-server start, once Ansible wrote its settings and the warden opened its sockets."""
+        self.code_server_config.parent.mkdir(parents=True, exist_ok=True)
+        if not self.code_server_config.exists():
+            self.code_server_config.write_text("auth: password\n")
+        self.open_warden_socket(f"{proto}+code-server")
+        return self.nebula("code-server", "start", *args, proto, **env)
+
+    def docker_run_detached(self):
+        """The arguments of docker run --detach, the code-server."""
+        started = [call for call in self.calls() if call.startswith("docker run --detach ")]
+        self.assertEqual(len(started), 1, self.calls())
+        return started[0].rsplit(" @ ", 1)[0].split(" ")[3:]
+
+    def test_starts_the_code_server_of_a_proto_in_a_hardened_container_with_the_mounts_of_its_enclosure(self):
+        folder = self.add_proto("shop")
+        self.add_proto("blog")
+        result = self.start_code_server("--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {"proto": "shop", "url": f"https://code.{DOMAIN}/shop/", "running": True})
+        arguments = self.docker_run_detached()
+        image = arguments.index(ENCLOSURE_IMAGE)
+        options, command = arguments[:image], arguments[image + 1:]
+        self.assertEqual(command, ["code-server", "--config", "/etc/nebula-code-server/config.yaml",
+                                   "--bind-addr", "0.0.0.0:8080", "--idle-timeout-seconds", "1800", str(folder)])
+        self.assertEqual(self.options(options, "--name"), ["nebula-code-shop"])
+        self.assertNotIn("--userns", options)
+        self.assertNotIn("--privileged", options)
+        self.assertEqual(self.options(options, "--cap-drop"), ["ALL"])
+        self.assertEqual(self.options(options, "--cap-add"), ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"])
+        self.assertEqual(self.options(options, "--security-opt"), ["no-new-privileges"])
+        self.assertIn("--read-only", options)
+        self.assertIn("--rm", options)
+        # Its own network, which Traefik alone shares with it: never that of the enclosure, nor devices.
+        self.assertEqual(self.options(options, "--network"), ["nebula-code-shop"])
+        self.assertIn("DOCKER_HOST=unix:///run/nebula-warden/docker.sock", self.options(options, "--env"))
+        mounts = self.mounts(options)
+        self.assertEqual(mounts[str(folder)], (str(folder), False))
+        self.assertEqual(mounts[str(self.home)], (str(self.home_of("shop")), False))
+        self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
+        self.assertEqual(mounts["/etc/nebula-code-server/config.yaml"], (str(self.code_server_config), True))
+        # The sockets of the warden for its code-server, never those of its session.
+        self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop+code-server"), False))
+        self.assertNotIn(str(self.protos), mounts)
+        self.assertNotIn(str(self.protos / "blog"), mounts)
+        labels = dict(label.partition("=")[::2] for label in self.options(options, "--label"))
+        router = "traefik.http.routers.nebula-code-server-shop"
+        self.assertEqual(labels["nebula.code-server"], "shop")
+        self.assertEqual(labels["traefik.docker.network"], "nebula-code-shop")
+        # The log of the fake docker joins its arguments by spaces: the rule, which holds some, is read whole there.
+        self.assertIn(f"--label {router}.rule=Host(`code.{DOMAIN}`) && PathPrefix(`/shop/`) --label", "\n".join(self.calls()))
+        self.assertEqual(labels[f"{router}.entrypoints"], "websecure")
+        self.assertEqual(labels[f"{router}.middlewares"], "devices-only@file,nebula-code-server-shop-prefix@docker")
+        self.assertEqual(labels["traefik.http.middlewares.nebula-code-server-shop-prefix.stripprefix.prefixes"], "/shop")
+        self.assertEqual(labels["traefik.http.services.nebula-code-server-shop.loadbalancer.server.port"], "8080")
+        self.assertNotIn("nebula.enclosure", labels)
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
+        self.assertIn("docker network create --label nebula.code-server=shop nebula-code-shop", calls)
+        self.assertIn("docker network connect --gw-priority -1 nebula-code-shop traefik", calls)
+        self.assertLess(calls.index("docker rm --force nebula-code-shop"), calls.index(f"docker run --detach {' '.join(arguments)}"))
+        # Then it waits for code-server to answer.
+        self.assertIn("docker exec nebula-code-shop curl --silent --fail --output /dev/null --max-time 2 "
+                      "http://127.0.0.1:8080/healthz", calls)
+        self.assertEqual(self.networks()["nebula-code-shop"], ["traefik"])
+
+    def test_gives_the_code_server_the_tokens_of_its_proto_and_joins_the_networks_of_its_project(self):
+        self.add_proto("shop")
+        self.mcp_tokens.parent.mkdir(parents=True, exist_ok=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_DOCS="global"\n')
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        (self.mcp_proto_tokens / "blog.env").write_text('NEBULA_MCP_BLOG="blog only"\n')
+        result = self.start_code_server(FAKE_PROJECT_NETWORKS="shop_default")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"https://code.{DOMAIN}/shop/", result.stdout)
+        options = self.docker_run_detached()
+        self.assertEqual([option for option in self.options(options, "--env") if option.startswith("NEBULA_MCP_")],
+                         ["NEBULA_MCP_DOCS"])
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls()]
+        self.assertIn("docker network connect shop_default nebula-code-shop", calls)
+
+    def test_takes_the_idle_timeout_asked_for_and_refuses_one_code_server_refuses(self):
+        self.add_proto("shop")
+        result = self.start_code_server("--idle-timeout", "90")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--idle-timeout-seconds 90", " ".join(self.docker_run_detached()))
+        self.log.write_text("")
+        for value in ("60", "-5", "soon"):
+            with self.subTest(value=value):
+                result = self.nebula("code-server", "start", "--idle-timeout", value, "shop")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("61 seconds or more", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker ")])
+
+    def test_leaves_a_running_code_server_as_it_is(self):
+        self.add_proto("shop")
+        result = self.start_code_server(FAKE_CODE_SERVERS="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("runs", result.stdout)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker run ")])
+
+    def test_starts_no_code_server_without_its_settings_or_for_what_is_not_a_proto(self):
+        self.add_proto("shop")
+        self.open_warden_socket("shop+code-server")
+        result = self.nebula("code-server", "start", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the settings of code-server are missing", result.stderr)
+        for name in ("ghost", "nursery", "..", "-x"):
+            with self.subTest(name=name):
+                result = self.start_code_server("--", name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker run --detach")])
+
+    def test_waits_for_the_sockets_of_its_code_server_and_fails_clearly_without_them(self):
+        self.add_proto("shop")
+        self.code_server_config.parent.mkdir(parents=True)
+        self.code_server_config.write_text("auth: password\n")
+        self.open_warden_socket("shop")
+        result = self.nebula("code-server", "start", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the warden has no socket of Docker for shop+code-server", result.stderr)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker run --detach")])
+
+    def test_stops_the_code_server_of_a_proto(self):
+        self.add_proto("shop")
+        result = self.nebula("code-server", "stop", "shop", FAKE_CODE_SERVERS="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Stopped the code-server of shop", result.stdout)
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls()]
+        self.assertIn("docker stop --time 10 nebula-code-shop", calls)
+        self.log.write_text("")
+        result = self.nebula("code-server", "stop", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("does not run", result.stdout)
+        self.assertFalse([call for call in self.calls() if call.startswith("docker stop")])
+
+    def test_lists_whether_the_code_server_of_each_proto_runs(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        result = self.nebula("proto", "list", "--json", FAKE_CODE_SERVERS="shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({proto["name"]: proto["code_server"] for proto in json.loads(result.stdout)["protos"]},
+                         {"blog": "stopped", "shop": "running"})
+        result = self.nebula("proto", "show", "shop", FAKE_CODE_SERVERS="shop")
+        self.assertIn(f"code-server: running, on https://code.{DOMAIN}/shop/", result.stdout)
+
+    def test_deletes_the_code_server_of_a_proto_and_its_network(self):
+        self.add_proto("shop")
+        self.add_proto("blog")
+        self.assertEqual(self.start_code_server(proto="shop").returncode, 0)
+        self.assertEqual(self.start_code_server(proto="blog").returncode, 0)
+        self.log.write_text("")
+        result = self.delete("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls()]
+        self.assertIn("docker rm --force nebula-code-shop", calls)
+        self.assertLess(calls.index("docker network disconnect nebula-code-shop traefik"),
+                        calls.index("docker network rm nebula-code-shop"))
+        self.assertNotIn("nebula-code-shop", self.networks())
+        self.assertEqual(self.networks()["nebula-code-blog"], ["traefik"])
+
     # --- session run: the enclosure of the Nursery (ADR 0029) --------------------------
 
     def run_nursery(self, **env):
@@ -3449,6 +3631,9 @@ class NebulaCliTest(unittest.TestCase):
         # the volumes stay.
         self.assertEqual(self.acting_calls(), [
             "systemctl --user disable --now claude-rc@shop.service",
+            # Its code-server, and the network Traefik reached it by, that it does not have.
+            f"docker rm --force nebula-code-shop @ {self.root.resolve()}",
+            f"docker network inspect --format {{{{.Name}}}} nebula-code-shop @ {self.root.resolve()}",
             f"docker compose down --remove-orphans @ {folder.resolve()}",
             f"docker network inspect --format {{{{.Name}}}} proto-shop @ {self.root.resolve()}",
             f"docker container inspect --format {NETWORKS_FORMAT} traefik @ {self.root.resolve()}",
@@ -3518,9 +3703,12 @@ class NebulaCliTest(unittest.TestCase):
         folder = self.add_proto("blog")
         result = self.delete("blog")
         self.assertEqual(result.returncode, 0, result.stderr)
-        # Only to look for the network of the Proto and of its enclosure, that it does not have.
+        # Only to remove a code-server it may have, and to look for the networks of its code-server, of the Proto and of
+        # its enclosure, that it does not have.
         self.assertEqual(self.acting_calls(), [
             "systemctl --user disable --now claude-rc@blog.service",
+            f"docker rm --force nebula-code-blog @ {self.root.resolve()}",
+            f"docker network inspect --format {{{{.Name}}}} nebula-code-blog @ {self.root.resolve()}",
             f"docker network inspect --format {{{{.Name}}}} proto-blog @ {self.root.resolve()}",
             f"docker network inspect --format {{{{.Name}}}} nebula-enclosure-blog @ {self.root.resolve()}",
             GUESTS_SYNC,

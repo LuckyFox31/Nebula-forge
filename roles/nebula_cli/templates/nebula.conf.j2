@@ -53,3 +53,11 @@ platform_tools_dir = {{ nebula_cli_platform_tools_dir }}
 # work folder.
 nursery_name = {{ nebula_cli_nursery_name }}
 nursery_instructions = {{ nebula_cli_nursery_instructions }}
+# The code-server of each Proto (ADR 0031): its container ({proto}: the Proto), of the image of the enclosures, served
+# by Traefik on <host>/<proto>/ through the middleware of the Devices; its settings, with the digest of the password,
+# mounted read only; and how long it stays idle before it stops itself, in seconds.
+code_server_container = {{ nebula_cli_code_server_container }}
+code_server_host = {{ nebula_cli_code_server_host }}
+code_server_config = {{ nebula_cli_code_server_settings }}
+code_server_middleware = {{ nebula_cli_code_server_middleware }}
+code_server_idle_timeout = {{ nebula_cli_code_server_idle_timeout }}

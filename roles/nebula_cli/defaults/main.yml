@@ -87,3 +87,12 @@ nebula_cli_warden_service: "{{ warden_service }}"
 # in an empty work folder of its home, where these instructions, written by Ansible, are mounted read only.
 nebula_cli_nursery_name: "{{ claude_nursery_name }}"
 nebula_cli_nursery_instructions: /etc/nebula/nursery/CLAUDE.md
+
+# The code-server of each Proto runs in a container of its own, of the image of the enclosures, with the mounts of its
+# enclosure and the sockets of the warden under the role code-server (ADR 0031): nebula code-server start, called by
+# the Observatory, starts it; it stops itself once idle. Traefik serves it on code.<domain>/<proto>/ (code_server role).
+nebula_cli_code_server_container: nebula-code-{proto}
+nebula_cli_code_server_host: "{{ code_server_host }}"
+nebula_cli_code_server_settings: "{{ code_server_settings }}"
+nebula_cli_code_server_middleware: "{{ code_server_middleware }}"
+nebula_cli_code_server_idle_timeout: "{{ code_server_idle_timeout }}"
