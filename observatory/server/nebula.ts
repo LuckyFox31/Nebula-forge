@@ -24,6 +24,8 @@ export function runNebula(command: string, args: string[], input?: string): Prom
       if (!error) return resolve(stdout);
       reject(cliFailure(command, args, stderr, error.message, typeof error.code === "number" ? error.code : null));
     });
+    // A CLI that exits before it reads its input (a refusal) closes the pipe: its exit says why, not the write.
+    child.stdin?.on("error", () => {});
     if (input !== undefined) child.stdin?.end(input);
   });
 }
