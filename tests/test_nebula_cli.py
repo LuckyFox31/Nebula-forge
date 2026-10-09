@@ -7972,6 +7972,90 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.plugin_calls(), [])
         self.assertEqual(self.plugin("show", "--proto=nothing").returncode, 1)
 
+    # --- the routes of Traefik (ADR 0031) -------------------------------------------
+
+    def preview_labels(self, subdomain, proto="shop", port=80):
+        return {"traefik.enable": "true", "traefik.docker.network": f"proto-{proto}",
+                f"traefik.http.routers.{subdomain}.rule": f"Host(`{subdomain}.{DOMAIN}`)",
+                f"traefik.http.routers.{subdomain}.service": subdomain,
+                f"traefik.http.services.{subdomain}.loadbalancer.server.port": str(port)}
+
+    def test_refuses_a_route_of_traefik_that_is_not_that_of_a_preview(self):
+        self.add_compose_proto("shop")
+        router = "traefik.http.routers.x"
+        refused = {
+            "the Observatory": {f"{router}.rule": f"Host(`nebula.{DOMAIN}`)", f"{router}.entrypoints": "websecure"},
+            "the code-server of another Proto": {f"{router}.rule": f"Host(`code.{DOMAIN}`) && PathPrefix(`/blog/`)"},
+            "the entry point of the Devices": {**self.preview_labels("shop"),
+                                               "traefik.http.routers.shop.entrypoints": "websecure"},
+            "a middleware": {**self.preview_labels("shop"), "traefik.http.routers.shop.middlewares": "strip@docker"},
+            "a reserved subdomain": self.preview_labels("code"),
+            "the network of another Proto": {**self.preview_labels("shop"), "traefik.docker.network": "proto-blog"},
+            "a key in capitals": {"Traefik.http.routers.x.rule": f"Host(`nebula.{DOMAIN}`)"},
+            "labels as a list": [f"{router}.rule=Host(`nebula.{DOMAIN}`)"],
+        }
+        for case, labels in refused.items():
+            with self.subTest(case=case):
+                self.log.write_text("")
+                result = self.start_with(web={"image": "nginx", "labels": labels})
+                self.assert_launch_refused(
+                    result, "\n  web: labels: declares a route of Traefik that is not that of a Preview (",
+                    "remove the labels traefik.*: nebula proto expose serves a service as a Preview")
+                self.assertNotIn("Privileged Proto", result.stderr)
+
+    def test_lets_the_labels_of_a_preview_through(self):
+        self.add_compose_proto("shop")
+        for labels in (self.preview_labels("shop"), self.preview_labels("shop-api", port=8000), {"org.acme.team": "web"},
+                       [f"{key}={value}" for key, value in self.preview_labels("store").items()]):
+            with self.subTest(labels=labels):
+                result = self.start_with(web={"image": "nginx", "labels": labels})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refuses_the_subdomain_of_another_proto_in_a_route_of_traefik(self):
+        self.add_compose_proto("shop")
+        self.add_compose_proto("blog")
+        self.expose("blog", "api", "--port", "8000", "--subdomain", "blog-api")
+        for subdomain, owner in (("blog", "the name of the Proto blog, kept for its first Preview"),
+                                 ("blog-api", f"the subdomain of a Preview of blog: blog-api.{DOMAIN}")):
+            with self.subTest(subdomain=subdomain):
+                self.log.write_text("")
+                result = self.start_with(web={"image": "nginx", "labels": self.preview_labels(subdomain)})
+                self.assert_launch_refused(result, f"web: labels: routes {subdomain}.{DOMAIN}, {owner}; ")
+
+    def test_refuses_to_expose_a_proto_with_a_route_of_traefik_and_writes_activity(self):
+        self.add_compose_proto("shop")
+        self.open_activity()
+        labels = {"traefik.http.routers.x.rule": f"Host(`nebula.{DOMAIN}`)"}
+        result = self.expose("shop", "web", "--port", "80",
+                             config=self.guarded_config(web={"image": "nginx", "labels": labels}))
+        self.assert_launch_refused(result, "web: labels: declares a route of Traefik")
+        self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
+        entries = self.activity_entries()
+        self.assertEqual([(entry["action"], entry["service"], entry["result"]) for entry in entries],
+                         [("expose", "web", "failed")])
+        self.assertIn("web: labels: declares a route of Traefik", entries[0]["error"])
+
+    def test_refuses_a_route_of_traefik_to_a_privileged_proto_too(self):
+        self.add_compose_proto("shop")
+        self.privileged("grant", "shop")
+        labels = {"traefik.http.routers.x.rule": f"Host(`nebula.{DOMAIN}`)"}
+        result = self.start_with(web={"image": "nginx", "privileged": True, "labels": labels})
+        self.assert_launch_refused(result, "web: labels: declares a route of Traefik")
+        self.assertNotIn("web: privileged", result.stderr)
+        self.assertNotIn("nebula privileged request", result.stderr)
+        result = self.start_with(web={"image": "nginx", "privileged": True, "labels": self.preview_labels("shop")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_migrate_reports_a_route_of_traefik(self):
+        lab = self.add_compose_proto("lab")
+        (lab / "fake-compose.json").write_text(self.guarded_config(
+            "lab", web={"image": "nginx", "labels": {"traefik.http.routers.x.rule": f"Host(`nebula.{DOMAIN}`)"}}))
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        start = lines.index("The guard would refuse the compose file of lab at its next launch by nebula; fix each line:")
+        self.assertEqual(lines[start + 1].split(": ")[:2], ["  web", "labels"])
+
     def test_plugin_needs_a_level_and_a_name(self):
         for args in (("config", "plugin", "show"), ("config", "plugin", "install", "--", "a@b"),
                      ("config", "plugin", "install", "--global"), ("config", "plugin", "marketplace", "add", "--global")):

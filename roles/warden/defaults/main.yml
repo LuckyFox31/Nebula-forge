@@ -21,6 +21,9 @@ warden_sockets_dir: "{{ claude_runtime_dir }}/nebula-warden"
 warden_docker_socket: /var/run/docker.sock
 # The folders of the Protos (nebula_cli role): a socket for each, opened within seconds of its creation.
 warden_protos_dir: "{{ nebula_cli_protos_dir }}"
+# The domain of the Previews: the warden refuses the labels of Traefik of a container of a Proto, but those of its
+# Preview on <subdomain>.<domain> (ADR 0031).
+warden_domain: "{{ nebula_domain }}"
 # The clones of the Pulses (nebula_cli role, ADR 0018): a pair of sockets for each, while it is there; a Pulse runs in a
 # throwaway enclosure of its Proto, on the Compose project of the Pulse alone.
 warden_clones_dir: "{{ nebula_cli_pulses_dir }}/clones"

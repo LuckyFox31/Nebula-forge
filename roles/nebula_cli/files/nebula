@@ -182,8 +182,10 @@ give a container root on the server or reach out of the Proto: privileged, cap_a
 device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
 another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
 docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
-that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). It
-prints one line per refusal (service, key, why, fix), and how to ask for a Privileged Proto, exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
+that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). Any
+Proto, a Privileged Proto included, meets one more: a label of Traefik (traefik.*) that is not one of those nebula proto
+expose writes for a Preview, on a subdomain of its own (ADR 0031). It prints one line per refusal (service, key, why,
+fix), and how to ask for a Privileged Proto, exits with status 5, and writes the refusal in Activity, the journal of the Observatory, with its
 origin (--origin: cli by default, eyepiece; observatory when the Observatory asks, and session or code-server when
 the warden relays the command of an enclosure or of a code-server, each of which writes its own actions in Activity
 itself).
@@ -301,6 +303,12 @@ SIZE_UNITS = {
 # The states of a container that holds its volumes in use: deleting one would break it.
 RUNNING_STATES = ("running", "paused", "restarting")
 ROUTER_RULE = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule=")
+# Traefik serves any container whose labels declare a route, whoever set them (ADR 0031): a container of a Proto carries
+# none but those of its Preview, as render_override writes them, on a subdomain of its own. Never a route on a host of the
+# platform (nebula.<domain>, code.<domain>), on the entry point of the Devices, nor through a middleware. Traefik reads
+# the keys of its labels whatever their case.
+TRAEFIK_PREFIX = "traefik."
+PREVIEW_ROUTER = re.compile(r"traefik\.http\.routers\.([^.]+)\.rule")
 SERVER_PORT = re.compile(r"traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)")
 # Each exposed Proto has its own network, shared with Traefik alone: its exposed services join it, and
 # none of another Proto (ADR 0024). nebula creates it at the first Preview, connects Traefik to it at
@@ -1164,6 +1172,19 @@ def proto_network(proto):
     return PROTO_NETWORK.format(proto=proto)
 
 
+def preview_labels(proto, subdomain, port, domain):
+    """The labels of Traefik of the Preview of a service, served on <subdomain>.<domain>: its route, on the entry point
+    of the tunnel alone, which Traefik takes for a route that names none."""
+    return {
+        "traefik.enable": "true",
+        # Traefik is on the network of each exposed Proto: it reaches this service by its own.
+        "traefik.docker.network": proto_network(proto),
+        f"traefik.http.routers.{subdomain}.rule": f"Host(`{subdomain}.{domain}`)",
+        f"traefik.http.routers.{subdomain}.service": subdomain,
+        f"traefik.http.services.{subdomain}.loadbalancer.server.port": str(port),
+    }
+
+
 def render_override(proto, exposures, config):
     """The override that exposes these Previews: Traefik labels and the network of the Proto, nothing else.
     An override on the proxy network, written before the networks of the Protos, is rewritten so."""
@@ -1175,14 +1196,7 @@ def render_override(proto, exposures, config):
         "services:",
     ]
     for service, (subdomain, port, on_default_network) in exposures.items():
-        labels = [
-            "traefik.enable=true",
-            # Traefik is on the network of each exposed Proto: it reaches this service by its own.
-            f"traefik.docker.network={network}",
-            f"traefik.http.routers.{subdomain}.rule=Host(`{subdomain}.{config['domain']}`)",
-            f"traefik.http.routers.{subdomain}.service={subdomain}",
-            f"traefik.http.services.{subdomain}.loadbalancer.server.port={port}",
-        ]
+        labels = [f"{key}={value}" for key, value in preview_labels(proto, subdomain, port, config["domain"]).items()]
         lines += [f"  {json.dumps(service)}:", "    labels:"]
         lines += [f"      - {json.dumps(label)}" for label in labels]
         lines += ["    networks:"] + [f"      - {name}" for name in (["default"] if on_default_network else []) + [network]]
@@ -1328,9 +1342,9 @@ def service_refusals(settings, compose, folder):
                 yield f"{kind}: {name}", *refusal
 
 
-def compose_refusals(folder, compose, config):
-    """The lines of what the compose file of the Proto asks for that nebula refuses to launch, one per
-    service and key: where, the key, why, then how to fix it. None for an ordinary compose file."""
+def policy_refusals(folder, compose, config):
+    """The lines of what the compose file of the Proto asks for that a Privileged Proto may ask (ADR 0030), and the name
+    of the project of another Proto, which none may: where, the key, why, then how to fix it."""
     lines = []
     project = compose.get("name") or folder.name
     if project != folder.name and project in {other.name for other in proto_folders(config["protos_dir"])}:
@@ -1344,11 +1358,26 @@ def compose_refusals(folder, compose, config):
     return lines
 
 
+def route_refusals(folder, compose, config):
+    """The lines of the labels of Traefik that are not those of a Preview, one per service: refused to any Proto, a
+    Privileged Proto included, since they route the hosts of the platform, not the project of the Proto (ADR 0031)."""
+    return [f"  {service}: labels: {reason}; {fix}" for service, settings in (compose.get("services") or {}).items()
+            if (refusal := traefik_refusal(container_labels(settings), folder.name, config))
+            for reason, fix in [refusal]]
+
+
+def compose_refusals(folder, compose, config):
+    """The lines of what the compose file of the Proto asks for that nebula refuses to launch, one per
+    service and key: where, the key, why, then how to fix it. None for an ordinary compose file."""
+    return policy_refusals(folder, compose, config) + route_refusals(folder, compose, config)
+
+
 def check_compose(folder, compose, action, service, origin, config):
     """The guard of the compose files: refuses to launch one that would give a container root on the
     server, or reach out of the Proto, and writes the refusal in Activity, unless the Observatory or the warden
     asked, which write it themselves."""
-    lines = compose_refusals(folder, compose, config)
+    policy = policy_refusals(folder, compose, config)
+    lines = policy + route_refusals(folder, compose, config)
     if not lines:
         launch_through_warden(folder.name, config)
         return
@@ -1356,7 +1385,8 @@ def check_compose(folder, compose, action, service, origin, config):
         f"the compose file of {folder.name} is refused: it would give a container root on the server, or "
         "reach out of the Proto. Fix each line in the compose file, then try again:",
         *lines,
-        privileged_note(folder.name),
+        # A Privileged Proto lifts the policy, never the routes of Traefik.
+        *([privileged_note(folder.name)] if policy else []),
     ])
     if origin not in SELF_RECORDING_ORIGINS:
         record_refusal(folder.name, action, service, origin, message, config)
@@ -1445,16 +1475,50 @@ def check_subdomain(subdomain, proto, service, exposures, config):
     for other, preview in exposures.items():
         if other != service and preview.subdomain == subdomain:
             raise NebulaError(f"'{subdomain}' is already the subdomain of the Preview of {other} in {proto}")
+    if owner := subdomain_owner(subdomain, proto, config):
+        raise NebulaError(f"'{subdomain}' is {owner}")
+
+
+def subdomain_owner(subdomain, proto, config):
+    """Whose a subdomain is, when it is another Proto's: its name, kept for its first Preview, or that of one of its
+    Previews; None otherwise. The warden asks the same (nebula-warden)."""
     for folder in proto_folders(config["protos_dir"]):
         if folder.name == proto:
             continue
         if folder.name == subdomain:
-            raise NebulaError(
-                f"'{subdomain}' is the name of the Proto {subdomain}, kept for its first Preview"
-            )
+            return f"the name of the Proto {subdomain}, kept for its first Preview"
         for host in read_previews(folder):
             if host.split(".")[0] == subdomain:
-                raise NebulaError(f"'{subdomain}' is the subdomain of a Preview of {folder.name}: {host}")
+                return f"the subdomain of a Preview of {folder.name}: {host}"
+    return None
+
+
+def traefik_refusal(labels, proto, config):
+    """Why the labels of Traefik of a container of the Proto are refused, and how to fix it: (why, fix); None when it
+    has none, or exactly those of a Preview as nebula proto expose writes them, on a subdomain of its own."""
+    traefik = {str(key): str(value) for key, value in labels.items() if str(key).lower().startswith(TRAEFIK_PREFIX)}
+    if not traefik:
+        return None
+    routers = [match.group(1) for key in traefik if (match := PREVIEW_ROUTER.fullmatch(key))]
+    if len(routers) == 1 and NAME_PATTERN.fullmatch(subdomain := routers[0]) and subdomain not in RESERVED_NAMES:
+        port = traefik.get(f"traefik.http.services.{subdomain}.loadbalancer.server.port", "")
+        if (port.isdigit() and 0 < int(port) < 65536
+                and traefik == preview_labels(proto, subdomain, int(port), config["domain"])):
+            if owner := subdomain_owner(subdomain, proto, config):
+                return (f"routes {subdomain}.{config['domain']}, {owner}",
+                        "remove its labels traefik.*, then expose it with nebula proto expose on a subdomain of its own")
+            return None
+    return (f"declares a route of Traefik that is not that of a Preview ({', '.join(traefik)}): Traefik would serve the "
+            "container on it, a host of the platform included, without what guards that host",
+            "remove the labels traefik.*: nebula proto expose serves a service as a Preview")
+
+
+def container_labels(settings):
+    """The labels of a service as docker compose config prints them: a mapping, or KEY=VALUE strings."""
+    labels = settings.get("labels") or {}
+    if isinstance(labels, dict):
+        return labels
+    return dict(str(label).partition("=")[::2] for label in labels)
 
 
 def service_running(folder, service):
