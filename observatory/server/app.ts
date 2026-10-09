@@ -9,6 +9,7 @@ import {
   ALL_PULSARS,
   type ActionTarget,
   actionKey,
+  CODE_SERVER_ACTIONS,
   DOCKER_DISK,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
@@ -22,7 +23,7 @@ import {
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
-import { PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
+import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
@@ -77,7 +78,7 @@ export interface AppOptions {
   publicDir?: string;
   /** The nebula CLI: found in the PATH by default. */
   cli?: string;
-  /** code-server, https://code.<domain>: each Proto links to it, opened on its folder. */
+  /** code-server, https://code.<domain>: each Proto links to its own, https://code.<domain>/<proto>/, opened on its folder. */
   codeServerUrl: string;
   /** The metrics of the server and of each Proto, sampled once a minute: live and as history. */
   metrics: Metrics;
@@ -278,6 +279,27 @@ export function createApp({
       return act(c, { action: `session-${action}`, proto, service: null }, ["session", action, "--", proto]);
     });
   }
+
+  // The code-server of a Proto, in a container of its own (ADR 0031): started on demand, then opened by the Device at
+  // its address; it stops itself once idle, or when asked. Each start and stop is written in Activity.
+  for (const action of CODE_SERVER_ACTIONS) {
+    api.post(`/protos/:name/code-server/${action.slice("code-server-".length)}`, (c) => {
+      const proto = c.req.param("name");
+      return act(c, { action, proto, service: null }, ["code-server", action.slice("code-server-".length), "--", proto]);
+    });
+  }
+  // The ceiling of memory of a Proto, its enclosure and its containers together (ADR 0032): its own, in bytes, or the
+  // default one of every Proto again (null). The CLI checks it against the memory of the server.
+  api.post("/protos/:name/memory-limit", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { memory?: unknown } | null;
+    const memory = body?.memory;
+    if (memory !== null && !(typeof memory === "number" && Number.isSafeInteger(memory) && memory >= MIN_PROTO_MEMORY)) {
+      return c.json({ error: `Give a ceiling of ${MIN_PROTO_MEMORY / 2 ** 20} MiB at least, in bytes, or null for the default one.` }, 400);
+    }
+    const choice = memory === null ? ["--default"] : [`--memory=${memory}`];
+    return act(c, { action: "memory-limit", proto, service: null }, ["proto", "limit", OBSERVATORY_ORIGIN_OPTION, ...choice, "--", proto]);
+  });
 
   // What the owner decides of a Privileged Proto (ADR 0030): approve or refuse its request, make it one without a
   // request, revoke it. Each needs the password typed again, besides the session: a Device left unlocked, or a session

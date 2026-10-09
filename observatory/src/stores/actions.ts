@@ -6,6 +6,7 @@ import {
   type ActivityAction,
   actionKey,
   DISK_ACTIONS,
+  isCodeServerAction,
   isConfigAction,
   isMcpAction,
   isPluginAction,
@@ -183,6 +184,7 @@ function actionPath({ action, proto, service, volumes = [], pulsar, guest, skill
   if (isPrivilegedAction(action)) return `/protos/${name}/privileged/${action.slice("privileged-".length)}`;
   const verb = sessionAction(action);
   if (verb) return `/sessions/${name}/${verb}`;
+  if (isCodeServerAction(action)) return `/protos/${name}/code-server/${action.slice("code-server-".length)}`;
   if (action === "create") return "/protos";
   if (isDeletion(action)) return `/protos/${name}/delete`;
   return service ? `/protos/${name}/services/${encodeURIComponent(service)}/${action}` : `/protos/${name}/${action}`;

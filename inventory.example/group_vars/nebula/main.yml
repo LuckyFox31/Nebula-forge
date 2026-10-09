@@ -47,6 +47,17 @@ nebula_initial_user: ubuntu
 # 172.16.80.0/24. Change it only if it collides with a private network of your hosting provider.
 # nebula_proxy_subnet: 172.16.80.0/24
 
+# Optional: the ceiling of memory of a Proto, its Claude session and its containers together, as systemd
+# reads MemoryMax=: a share of the memory of the server (50%) or a size (4G). Defaults to 50%, generous
+# enough to only stop a runaway Proto, whose container is then killed, never another Proto nor the
+# platform. The Observatory sets a Proto its own ceiling (ADR 0032).
+# nebula_proto_memory_max: 50%
+
+# Optional: the memory, in megabytes, the Protos all together never take: the platform (Observatory,
+# Traefik, cloudflared, Docker, SSH, backups) keeps it. Defaults to 20 % of the memory of the server,
+# 1024 at least.
+# nebula_platform_memory_reserve_mb: 1024
+
 # --- WireGuard -------------------------------------------------------------
 
 # Optional: UDP port of WireGuard, the only port open on the public IP.

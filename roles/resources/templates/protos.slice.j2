@@ -1,0 +1,12 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# The slices of the Protos (ADR 0032): each Proto has its own, {{ resources_slices_parent }}-<proto>.slice, that
+# holds its enclosure, its containers and those of its Pulses. All of them together never take the
+# {{ resources_platform_memory_reserve_mb }} MB the platform keeps, and weigh less on the processor than the platform.
+#   systemd-cgls /{{ resources_protos_slice }}
+[Unit]
+Description=Nebula: the Protos, under the reserve of the platform
+
+[Slice]
+MemoryMax={{ resources_protos_memory_max_mb }}M
+MemorySwapMax=0
+CPUWeight={{ resources_protos_cpu_weight }}

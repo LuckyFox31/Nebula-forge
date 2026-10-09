@@ -116,12 +116,15 @@
       become_user: "{{ first_light_user }}"
       changed_when: true
 
+    # By the CLI, as every compose of a Proto: through the socket of the warden, which puts its containers into the
+    # slice of First Light (ADR 0032).
     - name: As dev, start First Light
       ansible.builtin.command:
-        cmd: docker compose up --detach --wait
-        chdir: "{{ first_light_dir }}"
+        argv: ["{{ nebula_cli_binary }}", proto, start, "{{ first_light_name }}"]
       become: true
       become_user: "{{ first_light_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[first_light_user][1] }}"
       changed_when: true
 
     - name: Create the state directory of Nebula

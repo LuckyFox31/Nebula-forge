@@ -33,7 +33,7 @@ entryPoints:
       aliasHeadersStrategy: delete
 
   # Published on {{ traefik_wireguard_address }}:443 only: the Devices, through WireGuard. The services
-  # of the Devices (code-server, the Observatory) name this entry point, and only this one.
+  # of the Devices (the code-server of each Proto, the Observatory) name this entry point, and only this one.
   websecure:
     address: ":443"
     http:

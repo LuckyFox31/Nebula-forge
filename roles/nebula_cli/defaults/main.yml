@@ -53,6 +53,15 @@ nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
 # creation of a Proto, never mounted in an enclosure, and backed up (backup role).
 nebula_cli_privileged_file: /home/dev/.config/nebula/privileged.json
 
+# The resources of the Protos (ADR 0032): the slice of each Proto, a child of this one, holds its enclosure and its
+# containers, under the default ceiling of memory or its own, which nebula proto limit writes in this file, backed up;
+# root gives them to systemd (resources role). The enclosures have the score of the containers of the Protos for the
+# killer of the kernel.
+nebula_cli_limits_file: /home/dev/.config/nebula/limits.json
+nebula_cli_slices_parent: "{{ resources_slices_parent }}"
+nebula_cli_proto_memory_default: "{{ resources_proto_memory_max }}"
+nebula_cli_oom_score_adj: "{{ resources_proto_oom_score_adj }}"
+
 # The configuration of Claude (ADR 0021): nebula config writes the CLAUDE.md and the settings.json of
 # dev, global or of a Proto, for the Observatory. It never changes what the claude role enforces in
 # ~/.claude/settings.json (claude_settings), and merges it into each write.
@@ -87,3 +96,12 @@ nebula_cli_warden_service: "{{ warden_service }}"
 # in an empty work folder of its home, where these instructions, written by Ansible, are mounted read only.
 nebula_cli_nursery_name: "{{ claude_nursery_name }}"
 nebula_cli_nursery_instructions: /etc/nebula/nursery/CLAUDE.md
+
+# The code-server of each Proto runs in a container of its own, of the image of the enclosures, with the mounts of its
+# enclosure and the sockets of the warden under the role code-server (ADR 0031): nebula code-server start, called by
+# the Observatory, starts it; it stops itself once idle. Traefik serves it on code.<domain>/<proto>/ (code_server role).
+nebula_cli_code_server_container: nebula-code-{proto}
+nebula_cli_code_server_host: "{{ code_server_host }}"
+nebula_cli_code_server_settings: "{{ code_server_settings }}"
+nebula_cli_code_server_middleware: "{{ code_server_middleware }}"
+nebula_cli_code_server_idle_timeout: "{{ code_server_idle_timeout }}"

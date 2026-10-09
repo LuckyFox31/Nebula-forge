@@ -41,6 +41,21 @@ const tabs = computed(() => [
 const tabKey = computed(() => tabs.value.find((tab) => tab.active.includes(String(route.name)))?.route);
 const hostOf = (url: string) => new URL(url).host;
 
+/**
+ * Starts the code-server of the Proto, then opens it (ADR 0031). The tab is opened at once, while the tap still counts
+ * as one, else the browser would block it; it goes to code-server once it answers, or closes if it could not start.
+ */
+async function openCodeServer(proto: string, url: string) {
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  if (await actions.run(proto, "code-server-start")) {
+    if (tab) tab.location.href = url;
+    else window.location.assign(url);
+  } else {
+    tab?.close();
+  }
+}
+
 onMounted(() => {
   protos.listen();
   metrics.listen();
@@ -114,7 +129,16 @@ onUnmounted(() => {
               <ExternalLink />
               {{ hostOf(preview.url) }}
             </Button>
-            <Button as="a" :href="proto.codeServerUrl" target="_blank" rel="noopener noreferrer" variant="ghost" size="sm">
+            <template v-if="proto.code_server === 'running'">
+              <Button as="a" :href="proto.codeServerUrl" target="_blank" rel="noopener noreferrer" variant="ghost" size="sm" :title="t('protoRow.codeHint')">
+                <Code />
+                {{ t("protoRow.code") }}
+              </Button>
+              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('protoRow.codeStop', { name: proto.name })" :title="t('protoRow.codeStop', { name: proto.name })" @click="actions.run(proto.name, 'code-server-stop')">
+                <Square />
+              </Button>
+            </template>
+            <Button v-else variant="ghost" size="sm" :disabled="busy" :title="t('protoRow.codeHint')" @click="openCodeServer(proto.name, proto.codeServerUrl)">
               <Code />
               {{ t("protoRow.code") }}
             </Button>

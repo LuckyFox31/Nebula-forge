@@ -1,7 +1,5 @@
 ---
-- name: Restart code-server
+# Its drop-in is gone: systemd reads its units again.
+- name: Make systemd forget the former code-server of the server
   ansible.builtin.systemd_service:
-    name: "{{ code_server_service }}"
-    state: restarted
     daemon_reload: true
-  when: code_server_binary.stat.exists | default(true)

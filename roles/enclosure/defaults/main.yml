@@ -25,7 +25,7 @@ enclosure_build_dir: /var/lib/nebula/enclosure
 
 # What a session finds there besides Claude: the tools of the server (devtools role), Node LTS for the tooling of
 # Claude (MCP servers started by npx), the system libraries of the Chromium of Playwright, the clients of Docker
-# and Docker Compose, which reach the warden, and code-server, of the same version as on the server.
+# and Docker Compose, which reach the warden, and code-server, below.
 enclosure_packages:
   - ca-certificates
   - curl
@@ -43,7 +43,18 @@ enclosure_docker_packages:
   - docker-ce-cli
   - docker-compose-plugin
   - docker-buildx-plugin
-enclosure_code_server_url: "{{ code_server_url }}"
-enclosure_code_server_checksum: "{{ code_server_checksums[code_server_arch] }}"
+# code-server, which runs in a container of the image of the enclosures for each Proto (ADR 0031), started on demand by
+# the Observatory through nebula code-server start. Pinned on purpose: bump the version and the checksums together, by
+# hand. The checksums are the digests GitHub shows for the assets of the release (gh release view --repo
+# coder/code-server).
+enclosure_code_server_version: 4.139.1
+enclosure_code_server_checksums:
+  amd64: sha256:9f841557bfb5926eadce253a6c899b064cc9919f91cafb7b676245919d1a68a3
+  arm64: sha256:05dc61157214a7bc4ca2106e66e7a6314244c6cb743471ba87e4233c0c80888a
+enclosure_code_server_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
+enclosure_code_server_url: >-
+  https://github.com/coder/code-server/releases/download/v{{ enclosure_code_server_version
+  }}/code-server_{{ enclosure_code_server_version }}_{{ enclosure_code_server_arch }}.deb
+enclosure_code_server_checksum: "{{ enclosure_code_server_checksums[enclosure_code_server_arch] }}"
 # claude on the PATH of the enclosure: the Claude Code of the platform, mounted at the same path.
 enclosure_claude_binary: "{{ platform_tools_claude_binary }}"

@@ -418,6 +418,7 @@ class WardenTest(unittest.TestCase):
             activity_file = {self.activity}
             scan_interval = 0.1
             enclosure_container = nebula-enclosure-{{proto}}
+            code_server_container = nebula-code-{{proto}}
             nebula_cli = {fake_cli}
             command_timeout = 3
             privileged_file = {self.root / "privileged.json"}
@@ -713,7 +714,8 @@ class Sockets(WardenTest):
         (self.protos_dir / "CLAUDE.md").write_text("instructions")
         (self.protos_dir / "late").mkdir()
         self.wait_for(lambda: self.socket("late").exists(), "the socket of late")
-        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()), ["blog", "late", "nursery", "shop"])
+        self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()),
+                         ["blog", "blog+code-server", "late", "late+code-server", "nursery", "shop", "shop+code-server"])
         # The Nursery has its socket of commands alone: no Docker, a folder of a Proto or not.
         self.assertEqual(sorted(path.name for path in (self.sockets_dir / "nursery").iterdir()), ["commands.sock"])
 
@@ -733,6 +735,32 @@ class Sockets(WardenTest):
         status, answer = self.request("GET", f"{API}/containers/shop-web-1/json", proto="blog")
         self.assertEqual(status, 403)
         self.assertIn("not of the Proto blog", answer["message"])
+
+
+class CodeServerSockets(ProtoObjects):
+    """The sockets of the code-server of a Proto (ADR 0031): the Docker of its Proto, under a folder of its own."""
+
+    def test_opens_the_sockets_of_the_code_server_of_each_proto_and_closes_them_with_the_proto(self):
+        (self.protos_dir / "notes").mkdir()
+        self.wait_for(lambda: self.socket("notes+code-server").exists() and self.commands_socket("notes+code-server").exists(),
+                      "the sockets of the code-server of notes")
+        self.assertEqual(oct(self.socket("notes+code-server").stat().st_mode & 0o777), "0o666")
+        shutil.rmtree(self.protos_dir / "notes")
+        self.wait_for(lambda: not (self.sockets_dir / "notes+code-server").exists(), "the end of the sockets of its code-server")
+
+    def test_reaches_the_project_of_its_proto_alone(self):
+        status, listed = self.request("GET", f"{API}/containers/json", proto="shop+code-server")
+        self.assertEqual([container["Id"] for container in listed], [self.shop_web])
+        self.assertRefused("GET", "/containers/blog-web-1/json", proto="shop+code-server", says=["is not of the Proto shop"])
+        self.assertRefused("POST", f"/containers/{self.shop_web}/exec", {"Cmd": ["sh"], "Privileged": True},
+                           proto="shop+code-server")
+
+    def test_meets_the_creation_policy_of_its_proto(self):
+        folder = pathlib.Path(os.path.realpath(self.shop))
+        status, answer = self.request("POST", f"{API}/containers/create?name=shop-web-1",
+                                      compose_container("shop", "web", folder, Privileged=True), proto="shop+code-server")
+        self.assertEqual(status, 403, answer)
+        self.assertEqual(self.activity_entries()[-1][:5], ("docker", "shop", "web", "docker", "failed"))
 
 
 class Scope(ProtoObjects):
@@ -885,6 +913,33 @@ class Enclosure(ProtoObjects):
         self.assertEqual(self.networks_of(self.enclosure), [])
         self.assertNotIn("shop_default", [network["Name"] for network in self.docker.networks.values()])
 
+    def test_joins_the_code_server_of_the_proto_too_when_it_runs(self):
+        code_server = self.docker.add_container("nebula-code-shop", {"nebula.code-server": "shop"})
+        self.docker.add_container("nebula-code-blog", {"nebula.code-server": "blog"})
+        self.join(self.shop_web, "shop_default")
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.shop_web}/start")[0], 204)
+        self.assertEqual(self.networks_of(self.enclosure), ["shop_default"])
+        self.assertEqual(self.networks_of(code_server), ["shop_default"])
+        # docker compose down removed the container: the network keeps the enclosure and the code-server alone.
+        self.docker.find("networks", "shop_default")[1]["Containers"].pop(self.shop_web)
+        status, answer = self.request("DELETE", f"{API}/networks/shop_default")
+        self.assertEqual(status, 204, answer)
+        self.assertEqual((self.networks_of(self.enclosure), self.networks_of(code_server)), ([], []))
+
+    def test_joins_nothing_of_a_code_server_that_does_not_run(self):
+        code_server = self.docker.add_container("nebula-code-shop", {"nebula.code-server": "shop"}, running=False)
+        self.join(self.shop_web, "shop_default")
+        self.assertEqual(self.request("POST", f"{API}/containers/{self.shop_web}/start")[0], 204)
+        self.assertEqual(self.networks_of(code_server), [])
+
+    def test_never_lets_the_proto_reach_its_code_server(self):
+        self.docker.add_container("nebula-code-shop", {"nebula.code-server": "shop"})
+        for method, path in (("GET", "/containers/nebula-code-shop/json"), ("POST", "/containers/nebula-code-shop/stop")):
+            with self.subTest(method=method, path=path):
+                self.assertRefused(method, path, {} if method == "POST" else None, says=["is not of the Proto shop"])
+                self.assertRefused(method, path, {} if method == "POST" else None, proto="shop+code-server",
+                                   says=["is not of the Proto shop"])
+
     def test_never_lets_the_proto_reach_its_enclosure_nor_another(self):
         for method, path, body in (("GET", "/containers/nebula-enclosure-shop/json", None),
                                    ("POST", f"/containers/{self.enclosure}/stop", {}),
@@ -907,7 +962,7 @@ class CreationPolicy(ProtoObjects):
              "web: devices: gives the container devices of the server; remove it"),
             ({"DeviceCgroupRules": ["b 8:* rmw"]}, "web: device_cgroup_rules: lets the container use devices of the server; remove it"),
             ({"DeviceRequests": [{"Driver": "nvidia", "Count": -1}]}, "web: devices: gives the container devices of the server (GPUs); remove it"),
-            ({"CgroupParent": "system.slice"}, "web: cgroup_parent: chooses the control group of the container, out of the Proto; remove it"),
+            ({"CgroupParent": "system.slice"}, "web: cgroup_parent: chooses the control group of the container, out of the Proto and its ceiling of memory; remove it"),
             ({"NetworkMode": "host"}, "web: network_mode: puts the container on the network of the server; remove it"),
             ({"NetworkMode": "bridge"}, "web: network_mode: takes the container out of the networks of the Proto"),
             ({"NetworkMode": f"container:{blog}"}, "web: network_mode: puts the container on the network of a container out of the Proto"),
@@ -1140,6 +1195,59 @@ class PulseObjects(ProtoObjects):
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
 
 
+class Resources(PulseObjects):
+    """The resources of a Proto (ADR 0032): each container of its project, or of its Pulses, goes into its slice."""
+
+    def created(self):
+        return self.docker.received("POST", "/containers/create")[-1][3]
+
+    def test_puts_each_container_of_a_proto_into_its_slice_with_a_raised_score(self):
+        self.assertEqual(self.create()[0], 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj")],
+                         ["nebula-protos-shop.slice", 500])
+        self.assertEqual(self.create("blog")[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-blog.slice")
+
+    def test_names_the_slice_of_a_proto_with_dashes_as_underscores(self):
+        (self.protos_dir / "my-shop").mkdir()
+        self.wait_for(lambda: self.socket("my-shop").exists(), "the socket of my-shop")
+        self.assertEqual(self.create("my-shop")[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-my_shop.slice")
+
+    def test_puts_the_containers_the_code_server_creates_into_the_slice_of_its_proto(self):
+        self.wait_for(lambda: self.socket("shop+code-server").exists(), "the socket of the code-server of shop")
+        folder = pathlib.Path(os.path.realpath(self.protos_dir / "shop"))
+        status, _ = self.request("POST", f"{API}/containers/create?name=shop-web-1",
+                                 compose_container("shop", "web", folder), proto="shop+code-server")
+        self.assertEqual(status, 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj")],
+                         ["nebula-protos-shop.slice", 500])
+
+    def test_puts_the_containers_of_a_pulse_into_the_slice_of_its_proto(self):
+        self.assertEqual(self.create_in_pulse()[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula-protos-shop.slice")
+
+    def test_keeps_a_higher_score_and_raises_a_lower_one(self):
+        self.create(OomScoreAdj=800)
+        self.assertEqual(self.created()["HostConfig"]["OomScoreAdj"], 800)
+        self.create(OomScoreAdj=-500)
+        self.assertEqual(self.created()["HostConfig"]["OomScoreAdj"], 500)
+
+    def test_accepts_the_slice_of_the_proto_and_refuses_any_other_control_group(self):
+        self.assertEqual(self.create(CgroupParent="nebula-protos-shop.slice")[0], 201)
+        for parent in ("system.slice", "nebula-protos-blog.slice", "nebula-protos.slice"):
+            with self.subTest(parent=parent):
+                self.assertRefused("POST", "/containers/create?name=shop-web-1",
+                                   compose_container("shop", "web", self.shop, CgroupParent=parent),
+                                   says=["cgroup_parent: chooses the control group of the container"])
+
+    def test_puts_the_containers_of_a_privileged_proto_into_its_slice_too(self):
+        self.make_privileged("shop")
+        self.assertEqual(self.create(Privileged=True, CgroupParent="system.slice")[0], 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj", "UsernsMode")],
+                         ["nebula-protos-shop.slice", 500, "host"])
+
+
 class PulseSockets(PulseObjects):
     def test_opens_the_sockets_of_a_pulse_with_its_clone_and_closes_them_with_it(self):
         self.assertEqual(oct(self.socket(self.PULSE).stat().st_mode & 0o777), "0o666")
@@ -1156,7 +1264,8 @@ class PulseSockets(PulseObjects):
         (self.clones_dir / "blog.weekly").mkdir()
         self.wait_for(lambda: self.socket("blog.weekly").exists(), "the socket of blog.weekly")
         self.assertEqual(sorted(path.name for path in self.sockets_dir.iterdir()),
-                         ["blog", "blog.weekly", "nursery", "shop", "shop.nightly"])
+                         ["blog", "blog+code-server", "blog.weekly", "nursery", "shop", "shop+code-server",
+                          "shop.nightly"])
 
 
 class PulseScope(PulseObjects):
@@ -1313,6 +1422,7 @@ class Commands(CommandsTest):
             (("proto", "list", "--json"), "the Nursery"),
             (("proto", "logs", "shop", "web"), "docker compose logs"),
             (("proto", "migrate"), "the platform"),
+            (("proto", "limit", "shop", "--memory", "64G"), "the ceiling of memory of a Proto is set from the Observatory"),
             (("session", "restart", "shop"), "the Claude sessions"),
             (("docker", "clean"), "docker compose down"),
             (("volume", "delete", "blog_data"), "docker compose down"),
@@ -1324,7 +1434,7 @@ class Commands(CommandsTest):
                                                                       "proto show, start, stop, restart, expose, unexpose, "
                                                                       "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 17)
+        self.assertEqual(len(self.activity_entries()), 18)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
@@ -1487,6 +1597,50 @@ class Commands(CommandsTest):
         self.wait_for(lambda: self.commands_socket("late").exists(), "the socket of commands of late")
         shutil.rmtree(self.protos_dir / "late")
         self.wait_for(lambda: not (self.sockets_dir / "late").exists(), "the end of the sockets of late")
+
+
+class CodeServerCommands(CommandsTest):
+    """The socket of commands of the code-server of a Proto: the rights of its session, with the origin code-server."""
+
+    def test_relays_what_the_session_may_ask_with_the_origin_code_server(self):
+        cases = (
+            (("proto", "show", "shop", "--json"), ["proto", "show", "--json", "--", "shop"]),
+            (("proto", "start", "shop"), ["proto", "start", "--origin=code-server", "--", "shop"]),
+            (("proto", "stop", "shop"), ["proto", "stop", "--", "shop"]),
+            (("proto", "expose", "shop", "web"),
+             ["proto", "expose", "--no-input", "--origin=code-server", "--", "shop", "web"]),
+            (("privileged", "request", "shop", "--reason", "it runs Docker in Docker"),
+             ["privileged", "request", "--origin=code-server", "--reason=it runs Docker in Docker", "--", "shop"]),
+        )
+        for arguments, relayed in cases:
+            with self.subTest(arguments=arguments):
+                self.cli_calls.unlink(missing_ok=True)
+                result = self.nebula(*arguments, proto="shop+code-server")
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(self.cli_called(), [relayed])
+        # docker compose, run by nebula, goes through the socket of Docker of the Proto, as for its session.
+        hosts = set(pathlib.Path(f"{self.cli_calls}.compose").read_text().splitlines())
+        self.assertEqual(hosts, {f"unix://{self.socket('shop')}"})
+        self.assertEqual([entry[:5] for entry in self.activity_entries()], [
+            ("start", "shop", None, "code-server", "succeeded"),
+            ("stop", "shop", None, "code-server", "succeeded"),
+            ("expose", "shop", "web", "code-server", "succeeded"),
+            ("privileged-request", "shop", None, "code-server", "succeeded"),
+        ])
+
+    def test_refuses_another_proto_and_what_the_platform_alone_does(self):
+        self.assertCommandRefused("proto", "start", "blog", proto="shop+code-server", says=["acts on shop alone"])
+        self.assertCommandRefused("guests", "list", proto="shop+code-server", says=["the Guests"])
+        self.assertCommandRefused("proto", "delete", "shop", proto="shop+code-server")
+        self.assertEqual({entry[:5] for entry in self.activity_entries()},
+                         {("nebula", "shop", None, "code-server", "failed")})
+
+    def test_gives_the_token_of_the_repository_of_its_proto(self):
+        self.answer_with(stdout=json.dumps({"token": "ghs_shop_1", "repository": "my-protos/shop",
+                                            "expires_at": "2099-01-01T00:00:00+00:00"}))
+        result = self.nebula("github", "token", proto="shop+code-server")
+        self.assertEqual((result.returncode, result.stdout), (0, "ghs_shop_1\n"))
+        self.assertEqual(self.cli_called(), [["github", "token", "--json", "--", "shop"]])
 
 
 class NurseryCommands(CommandsTest):

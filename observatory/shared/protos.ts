@@ -38,14 +38,51 @@ export interface CliProto {
   privileged?: boolean;
   /** The request to make it one, waiting for the owner; null without one, absent from an older CLI. */
   privileged_request?: PrivilegeRequest | null;
+  /** Whether its code-server runs (ADR 0031); absent from an older CLI. */
+  code_server?: CodeServerState;
+  /** Its memory, its enclosure and its containers together (ADR 0032); absent from an older CLI. */
+  memory?: ProtoMemory | null;
 }
+
+/** The memory of a Proto, as nebula proto list --json gives it, in bytes. */
+export interface ProtoMemory {
+  /** Its ceiling: a container that would go beyond it is killed; null when the CLI cannot read the memory of the server. */
+  limit: number | null;
+  /** Whether the ceiling is its own (nebula proto limit), or the default one of every Proto. */
+  custom: boolean;
+  /** The ceiling of every Proto without its own; null as limit. */
+  default: number | null;
+  /** What its enclosure and its containers use now, without the cache of files the kernel takes back first; null while none of them runs. */
+  used: number | null;
+  /** The processes the kernel killed for going beyond the ceiling in the last 24 hours. */
+  oom_kills: number;
+}
+
+/** The smallest ceiling of memory a Proto may have, as the CLI checks it: 512 MiB. */
+export const MIN_PROTO_MEMORY = 512 * 2 ** 20;
+/** From this share of its ceiling on, a Proto is shown near it. */
+export const NEAR_MEMORY_LIMIT = 0.9;
+
+/**
+ * Whether a Proto reached its ceiling of memory: killed when the kernel killed a process of it for going beyond it, near
+ * when it uses most of it; null otherwise, and without a ceiling known.
+ */
+export function memoryAlert(memory: ProtoMemory | null | undefined): "killed" | "near" | null {
+  if (!memory) return null;
+  if (memory.oom_kills > 0) return "killed";
+  if (memory.limit && memory.used !== null && memory.used >= memory.limit * NEAR_MEMORY_LIMIT) return "near";
+  return null;
+}
+
+/** Whether the code-server of a Proto runs: started on demand, it stops itself once idle. */
+export type CodeServerState = "running" | "stopped";
 
 /** A request to make a Proto a Privileged Proto, as nebula proto list --json gives it. */
 export interface PrivilegeRequest {
   /** Why it needs it, as the one who asked wrote it: one line. */
   reason: string;
-  /** Who asked: a terminal (cli), the Claude session of the Proto (session), or the Nursery. */
-  origin: "cli" | "session" | "nursery";
+  /** Who asked: a terminal (cli), the Claude session of the Proto (session), its code-server, or the Nursery. */
+  origin: "cli" | "session" | "code-server" | "nursery";
   /** When, in UTC. */
   at: string;
 }
@@ -67,13 +104,17 @@ export interface RestartNeeded {
 }
 
 /**
- * A Proto as the API serves it: with its link to code-server, opened on its folder, and whether its session must
- * restart; never privileged, and without a request, when an older CLI does not tell.
+ * A Proto as the API serves it: with the link to its own code-server, opened on its folder, whether that code-server
+ * runs, and whether its session must restart; never privileged, and without a request, when an older CLI does not tell.
  */
 export interface Proto extends CliProto, RestartNeeded {
+  /** https://code.<domain>/<proto>/?folder=<its folder>: served while its code-server runs (ADR 0031). */
   codeServerUrl: string;
+  code_server: CodeServerState;
   privileged: boolean;
   privileged_request: PrivilegeRequest | null;
+  /** null when an older CLI does not tell. */
+  memory: ProtoMemory | null;
 }
 
 /** The Nursery, as nebula proto list --json gives it. */

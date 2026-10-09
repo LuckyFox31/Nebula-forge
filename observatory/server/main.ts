@@ -17,7 +17,7 @@ interface Config {
   passwordDigest: string;
   /** The nebula CLI, which reads the state of the Protos and acts on them. */
   cli: string;
-  /** https://code.<domain>: each Proto links to it, opened on its folder. */
+  /** https://code.<domain>: each Proto links to its own code-server, under the prefix of its name, opened on its folder. */
   codeServerUrl: string;
   /** The folder of the Protos: the metrics count the containers of its folders. */
   protosDir: string;

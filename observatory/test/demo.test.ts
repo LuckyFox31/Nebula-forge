@@ -94,8 +94,18 @@ describe("demo nebula CLI", () => {
     expect(protos.some((proto) => proto.error !== null)).toBe(true);
     expect(protos.some((proto) => proto.previews.length > 1)).toBe(true);
     expect(protos.some((proto) => proto.github === null)).toBe(true);
-    expect(protos.every((proto) => proto.codeServerUrl.startsWith("https://code.example.com/?folder="))).toBe(true);
+    expect(protos.every((proto) => proto.codeServerUrl.startsWith(`https://code.example.com/${proto.name}/?folder=`))).toBe(true);
+    expect(new Set(protos.map((proto) => proto.code_server))).toEqual(new Set(["running", "stopped"]));
     expect(nursery.session).toBe("active");
+  });
+
+  it("starts and stops the code-server of a Proto", async () => {
+    const codeServer = async () => (await json<ProtosState>("/api/protos")).protos.find((proto) => proto.name === "blog")!.code_server;
+    expect(await codeServer()).toBe("stopped");
+    expect((await request("/api/protos/blog/code-server/start", { method: "POST" })).status).toBe(200);
+    expect(await codeServer()).toBe("running");
+    expect((await request("/api/protos/blog/code-server/stop", { method: "POST" })).status).toBe(200);
+    expect(await codeServer()).toBe("stopped");
   });
 
   it("gives Pulsars, paused or not, each with its last Pulse, failed ones included", async () => {
@@ -157,6 +167,18 @@ describe("demo nebula CLI", () => {
     expect([revoked.privileged, revoked.status]).toEqual([false, "stopped"]);
     const refused = await request("/api/protos/atlas/privileged/revoke", { method: "POST", body: { password: vector.password } });
     expect(((await refused.json()) as { error: string }).error).toBe("atlas is not a Privileged Proto");
+  });
+
+  it("gives each Proto its memory, one at its ceiling, and sets a ceiling then the default one again", async () => {
+    const protosOf = async () => ((await (await request("/api/protos")).json()) as ProtosState).protos;
+    const atlas = (await protosOf()).find((proto) => proto.name === "atlas")!;
+    expect(atlas.memory).toMatchObject({ custom: true, limit: 2 * 2 ** 30, oom_kills: 3 });
+    expect((await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: 4 * 2 ** 30 } })).status).toBe(200);
+    expect((await protosOf()).find((proto) => proto.name === "blog")!.memory).toMatchObject({ custom: true, limit: 4 * 2 ** 30 });
+    expect((await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: null } })).status).toBe(200);
+    expect((await protosOf()).find((proto) => proto.name === "blog")!.memory).toMatchObject({ custom: false, limit: 8 * 2 ** 30 });
+    const refused = await request("/api/protos/blog/memory-limit", { method: "POST", body: { memory: 64 * 2 ** 30 } });
+    expect(((await refused.json()) as { error: string }).error).toBe("64.0 GiB is more than the memory of the server, 16.0 GiB");
   });
 
   it("creates a Pulsar, which then shows with the others", async () => {

@@ -52,4 +52,4 @@ L'enceinte :
   - chaque enceinte reçoit tous les tokens MCP, par leur nom, jamais sur la ligne de commande (jusqu'à #146) ;
   - la Nursery tournait encore sous `dev`, sur le dossier des Protos, jusqu'à #147 : depuis l'ADR 0029, elle tourne dans sa propre enceinte, en guichet qui crée et liste les Protos sans les voir ;
   - les Pulses tournaient encore sous `dev` jusqu'à #149 : depuis, chacun tourne dans une enceinte jetable de son Proto, sur son clone (ADR 0018) ;
-  - code-server tourne encore sous `dev` (#150), qui garde l'accès aux Protos par des ACL.
+  - code-server tournait encore sous `dev` jusqu'à #150 : depuis l'ADR 0031, celui de chaque Proto tourne dans un conteneur de l'image d'enceinte, avec les mêmes montages et le gardien (rôle `code-server`), démarré à la demande par l'Observatory. `dev` garde l'accès aux Protos par des ACL, pour la CLI de la plateforme.

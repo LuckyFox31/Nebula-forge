@@ -1,0 +1,13 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Settings of nebula-proto-limits ({{ resources_limits_binary }}, ADR 0032).
+[limits]
+# The ceilings of the Protos that have their own, written by the nebula CLI as {{ claude_user }}.
+limits_file = {{ resources_limits_file }}
+# The slice of each Proto is <slices_parent>-<proto>.slice, its dashes as underscores.
+slices_parent = {{ resources_slices_parent }}
+# Where the drop-ins of the slices go, and where the slices that run are.
+units_dir = {{ resources_units_dir }}
+cgroup_root = {{ resources_cgroup_root }}
+meminfo_file = /proc/meminfo
+# The ceiling of a Proto without its own: a slice that runs gets it back at once.
+default_memory = {{ resources_proto_memory_max }}

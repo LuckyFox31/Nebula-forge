@@ -3,7 +3,7 @@
 # Run it as often as needed: a second run changes nothing.
 # It needs the bootstrap first (ops and the WireGuard server), the Cloudflare configuration
 # (playbooks/cloudflare.yml, for the tunnel), and the Mac connected to the VPN.
-# Each role has its tag: --tags base, --tags users, --tags security, --tags docker,
+# Each role has its tag: --tags base, --tags users, --tags security, --tags docker, --tags resources,
 # --tags traefik, --tags code_server, --tags cloudflared, --tags devtools, --tags platform_tools,
 # --tags enclosure, --tags warden, --tags claude, --tags nebula_cli, --tags observatory, --tags first_light, --tags monitoring,
 # --tags backup.
@@ -62,6 +62,9 @@
       tags: security
     - role: docker
       tags: docker
+    # After docker, before any container: the slices of the Protos and of the platform, and their ceilings (ADR 0032).
+    - role: resources
+      tags: resources
     - role: traefik
       tags: traefik
     - role: code_server
