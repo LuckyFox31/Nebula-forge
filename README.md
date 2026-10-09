@@ -22,7 +22,8 @@ your browser.
   for a new Proto: it creates the repository, the folder and the Claude session of the Proto.
 - **Previews**: any container of a Proto can be served on `<name>.<your-domain>`, with hot reload,
   behind Cloudflare Access (your email and a second factor).
-- **code-server** (VS Code in the browser) on `code.<your-domain>`, for your Devices only.
+- **code-server** (VS Code in the browser) on `code.<your-domain>/<proto>/`, for your Devices only: opened from the
+  Observatory in the enclosure of each Proto, it stops itself once idle.
 - **The Observatory** on `nebula.<your-domain>`, for your Devices only: the web application that
   supervises and drives Nebula, made for the phone first, behind its own password.
 - **Nightly encrypted backups** with restic, and **alerts on your phone** with ntfy.
@@ -37,7 +38,7 @@ production: when a Proto is ready, deploy it elsewhere.
 | Service | Reached through | Public exposure |
 |---|---|---|
 | SSH, administration, Ansible | WireGuard only | None |
-| code-server (`code.<domain>`), Observatory (`nebula.<domain>`) | WireGuard only (their DNS points to `10.8.0.1`) | None |
+| code-server of a Proto (`code.<domain>/<proto>/`), Observatory (`nebula.<domain>`) | WireGuard only (their DNS points to `10.8.0.1`) | None |
 | Previews (`<name>.<domain>`) | Cloudflare Tunnel, behind Cloudflare Access | Through Cloudflare only |
 | Claude | Remote Control (outgoing connection), or SSH through WireGuard | None |
 
