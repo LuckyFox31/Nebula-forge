@@ -5,8 +5,9 @@ nebula, a pair of sockets per Proto.
     nebula-warden                serve: one socket of Docker and one socket of commands per Proto,
                                  <sockets_dir>/<proto>/docker.sock and commands.sock, for as long as the folder of
                                  the Proto exists; the same pair per Pulse, <sockets_dir>/<proto>.<pulsar>, for as
-                                 long as its clone exists; and the socket of commands of the Nursery alone,
-                                 <sockets_dir>/nursery/commands.sock
+                                 long as its clone exists; the same pair for the code-server of each Proto,
+                                 <sockets_dir>/<proto>+code-server; and the socket of commands of the Nursery
+                                 alone, <sockets_dir>/nursery/commands.sock
 
 docker and docker compose, pointed at the socket of a Proto (DOCKER_HOST=unix://.../docker.sock), work as
 usual on the Compose project of that Proto, the project named after it: the warden knows the Proto by the
@@ -33,10 +34,11 @@ and refuses everything else:
   cannot read them: the Docker of the server refuses their network of the server and their extended rights
   itself (docker role, ADR 0026).
 
-The enclosure of the Proto, the container its Claude session runs in (nebula session run), is of no project:
-the Proto never reaches it. When a container of the project starts, the warden joins the enclosure to the
-networks of the project that container is on, so that Claude reaches the containers of its Proto by their
-names; and takes it out of a network of the project before Docker removes it.
+The enclosure of the Proto, the container its Claude session runs in (nebula session run), and its code-server
+(nebula code-server start) are of no project: the Proto never reaches them. When a container of the project starts,
+the warden joins those of them that run to the networks of the project that container is on, so that Claude and the
+terminal of code-server reach the containers of the Proto by their names; and takes them out of a network of the
+project before Docker removes it.
 
 Ports published and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
@@ -60,6 +62,10 @@ configuration of Claude, the Skills, the Pulsars, the creation, list and deletio
 each refusal is written in Activity, with the origin session; a reading, a token included, is not. nebula
 launches the compose file of the Proto through its socket of Docker: what docker compose asks for meets the policy
 of the warden, as in the enclosure, and the enclosure joins the networks of the containers it starts.
+
+The code-server of a Proto (role code-server, ADR 0031) has a pair of sockets of its own, <proto>+code-server, with
+the rights of the session of its Proto: the same Docker, on the same project, and the same commands of nebula. What its
+terminal, its tasks and its extensions ask is written in Activity with the origin code-server.
 
 The Nursery, in its own enclosure, is a counter (ADR 0029): it has a socket of commands, and no socket of Docker. Its
 nebula (role nursery) may create a Proto, which the CLI makes whole (its repository by the GitHub App, its folder, its
@@ -111,6 +117,10 @@ NURSERY = "nursery"
 # project of the Pulse alone, as nebula names it. No Proto nor Pulsar name holds a dot.
 PULSE_NAME = "{proto}.{pulsar}"
 PULSE_PROJECT = "pulse_{proto}_{pulsar}"
+# The code-server of a Proto runs in a container of its own, of the image of the enclosures, started on demand by the
+# Observatory: its sockets are <sockets_dir>/<proto>+code-server, for as long as the folder of the Proto exists. No Proto
+# nor Pulsar name holds a +: never the name of a Proto nor of a Pulse.
+CODE_SERVER_NAME = "{proto}+code-server"
 
 SOCKET_NAME = "docker.sock"
 PROJECT_LABEL = "com.docker.compose.project"
@@ -144,6 +154,9 @@ NURSERY_ROLE = "nursery"
 PULSE_ROLE = "pulse"
 PULSE_REASON = ("a Pulse asks nothing of the platform: it works in its clone, and the runner of Nebula alone decides "
                 "what leaves it, a draft pull request at most; the rest is done from the Observatory")
+# The caller of the sockets of the code-server of a Proto: what its terminal, its tasks and its extensions ask, with the
+# rights of the session of the Proto, noted in Activity with this origin.
+CODE_SERVER_ROLE = "code-server"
 # The exit status of a command refused in an enclosure, and of one the warden could not read.
 REFUSED_STATUS = 6
 USAGE_STATUS = 2
@@ -190,9 +203,9 @@ NURSERY_OFFERED = "proto create, proto list and privileged request"
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
 NURSERY_GITHUB_REASON = "the Nursery has no repository: the platform creates that of each new Proto"
-# Each command the warden runs for the session: who asks, as the CLI notes the refusal of its guard (the warden
-# writes it itself, once).
-ORIGIN_OPTION = f"--origin={SESSION_ROLE}"
+# Each command the warden runs for the session or the code-server of a Proto: who asks, as the CLI notes the refusal of
+# its guard (the warden writes it itself, once).
+ORIGIN_OPTION = "--origin={role}"
 # The Docker through which nebula launches the compose file of the Proto: its socket of the warden.
 COMPOSE_HOST_VARIABLE = "NEBULA_COMPOSE_HOST"
 # How long a command may run, by default: a start may pull images.
@@ -251,6 +264,7 @@ def load_config():
             "activity_file": pathlib.Path(section["activity_file"]),
             "scan_interval": float(section.get("scan_interval", "2")),
             "enclosure_container": section["enclosure_container"],
+            "code_server_container": section["code_server_container"],
             "nebula_cli": section["nebula_cli"],
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
             "privileged_file": pathlib.Path(section["privileged_file"]),
@@ -433,7 +447,10 @@ class Scope:
             self.project = PULSE_PROJECT.format(proto=proto, pulsar=pulsar)
             self.folder = config["clones_dir"] / self.name
             self.subject = f"the Pulse {self.name}"
-        self.enclosure_name = config["enclosure_container"].format(proto=self.name)
+        # The containers of the platform that work on the project: the enclosure, and for a Proto its code-server.
+        self.enclosure_names = [config["enclosure_container"].format(proto=self.name)]
+        if pulsar is None:
+            self.enclosure_names.append(config["code_server_container"].format(proto=proto))
 
     # The Docker of the server, asked by the warden itself.
     def docker(self, method, path, body=None):
@@ -504,34 +521,40 @@ class Scope:
                           "the compose file: Docker Compose then creates the volume of the Proto.")
         return volume
 
-    # The enclosure of the Proto, the container its Claude session runs in: of no project, so out of reach of
-    # the Proto itself. The warden joins it to the networks of the project, so that Claude reaches the containers
-    # of its Proto, and takes it out of one before Docker removes it, which it would refuse while the enclosure is on it.
-    def enclosure(self):
-        return self.docker("GET", f"/containers/{urllib.parse.quote(self.enclosure_name, safe='')}/json")
+    # The enclosure of the Proto, the container its Claude session runs in, and its code-server: of no project, so out
+    # of reach of the Proto itself. The warden joins them to the networks of the project, so that Claude and the
+    # terminal of code-server reach the containers of the Proto, and takes them out of one before Docker removes it,
+    # which it would refuse while one of them is on it.
+    def enclosures(self):
+        found = (self.docker("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json")
+                 for name in self.enclosure_names)
+        return [enclosure for enclosure in found if enclosure is not None]
 
     def join_enclosure(self, ref):
-        """Joins the enclosure, when it runs, to the networks of the project the container is on; never to the
-        network of the Previews, shared with Traefik."""
-        enclosure = self.enclosure()
+        """Joins the enclosure and the code-server, those that run, to the networks of the project the container is
+        on; never to the network of the Previews, shared with Traefik."""
         container = self.docker("GET", f"/containers/{urllib.parse.quote(ref, safe='')}/json")
-        if enclosure is None or container is None or not (enclosure.get("State") or {}).get("Running"):
+        if container is None:
             return
-        joined = (enclosure.get("NetworkSettings") or {}).get("Networks") or {}
-        for name in (container.get("NetworkSettings") or {}).get("Networks") or {}:
-            if name in joined:
+        for enclosure in self.enclosures():
+            if not (enclosure.get("State") or {}).get("Running"):
                 continue
-            network = self.docker("GET", f"/networks/{urllib.parse.quote(name, safe='')}")
-            if network is not None and self.owns(network):
-                self.docker("POST", f"/networks/{urllib.parse.quote(name, safe='')}/connect", {"Container": enclosure["Id"]})
-                log(f"{self.name}: joined its enclosure to {name}")
+            joined = (enclosure.get("NetworkSettings") or {}).get("Networks") or {}
+            for name in (container.get("NetworkSettings") or {}).get("Networks") or {}:
+                if name in joined:
+                    continue
+                network = self.docker("GET", f"/networks/{urllib.parse.quote(name, safe='')}")
+                if network is not None and self.owns(network):
+                    self.docker("POST", f"/networks/{urllib.parse.quote(name, safe='')}/connect",
+                                {"Container": enclosure["Id"]})
+                    log(f"{self.name}: joined {enclosure.get('Name', '').lstrip('/')} to {name}")
 
     def leave_network(self, network):
-        enclosure = self.enclosure()
-        if enclosure is not None and enclosure["Id"] in (network.get("Containers") or {}):
-            self.docker("POST", f"/networks/{urllib.parse.quote(network['Id'], safe='')}/disconnect",
-                        {"Container": enclosure["Id"], "Force": True})
-            log(f"{self.name}: took its enclosure out of {network.get('Name')}")
+        for enclosure in self.enclosures():
+            if enclosure["Id"] in (network.get("Containers") or {}):
+                self.docker("POST", f"/networks/{urllib.parse.quote(network['Id'], safe='')}/disconnect",
+                            {"Container": enclosure["Id"], "Force": True})
+                log(f"{self.name}: took {enclosure.get('Name', '').lstrip('/')} out of {network.get('Name')}")
 
     def exec_container(self, ref):
         instance = self.docker("GET", f"/exec/{urllib.parse.quote(ref, safe='')}/json")
@@ -1256,10 +1279,10 @@ def platform_reason(proto, arguments):
     return None
 
 
-def session_command(proto, arguments):
-    """The command of the nebula CLI that the session of the Proto asks for, its options before -- and its names
-    after, the action Activity notes (None for a reading), the Proto and the service it is on, and the reason of a
-    request; raises Answer for anything else."""
+def session_command(proto, arguments, role=SESSION_ROLE):
+    """The command of the nebula CLI that the session of the Proto asks for, or its code-server with the same rights,
+    its options before -- and its names after, the action Activity notes (None for a reading), the Proto and the
+    service it is on, and the reason of a request; raises Answer for anything else."""
     reason = platform_reason(proto, arguments)
     if reason is not None:
         raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the enclosure of {proto}: "
@@ -1274,7 +1297,7 @@ def session_command(proto, arguments):
         raise Answer(REFUSED_STATUS, stderr=f"the enclosure of {proto} acts on {proto} alone: nebula {asked.command} "
                                             f"{asked.action} {shlex.join(names)} is refused.")
     if asked.command == "privileged":
-        return privileged_command(asked, SESSION_ROLE)
+        return privileged_command(asked, role)
     action = asked.action
     if action == "show":
         return ["proto", "show", *(["--json"] if asked.json else []), "--", *names], None, proto, None, None
@@ -1282,7 +1305,7 @@ def session_command(proto, arguments):
         if asked.subdomain is not None or asked.port is not None:
             expose.error("--propose proposes the subdomain and the port: give neither --subdomain nor --port")
         return ["proto", "expose", "--propose", "--", *names], None, proto, None, None
-    options = [] if action == "stop" else [ORIGIN_OPTION]
+    options = [] if action == "stop" else [ORIGIN_OPTION.format(role=role)]
     if action == "expose":
         # Nobody answers a question in an enclosure: without --port, the service declares its port, or nebula says so.
         options = ["--no-input", *options]
@@ -1363,6 +1386,8 @@ class Role:
 
 
 SESSION = Role(SESSION_ROLE, session_command, docker=True)
+CODE_SERVER = Role(CODE_SERVER_ROLE, lambda proto, arguments: session_command(proto, arguments, CODE_SERVER_ROLE),
+                   docker=True)
 NURSERY_COUNTER = Role(NURSERY_ROLE, nursery_command, docker=False)
 PULSE = Role(PULSE_ROLE, pulse_command, docker=True)
 
@@ -1404,7 +1429,7 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.connection.settimeout(REQUEST_TIMEOUT)
             arguments = self.read_request()
             self.connection.settimeout(None)
-            command, action, proto, service, reason = server.role.command(server.name, arguments)
+            command, action, proto, service, reason = server.role.command(server.subject, arguments)
             if command == GITHUB_TOKEN:
                 self.reply(*server.github_token())
                 return
@@ -1445,15 +1470,16 @@ class CommandConnection(socketserver.StreamRequestHandler):
 
 
 class CommandsSocket(socketserver.ThreadingUnixStreamServer):
-    """A socket of commands: the role of its caller, and the Proto it is of, that of a Pulse included; None for the
-    Nursery."""
+    """A socket of commands: the role of its caller, and the Proto it is of, that of a Pulse or of a code-server
+    included; None for the Nursery. Its subject is what the role answers for: the Proto, the Pulse, or the Nursery."""
 
     daemon_threads = True
 
     def __init__(self, path, name, role, config):
         self.name = name
         self.role = role
-        self.proto = name.split(".")[0] if role.docker else None
+        self.subject = proto_of(name) if role is CODE_SERVER else name
+        self.proto = proto_of(name) if role.docker else None
         self.config = config
         self.token = None
         self.token_lock = threading.Lock()
@@ -1479,6 +1505,11 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
             return 0, self.token[0] + "\n", ""
 
 
+def proto_of(name):
+    """The Proto of a folder of sockets: <proto>, <proto>.<pulsar> of a Pulse, <proto>+code-server of its code-server."""
+    return name.removesuffix(CODE_SERVER_NAME.format(proto="")).split(".")[0]
+
+
 class Warden:
     """The sockets of each Proto, opened when its folder appears, closed when it goes; those of each Pulse, while its
     clone is there; and that of the Nursery, always open."""
@@ -1494,7 +1525,7 @@ class Warden:
                     if folder.is_dir() and NAME_PATTERN.fullmatch(folder.name) and folder.name != NURSERY}
         except OSError as error:
             log(f"cannot list the Protos in {self.config['protos_dir']}: {error}")
-            return set(self.sockets) - {NURSERY}
+            return {name for name in self.sockets if NAME_PATTERN.fullmatch(name) and name != NURSERY}
 
     def pulses(self):
         """The Pulses whose clone is there, <proto>.<pulsar>: running, or kept after a Pulse that did not pass."""
@@ -1508,9 +1539,12 @@ class Warden:
                 if len(parts := name.split(".")) == 2 and all(NAME_PATTERN.fullmatch(part) for part in parts)}
 
     def wanted(self):
-        """The role of the caller of each folder of sockets: the session of each Proto, each Pulse, and the Nursery."""
-        return {**{proto: SESSION for proto in self.protos()}, **{name: PULSE for name in self.pulses()},
-                NURSERY: NURSERY_COUNTER}
+        """The role of the caller of each folder of sockets: the session and the code-server of each Proto, each Pulse,
+        and the Nursery."""
+        protos = self.protos()
+        return {**{proto: SESSION for proto in protos},
+                **{CODE_SERVER_NAME.format(proto=proto): CODE_SERVER for proto in protos},
+                **{name: PULSE for name in self.pulses()}, NURSERY: NURSERY_COUNTER}
 
     def open(self, name, role):
         folder = self.config["sockets_dir"] / name
@@ -1518,7 +1552,7 @@ class Warden:
         folder.chmod(0o755)
         sockets = [(COMMANDS_SOCKET_NAME, lambda path: CommandsSocket(path, name, role, self.config))]
         if role.docker:
-            proto, _, pulsar = name.partition(".")
+            proto, _, pulsar = name.removesuffix(CODE_SERVER_NAME.format(proto="")).partition(".")
             scope = Scope(proto, self.config, pulsar or None)
             sockets.insert(0, (SOCKET_NAME, lambda path: ProtoSocket(path, scope)))
         servers = []

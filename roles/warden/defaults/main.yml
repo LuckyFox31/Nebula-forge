@@ -31,6 +31,9 @@ warden_activity_file: "{{ nebula_cli_activity_file }}"
 # The container the Claude session of a Proto runs in (nebula session run), {proto} its name: the warden joins
 # it to the networks of the project of the Proto, so that Claude reaches its containers.
 warden_enclosure_container: "{{ nebula_cli_enclosure_container }}"
+# The container of the code-server of a Proto (nebula code-server start), {proto} its name: joined to the networks of the
+# project of the Proto as the enclosure is, with a pair of sockets of its own, <proto>+code-server (ADR 0031).
+warden_code_server_container: "{{ nebula_cli_code_server_container }}"
 # The nebula CLI of the platform (nebula_cli role), which runs the commands of the enclosures as dev, and how long
 # one may run, in seconds, before the warden stops it: a start may pull images.
 warden_nebula_cli: "{{ nebula_cli_binary }}"

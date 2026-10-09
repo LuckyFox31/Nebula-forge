@@ -18,6 +18,9 @@ scan_interval = {{ warden_scan_interval }}
 # The enclosure of each Proto ({proto}: its name, <proto>.<pulsar> for a Pulse), which the warden joins to the networks
 # of its project.
 enclosure_container = {{ warden_enclosure_container }}
+# The code-server of each Proto ({proto}: its name), which the warden joins to the networks of its project too; it has a
+# pair of sockets of its own, <sockets_dir>/<proto>+code-server, with the rights of the session (ADR 0031).
+code_server_container = {{ warden_code_server_container }}
 # The nebula CLI of the platform, which runs the commands of the enclosures, and how long one may run, in seconds.
 nebula_cli = {{ warden_nebula_cli }}
 command_timeout = {{ warden_command_timeout }}
