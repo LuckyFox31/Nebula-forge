@@ -71,7 +71,7 @@ async function expose() {
 </script>
 
 <template>
-  <div class="grid gap-4 lg:grid-cols-[1fr_24rem]">
+  <div class="grid grid-cols-1 gap-4 *:min-w-0 xl:grid-cols-[minmax(0,1fr)_24rem]">
     <Card class="gap-2 self-start py-4 card-elevated">
       <CardHeader>
         <CardTitle>{{ t("proto.previewsTitle") }}</CardTitle>

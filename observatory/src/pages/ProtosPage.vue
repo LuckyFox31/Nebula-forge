@@ -59,10 +59,10 @@ onUnmounted(() => {
         <h1 class="text-2xl font-semibold tracking-tight">{{ t("protos.title") }}</h1>
         <p class="text-sm text-muted-foreground">{{ t("protos.description") }}</p>
       </div>
-      <div class="flex items-center gap-2">
-        <div class="relative">
+      <div class="flex w-full items-center gap-2 sm:w-auto">
+        <div class="relative min-w-0 flex-1 sm:flex-none">
           <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input v-model="filter" type="search" :aria-label="t('protos.filter')" :placeholder="t('protos.filter')" class="w-56 pl-8" />
+          <Input v-model="filter" type="search" :aria-label="t('protos.filter')" :placeholder="t('protos.filter')" class="w-full pl-8 sm:w-56" />
         </div>
         <NewProtoDialog size="default" />
       </div>

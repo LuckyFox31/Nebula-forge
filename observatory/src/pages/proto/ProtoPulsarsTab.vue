@@ -94,7 +94,7 @@ watch(() => props.proto.name, load);
     <p v-if="state?.paused" class="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm" role="status">{{ t("pulsars.allPaused") }}</p>
     <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
 
-    <div v-if="state === null && !error" class="grid gap-4 lg:grid-cols-[22rem_1fr]">
+    <div v-if="state === null && !error" class="grid grid-cols-1 gap-4 *:min-w-0 xl:grid-cols-[22rem_minmax(0,1fr)]">
       <Skeleton class="h-72" />
       <Skeleton class="h-72" />
     </div>
@@ -106,7 +106,7 @@ watch(() => props.proto.name, load);
         {{ t("pulsars.new") }}
       </Button>
     </Card>
-    <div v-else-if="state" class="grid items-start gap-4 lg:grid-cols-[22rem_1fr]">
+    <div v-else-if="state" class="grid grid-cols-1 items-start gap-4 *:min-w-0 xl:grid-cols-[22rem_minmax(0,1fr)]">
       <Card class="gap-2 py-3 card-elevated">
         <CardHeader class="px-4">
           <CardTitle>{{ t("pulsars.title") }}</CardTitle>

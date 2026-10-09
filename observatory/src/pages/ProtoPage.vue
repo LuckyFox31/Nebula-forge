@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import { Code, ExternalLink, GitBranch, LoaderCircle, Play, RotateCw, Square, Trash2 } from "@lucide/vue";
+import FadeScroll from "@/components/FadeScroll.vue";
 import DeleteProtoDialog from "@/components/protos/DeleteProtoDialog.vue";
 import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
 import ProtoStatus from "@/components/ProtoStatus.vue";
@@ -93,20 +94,20 @@ onUnmounted(() => {
             <PrivilegedBadge :proto="proto" />
             <StateBadge :state="proto.session" :label="`${t('session.label')} · ${t(`session.${proto.session}`, proto.session)}`" class="hidden sm:inline-flex" />
           </div>
-          <div class="ml-auto flex items-center gap-1.5">
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
             <LoaderCircle v-if="busy" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
             <template v-if="startable">
               <Button variant="outline" size="sm" :disabled="busy || proto.status === 'running'" @click="actions.run(proto.name, 'start')">
                 <Play />
-                {{ t("activity.verbs.start") }}
+                <span class="sr-only sm:not-sr-only">{{ t("activity.verbs.start") }}</span>
               </Button>
               <Button variant="outline" size="sm" :disabled="busy || proto.status === 'stopped'" @click="actions.run(proto.name, 'stop')">
                 <Square />
-                {{ t("activity.verbs.stop") }}
+                <span class="sr-only sm:not-sr-only">{{ t("activity.verbs.stop") }}</span>
               </Button>
               <Button variant="outline" size="sm" :disabled="busy" @click="actions.run(proto.name, 'restart')">
                 <RotateCw />
-                {{ t("activity.verbs.restart") }}
+                <span class="sr-only sm:not-sr-only">{{ t("activity.verbs.restart") }}</span>
               </Button>
             </template>
             <Button variant="ghost" size="icon-sm" class="text-destructive hover:text-destructive" :disabled="busy" :aria-label="t('proto.deleteProto', { name: proto.name })" @click="deleting = true">
@@ -148,18 +149,22 @@ onUnmounted(() => {
             </Button>
           </div>
         </div>
-        <nav class="-mb-px mt-2 flex gap-1 overflow-x-auto" :aria-label="t('proto.tabs.label')">
-          <RouterLink
-            v-for="tab in tabs"
-            :key="tab.route"
-            :to="{ name: tab.route, params: { name: proto.name } }"
-            class="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors"
-            :class="tab.active.includes(String(route.name)) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
-            :aria-current="tab.active.includes(String(route.name)) ? 'page' : undefined"
-          >
-            <component :is="tab.icon" class="size-4" aria-hidden="true" />
-            {{ tab.label }}
-          </RouterLink>
+        <nav class="-mb-px mt-2" :aria-label="t('proto.tabs.label')">
+          <FadeScroll axis="x">
+            <div class="flex gap-1">
+              <RouterLink
+                v-for="tab in tabs"
+                :key="tab.route"
+                :to="{ name: tab.route, params: { name: proto.name } }"
+                class="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors"
+                :class="tab.active.includes(String(route.name)) ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+                :aria-current="tab.active.includes(String(route.name)) ? 'page' : undefined"
+              >
+                <component :is="tab.icon" class="size-4" aria-hidden="true" />
+                {{ tab.label }}
+              </RouterLink>
+            </div>
+          </FadeScroll>
         </nav>
         </div>
       </div>

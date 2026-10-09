@@ -83,11 +83,11 @@ const selectClass =
 </script>
 
 <template>
-  <div class="grid gap-4 lg:grid-cols-[1fr_24rem]">
-    <div v-if="lost.length > 0" class="grid gap-2 lg:col-span-2">
+  <div class="grid grid-cols-1 gap-4 *:min-w-0 xl:grid-cols-[minmax(0,1fr)_24rem]">
+    <div v-if="lost.length > 0" class="grid gap-2 xl:col-span-2">
       <LostAccessAlert v-for="guest in lost" :key="guest.email" :guest="guest" :now="now" @extend="extend(guest)" />
     </div>
-    <div class="grid content-start gap-4">
+    <div class="grid grid-cols-1 content-start gap-4">
       <Card class="gap-2 py-4 card-elevated">
         <CardHeader>
           <CardTitle>{{ t("sharing.guestsTitle", { proto: proto.name }) }}</CardTitle>
@@ -146,7 +146,7 @@ const selectClass =
       </Card>
     </div>
 
-    <div class="grid content-start gap-4">
+    <div class="grid grid-cols-1 content-start gap-4">
       <Card class="gap-3 card-elevated">
         <CardHeader>
           <CardTitle class="flex items-center gap-2">
@@ -154,8 +154,8 @@ const selectClass =
             {{ t("sharing.addTitle") }}
           </CardTitle>
         </CardHeader>
-        <CardContent class="grid gap-4">
-          <form class="grid gap-2" @submit.prevent="add">
+        <CardContent class="grid grid-cols-1 gap-4">
+          <form class="grid grid-cols-1 gap-2" @submit.prevent="add">
             <Label for="sharing-guest">{{ t("sharing.existing") }}</Label>
             <p v-if="guests.view && others.length === 0" class="text-sm text-muted-foreground">{{ t("sharing.noOtherGuest") }}</p>
             <div v-else class="flex gap-2">

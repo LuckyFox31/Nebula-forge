@@ -116,7 +116,7 @@ onUnmounted(() => {
     </p>
     <AlertsCard />
 
-    <div class="grid gap-4 xl:grid-cols-12">
+    <div class="grid grid-cols-1 gap-4 *:min-w-0 xl:grid-cols-12">
       <ServerHistory class="xl:col-span-7" />
 
       <Card class="gap-2 pb-0 card-elevated xl:col-span-5">

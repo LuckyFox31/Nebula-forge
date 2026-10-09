@@ -25,7 +25,7 @@ const healthLabel = (health: string) => t(`proto.health.${health}`, health);
 </script>
 
 <template>
-  <div class="grid gap-4 lg:grid-cols-[20rem_1fr]">
+  <div class="grid grid-cols-1 gap-4 *:min-w-0 lg:grid-cols-[20rem_minmax(0,1fr)]">
     <Card class="gap-2 self-start card-elevated">
       <CardHeader>
         <CardTitle>{{ t("proto.servicesTitle") }}</CardTitle>

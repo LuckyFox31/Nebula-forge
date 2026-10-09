@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowUpCircle, CloudDownload, GitCommitHorizontal, Info, Plug, Plus, RefreshCw, Store, Trash2, TriangleAlert } from "@lucide/vue";
+import { ArrowUpCircle, CloudDownload, GitCommitHorizontal, Info, Plug, Plus, RefreshCw, Search, Store, Trash2, TriangleAlert } from "@lucide/vue";
 import { actionKey } from "../../../shared/activity";
 import type { AvailablePlugin, InstalledPlugin, Marketplace } from "../../../shared/plugins";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import ListPager from "@/components/ListPager.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useActionsStore } from "@/stores/actions";
+import { matches, paginate } from "@/lib/search";
 import { usePluginsStore } from "@/stores/plugins";
 
 // The marketplaces and plugins of a level, through claude plugin: add a marketplace (a repository of GitHub,
@@ -67,6 +69,16 @@ function setEnabled(plugin: InstalledPlugin, enabled: boolean) {
 function origin(marketplace: Marketplace): string {
   return marketplace.repository ?? JSON.stringify(marketplace.source);
 }
+
+/** How many available plugins a page shows: a marketplace may offer dozens. */
+const PAGE_SIZE = 10;
+const query = ref("");
+const page = ref(1);
+const matching = computed(() =>
+  (config.value?.available ?? []).filter((plugin) => matches([plugin.name, plugin.description, plugin.marketplace], query.value)),
+);
+const visible = computed(() => paginate(matching.value, page.value, PAGE_SIZE));
+watch(query, () => (page.value = 1));
 
 /** Whether the Proto declares any marketplace or plugin, in a file it may commit. */
 const declares = computed(() => (config.value?.marketplaces.length ?? 0) + (config.value?.plugins.length ?? 0) > 0);
@@ -195,17 +207,35 @@ onMounted(() => store.load(props.proto));
           </li>
         </ul>
 
-        <template v-if="config && config.available.length">
-          <h3 class="pt-2 text-sm font-medium">{{ t("plugins.available") }}</h3>
-          <ul class="grid gap-2">
-            <li v-for="plugin in config.available" :key="plugin.id" class="grid gap-2 rounded-lg border border-dashed p-3">
+        <section v-if="config && config.available.length" class="grid gap-3 pt-2" :aria-labelledby="`${id}-available`">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 :id="`${id}-available`" class="text-sm font-medium">{{ t("plugins.available") }}</h3>
+            <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ t("plugins.results", { n: matching.length }, matching.length) }}</p>
+          </div>
+          <div class="relative">
+            <Label :for="`${id}-search`" class="sr-only">{{ t("plugins.search") }}</Label>
+            <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              :id="`${id}-search`"
+              v-model="query"
+              type="search"
+              class="pl-8"
+              autocapitalize="none"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="t('plugins.searchPlaceholder')"
+            />
+          </div>
+          <p v-if="matching.length === 0" class="text-sm text-muted-foreground">{{ t("plugins.noMatch", { query: query.trim() }) }}</p>
+          <ul v-else class="grid gap-2">
+            <li v-for="plugin in visible.items" :key="plugin.id" class="grid gap-2 rounded-lg border border-dashed p-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="grid min-w-0 flex-1 gap-1">
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="font-mono text-sm font-medium wrap-anywhere">{{ plugin.name }}</span>
                     <Badge variant="outline" class="text-muted-foreground">{{ plugin.marketplace }}</Badge>
                   </div>
-                  <p v-if="plugin.description" class="text-xs text-muted-foreground">{{ plugin.description }}</p>
+                  <p v-if="plugin.description" class="text-xs text-muted-foreground wrap-anywhere">{{ plugin.description }}</p>
                 </div>
                 <Button size="sm" variant="outline" :disabled="busy" :aria-label="t('plugins.installOne', { name: plugin.id })" @click="install(plugin)">
                   <CloudDownload />{{ t("plugins.install") }}
@@ -217,7 +247,8 @@ onMounted(() => store.load(props.proto));
               </p>
             </li>
           </ul>
-        </template>
+          <ListPager :page="visible.page" :pages="visible.pages" @update:page="(next: number) => (page = next)" />
+        </section>
         <p v-else-if="config && config.marketplaces.length" class="text-xs text-muted-foreground">{{ t("plugins.noneAvailable") }}</p>
       </CardContent>
     </Card>
