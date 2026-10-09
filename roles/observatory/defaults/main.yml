@@ -68,7 +68,7 @@ observatory_access:
     sessionDuration: "{{ observatory_cloudflare.cloudflare_mfa_session_duration }}"
 
 # Each Proto links to its own code-server, <url>/<proto>/, opened on its folder (code_server role, ADR 0031).
-observatory_code_server_url: "https://code.{{ nebula_domain }}"
+observatory_code_server_url: "https://{{ code_server_host }}"
 
 # Served by Traefik on nebula.<domain>, on the entry point of the Devices only (WireGuard).
 observatory_host: "nebula.{{ nebula_domain }}"
