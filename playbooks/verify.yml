@@ -34,6 +34,7 @@
   vars_files:
     - ../roles/security/defaults/main.yml
     - ../roles/docker/defaults/main.yml
+    - ../roles/resources/defaults/main.yml
     - ../roles/traefik/defaults/main.yml
     - ../roles/cloudflared/defaults/main.yml
     - ../roles/cloudflare/defaults/main.yml
@@ -107,6 +108,14 @@
     verify_privileged_proto: nebula-verify-privileged
     verify_privileged_dir: "{{ nebula_cli_protos_dir }}/{{ verify_privileged_proto }}"
     verify_privileged_reason: verify.yml checks the Privileged Proto
+    # A test Proto with the smallest ceiling of memory, whose container fills the memory until the kernel kills it, in
+    # the slice of the Proto alone (ADR 0031); deleted at the end, its ceiling with it.
+    verify_limits_proto: nebula-verify-limits
+    verify_limits_dir: "{{ nebula_cli_protos_dir }}/{{ verify_limits_proto }}"
+    verify_limits_image: busybox:1.37
+    verify_limits_bytes: 536870912
+    verify_limits_slice: "{{ resources_protos_slice | regex_replace('[.]slice$', '') }}-{{ verify_limits_proto | replace('-', '_') }}.slice"
+    verify_limits_dropin: "{{ resources_units_dir }}/{{ verify_limits_slice }}.d/60-nebula-limit.conf"
     # Two local Protos, each with its Claude session in its enclosure (ADR 0027), deleted at the end.
     verify_enclosure_a: nebula-verify-enclosure-a
     verify_enclosure_b: nebula-verify-enclosure-b
@@ -4046,6 +4055,271 @@
             fail_msg: >-
               {{ verify_privileged_dir }} remains, or what Nebula knows of its privilege, after nebula proto delete:
               {{ verify_privileged_cleanup.stderr }} {{ verify_privileged_left.stdout }} {{ verify_privileged_left.stderr }}
+            quiet: true
+
+    # --- The resources of the Protos (ADR 0031) ----------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the resources
+      ansible.builtin.stat:
+        path: "{{ verify_limits_dir }}"
+      become: true
+      register: verify_limits_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the resources
+      ansible.builtin.assert:
+        that: not verify_limits_existing.stat.exists
+        fail_msg: "{{ verify_limits_dir }} exists: remove it before running the verification"
+        quiet: true
+
+    - name: Read the slices of Nebula, and the containers of the platform in theirs
+      ansible.builtin.command:
+        argv: [docker, container, inspect, --format, "{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.HostConfig.CgroupParent{{ '}}' }}",
+               "{{ traefik_container }}", "{{ cloudflared_container }}"]
+      become: true
+      register: verify_limits_platform
+      changed_when: false
+      failed_when: false
+
+    - name: Read the ceiling of all the Protos, and the protection of the platform
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=MemoryMax, --property=MemoryLow, --property=CPUWeight,
+               "{{ resources_protos_slice }}", "{{ resources_platform_slice }}"]
+      become: true
+      register: verify_limits_slices
+      changed_when: false
+
+    - name: Assert that the containers of the platform are in its slice, and the Protos under the reserve
+      ansible.builtin.assert:
+        that:
+          - verify_limits_platform.stdout_lines | length == 2
+          - verify_limits_platform.stdout_lines | map('split') | map('last') | unique | list == [resources_platform_slice]
+          - verify_limits_slices.stdout is search('MemoryMax=[0-9]+')
+          - verify_limits_slices.stdout is search('MemoryLow=[1-9][0-9]*')
+        fail_msg: >-
+          Traefik and cloudflared must run in {{ resources_platform_slice }}, and {{ resources_protos_slice }} keep a reserve for
+          the platform (site.yml --tags resources,traefik,cloudflared): {{ verify_limits_platform.stdout_lines }}
+          {{ verify_limits_platform.stderr }} {{ verify_limits_slices.stdout_lines }}
+        quiet: true
+
+    # A test Proto gets its own ceiling, the smallest; a container of its compose file, started by nebula through the
+    # warden, then fills the memory until the kernel kills it, in the slice of the Proto alone. The Observatory stays
+    # reachable all along, and lists the Proto with the process killed. Deleted, the Proto leaves no ceiling behind.
+    - name: Check that a container that goes beyond the ceiling of its Proto is killed, and the Observatory tells it
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        - name: Create the test Proto of the resources for dev
+          ansible.builtin.file:
+            path: "{{ verify_limits_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file of the test Proto of the resources, whose service fills the memory
+          ansible.builtin.copy:
+            content: |
+              services:
+                hog:
+                  image: {{ verify_limits_image }}
+                  command: [sh, -c, "tail /dev/zero"]
+            dest: "{{ verify_limits_dir }}/compose.yaml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: Wait for the socket of the test Proto of the resources
+          ansible.builtin.wait_for:
+            path: "{{ warden_sockets_dir }}/{{ verify_limits_proto }}/docker.sock"
+            timeout: 30
+
+        - name: In milliseconds, as Activity writes its entries, read the time of the server before the ceiling
+          ansible.builtin.command:
+            argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
+          register: verify_limits_since
+          changed_when: false
+
+        - name: As dev, give the test Proto the smallest ceiling of memory
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, limit, --memory, 512M, --, "{{ verify_limits_proto }}"]
+          register: verify_limits_set
+          changed_when: verify_limits_set.rc == 0
+
+        - name: Wait for root to give systemd the ceiling of the test Proto
+          ansible.builtin.wait_for:
+            path: "{{ verify_limits_dropin }}"
+            search_regex: "MemoryMax={{ verify_limits_bytes }}"
+            timeout: 30
+
+        - name: As dev, start the test Proto of the resources, through the warden
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, start, --, "{{ verify_limits_proto }}"]
+          register: verify_limits_start
+          changed_when: verify_limits_start.rc == 0
+          failed_when: false
+
+        - name: Wait for the container that fills the memory to be killed
+          ansible.builtin.command:
+            argv:
+              - docker
+              - container
+              - inspect
+              - --format
+              - "{{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.State.ExitCode{{ '}}' }}
+                {{ '{{' }}.HostConfig.CgroupParent{{ '}}' }} {{ '{{' }}.HostConfig.OomScoreAdj{{ '}}' }}"
+              - "{{ verify_limits_proto }}-hog-1"
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_limits_killed
+          until: verify_limits_killed.rc == 0 and verify_limits_killed.stdout.startswith('exited')
+          retries: 45
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: Read the ceiling systemd gives the slice of the test Proto
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=MemoryMax, --value, "{{ verify_limits_slice }}"]
+          register: verify_limits_max
+          changed_when: false
+
+        - name: From the Mac, log in to the Observatory to read the test Proto of the resources
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_limits_login
+          no_log: true
+
+        - name: Read the test Proto of the resources in the Observatory, then log out
+          vars:
+            verify_limits_headers:
+              Cookie: "{{ verify_limits_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_limits_login.json.csrfToken }}"
+          block:
+            - name: From the Mac, read the Protos in the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/protos"
+                headers: "{{ verify_limits_headers }}"
+                status_code: [200]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              register: verify_limits_listed
+          always:
+            - name: From the Mac, log out of the Observatory after the resources
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_limits_headers }}"
+                status_code: [204]
+              become: false
+              delegate_to: localhost
+              connection: local
+              vars:
+                ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              no_log: true
+              when: verify_limits_login.json.csrfToken is defined
+
+        - name: Read the entries of Activity on the test Proto of the resources
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sqlite3, sys
+                db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT action, origin, result FROM activity WHERE proto = ? AND at >= ? ORDER BY at, id",
+                                  sys.argv[2:])
+                print(json.dumps([dict(row) for row in rows]))
+              - "{{ warden_activity_file }}"
+              - "{{ verify_limits_proto }}"
+              - "{{ verify_limits_since.stdout }}"
+          register: verify_limits_activity
+          changed_when: false
+
+        - name: Assert that the kernel killed the container in the slice of its Proto alone, and the Observatory tells it
+          vars:
+            verify_limits_shown: >-
+              {{ verify_limits_listed.json.protos | selectattr('name', 'equalto', verify_limits_proto) | first }}
+            verify_limits_state: "{{ verify_limits_killed.stdout.split() }}"
+          ansible.builtin.assert:
+            that:
+              - verify_limits_set.rc == 0
+              - verify_limits_start.rc == 0
+              - verify_limits_max.stdout == verify_limits_bytes | string
+              - verify_limits_state[0] == 'exited'
+              - verify_limits_state[1] == '137'
+              - verify_limits_state[2] == verify_limits_slice
+              - verify_limits_state[3] | int >= resources_proto_oom_score_adj | int
+              - verify_limits_shown.memory.custom
+              - verify_limits_shown.memory.limit == verify_limits_bytes
+              - verify_limits_shown.memory.oom_kills >= 1
+              - verify_limits_activity.stdout | from_json | selectattr('action', 'equalto', 'memory-limit') | map(attribute='origin') | list == ['cli']
+            fail_msg: >-
+              a container of {{ verify_limits_proto }} that fills the memory must be killed in {{ verify_limits_slice }}, under
+              its ceiling of {{ verify_limits_bytes }} bytes, and the Observatory list the Proto with the process killed
+              (site.yml --tags resources,warden,nebula_cli,observatory): ceiling {{ verify_limits_set.stderr }}
+              {{ verify_limits_max.stdout }}; start {{ verify_limits_start.rc }} {{ verify_limits_start.stderr | truncate(400) }};
+              container {{ verify_limits_killed.stdout }} {{ verify_limits_killed.stderr }}; Observatory
+              {{ (verify_limits_listed.json.protos | default([]) | selectattr('name', 'equalto', verify_limits_proto)
+                  | first | default({})).memory | default('none') }};
+              Activity {{ verify_limits_activity.stdout }}
+            quiet: true
+
+      always:
+        - name: Remove the containers of the test Proto of the resources, straight on the Docker of the server
+          ansible.builtin.command:
+            argv: [docker, compose, down, --volumes]
+            chdir: "{{ verify_limits_dir }}"
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_limits_down
+          changed_when: verify_limits_down.rc == 0
+          failed_when: false
+
+        - name: As dev, delete the test Proto of the resources, and its ceiling with it
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_limits_proto }}", --volumes]
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_limits_cleanup
+          changed_when: verify_limits_cleanup.rc == 0
+          failed_when: false
+
+        - name: Wait for root to remove the ceiling of the deleted test Proto
+          ansible.builtin.wait_for:
+            path: "{{ verify_limits_dropin }}"
+            state: absent
+            timeout: 30
+          register: verify_limits_dropin_gone
+          failed_when: false
+
+        - name: Assert that the test Proto of the resources is gone, and its ceiling with it
+          ansible.builtin.assert:
+            that:
+              - verify_limits_cleanup.rc == 0
+              - verify_limits_dropin_gone is succeeded
+            fail_msg: >-
+              {{ verify_limits_dir }} remains, or its ceiling in {{ verify_limits_dropin }}, after nebula proto delete:
+              {{ verify_limits_cleanup.stderr }} {{ verify_limits_dropin_gone.msg | default('') }}
             quiet: true
 
     # --- The enclosures of the Protos (ADR 0027) --------------------------------
