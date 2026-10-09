@@ -519,12 +519,15 @@ if confirm "Run site.yml now?"; then
     printf '\n  %s✓%s site.yml applied.\n' "$GREEN" "$RESET"
     APPLIED=held
   fi
-else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml")
 fi
-if [[ "$APPLIED" != held ]] && ! as_dev "$NEBULA session run --help" >/dev/null 2>&1; then
-  warn "The nebula CLI of the server knows no enclosure: apply site.yml first."
-  exit 1
+if [[ "$APPLIED" != held ]]; then
+  if ! as_dev "$NEBULA session run --help" >/dev/null 2>&1; then
+    warn "The nebula CLI of the server knows no enclosure: apply site.yml first."
+    exit 1
+  fi
+  # Applied by an earlier run: the second run of the next stages proves it again, with changed=0.
+  note "The server already runs the enclosures: site.yml was applied by an earlier run."
+  APPLIED=held
 fi
 result "The main playbook installs the enclosures of the Protos" "$APPLIED"
 pause "Press Enter to continue"
