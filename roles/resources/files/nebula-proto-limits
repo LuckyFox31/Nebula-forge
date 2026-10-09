@@ -63,7 +63,7 @@ def load_config():
 
 
 def proto_slice(proto, config):
-    """The slice of a Proto, as nebula and the warden name it."""
+    """The slice of a Proto, as nebula and the warden name it (tests/test_proto_slices.py checks the three agree)."""
     return f"{config['slices_parent']}-{proto.replace('-', '_')}.slice"
 
 

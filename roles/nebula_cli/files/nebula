@@ -2748,7 +2748,8 @@ never renamed nor removed:
 
 def proto_slice(name, config):
     """The slice of systemd of a Proto, of the Nursery, or of the Proto of a Pulse (<proto>.<pulsar>) or of another
-    container of the Proto (<proto>+<role>, code-server)."""
+    container of the Proto (<proto>+<role>, code-server); tests/test_proto_slices.py checks that nebula, the warden and
+    nebula-proto-limits agree."""
     return f"{config['slices_parent']}-{re.split(r'[.+]', name)[0].replace('-', '_')}.slice"
 
 

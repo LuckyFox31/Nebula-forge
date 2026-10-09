@@ -293,7 +293,8 @@ def load_config():
 
 def proto_slice(proto, config):
     """The slice of systemd of a Proto, as nebula names it: that of its Pulses (<proto>.<pulsar>) and of its other
-    containers (<proto>+<role>, code-server) too."""
+    containers (<proto>+<role>, code-server) too; tests/test_proto_slices.py checks that nebula, the warden and
+    nebula-proto-limits agree."""
     return f"{config['slices_parent']}-{re.split(r'[.+]', proto)[0].replace('-', '_')}.slice"
 
 
