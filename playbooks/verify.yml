@@ -16,11 +16,12 @@
 # phone, a test Guest it invites through the Observatory on a test Proto, which the sync cuts at its
 # end, then removed with the Proto and their objects in Access, a test Proto whose privileged compose
 # file nebula proto expose refuses, then deleted, a test Proto started through the warden, whose privileged
-# compose file and actions on a test container of another project it refuses, both then removed, a test Proto
+# compose file and actions on a test container of another project it refuses, both then removed, a test Proto whose
+# route of Traefik on the Observatory nebula proto expose and the warden refuse, then deleted, a test Proto
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
 # of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted
-# (twenty-six more entries in
+# (twenty-eight more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -100,6 +101,10 @@
     # A Proto made by hand whose compose file the guard refuses (ADR 0025): never launched, deleted at the end.
     verify_guard_proto: nebula-verify-guard
     verify_guard_dir: "{{ nebula_cli_protos_dir }}/{{ verify_guard_proto }}"
+    # A Proto made by hand whose compose file declares a route of Traefik on the Observatory (ADR 0031): refused by
+    # nebula proto expose and by the socket of its warden, never launched, deleted at the end.
+    verify_routes_proto: nebula-verify-routes
+    verify_routes_dir: "{{ nebula_cli_protos_dir }}/{{ verify_routes_proto }}"
     # Where the service manager of dev listens, and the warden its sockets (warden role).
     claude_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
     verify_warden_proto: nebula-verify-warden
@@ -3683,6 +3688,170 @@
             fail_msg: >-
               {{ verify_warden_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
               remains after nebula proto delete: {{ verify_warden_down.stderr }} {{ verify_warden_cleanup.stderr }}
+            quiet: true
+
+    # --- The routes of Traefik (ADR 0031) ------------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the routes of Traefik
+      ansible.builtin.stat:
+        path: "{{ verify_routes_dir }}"
+      become: true
+      register: verify_routes_existing
+
+    - name: Assert that no Proto has the name of the test Proto of the routes of Traefik
+      ansible.builtin.assert:
+        that: not verify_routes_existing.stat.exists
+        fail_msg: "{{ verify_routes_dir }} exists: remove it before running the verification"
+        quiet: true
+
+    # A compose file that declares its own route of Traefik, on the host of the Observatory and the entry point of the
+    # Devices, without their middleware, could serve a page that takes the password of the Observatory. nebula proto
+    # expose refuses it with status 5, and the socket of the warden refuses the container, each with an entry in
+    # Activity; nothing is launched, written or connected.
+    - name: Check that nebula proto expose and the warden refuse a route of Traefik on the Observatory
+      become: true
+      become_user: "{{ claude_user }}"
+      vars:
+        verify_routes_socket: "{{ warden_sockets_dir }}/{{ verify_routes_proto }}/docker.sock"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        - name: Create the test Proto of the routes of Traefik for dev
+          ansible.builtin.file:
+            path: "{{ verify_routes_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+
+        - name: Write the compose file of the test Proto of the routes of Traefik, with a route on the Observatory
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+                  labels:
+                    traefik.enable: "true"
+                    traefik.http.routers.{{ verify_routes_proto }}.rule: Host(`{{ observatory_host }}`)
+                    traefik.http.routers.{{ verify_routes_proto }}.entrypoints: websecure
+                    traefik.http.routers.{{ verify_routes_proto }}.tls: "true"
+            dest: "{{ verify_routes_dir }}/compose.yaml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: Wait for the socket of the test Proto of the routes of Traefik
+          ansible.builtin.wait_for:
+            path: "{{ verify_routes_socket }}"
+            timeout: 30
+
+        # In milliseconds, as Activity writes its entries: the refusals are the entries written after it.
+        - name: Read the time of the server before the refusals of the routes of Traefik
+          ansible.builtin.command:
+            argv: [python3, -c, "import time; print(int(time.time() * 1000))"]
+          register: verify_routes_since
+          changed_when: false
+
+        - name: As dev, try to expose the service of the test Proto of the routes of Traefik
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, expose, "{{ verify_routes_proto }}", web, --port, "80"]
+          register: verify_routes_expose
+          changed_when: false
+          failed_when: false
+
+        - name: Through the warden, try to start the test Proto of the routes of Traefik
+          ansible.builtin.command:
+            argv: [docker, compose, up, --detach]
+            chdir: "{{ verify_routes_dir }}"
+          environment:
+            DOCKER_HOST: "unix://{{ verify_routes_socket }}"
+          register: verify_routes_up
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, look for the containers, the network and the override of the test Proto of the routes of Traefik
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [docker, container, ls, --all, --quiet, --filter, "label=com.docker.compose.project={{ verify_routes_proto }}"]
+            - [docker, network, ls, --quiet, --filter, "name=^proto-{{ verify_routes_proto }}$"]
+            - [find, "{{ verify_routes_dir }}", -maxdepth, "1", -name, compose.override.yml]
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_routes_leftover
+          changed_when: false
+
+        - name: As dev, read the entries of Activity on the test Proto of the routes of Traefik since the refusals
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sqlite3, sys
+                db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT action, proto, service, origin, result, error FROM activity"
+                                  " WHERE proto = ? AND at >= ? ORDER BY at", sys.argv[2:])
+                print(json.dumps([dict(row) for row in rows]))
+              - "{{ nebula_cli_activity_file }}"
+              - "{{ verify_routes_proto }}"
+              - "{{ verify_routes_since.stdout }}"
+          register: verify_routes_activity
+          changed_when: false
+
+        - name: Assert that nebula proto expose and the warden refuse the route, say why, launch nothing and write Activity
+          vars:
+            verify_routes_entries: "{{ verify_routes_activity.stdout | from_json }}"
+            verify_routes_refusal: "web: labels: declares a route of Traefik that is not that of a Preview"
+          ansible.builtin.assert:
+            that:
+              - verify_routes_expose.rc == 5
+              - verify_routes_refusal in verify_routes_expose.stderr
+              - "'Privileged Proto' not in verify_routes_expose.stderr"
+              - verify_routes_up.rc != 0
+              - verify_routes_refusal in verify_routes_up.stderr
+              - verify_routes_leftover.results | map(attribute='stdout') | select | list == []
+              - verify_routes_entries | selectattr('action', 'equalto', 'expose') | selectattr('origin', 'equalto', 'cli')
+                | selectattr('result', 'equalto', 'failed') | list | length == 1
+              - verify_routes_entries | selectattr('action', 'equalto', 'docker') | selectattr('service', 'equalto', 'web')
+                | selectattr('result', 'equalto', 'failed') | list | length >= 1
+              - verify_routes_entries | map(attribute='error') | select('search', verify_routes_refusal) | list
+                | length == verify_routes_entries | length
+            fail_msg: >-
+              nebula proto expose must refuse a route of Traefik on {{ observatory_host }} with status 5, and the warden
+              its container, each saying why, launching nothing and writing Activity (site.yml --tags
+              nebula_cli,warden): nebula proto expose exits with {{ verify_routes_expose.rc }} and prints
+              {{ verify_routes_expose.stdout }} {{ verify_routes_expose.stderr }}; docker compose up through the
+              warden exits with {{ verify_routes_up.rc }} and prints {{ verify_routes_up.stderr }}; left behind:
+              {{ verify_routes_leftover.results | map(attribute='stdout') | select | list }}; Activity holds
+              {{ verify_routes_entries }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the routes of Traefik
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_routes_proto }}", --volumes]
+          environment:
+            DOCKER_HOST: unix://{{ warden_docker_socket }}
+          register: verify_routes_cleanup
+          changed_when: verify_routes_cleanup.rc == 0
+          failed_when: false
+
+        - name: Read whether the test Proto of the routes of Traefik is gone
+          ansible.builtin.stat:
+            path: "{{ verify_routes_dir }}"
+          become: true
+          become_user: root
+          register: verify_routes_gone
+
+        - name: Assert that nebula proto delete removed the test Proto of the routes of Traefik
+          ansible.builtin.assert:
+            that: not verify_routes_gone.stat.exists
+            fail_msg: "{{ verify_routes_dir }} remains after nebula proto delete: {{ verify_routes_cleanup.stderr }}"
             quiet: true
 
     # --- The Privileged Proto (ADR 0030) -----------------------------------------
