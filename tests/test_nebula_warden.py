@@ -907,7 +907,7 @@ class CreationPolicy(ProtoObjects):
              "web: devices: gives the container devices of the server; remove it"),
             ({"DeviceCgroupRules": ["b 8:* rmw"]}, "web: device_cgroup_rules: lets the container use devices of the server; remove it"),
             ({"DeviceRequests": [{"Driver": "nvidia", "Count": -1}]}, "web: devices: gives the container devices of the server (GPUs); remove it"),
-            ({"CgroupParent": "system.slice"}, "web: cgroup_parent: chooses the control group of the container, out of the Proto; remove it"),
+            ({"CgroupParent": "system.slice"}, "web: cgroup_parent: chooses the control group of the container, out of the Proto and its ceiling of memory; remove it"),
             ({"NetworkMode": "host"}, "web: network_mode: puts the container on the network of the server; remove it"),
             ({"NetworkMode": "bridge"}, "web: network_mode: takes the container out of the networks of the Proto"),
             ({"NetworkMode": f"container:{blog}"}, "web: network_mode: puts the container on the network of a container out of the Proto"),
@@ -1138,6 +1138,50 @@ class PulseObjects(ProtoObjects):
     def create_in_pulse(self, folder=None, **host):
         body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(folder or self.clone)), **host)
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
+
+
+class Resources(PulseObjects):
+    """The resources of a Proto (ADR 0031): each container of its project, or of its Pulses, goes into its slice."""
+
+    def created(self):
+        return self.docker.received("POST", "/containers/create")[-1][3]
+
+    def test_puts_each_container_of_a_proto_into_its_slice_with_a_raised_score(self):
+        self.assertEqual(self.create()[0], 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj")],
+                         ["nebula_protos-shop.slice", 500])
+        self.assertEqual(self.create("blog")[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-blog.slice")
+
+    def test_names_the_slice_of_a_proto_with_dashes_as_underscores(self):
+        (self.protos_dir / "my-shop").mkdir()
+        self.wait_for(lambda: self.socket("my-shop").exists(), "the socket of my-shop")
+        self.assertEqual(self.create("my-shop")[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-my_shop.slice")
+
+    def test_puts_the_containers_of_a_pulse_into_the_slice_of_its_proto(self):
+        self.assertEqual(self.create_in_pulse()[0], 201)
+        self.assertEqual(self.created()["HostConfig"]["CgroupParent"], "nebula_protos-shop.slice")
+
+    def test_keeps_a_higher_score_and_raises_a_lower_one(self):
+        self.create(OomScoreAdj=800)
+        self.assertEqual(self.created()["HostConfig"]["OomScoreAdj"], 800)
+        self.create(OomScoreAdj=-500)
+        self.assertEqual(self.created()["HostConfig"]["OomScoreAdj"], 500)
+
+    def test_accepts_the_slice_of_the_proto_and_refuses_any_other_control_group(self):
+        self.assertEqual(self.create(CgroupParent="nebula_protos-shop.slice")[0], 201)
+        for parent in ("system.slice", "nebula_protos-blog.slice", "nebula_protos.slice"):
+            with self.subTest(parent=parent):
+                self.assertRefused("POST", "/containers/create?name=shop-web-1",
+                                   compose_container("shop", "web", self.shop, CgroupParent=parent),
+                                   says=["cgroup_parent: chooses the control group of the container"])
+
+    def test_puts_the_containers_of_a_privileged_proto_into_its_slice_too(self):
+        self.make_privileged("shop")
+        self.assertEqual(self.create(Privileged=True, CgroupParent="system.slice")[0], 201)
+        self.assertEqual([self.created()["HostConfig"][key] for key in ("CgroupParent", "OomScoreAdj", "UsernsMode")],
+                         ["nebula_protos-shop.slice", 500, "host"])
 
 
 class PulseSockets(PulseObjects):
