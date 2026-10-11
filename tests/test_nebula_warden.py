@@ -1552,6 +1552,14 @@ class Commands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
+    def test_refuses_the_installation_of_a_repository(self):
+        for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
+                          ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop",
+                                                            "from the Observatory alone"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
+
     def test_relays_a_request_for_a_privileged_proto_and_writes_it_in_activity_with_its_reason(self):
         result = self.nebula("privileged", "request", "shop", "--reason", "it runs Docker in Docker")
         self.assertEqual(result.returncode, 0, result)
@@ -1749,6 +1757,14 @@ class CodeServerCommands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "code-server", "failed")})
 
+    def test_refuses_the_installation_of_a_repository(self):
+        for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
+                          ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop+code-server", says=["from the Observatory alone"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()},
+                         {("nebula", "shop", None, "code-server", "failed")})
+
     def test_gives_the_token_of_the_repository_of_its_proto(self):
         self.answer_with(stdout=json.dumps({"token": "ghs_shop_1", "repository": "my-protos/shop",
                                             "expires_at": "2099-01-01T00:00:00+00:00"}))
@@ -1835,6 +1851,13 @@ class NurseryCommands(CommandsTest):
         self.assertEqual(len(self.activity_entries()), 16)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
+    def test_refuses_the_installation_of_a_repository(self):
+        for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
+                          ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=["from the Observatory alone"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+
     def test_relays_a_request_for_a_privileged_proto_on_the_proto_it_names(self):
         result = self.nursery("privileged", "request", "blog", "--reason", "the network of the server")
         self.assertEqual(result.returncode, 0, result)
@@ -1896,6 +1919,13 @@ class PulseCommands(CommandsTest):
         entries = self.activity_entries()
         self.assertEqual(len(entries), 6)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_refuses_the_installation_of_a_repository(self):
+        for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
+                          ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop.nightly", says=["refused in the Pulse shop.nightly"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_explains_why_without_writing_activity(self):
         result = self.nebula("--help", proto="shop.nightly")
