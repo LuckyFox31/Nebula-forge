@@ -89,3 +89,45 @@ export const BLUEPRINT_CHANGED_STATUS = 3;
 export function blueprintPath(proto: string): string {
   return `/protos/${encodeURIComponent(proto)}/blueprint`;
 }
+
+/** The modes of a variable in a Blueprint, as nebula proto blueprint declare --mode takes them. */
+export const BLUEPRINT_ENV_MODES = ["provide", "generate", "default"] as const satisfies readonly BlueprintEnvMode[];
+
+/** The longest description of a variable the Observatory declares. */
+export const BLUEPRINT_DESCRIPTION_MAX = 500;
+
+/**
+ * What declaring a variable in the Blueprint sends: its mode, and for the mode default a value marked as no secret
+ * (notSecret), written in the Blueprint, which its author commits.
+ */
+export interface BlueprintDeclaration {
+  variable: string;
+  mode: BlueprintEnvMode;
+  description?: string;
+  default?: string;
+  notSecret?: boolean;
+}
+
+/** The variables of a .env, by name, as nebula proto env show --json gives them. */
+interface EnvVariables {
+  variables: { name: string; empty: boolean }[];
+}
+
+/**
+ * The variables the Blueprint of a Proto declares that its .env lacks (missing) or leaves empty: after a pull that
+ * brings a new one, for instance. Only read: the Variables tab tells it, and writes nothing by itself.
+ */
+export function declaredButUnset(blueprint: Blueprint | null, env: EnvVariables | null): { name: string; missing: boolean }[] {
+  if (!blueprint || !env) return [];
+  const empty = new Map(env.variables.map((variable) => [variable.name, variable.empty]));
+  return blueprint.env
+    .filter((variable) => empty.get(variable.name) !== false)
+    .map((variable) => ({ name: variable.name, missing: !empty.has(variable.name) }));
+}
+
+/** The variables of a .env its Blueprint does not declare yet: what updating the Blueprint adds, by their names alone. */
+export function undeclared(blueprint: Blueprint | null, env: EnvVariables | null): string[] {
+  if (!env) return [];
+  const declared = new Set((blueprint?.env ?? []).map((variable) => variable.name));
+  return env.variables.map((variable) => variable.name).filter((name) => !declared.has(name));
+}

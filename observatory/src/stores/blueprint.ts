@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { actionKey } from "../../shared/activity";
-import { blueprintPath, type ProtoBlueprint } from "../../shared/blueprint";
+import { type BlueprintDeclaration, blueprintPath, type ProtoBlueprint } from "../../shared/blueprint";
 import { api, errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
 import type { SaveOutcome } from "@/stores/claude-config";
@@ -46,5 +46,22 @@ export const useBlueprintStore = defineStore("blueprint", () => {
     return actions.states[actionKey({ action: "blueprint-export", proto, service: null })]?.changed ? "changed" : "failed";
   }
 
-  return { blueprint, error, load, exportBlueprint };
+  /**
+   * Declares a variable in the Blueprint of the Proto with its mode, a default only marked as no secret; or, without a
+   * declaration, the names of the variables of its .env it does not declare yet. Over the Blueprint as it was read;
+   * creates it without one; reads it again once done. Tells whether it succeeded, or was refused because it changed.
+   */
+  async function declare(proto: string, declaration: BlueprintDeclaration | null): Promise<SaveOutcome> {
+    const read = blueprint(proto);
+    if (read === null) return "failed";
+    const target = { action: "blueprint-declare" as const, proto, ...(declaration ? { variable: declaration.variable } : {}) };
+    const body = declaration ? { expect: read.sha256, ...declaration } : { expect: read.sha256, fromEnv: true };
+    if (await actions.runOnBlueprint(target, body)) {
+      await load(proto);
+      return "succeeded";
+    }
+    return actions.states[actionKey({ ...target, service: null })]?.changed ? "changed" : "failed";
+  }
+
+  return { blueprint, error, load, exportBlueprint, declare };
 });

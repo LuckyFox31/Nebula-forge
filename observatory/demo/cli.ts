@@ -8,7 +8,7 @@ import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
-import { exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
+import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
@@ -87,6 +87,15 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return json(showBlueprint(state, names[0]!));
     case "proto blueprint export":
       return exportBlueprint(state, names[0]!, option("expect")!);
+    case "proto blueprint declare":
+      return declareBlueprint(state, names[0]!, option("expect")!, {
+        variable: names[1],
+        mode: option("mode") ?? "provide",
+        description: option("description"),
+        notSecret: flags.includes("--not-secret"),
+        fromEnv: flags.includes("--from-env"),
+        input,
+      });
     case "proto expose":
       if (flags.includes("--propose")) return json(propose(state, names[0]!, names[1]!));
       return expose(state, names[0]!, names[1]!, option("subdomain")!, Number(option("port")));

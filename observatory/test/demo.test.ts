@@ -16,7 +16,7 @@ import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
-import type { ProtoBlueprint } from "../shared/blueprint.ts";
+import { declaredButUnset, type ProtoBlueprint, undeclared } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstallPlan, InstallResult, RepositoryList } from "../shared/repositories.ts";
 import { noMetrics } from "./no-metrics.ts";
@@ -328,7 +328,7 @@ describe("demo nebula CLI", () => {
   it("shows the Blueprint of a Proto, and exports one from the state of another, never with a value", async () => {
     const shop = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/shop/blueprint")).blueprint;
     expect(shop.check).toMatchObject({ valid: true, version: 1 });
-    expect(shop.check?.blueprint?.env.map((variable) => variable.mode)).toEqual(["default", "provide", "generate"]);
+    expect(shop.check?.blueprint?.env.map((variable) => variable.mode)).toEqual(["default", "provide", "generate", "provide"]);
     let blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
     expect(blog).toMatchObject({ sha256: "none", check: null });
     const exported = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });
@@ -344,6 +344,29 @@ describe("demo nebula CLI", () => {
     const written = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/atlas/blueprint")).blueprint;
     expect(written.check?.blueprint?.env).toEqual([{ name: "MAPBOX_TOKEN", description: null, mode: "provide", default: null }]);
     expect(JSON.stringify(written)).not.toContain("pk.demo");
+  });
+
+  it("declares variables in the Blueprint of a Proto, a default only marked as no secret, and tells those its .env lacks", async () => {
+    const read = async (proto: string) => (await json<{ blueprint: ProtoBlueprint }>(`/api/protos/${proto}/blueprint`)).blueprint;
+    const env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    let shop = await read("shop");
+    expect(declaredButUnset(shop.check!.blueprint, env)).toEqual([{ name: "SMTP_URL", missing: true }]);
+    expect(undeclared(shop.check!.blueprint, env)).toEqual(["DEBUG"]);
+    const declare = (proto: string, body: Record<string, unknown>) => request(`/api/protos/${proto}/blueprint/declare`, { method: "POST", body });
+    expect((await declare("shop", { expect: shop.sha256, fromEnv: true })).status).toBe(200);
+    shop = await read("shop");
+    expect(undeclared(shop.check!.blueprint, env)).toEqual([]);
+    expect(shop.check!.blueprint!.env.at(-1)).toEqual({ name: "DEBUG", description: null, mode: "provide", default: null });
+    expect((await declare("shop", { expect: shop.sha256, variable: "LOCALE", mode: "default", default: "fr-FR" })).status).toBe(400);
+    expect((await declare("shop", { expect: shop.sha256, variable: "LOCALE", mode: "default", default: "fr-FR", notSecret: true })).status).toBe(200);
+    const stale = await declare("shop", { expect: shop.sha256, variable: "OTHER" });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    shop = await read("shop");
+    expect(shop.check!.blueprint!.env.at(-1)).toEqual({ name: "LOCALE", description: null, mode: "default", default: "fr-FR" });
+    // A Proto without a Blueprint gets one.
+    expect((await declare("blog", { expect: "none", variable: "SECRET", mode: "generate", description: "Signs the sessions." })).status).toBe(200);
+    expect((await read("blog")).check!.blueprint!.env).toEqual([{ name: "SECRET", description: "Signs the sessions.", mode: "generate", default: null }]);
   });
 
   it("keeps the tokens of each level apart: a Proto finds the global ones, never those of another Proto", async () => {

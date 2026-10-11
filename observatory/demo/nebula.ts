@@ -21,10 +21,12 @@ try {
     // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, nebula proto env set
     // the value, as on Nebula.
     let input = "";
-    // nebula proto install --accept the selection of the review screen.
+    // nebula proto install --accept the selection of the review screen, nebula proto blueprint declare --mode=default the
+    // default marked as no secret.
     const reads =
       (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) ||
       (args[0] === "proto" && args[1] === "env" && args[2] === "set") ||
+      (args[0] === "proto" && args[1] === "blueprint" && args[2] === "declare" && args.includes("--mode=default")) ||
       (args[0] === "proto" && args[1] === "install" && args.includes("--accept"));
     if (reads) for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
