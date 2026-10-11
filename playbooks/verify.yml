@@ -26,8 +26,10 @@
 # a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
 # Observatory, one server approved, then deletes with its repository, a test repository with a Blueprint (a variable
 # to generate, one to provide, an MCP token) it installs through the Observatory, the value and the token given on its
-# review, then deletes with its repository
-# (fifty-one more entries in
+# review, then deletes with its repository, a test repository with a Blueprint (a Preview of its compose file, a
+# ceiling of memory) it installs through the Observatory, the ceiling changed on its review, its compose file started
+# through the warden and its Preview served by Traefik, then deletes with its repository
+# (sixty-nine more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -6327,7 +6329,7 @@
           Cookie: "{{ verify_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
           X-CSRF-Token: "{{ verify_install_login.json.csrfToken }}"
         verify_install_api: "{{ verify_observatory_url }}/api/repositories"
-        verify_install_steps: [clone, folder, trust, env, mcp-tokens, mcp-servers, session]
+        verify_install_steps: [clone, folder, trust, env, mcp-tokens, mcp-servers, session, memory-limit, compose, previews]
       block:
         - name: As dev, create the test repository to install
           ansible.builtin.shell: >-
@@ -6933,6 +6935,343 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_blueprint_install_login.json.csrfToken is defined
+
+    # --- Installing a repository with its Previews, its compose file and its ceiling of memory (#180) -------------
+
+    # A test repository of the organization with a Blueprint that exposes the web service of its compose file and
+    # suggests a ceiling of memory, installed through the Observatory as from the phone: its plan suggests the name of
+    # the Proto as subdomain and the ceiling, a reserved subdomain is told by the check of the review, the ceiling is
+    # changed on the review; once installed, its compose file runs through the warden and Traefik serves its Preview.
+    # Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Previews, and the page its Preview serves
+      ansible.builtin.set_fact:
+        verify_previews_install_proto: "nebula-verify-previews-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_previews_install_page: "verify-preview-{{ 1099511627776 | random }}"
+
+    - name: Note the folder and the host of the test Proto installed with its Previews
+      ansible.builtin.set_fact:
+        verify_previews_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_previews_install_proto }}"
+        verify_previews_install_host: "{{ verify_previews_install_proto }}.{{ nebula_domain }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Previews
+      ansible.builtin.stat:
+        path: "{{ verify_previews_install_dir }}"
+      become: true
+      register: verify_previews_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Previews
+      ansible.builtin.assert:
+        that: not verify_previews_install_existing.stat.exists
+        fail_msg: "{{ verify_previews_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Previews
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_previews_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with its ceiling, its compose file and its Preview
+      vars:
+        verify_previews_install_headers:
+          Cookie: "{{ verify_previews_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_previews_install_login.json.csrfToken }}"
+        verify_previews_install_api: "{{ verify_observatory_url }}/api/repositories"
+        # The ceiling the review gives instead of the one the Blueprint suggests, in bytes once set.
+        verify_previews_install_memory: 768M
+        verify_previews_install_bytes: 805306368
+      block:
+        - name: As dev, create the test repository to install with its Previews
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_previews_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a compose file, its page and a Blueprint that exposes it to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_previews_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            mkdir site
+            echo '{{ verify_previews_install_page }}' > site/index.html
+            cat > docker-compose.yml <<'COMPOSE'
+            services:
+              web:
+                image: {{ verify_docker_test_image }}
+                volumes:
+                  - ./site:/usr/share/nginx/html:ro
+            COMPOSE
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            previews:
+              - service: web
+                port: 80
+            memory_max: 1G
+            BLUEPRINT
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with its Previews in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_listed
+          until: >-
+            verify_previews_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_previews_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with its Previews through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/plan"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_plan
+          no_log: true
+
+        # As the review screen does when its owner types a subdomain: reserved, it is told before the installation.
+        - name: From the Mac, check a reserved subdomain for the Preview of the test repository through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/check"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              selection:
+                previews: [{service: web, subdomain: nebula}]
+                memory_max: "{{ verify_previews_install_memory }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_check
+          no_log: true
+
+        - name: From the Mac, install the test repository with its Preview and the ceiling of the review through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                previews: [{service: web}]
+                memory_max: "{{ verify_previews_install_memory }}"
+            status_code: [200, 502]
+            timeout: 600
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_done
+          no_log: true
+
+        - name: Through Traefik, wait for the Preview of the installed test Proto to serve its page
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_previews_install_host }}' http://127.0.0.1/
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_served
+          until: verify_previews_install_page in verify_previews_install_served.stdout
+          retries: 20
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: Read the ceilings of memory of the Protos
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_limits_file }}"
+          become: true
+          register: verify_previews_install_limits
+          failed_when: false
+
+        - name: From the Mac, read Activity after the installation with its Previews
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_activity
+          no_log: true
+
+        - name: Assert that the installation set the ceiling of the review, started the compose file and exposed its Preview
+          vars:
+            verify_previews_install_plan_json: "{{ verify_previews_install_plan.json.plan | default({}) }}"
+            verify_previews_install_result: "{{ verify_previews_install_done.json.result | default({}) }}"
+            verify_previews_install_checked: "{{ verify_previews_install_check.json.check | default({}) }}"
+            verify_previews_install_memory_set: >-
+              {{ ((verify_previews_install_limits.content | default('') | b64decode | default('{}', true)) | from_json).memory
+                 | default({}) }}
+            verify_previews_install_entries: >-
+              {{ verify_previews_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_previews_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_previews_install_plan.status == 200
+              - >-
+                verify_previews_install_plan_json.previews | default([])
+                == [{'service': 'web', 'port': 80, 'subdomain': verify_previews_install_proto, 'subdomain_error': None}]
+              - verify_previews_install_plan_json.memory_max | default('') == '1G'
+              - verify_previews_install_check.status == 200
+              - "'reserved' in (verify_previews_install_checked.previews | default([{}]))[0].subdomain_error | default('')"
+              - verify_previews_install_checked.memory_max_error | default('') is none
+              - verify_previews_install_done.status == 200
+              - verify_previews_install_result.complete | default(false)
+              - verify_previews_install_page in verify_previews_install_served.stdout | default('')
+              - verify_previews_install_memory_set[verify_previews_install_proto] | default(0) == verify_previews_install_bytes
+              - >-
+                verify_previews_install_entries
+                | selectattr('action', 'in', ['install-memory-limit', 'install-compose', 'install-previews'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded', 'succeeded']
+              - >-
+                verify_previews_install_entries | selectattr('action', 'equalto', 'memory-limit')
+                | selectattr('origin', 'equalto', 'blueprint') | list | length == 1
+            fail_msg: >-
+              installing a repository with its Previews through the Observatory misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_previews_install_plan.status }} with the Previews
+              {{ verify_previews_install_plan_json.previews | default('none') }}, the check
+              {{ verify_previews_install_checked | default('none') }}, the installation
+              {{ verify_previews_install_done.status }} with the steps
+              {{ verify_previews_install_result.steps | default([]) | map(attribute='status') | list }}
+              ({{ verify_previews_install_result.steps | default([]) | map(attribute='error') | select | list }}),
+              Traefik served '{{ verify_previews_install_served.stdout | default('') | truncate(120) }}' on
+              {{ verify_previews_install_host }}, its ceiling is
+              {{ verify_previews_install_memory_set[verify_previews_install_proto] | default('the default one') }}
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Previews through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_previews_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_previews_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        # Its containers, its Preview, its ceiling and its installation with it; nothing left when already deleted.
+        - name: As dev, delete the test Proto installed with its Previews, if still there
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_previews_install_proto }}", --volumes]
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_previews_install_cleanup
+          changed_when: verify_previews_install_cleanup.rc == 0
+          failed_when: false
+
+        - name: As dev, stop the Claude session of the test Proto installed with its Previews, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_previews_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Previews and its installation
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_previews_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_previews_install_proto }}.json"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Previews
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_previews_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_previews_install_repository_delete.rc != 0
+            and verify_previews_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Previews
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_previews_install_login.json.csrfToken is defined
 
     # --- Cleaning Docker and the volumes ----------------------------------------
 
