@@ -25,8 +25,6 @@ export interface ProtoEnv {
 /** The name of a variable, as the CLI accepts it: letters, digits and _, not starting with a digit. */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The exit status of nebula proto env when the .env changed since it was read, by the session maybe. */
-export const ENV_CHANGED_STATUS = 3;
 
 /** How many characters a generated value has, at least, at most and by default: letters and digits. */
 export const GENERATED_LENGTH = { min: 16, max: 128, default: 32 } as const;

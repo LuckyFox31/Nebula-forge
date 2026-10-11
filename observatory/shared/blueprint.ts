@@ -94,8 +94,6 @@ export interface UnexportedPulsar {
   settings: UnexportedPulsarSetting[];
 }
 
-/** The exit status of nebula proto blueprint export when the Blueprint changed since it was read, by the session maybe. */
-export const BLUEPRINT_CHANGED_STATUS = 3;
 
 /** The route of the Blueprint of a Proto in the API. */
 export function blueprintPath(proto: string): string {
