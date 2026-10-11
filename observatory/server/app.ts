@@ -29,7 +29,7 @@ import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shar
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
-import { BLUEPRINT_CHANGED_STATUS, type ProtoBlueprint } from "../shared/blueprint.ts";
+import { BLUEPRINT_CHANGED_STATUS, BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList } from "../shared/repositories.ts";
@@ -461,6 +461,62 @@ export function createApp({
       { action: "blueprint-export", proto, service: null },
       async () => {
         await runNebula(cli, args);
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === BLUEPRINT_CHANGED_STATUS ? { changed: true } : {} } : null),
+    );
+  });
+
+  // Declares a variable in the Blueprint of a Proto with its mode (to provide, generated, or a default), or, without a
+  // variable (fromEnv), the names of the variables of its .env it does not declare yet; creates it without one. A
+  // default is written only when marked as no secret (notSecret), as the Blueprint is committed by its author; it goes to
+  // the CLI on its input, never as an argument, and never to Activity, which notes the name of the variable alone. Only
+  // over the Blueprint as it was read (expect): the CLI refuses it otherwise (changed in the answer). Never committed.
+  api.post("/protos/:name/blueprint/declare", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Blueprint it changes, or none." }, 400);
+    }
+    const args = ["proto", "blueprint", "declare", OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`];
+    let variable: string | undefined;
+    let input: string | undefined;
+    if (body.fromEnv === true) {
+      if (body.variable !== undefined) return c.json({ error: "Give a variable to declare, or fromEnv, not both." }, 400);
+      args.push("--from-env", "--", proto);
+    } else {
+      if (typeof body.variable !== "string" || !ENV_NAME.test(body.variable)) {
+        return c.json({ error: "Give the name of a variable: letters, digits and _, not starting with a digit." }, 400);
+      }
+      variable = body.variable;
+      const mode = body.mode ?? "provide";
+      if (!(BLUEPRINT_ENV_MODES as readonly unknown[]).includes(mode)) {
+        return c.json({ error: `Give the mode of the variable: ${BLUEPRINT_ENV_MODES.join(", ")}.` }, 400);
+      }
+      args.push(`--mode=${mode as string}`);
+      if (mode === "default") {
+        if (body.notSecret !== true) {
+          return c.json({ error: "A default is written in the Blueprint, which is committed: mark it as no secret first." }, 400);
+        }
+        if (typeof body.default !== "string" || !isEnvValue(body.default)) return c.json({ error: "Give the default, on one line." }, 400);
+        args.push("--not-secret");
+        input = body.default;
+      } else if (body.default !== undefined || body.notSecret !== undefined) {
+        return c.json({ error: "Only the mode default takes a default." }, 400);
+      }
+      if (body.description !== undefined) {
+        if (typeof body.description !== "string" || body.description.includes("\0") || body.description.length > BLUEPRINT_DESCRIPTION_MAX) {
+          return c.json({ error: `Give a description of ${BLUEPRINT_DESCRIPTION_MAX} characters at most.` }, 400);
+        }
+        if (body.description.trim()) args.push(`--description=${body.description}`);
+      }
+      args.push("--", proto, variable);
+    }
+    return perform(
+      c,
+      { action: "blueprint-declare", proto, service: null, ...(variable === undefined ? {} : { variable }) },
+      async () => {
+        await runNebula(cli, args, input);
         return {};
       },
       (error) => (error instanceof NebulaError ? { status: 502, body: error.status === BLUEPRINT_CHANGED_STATUS ? { changed: true } : {} } : null),

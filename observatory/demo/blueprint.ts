@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Blueprint, ProtoBlueprint } from "../shared/blueprint.ts";
+import { type Blueprint, type BlueprintEnvMode, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
+import { ENV_NAME, isEnvValue } from "../shared/env.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
@@ -9,7 +10,10 @@ import type { DemoState } from "./state.ts";
 /** The Blueprint of each Proto that has one. */
 export type DemoBlueprints = Record<string, Blueprint>;
 
-/** The Blueprints the demo starts with: shop has one, written by hand with a generated variable and a default. */
+/**
+ * The Blueprints the demo starts with: shop has one, written by hand with a generated variable and a default, which
+ * declares a variable its .env lacks, and lacks one of its .env.
+ */
 export function seedBlueprints(): DemoBlueprints {
   return {
     shop: {
@@ -18,6 +22,7 @@ export function seedBlueprints(): DemoBlueprints {
         { name: "DATABASE_URL", description: "The address of the database of the compose file.", mode: "default", default: "postgres://shop@db:5432/shop" },
         { name: "STRIPE_SECRET_KEY", description: "A key of the test mode of Stripe.", mode: "provide", default: null },
         { name: "SESSION_SECRET", description: null, mode: "generate", default: null },
+        { name: "SMTP_URL", description: "The mail server, brought by the last pull: its .env lacks it.", mode: "provide", default: null },
       ],
       mcp_tokens: [],
       previews: [{ service: "web", port: 3000, subdomain: "shop" }],
@@ -90,6 +95,63 @@ export function exportBlueprint(state: DemoState, name: string, expected: string
     `Exported the Blueprint of ${name} to ${pathOf(name)}, not committed: ${blueprint.env.length} variables to provide, ` +
     `${blueprint.mcp_tokens.length} MCP tokens, ${blueprint.previews.length} Previews, ${blueprint.pulsars.length} Pulsars\n`
   );
+}
+
+/** The options of nebula proto blueprint declare, and the default it reads on its input. */
+export interface DemoDeclaration {
+  /** The variable to declare; undefined with --from-env. */
+  variable: string | undefined;
+  mode: string;
+  description: string | undefined;
+  notSecret: boolean;
+  fromEnv: boolean;
+  input: string;
+}
+
+/**
+ * Declares a variable in the Blueprint of a Proto with its mode, a default only marked as no secret, or the names of its
+ * .env it does not declare yet, as nebula proto blueprint declare does; creates it without one. Status 3 when the
+ * Blueprint changed since it was read.
+ */
+export function declareBlueprint(state: DemoState, name: string, expected: string, declaration: DemoDeclaration): string {
+  if (!state.protos.some((candidate) => candidate.name === name)) throw new DemoError(`no Proto named '${name}' in /home/dev/protos: see nebula proto list`);
+  if (declaration.fromEnv === (declaration.variable !== undefined)) throw new DemoError("give the name of a variable to declare, or --from-env for those of the .env");
+  state.blueprints ??= {};
+  const current = state.blueprints[name];
+  if (digest(current) !== expected) throw new DemoError(`${pathOf(name)} changed since it was read, by the session of ${name} maybe: read it again`, 3);
+  const blueprint: Blueprint = current
+    ? { ...current, env: current.env.map((variable) => ({ ...variable })) }
+    : { version: 1, env: [], mcp_tokens: [], previews: [], pulsars: [], memory_max: null, privileged: null };
+  let added: string[];
+  if (declaration.fromEnv) {
+    const declared = new Set(blueprint.env.map((variable) => variable.name));
+    added = (state.env[name]?.variables ?? []).map(([variable]) => variable).filter((variable) => !declared.has(variable));
+    blueprint.env.push(...added.map((variable) => ({ name: variable, description: null, mode: "provide" as const, default: null })));
+  } else {
+    const variable = declaration.variable!;
+    if (!ENV_NAME.test(variable)) throw new DemoError(`invalid name of variable '${variable}': letters, digits and _, not starting with a digit`);
+    if (!(BLUEPRINT_ENV_MODES as readonly string[]).includes(declaration.mode)) throw new DemoError(`invalid mode ${declaration.mode}`);
+    const mode = declaration.mode as BlueprintEnvMode;
+    const value = declaration.input.replace(/\n$/, "");
+    if (mode === "default" && !declaration.notSecret) {
+      throw new DemoError("a default is written in the Blueprint, which its author commits: give one only for a value that is no secret, with --not-secret");
+    }
+    if (mode === "default" && !isEnvValue(value)) throw new DemoError("a value of the .env is one line: it holds no line break");
+    const known = blueprint.env.find((each) => each.name === variable);
+    const entry = {
+      name: variable,
+      description: declaration.description?.trim() ? declaration.description : (known?.description ?? null),
+      mode,
+      default: mode === "default" ? value : null,
+    };
+    if (known) Object.assign(known, entry);
+    else blueprint.env.push(entry);
+    added = [variable];
+  }
+  if (added.length || current === undefined) state.blueprints[name] = blueprint;
+  if (!declaration.fromEnv) return `Declared ${added[0]} in ${pathOf(name)}; not committed\n`;
+  if (added.length) return `Declared ${added.length} variables of the .env in ${pathOf(name)}, each to provide, without a value: ${added.join(", ")}; not committed\n`;
+  return `${pathOf(name)} declares every variable of the .env already: nothing changed\n`;
 }
 
 /** After the deletion of a Proto: its Blueprint goes with its folder. */

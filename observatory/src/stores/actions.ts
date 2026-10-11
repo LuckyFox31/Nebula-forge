@@ -129,6 +129,15 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
+   * Declares a variable (target.variable) in the Blueprint of a Proto with its mode, or the names of its .env it lacks
+   * (no variable), over the Blueprint as read (expect); a default marked as no secret goes to the API once, never kept
+   * here. One at a time, with the other actions on the Proto. Tells whether it succeeded.
+   */
+  function runOnBlueprint(target: Omit<ActionTarget, "service">, body: { expect: string } & Record<string, unknown>): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
+  /**
    * Adds or removes a marketplace (target.marketplace), or acts on a plugin (target.plugin), of a level;
    * the address and ref of a marketplace to add in the body. One at a time, as the other changes of the
    * configuration. Tells whether it succeeded.
@@ -158,13 +167,14 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnEnv, runOnPlugins };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnEnv, runOnBlueprint, runOnPlugins };
 });
 
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace, variable }: ActionTarget): string {
   if (action === "blueprint-export") return `${blueprintPath(proto!)}/export`;
+  if (action === "blueprint-declare") return `${blueprintPath(proto!)}/declare`;
   if (isEnvAction(action)) {
     const path = `${envPath(proto!)}/${encodeURIComponent(variable!)}`;
     return action === "env-set" ? path : `${path}/${action.slice("env-".length)}`;

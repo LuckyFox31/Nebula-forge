@@ -39,6 +39,7 @@ type Verb =
   | "set"
   | "generate"
   | "export"
+  | "declare"
   | "docker"
   | "nebula";
 
@@ -101,6 +102,7 @@ const VERBS: Record<ActivityAction, Verb> = {
   "env-generate": "generate",
   "env-remove": "remove",
   "blueprint-export": "export",
+  "blueprint-declare": "declare",
   docker: "docker",
   nebula: "nebula",
   "install-clone": "install",
@@ -134,7 +136,7 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
  * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
- * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
 function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable }: ActionTarget): string {
@@ -160,6 +162,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
   if (action === "memory-limit") return t("activity.subjects.memoryLimit", { proto });
   if (isInstallAction(action)) return t("activity.subjects.installStep", { proto, step: t(`repositories.stepNames.${action.slice("install-".length)}`) });
   if (action === "blueprint-export") return t("activity.subjects.blueprint", { proto });
+  if (action === "blueprint-declare") return variable === undefined ? t("activity.subjects.blueprintEnv", { proto }) : t("activity.subjects.blueprintVariable", { variable, proto });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });

@@ -6,6 +6,7 @@ import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { ActivityEntry } from "../shared/activity.ts";
+import { declaredButUnset, undeclared } from "../shared/blueprint.ts";
 import { installFakeNebula, protoBlueprint } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 
@@ -169,5 +170,100 @@ describe("exporting the Blueprint of a Proto", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect((await post("/protos/shop/env/B", session, { value: "2", expect: "none" })).status).toBe(409);
     expect((await first).status).toBe(200);
+  });
+});
+
+describe("declaring variables in the Blueprint of a Proto", () => {
+  it("declares a variable with its mode, and Activity notes its name alone", async () => {
+    const session = await signIn();
+    for (const [mode, description] of [["provide", "The key of the test mode of Stripe"], ["generate", undefined]] as const) {
+      const response = await post("/protos/shop/blueprint/declare", session, { expect: DIGEST, variable: "STRIPE_KEY", mode, description });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ entry: { action: "blueprint-declare", proto: "shop", variable: "STRIPE_KEY", result: "succeeded" } });
+    }
+    expect(fake.calls()).toEqual([
+      `proto blueprint declare --origin=observatory --expect=${DIGEST} --mode=provide --description=The key of the test mode of Stripe -- shop STRIPE_KEY`,
+      `proto blueprint declare --origin=observatory --expect=${DIGEST} --mode=generate -- shop STRIPE_KEY`,
+    ]);
+    expect(fake.blueprintWritten()).toBeNull();
+    expect(entries()[0]).toMatchObject({ action: "blueprint-declare", proto: "shop", variable: "STRIPE_KEY", origin: "observatory", result: "succeeded" });
+  });
+
+  it("writes a default marked as no secret, given on the input of the CLI, never as an argument nor in Activity", async () => {
+    const session = await signIn();
+    const response = await post("/protos/shop/blueprint/declare", session, {
+      expect: "none",
+      variable: "DATABASE_URL",
+      mode: "default",
+      default: "postgres://app@db:5432/app",
+      notSecret: true,
+    });
+    expect(response.status).toBe(200);
+    expect(fake.calls()).toEqual(["proto blueprint declare --origin=observatory --expect=none --mode=default --not-secret -- shop DATABASE_URL"]);
+    expect(fake.blueprintWritten()).toBe("postgres://app@db:5432/app");
+    expect(JSON.stringify(entries())).not.toContain("postgres://");
+    expect(JSON.stringify(await (await get("/activity", session)).json())).not.toContain("postgres://");
+  });
+
+  it("refuses a default not marked as no secret, and anything else malformed, without calling the CLI", async () => {
+    const session = await signIn();
+    for (const body of [
+      { expect: DIGEST, variable: "API_KEY", mode: "default", default: "sk_live_hidden" },
+      { expect: DIGEST, variable: "API_KEY", mode: "default", default: "sk_live_hidden", notSecret: "yes" },
+      { expect: DIGEST, variable: "API_KEY", mode: "default", notSecret: true },
+      { expect: DIGEST, variable: "API_KEY", mode: "default", default: "two\nlines", notSecret: true },
+      { expect: DIGEST, variable: "API_KEY", mode: "provide", default: "sk_live_hidden" },
+      { expect: DIGEST, variable: "API_KEY", mode: "generate", notSecret: true },
+      { expect: DIGEST, variable: "API_KEY", mode: "secret" },
+      { expect: DIGEST, variable: "1BAD" },
+      { expect: DIGEST, variable: "--help" },
+      { expect: DIGEST },
+      { expect: DIGEST, variable: "API_KEY", description: "x".repeat(501) },
+      { expect: DIGEST, variable: "API_KEY", fromEnv: true },
+      { expect: "--force", variable: "API_KEY" },
+      { variable: "API_KEY" },
+    ]) {
+      expect((await post("/protos/shop/blueprint/declare", session, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await post("/protos/shop/blueprint/declare", { cookie: session.cookie }, { expect: DIGEST, variable: "API_KEY" })).status).toBe(403);
+    expect(fake.calls()).toEqual([]);
+    expect(entries()).toEqual([]);
+  });
+
+  it("updates the Blueprint with the names of the .env it lacks, its name never read as an option", async () => {
+    const session = await signIn();
+    const response = await post("/protos/--help/blueprint/declare", session, { expect: "none", fromEnv: true });
+    expect(response.status).toBe(200);
+    expect(fake.calls()).toEqual(["proto blueprint declare --origin=observatory --expect=none --from-env -- --help"]);
+    expect(entries()[0]).toMatchObject({ action: "blueprint-declare", proto: "--help", result: "succeeded" });
+    expect(entries()[0]!.variable).toBeUndefined();
+  });
+
+  it("explains a Blueprint changed since it was read, by the session maybe", async () => {
+    const session = await signIn();
+    fake.setFailure("/home/dev/protos/shop/nebula.blueprint.yml changed since it was read, by the session of shop maybe: read it again", 3);
+    const response = await post("/protos/shop/blueprint/declare", session, { expect: DIGEST, fromEnv: true });
+    expect(response.status).toBe(502);
+    expect(((await response.json()) as { changed?: boolean }).changed).toBe(true);
+    expect(entries()[0]).toMatchObject({ action: "blueprint-declare", result: "failed" });
+  });
+});
+
+describe("the variables a Blueprint declares and a .env lacks", () => {
+  const blueprint = protoBlueprint().check!.blueprint!;
+  const declared = {
+    ...blueprint,
+    env: ["DATABASE_URL", "SECRET_KEY", "EMPTY"].map((name) => ({ name, description: null, mode: "provide" as const, default: null })),
+  };
+  const env = { variables: [{ name: "DATABASE_URL", empty: false }, { name: "EMPTY", empty: true }, { name: "EXTRA", empty: false }] };
+
+  it("tells those missing or empty, and those it does not declare", () => {
+    expect(declaredButUnset(declared, env)).toEqual([
+      { name: "SECRET_KEY", missing: true },
+      { name: "EMPTY", missing: false },
+    ]);
+    expect(undeclared(declared, env)).toEqual(["EXTRA"]);
+    expect(undeclared(null, env)).toEqual(["DATABASE_URL", "EMPTY", "EXTRA"]);
+    expect(declaredButUnset(null, env)).toEqual([]);
   });
 });

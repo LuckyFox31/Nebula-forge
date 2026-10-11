@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { FileOutput, RefreshCw, TriangleAlert } from "@lucide/vue";
+import { FileOutput, ListPlus, RefreshCw, TriangleAlert } from "@lucide/vue";
+import { undeclared } from "../../../shared/blueprint";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,29 +10,37 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Skeleton } from "@/components/ui/skeleton";
 import { useActionsStore } from "@/stores/actions";
 import { useBlueprintStore } from "@/stores/blueprint";
+import { useEnvStore } from "@/stores/env";
 
 // The Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml: whether it is valid, what it declares, its errors with
 // their lines and the keys it ignores. Export writes it from the state of the Proto, never a value, never committed: its
-// author reads it, then commits it.
+// author reads it, then commits it. Update adds the names of the variables of the .env it does not declare yet, each to
+// provide, never a value; it creates the Blueprint without one. Neither is possible on a Blueprint nebula would not write
+// back whole: invalid, newer, or with keys it does not know.
 const props = defineProps<{ proto: string }>();
 
 const { t } = useI18n();
 const store = useBlueprintStore();
 const actions = useActionsStore();
+const envs = useEnvStore();
 const blueprint = computed(() => store.blueprint(props.proto));
 const check = computed(() => blueprint.value?.check ?? null);
 const busy = computed(() => actions.running(props.proto));
 const exporting = ref(false);
+const updating = ref(false);
 const changed = ref(false);
+const declarable = computed(() => check.value === null || (check.value.valid && !check.value.newer && check.value.ignored.length === 0));
+const missing = computed(() => undeclared(check.value?.blueprint ?? null, envs.env(props.proto)));
 
 async function load() {
   changed.value = false;
   await store.load(props.proto);
 }
 
-function ask() {
+function ask(what: "export" | "update") {
   changed.value = false;
-  exporting.value = true;
+  if (what === "export") exporting.value = true;
+  else updating.value = true;
 }
 
 async function confirm() {
@@ -40,8 +49,11 @@ async function confirm() {
   else if (outcome === "changed") changed.value = true;
 }
 
-onMounted(load);
-watch(() => props.proto, load);
+async function update() {
+  const outcome = await store.declare(props.proto, null);
+  if (outcome === "succeeded") updating.value = false;
+  else if (outcome === "changed") changed.value = true;
+}
 </script>
 
 <template>
@@ -55,7 +67,10 @@ watch(() => props.proto, load);
         </CardTitle>
         <CardDescription>{{ t("blueprint.description") }}</CardDescription>
       </div>
-      <Button variant="outline" size="sm" :disabled="!blueprint || busy" @click="ask"><FileOutput />{{ t("blueprint.export") }}</Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" :disabled="!blueprint || !envs.env(proto) || !declarable || busy" @click="ask('update')"><ListPlus />{{ t("blueprint.update") }}</Button>
+        <Button variant="outline" size="sm" :disabled="!blueprint || busy" @click="ask('export')"><FileOutput />{{ t("blueprint.export") }}</Button>
+      </div>
     </CardHeader>
     <CardContent class="grid gap-2 text-sm">
       <p v-if="store.error(proto)" class="text-destructive" role="alert">{{ store.error(proto) }}</p>
@@ -98,6 +113,27 @@ watch(() => props.proto, load);
       <template #icon><FileOutput /></template>
       <p v-if="check" class="flex items-start gap-2 text-sm text-warning">
         <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{{ t("blueprint.exportReplaces") }}
+      </p>
+      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+        <TriangleAlert class="size-4" aria-hidden="true" />
+        {{ t("blueprint.changed") }}
+        <Button type="button" variant="outline" size="sm" @click="load"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
+      </div>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      v-model:open="updating"
+      :title="t('blueprint.updateTitle', { proto })"
+      :description="t('blueprint.updateDescription')"
+      :confirm="t('blueprint.updateConfirm')"
+      :busy="busy"
+      @confirm="update"
+    >
+      <template #icon><ListPlus /></template>
+      <p v-if="missing.length" class="font-mono text-sm wrap-anywhere">{{ t("blueprint.updateNames", { names: missing.join(", ") }) }}</p>
+      <p v-else class="text-sm text-muted-foreground">{{ t("blueprint.updateNothing") }}</p>
+      <p v-if="check && missing.length" class="flex items-start gap-2 text-sm text-warning">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{{ t("blueprint.rewrites") }}
       </p>
       <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
         <TriangleAlert class="size-4" aria-hidden="true" />

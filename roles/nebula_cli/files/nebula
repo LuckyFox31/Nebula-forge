@@ -59,6 +59,13 @@
                                  variables of its .env, each to provide, of its MCP tokens, its ceiling of memory;
                                  never a value, only if it is still the file of the SHA-256 (exit status 3 when it
                                  changed), through a throwaway container, never committed
+    nebula proto blueprint declare <proto> <name> [--mode provide|generate|default] [--not-secret]
+                                 [--description TEXT] --expect <sha256|none> [--origin O]
+                                 declare a variable in it with its mode, creating it without one: a default is
+                                 read on stdin, never given as an argument, and written only when marked
+                                 --not-secret; rewritten as nebula writes it, its comments dropped, never committed
+    nebula proto blueprint declare <proto> --from-env --expect <sha256|none> [--origin O]
+                                 declare the variables of the .env it does not declare yet, by their names alone
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -5949,6 +5956,7 @@ BLUEPRINT_FILE = "nebula.blueprint.yml"
 BLUEPRINT_VERSION = 1
 BLUEPRINT_KEYS = ("version", "env", "mcp_tokens", "previews", "pulsars", "memory_max", "privileged")
 BLUEPRINT_EXPORT_ACTION = "blueprint-export"
+BLUEPRINT_DECLARE_ACTION = "blueprint-declare"
 # The modes of a variable: a value to provide at the installation, a random one, or a default that is no secret.
 BLUEPRINT_ENV_MODES = ("provide", "generate", "default")
 SERVICE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -6714,6 +6722,98 @@ def export_blueprint(proto, expect, origin, config):
           f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
     print("No value is in it: read it, mark the variables to generate or give a default that is no secret, then "
           "commit it")
+
+
+def declarable_blueprint(folder, text, digest):
+    """The Blueprint of a Proto to declare variables in, as nebula writes it back; a new one when it has none. One that
+    nebula would not write back whole is refused: invalid, of a newer version, or with keys nebula does not know."""
+    if digest == "none":
+        return {"version": BLUEPRINT_VERSION, "env": [], "mcp_tokens": [], "previews": [], "pulsars": [],
+                "memory_max": None, "privileged": None}
+    check = check_blueprint(text)
+    path = folder / BLUEPRINT_FILE
+    if not check["valid"]:
+        first = check["errors"][0]
+        where = f"line {first['line']}: " if first["line"] else ""
+        raise NebulaError(f"{path} is not a valid Blueprint ({where}{first['message']}): correct it first, see nebula "
+                          f"proto blueprint show {folder.name}")
+    if check["newer"]:
+        raise NebulaError(f"{path} is of version {check['version']}, newer than nebula reads ({BLUEPRINT_VERSION}): "
+                          "nebula would drop what it does not know; declare the variable by hand")
+    if check["ignored"]:
+        keys = ", ".join(ignored["key"] for ignored in check["ignored"])
+        raise NebulaError(f"{path} holds keys nebula does not know ({keys}), which it would drop: remove them, or "
+                          "declare the variable by hand")
+    return check["blueprint"]
+
+
+def declared_variable(name, mode, default, description, not_secret):
+    """The entry of a variable in the Blueprint; a default only for a value marked as no secret."""
+    check_env_name(name)
+    if mode == "default":
+        if not not_secret:
+            raise NebulaError("a default is written in the Blueprint, which its author commits: give one only for a "
+                              "value that is no secret, with --not-secret; else --mode provide or --mode generate")
+        check_env_value(default)
+    elif not_secret:
+        raise NebulaError("--not-secret marks the default of --mode default: the other modes write no value")
+    if description is not None and "\0" in description:
+        raise NebulaError("a description holds no null character")
+    return {"name": name, "description": description if description and description.strip() else None, "mode": mode,
+            "default": default if mode == "default" else None}
+
+
+def declare_blueprint(proto, name, mode, default, description, not_secret, from_env, expect, origin, config):
+    """Declares a variable in the Blueprint of a Proto with its mode (to provide, generated, or a default marked as no
+    secret), or, from_env, the names of the variables of its .env it does not declare yet, each to provide and without
+    a value. Creates the Blueprint without one. Only if it is still the file of the SHA-256 expect (none: no Blueprint
+    yet). Rewritten as nebula writes it, its comments dropped; never committed. Activity notes the name of the variable,
+    never a value."""
+    try:
+        if from_env == (name is not None):
+            raise NebulaError("give the name of a variable to declare, or --from-env for those of the .env")
+        folder = existing_proto(proto, config)
+        text, digest = read_proto_file(folder, BLUEPRINT_FILE)
+        if digest != expect:
+            raise ProtoFileChanged(f"{folder / BLUEPRINT_FILE} changed since it was read, by the session of {proto} "
+                                   "maybe: read it again")
+        blueprint = declarable_blueprint(folder, text, digest)
+        if from_env:
+            declared = {variable["name"] for variable in blueprint["env"]}
+            added = [variable for variable in env_variables(read_proto_file(folder, ENV_FILE)[0])
+                     if variable not in declared]
+            blueprint["env"] += [{"name": variable, "description": None, "mode": "provide", "default": None}
+                                 for variable in added]
+        else:
+            entry = declared_variable(name, mode, default, description, not_secret)
+            known = next((variable for variable in blueprint["env"] if variable["name"] == name), None)
+            if known is None:
+                blueprint["env"].append(entry)
+            else:
+                if entry["description"] is None:
+                    entry["description"] = known["description"]
+                known.update(entry)
+            added = [name]
+        if added or digest == "none":
+            write_proto_file(folder, BLUEPRINT_FILE, render_blueprint(blueprint, proto), digest, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(BLUEPRINT_DECLARE_ACTION, proto, None, origin, str(error), config, variable=name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(BLUEPRINT_DECLARE_ACTION, proto, None, origin, None, config, variable=name)
+    path = folder / BLUEPRINT_FILE
+    if not from_env:
+        how = {"provide": "to provide at the installation", "generate": "generated at random at the installation",
+               "default": "with its default, no secret"}[mode]
+        print(f"Declared {name} in {path}, {how}; not committed")
+    elif added:
+        print(f"Declared {len(added)} variables of the .env in {path}, each to provide, without a value: "
+              f"{', '.join(added)}; not committed")
+    elif digest == "none":
+        print(f"Wrote {path}, not committed: the .env of {proto} has no variable to declare")
+    else:
+        print(f"{path} declares every variable of the .env already: nothing changed")
 
 
 # The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
@@ -8312,7 +8412,7 @@ def parse_arguments():
                                 help="who asks, as Activity notes it, with the name of the variable alone: default: "
                                      "cli; the Observatory writes its own actions in Activity")
     blueprint_parser = actions.add_parser(
-        "blueprint", help="show or export the Blueprint of a Proto (ADR 0033)",
+        "blueprint", help="show, export or declare variables in the Blueprint of a Proto (ADR 0033)",
         epilog=BLUEPRINT_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     blueprint_actions = blueprint_parser.add_subparsers(dest="blueprint_action", required=True)
@@ -8335,6 +8435,33 @@ def parse_arguments():
     blueprint_export.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
                                   help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
                                        "actions in Activity")
+    blueprint_declare = blueprint_actions.add_parser(
+        "declare", help=f"declare a variable in its {BLUEPRINT_FILE} with its mode, or the names of the variables of "
+                        "its .env it does not declare yet; creates it without one; rewritten as nebula writes it, its "
+                        "comments dropped; never committed",
+    )
+    blueprint_declare.add_argument("proto")
+    blueprint_declare.add_argument("name", nargs="?", help="the variable to declare: letters, digits and _, not "
+                                                           "starting with a digit")
+    blueprint_declare.add_argument(
+        "--mode", choices=BLUEPRINT_ENV_MODES, default="provide",
+        help="provide: a value to give at the installation (default); generate: a random one; default: the value read "
+             "on stdin, never given as an argument, written in the Blueprint: with --not-secret alone",
+    )
+    blueprint_declare.add_argument("--not-secret", action="store_true",
+                                   help="mark the value of --mode default as no secret: the Blueprint is committed")
+    blueprint_declare.add_argument("--description", help="what the variable is for, written in the Blueprint")
+    blueprint_declare.add_argument("--from-env", action="store_true",
+                                   help="instead of a name: declare each variable of the .env the Blueprint does not "
+                                        "declare yet, by its name alone, to provide")
+    blueprint_declare.add_argument(
+        "--expect", required=True, metavar="SHA256",
+        help="the SHA-256 of the Blueprint as it was read (nebula proto blueprint show --json), or none when there was "
+             "none: exit status 3 when it changed meanwhile, by the session maybe",
+    )
+    blueprint_declare.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                   help="who asks, as Activity notes it, with the name of the variable alone: default: "
+                                        "cli; the Observatory writes its own actions in Activity")
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -8871,6 +8998,10 @@ def main():
         elif arguments.command == "proto" and arguments.action == "blueprint":
             if arguments.blueprint_action == "show":
                 show_blueprint(arguments.proto, arguments.json, config)
+            elif arguments.blueprint_action == "declare":
+                default = env_input(sys.stdin.read()) if arguments.mode == "default" else None
+                declare_blueprint(arguments.proto, arguments.name, arguments.mode, default, arguments.description,
+                                  arguments.not_secret, arguments.from_env, arguments.expect, arguments.origin, config)
             else:
                 export_blueprint(arguments.proto, arguments.expect, arguments.origin, config)
         elif arguments.action == "create":

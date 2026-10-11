@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dices, Eye, EyeOff, Info, LoaderCircle, Pencil, Plus, RefreshCw, RotateCw, Trash2, TriangleAlert } from "@lucide/vue";
 import { toast } from "vue-sonner";
+import { declaredButUnset } from "../../../shared/blueprint";
 import type { Proto } from "../../../shared/protos";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import BlueprintCard from "@/components/variables/BlueprintCard.vue";
@@ -14,19 +15,27 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ICONS } from "@/lib/icons";
 import { errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
+import { useBlueprintStore } from "@/stores/blueprint";
 import { useEnvStore } from "@/stores/env";
 
 // The variables of a Proto, Blueprint or not: its .env, at the root of its folder. The values are hidden, and revealed
 // one at a time, kept by this tab alone until it is left or read again. Add, edit, generate or remove a variable: the
 // containers read it once recreated, so the tab says "Restart needed", and Nebula restarts nothing by itself. Below,
-// the Blueprint of the Proto (ADR 0033): checked, and exported from its state.
+// the Blueprint of the Proto (ADR 0033): checked, exported from its state, or updated with the names of the .env. The
+// variables it declares that the .env lacks or leaves empty are told here, after a pull maybe: nothing is written
+// by itself.
 const props = defineProps<{ proto: Proto }>();
 
 const { t } = useI18n();
 const store = useEnvStore();
+const blueprints = useBlueprintStore();
 const actions = useActionsStore();
 const name = computed(() => props.proto.name);
 const env = computed(() => store.env(name.value));
+const declared = computed(() => blueprints.blueprint(name.value)?.check?.blueprint ?? null);
+const declaredNames = computed(() => new Set(declared.value?.env.map((variable) => variable.name) ?? []));
+const unset = computed(() => declaredButUnset(declared.value, env.value));
+const preset = ref<string | undefined>(undefined);
 const busy = computed(() => actions.running(name.value));
 const revealed = ref<Record<string, string>>({});
 const revealing = ref<string | null>(null);
@@ -40,7 +49,7 @@ const changed = ref(false);
 async function load() {
   revealed.value = {};
   changed.value = false;
-  await store.load(name.value);
+  await Promise.all([store.load(name.value), blueprints.load(name.value)]);
 }
 
 async function toggle(variable: string) {
@@ -63,9 +72,16 @@ async function restart() {
   if (await actions.run(name.value, "restart")) await load();
 }
 
-function add() {
+function add(variable?: string) {
   edited.value = null;
+  preset.value = variable;
   editing.value = true;
+}
+
+/** Sets a variable the Blueprint declares: adds it when the .env lacks it, else edits its empty value. */
+function setUnset(variable: { name: string; missing: boolean }) {
+  if (variable.missing) add(variable.name);
+  else edit(variable.name);
 }
 
 function edit(variable: string) {
@@ -127,7 +143,7 @@ watch(name, load);
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" @click="load"><RefreshCw />{{ t("common.refresh") }}</Button>
-          <Button size="sm" :disabled="!env || busy" @click="add"><Plus />{{ t("variables.add") }}</Button>
+          <Button size="sm" :disabled="!env || busy" @click="add()"><Plus />{{ t("variables.add") }}</Button>
         </div>
       </CardHeader>
       <CardContent class="grid gap-3">
@@ -142,7 +158,10 @@ watch(name, load);
         <ul v-else-if="env" class="grid gap-2">
           <li v-for="variable in env.variables" :key="variable.name" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
             <div class="grid min-w-0 flex-1 gap-1">
-              <span class="font-mono text-sm font-medium wrap-anywhere">{{ variable.name }}</span>
+              <span class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-sm font-medium wrap-anywhere">{{ variable.name }}</span>
+                <Badge v-if="declaredNames.has(variable.name)" variant="outline" class="text-muted-foreground">{{ t("variables.inBlueprint") }}</Badge>
+              </span>
               <span v-if="variable.name in revealed" class="font-mono text-xs wrap-anywhere select-all" :class="revealed[variable.name] === '' ? 'text-muted-foreground italic' : ''">
                 {{ revealed[variable.name] === "" ? t("variables.emptyValue") : revealed[variable.name] }}
               </span>
@@ -172,9 +191,27 @@ watch(name, load);
       </CardContent>
     </Card>
 
+    <Card v-if="unset.length" class="gap-2 border-warning/40 py-4" role="status">
+      <CardHeader>
+        <CardTitle class="flex items-center gap-2"><TriangleAlert class="size-4 text-warning" aria-hidden="true" />{{ t("variables.unsetTitle") }}</CardTitle>
+        <CardDescription>{{ t("variables.unsetDescription") }}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul class="grid gap-2">
+          <li v-for="variable in unset" :key="variable.name" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+            <span class="flex flex-wrap items-center gap-2">
+              <span class="font-mono text-sm font-medium wrap-anywhere">{{ variable.name }}</span>
+              <Badge variant="outline" class="text-warning">{{ variable.missing ? t("variables.missing") : t("variables.emptyValue") }}</Badge>
+            </span>
+            <Button variant="outline" size="sm" :disabled="!env || busy" @click="setUnset(variable)"><Pencil />{{ t("variables.setUnset", { name: variable.name }) }}</Button>
+          </li>
+        </ul>
+      </CardContent>
+    </Card>
+
     <BlueprintCard :proto="name" />
 
-    <VariableDialog v-model:open="editing" :proto="name" :variable="edited" />
+    <VariableDialog v-model:open="editing" :proto="name" :variable="edited" :preset="preset" />
 
     <ConfirmDialog
       v-model:open="generating"

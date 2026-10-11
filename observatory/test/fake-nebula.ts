@@ -26,7 +26,8 @@ import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository } 
 // FAKE_NEBULA_REPOSITORIES for proto repositories, that of FAKE_NEBULA_PLAN for proto install --plan; writes its input in
 // FAKE_NEBULA_INSTALL_WRITTEN for proto install --accept, then prints the result of FAKE_NEBULA_INSTALL, and fails with
 // the exit status 7 and the message of FAKE_NEBULA_INSTALL_INCOMPLETE when it is set, as when a step failed; prints the
-// JSON of FAKE_NEBULA_BLUEPRINT for proto blueprint show; a line for any other command.
+// JSON of FAKE_NEBULA_BLUEPRINT for proto blueprint show; writes its input in FAKE_NEBULA_BLUEPRINT_WRITTEN for proto
+// blueprint declare --mode=default; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -89,6 +90,9 @@ elif [ "$1 $2 $3" = "proto env set" ]; then
   echo "Set"
 elif [ "$1 $2 $3" = "proto blueprint show" ]; then
   cat "$FAKE_NEBULA_BLUEPRINT"
+elif [ "$1 $2 $3" = "proto blueprint declare" ]; then
+  case "$*" in *--mode=default*) cat > "$FAKE_NEBULA_BLUEPRINT_WRITTEN" ;; esac
+  echo "Declared"
 elif [ "$1 $2 $3" = "config mcp show" ]; then
   cat "$FAKE_NEBULA_MCP"
 elif [ "$1 $2 $3" = "config plugin show" ]; then
@@ -461,6 +465,7 @@ export function installFakeNebula(directory: string) {
     installWritten: join(directory, "install-written"),
     installIncomplete: join(directory, "install-incomplete"),
     blueprint: join(directory, "blueprint.json"),
+    blueprintWritten: join(directory, "blueprint-written"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -495,6 +500,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_INSTALL_WRITTEN = files.installWritten;
   process.env.FAKE_NEBULA_INSTALL_INCOMPLETE = files.installIncomplete;
   process.env.FAKE_NEBULA_BLUEPRINT = files.blueprint;
+  process.env.FAKE_NEBULA_BLUEPRINT_WRITTEN = files.blueprintWritten;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -618,6 +624,14 @@ export function installFakeNebula(directory: string) {
     /** What proto blueprint show prints. */
     setBlueprint(blueprint: ProtoBlueprint) {
       writeFileSync(files.blueprint, JSON.stringify(blueprint));
+    },
+    /** What the last proto blueprint declare --mode=default read on its input, its default; null before any. */
+    blueprintWritten(): string | null {
+      try {
+        return readFileSync(files.blueprintWritten, "utf8");
+      } catch {
+        return null;
+      }
     },
     /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
     setFailure(message: string, status = 1) {

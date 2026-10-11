@@ -172,8 +172,11 @@ export function isEnvAction(action: ActivityAction): action is EnvAction {
   return (ENV_ACTIONS as readonly string[]).includes(action);
 }
 
-/** The export of the Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml written from its state: never a value. */
-export const BLUEPRINT_ACTIONS = ["blueprint-export"] as const;
+/**
+ * The changes of the Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml: written from its state, or a variable
+ * declared in it (variable), or the names of its .env it lacked (no variable). Never a value.
+ */
+export const BLUEPRINT_ACTIONS = ["blueprint-export", "blueprint-declare"] as const;
 
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
@@ -253,7 +256,7 @@ export interface ActionTarget {
   marketplace?: string;
   /** The reason of the request to make the Proto a Privileged Proto, for the actions on one; absent without one. */
   reason?: string;
-  /** The variable of the .env it sets, generates or removes, for the actions on one; absent otherwise. Never a value. */
+  /** The variable of the .env it sets, generates or removes, or declares in the Blueprint, for the actions on one; absent otherwise. Never a value. */
   variable?: string;
 }
 
