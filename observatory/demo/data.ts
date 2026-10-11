@@ -4,6 +4,7 @@ import { seedConfigs } from "./claude-config.ts";
 import { seedEnv } from "./env.ts";
 import { seedMcp } from "./mcp.ts";
 import { seedPlugins } from "./plugins.ts";
+import { seedRepositories } from "./repositories.ts";
 import { seedSkills } from "./skills.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
@@ -249,8 +250,9 @@ export function pulseReport(pulsar: DemoPulsar, started: number, status: PulseSt
 /** The state the demo starts from, around a time. */
 export function seed(now: number): DemoState {
   const list = pulsars();
+  const seeded = protos(now);
   return {
-    protos: protos(now),
+    protos: seeded,
     nursery: { session: "active", session_started: new Date(now - 7 * HOUR).toISOString() },
     volumes: [
       { name: "shop_db", proto: "shop", size: 1_480_000_000, status: "used", containers: [{ name: "shop-db-1", state: "running" }] },
@@ -275,6 +277,8 @@ export function seed(now: number): DemoState {
     ...seedMcp(),
     plugins: seedPlugins(),
     env: seedEnv(now),
+    repositories: seedRepositories(seeded.filter((proto) => proto.github !== null).map((proto) => proto.name)),
+    installs: {},
   };
 }
 

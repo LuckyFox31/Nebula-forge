@@ -7,6 +7,7 @@ import {
   Database,
   Eraser,
   ExternalLink,
+  FolderGit2,
   HardDrive,
   LayoutDashboard,
   MemoryStick,
@@ -49,4 +50,5 @@ export const ICONS = {
   skill: BookMarked,
   mcp: Server,
   variables: Variable,
+  repository: FolderGit2,
 } as const;

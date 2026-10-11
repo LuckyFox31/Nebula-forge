@@ -11,6 +11,7 @@ import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
+import { addProtoRepository, install, listRepositories, planInstall } from "./repositories.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -32,7 +33,8 @@ export function readsOnly(args: string[]): boolean {
     words.slice(0, 3).join(" ") === "config plugin show" ||
     words.slice(0, 3).join(" ") === "proto env show" ||
     words.slice(0, 3).join(" ") === "proto env reveal" ||
-    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
+    ["proto list", "proto repositories", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
+    (command === "proto install" && args.includes("--plan")) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
@@ -55,6 +57,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return createProto(state, names[0]!);
     case "proto delete":
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
+    case "proto repositories":
+      return json(listRepositories(state));
+    case "proto install":
+      if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
+      return json(install(state, names[0]!, option("retry"), input, (name) => createProto(state, name)));
     case "proto start":
     case "proto stop":
     case "proto restart": {
@@ -227,6 +234,7 @@ function createProto(state: DemoState, name: string): string {
     ports: {},
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
+  addProtoRepository(state, name);
   return `Created the Proto ${name}: its Claude session is ready.\n`;
 }
 
@@ -273,6 +281,7 @@ function skillLevel(state: DemoState, proto: string | undefined): string | null 
 function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   findProto(state, name);
   state.protos = state.protos.filter((proto) => proto.name !== name);
+  delete state.installs[name];
   state.skills = state.skills.filter((skill) => skill.proto !== name);
   forgetProtoMcp(state, name);
   forgetProtoPlugins(state, name);

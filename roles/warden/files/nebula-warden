@@ -219,6 +219,9 @@ PLATFORM_PROTO_ACTIONS = {
     "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
     "env": "the variables of a Proto are managed from the Observatory alone; the session reads and writes the .env "
            "of its folder itself",
+    # What a repository brings, its CLAUDE.md included, never approves its own installation (spec #174).
+    "install": "a repository is installed as a Proto from the Observatory alone, after the review of the owner",
+    "repositories": "the repositories of the organization are listed from the Observatory alone",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
@@ -1464,7 +1467,8 @@ def nursery_reason(arguments):
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in NURSERY_ACTIONS:
-        return PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in ("delete", "migrate") else NURSERY_PROTO_REASON
+        return (PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in ("delete", "migrate", "install", "repositories")
+                else NURSERY_PROTO_REASON)
     return None
 
 

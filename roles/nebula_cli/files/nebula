@@ -54,6 +54,21 @@
                                  delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
                                  only with --volumes; never its repository
+    nebula proto repositories [--json]
+                                 list the repositories of the organization of the Protos and whether each can be
+                                 installed as a Proto, without reading what they hold: see
+                                 nebula proto repositories --help
+    nebula proto install <name> --plan [--json]
+                                 read the repository <organization>/<name> and print what installing it would
+                                 bring: hooks, plugins and marketplaces of its .claude/settings.json, servers of
+                                 its .mcp.json, Skills, CLAUDE.md; changes nothing: see nebula proto install --help
+    nebula proto install <name> --accept [--json]
+                                 install it as a Proto: its folder cloned from the existing repository, given to
+                                 the containers, trusted, the MCP servers of the selection approved, its Claude
+                                 session started; reads the selection in JSON on stdin; prints the result step by
+                                 step, each written in Activity with the origin blueprint (spec #174)
+    nebula proto install <name> --accept --retry <step> [--json]
+                                 run a failed step of the installation again, then those that waited for it
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -336,7 +351,8 @@ NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{e
 # Claude session of a Proto, its code-server or the Nursery from its enclosure, through the warden (session,
 # code-server, nursery). The Observatory and the warden write the actions they ask for in Activity themselves, refused
 # or not.
-ORIGINS = ("cli", "eyepiece", "observatory", "session", "code-server", "nursery")
+# blueprint: the steps of nebula proto install, which writes each one in Activity itself (spec #174).
+ORIGINS = ("cli", "eyepiece", "observatory", "session", "code-server", "nursery", "blueprint")
 DEFAULT_ORIGIN = "cli"
 # The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
 # of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
@@ -480,10 +496,18 @@ class ProtoFileChanged(NebulaError):
 # The exit status of a write in the folder of a Proto when the file changed since it was read, as for the Guests.
 PROTO_FILE_CHANGED_STATUS = 3
 
+
+class InstallIncomplete(NebulaError):
+    """A step of nebula proto install failed, or waits for one that did: its result, step by step, is printed."""
+
+
+# The exit status of nebula proto install when a step failed: 6 is that of a refusal of the warden.
+INSTALL_INCOMPLETE_STATUS = 7
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
 ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
                   (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS),
-                  (ProtoFileChanged, PROTO_FILE_CHANGED_STATUS))
+                  (ProtoFileChanged, PROTO_FILE_CHANGED_STATUS), (InstallIncomplete, INSTALL_INCOMPLETE_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -2766,6 +2790,7 @@ def delete(name, volumes, config):
     forget_privileged(name, config)
     forget_limit(name, config)
     forget_oom_kills(name, config)
+    forget_install(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -6154,7 +6179,13 @@ def project_approval(folder, name, approved):
     if not isinstance(enabled, list):
         raise NebulaError(f"enabledMcpjsonServers of {path} is no JSON array: fix it by hand")
     enabled = [server for server in enabled if server != name]
-    return path, json.dumps({**settings, "enabledMcpjsonServers": enabled + [name] if approved else enabled}, indent=2) + "\n"
+    settings = {**settings, "enabledMcpjsonServers": enabled + [name] if approved else enabled}
+    # nebula proto install disables the servers of the .mcp.json the owner left unticked: approved later, one is no
+    # longer disabled.
+    disabled = settings.get("disabledMcpjsonServers")
+    if approved and isinstance(disabled, list) and name in disabled:
+        settings["disabledMcpjsonServers"] = [server for server in disabled if server != name]
+    return path, json.dumps(settings, indent=2) + "\n"
 
 
 def write_project_approval(folder, path, text):
@@ -6502,6 +6533,629 @@ def change_plugin(action, plugin, proto, config):
     plugin_done(f"{PLUGIN_DONE[action]} the plugin {plugin}", proto)
 
 
+# --- nebula proto install: a repository of the organization of the Protos as a Proto (spec #174) ---------------------
+
+# Who asks for the steps of an installation, as Activity notes them: nebula writes each one itself, whoever called it.
+BLUEPRINT_ORIGIN = "blueprint"
+# The repositories GitHub gives by page; the list asks for the next one while a page is full.
+REPOSITORIES_PAGE = 100
+# Where Claude Code reads the instructions of a Proto, in this order.
+CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
+# The settings of Claude a repository may commit: their hooks run, their plugins load, in the enclosure of the Proto.
+PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+INSTALL_STATUSES = ("pending", "done", "failed", "skipped")
+
+REPOSITORIES_JSON_FORMAT = """\
+JSON format (--json), the repositories of the organization the GitHub App reaches, sorted by name. Fields may be
+added, never renamed nor removed:
+  {"organization": "my-protos",
+   "repositories": [{
+     "name": "shop",
+     "url": "https://github.com/my-protos/shop",
+     "description": "A shop",            or null
+     "private": true,
+     "archived": false,
+     "default_branch": "main",
+     "status": "installable",            installable; proto: already a Proto, never installed again; invalid: its
+                                         name is no name of a Proto, reserved, or the subdomain of a Preview;
+                                         archived
+     "reason": null,                     why it cannot be installed, and how to fix it on GitHub; null when it can
+     "install": null}]}                  the result of its installation, as nebula proto install --accept --json
+                                         prints it, while the Proto keeps one: null otherwise
+
+nebula never reads what a repository holds to list it: nebula proto install --plan does, for one.
+"""
+
+INSTALL_JSON_FORMAT = """\
+JSON format of --plan --json: what installing the repository <organization>/<name> would bring, read from its default
+branch; nothing is changed. Fields may be added, never renamed nor removed:
+  {"proto": "shop",
+   "repository": "my-protos/shop",
+   "url": "https://github.com/my-protos/shop",
+   "default_branch": "main",
+   "commit": "0123abcd...",               null when it cannot be installed: then nothing is read
+   "status": "installable",               as nebula proto repositories --json gives it
+   "reason": null,
+   "installable": true,
+   "steps": ["clone", "folder", "trust", "mcp-servers", "session"],
+                                          the steps of --accept, in their order
+   "selection": {"mcp_servers": []},      the selection --accept takes when given nothing: none of the sensitive
+                                          elements, each to tick
+   "claude_md": {"path": "CLAUDE.md",     or null without one
+                 "url": "https://github.com/my-protos/shop/blob/0123abcd.../CLAUDE.md"},
+   "hooks": [{"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit",
+              "type": "command", "command": "npm run lint"}],
+                                          they run in the enclosure of the Proto as soon as its session opens
+   "plugins": [{"file": ".claude/settings.json", "plugin": "tdd@skills", "enabled": true}],
+   "marketplaces": [{"file": ".claude/settings.json", "name": "skills", "repository": "mattpocock/skills",
+                     "ref": null, "source": {...}}],
+   "mcp_servers": [{"name": "linear", "config": {...}, "variables": ["NEBULA_MCP_LINEAR"], "error": null}],
+                                          the servers of its .mcp.json, approved only when ticked
+   "skills": [{"name": "tdd", "description": "...", "path": ".claude/skills/tdd", "error": null}],
+   "errors": []}                          what could not be read: a file that is no JSON, a symbolic link
+
+The selection --accept reads on stdin, as JSON; a key left out takes its value of "selection":
+  {"mcp_servers": ["linear"]}             the servers of the .mcp.json to approve; the others are disabled
+
+The result --accept --json prints, also that of each Proto in nebula proto repositories --json:
+  {"proto": "shop", "repository": "my-protos/shop", "commit": "0123abcd...", "complete": false,
+   "steps": [{"name": "clone", "status": "done",      pending, done, failed, or skipped: waits for a step that
+              "message": "Cloned ...",                did not end; its message once done
+              "error": null}, ...]}                   why it failed, or what it waits for
+
+Each step that runs is written in Activity as install-<step>, with the origin blueprint. A step that fails leaves the
+Proto created (exit status 7): --accept --retry <step> runs it again, then those that waited for it; the selection,
+saved without any secret value, is read again from stdin when given. A step that is done is never run again.
+"""
+
+
+def installs_dir(config):
+    """Where the result of the installation of each Proto is kept, with its selection, never a secret value."""
+    return config["limits_file"].parent / "installs"
+
+
+@contextlib.contextmanager
+def install_lock(config):
+    """One installation at a time: a second one of the same name finds the Proto created by the first."""
+    folder = installs_dir(config)
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(folder / "install.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the installations: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def install_path(name, config):
+    return installs_dir(config) / f"{name}.json"
+
+
+def read_install(name, config):
+    """The installation of a Proto as nebula proto install saved it; None without one, or once its folder is gone."""
+    path = install_path(name, config)
+    if not (config["protos_dir"] / name).exists():
+        return None
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read {path}: {error}") from None
+    if not isinstance(record, dict) or not isinstance(record.get("steps"), list):
+        raise NebulaError(f"{path} is no installation of nebula: remove it")
+    return record
+
+
+def write_install(record, config):
+    path = install_path(record["proto"], config)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomically(path, json.dumps(record, indent=2) + "\n", 0o600)
+    except OSError as error:
+        raise NebulaError(f"cannot write {path}: {error}; run nebula as dev") from None
+
+
+def forget_install(name, config):
+    """Forgets the installation of a Proto deleted, or of a name about to be that of a new one."""
+    try:
+        install_path(name, config).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Could not forget the installation of {name}: {error}", file=sys.stderr)
+
+
+def install_result(record):
+    """What an installation gives back, step by step: its record without its selection."""
+    return {"proto": record["proto"], "repository": record["repository"], "commit": record.get("commit"),
+            "complete": all(step["status"] == "done" for step in record["steps"]), "steps": record["steps"]}
+
+
+def organization_repositories(token, config):
+    """Every repository of the organization of the Protos the GitHub App reaches, page after page, with a token that
+    reads: never what they hold."""
+    org = config["github_org"]
+    repositories, page = [], 1
+    while True:
+        try:
+            answer = app_request("GET", f"/installation/repositories?per_page={REPOSITORIES_PAGE}&page={page}", token,
+                                 config)
+        except GitHubRefusal as error:
+            raise NebulaError(f"GitHub refuses the list of the repositories of {org}: {error}") from None
+        batch = answer.get("repositories") if isinstance(answer, dict) else None
+        if not isinstance(batch, list):
+            raise NebulaError(f"GitHub gave no list of the repositories of {org}")
+        repositories += [repository for repository in batch
+                         if isinstance(repository, dict) and isinstance(repository.get("name"), str)
+                         and (repository.get("owner") or {}).get("login", org).lower() == org.lower()]
+        total = answer.get("total_count")
+        if len(batch) < REPOSITORIES_PAGE or (isinstance(total, int) and page * REPOSITORIES_PAGE >= total):
+            return repositories
+        page += 1
+
+
+def preview_subdomains(config):
+    """The first label of the host of each Preview, with the Proto it belongs to."""
+    return {host.split(".")[0]: proto.name
+            for proto in proto_folders(config["protos_dir"]) for host in read_previews(proto)}
+
+
+def installability(name, archived, config, subdomains):
+    """Whether the repository of that name can be installed as a Proto: its status, and the reason it cannot. Its
+    name is that of the Proto, and of its first Preview (ADR 0028): nebula never renames a repository."""
+    if (config["protos_dir"] / name).exists():
+        return "proto", f"{name} is already a Proto: delete it before installing its repository again"
+    try:
+        check_label(name)
+    except NebulaError as error:
+        return "invalid", f"{error}. A Proto is named after its repository: rename the repository on GitHub"
+    if name in subdomains:
+        return "invalid", (f"'{name}' is the subdomain of a Preview of {subdomains[name]}: rename the repository on "
+                           "GitHub, or stop that Preview")
+    if archived:
+        return "archived", "it is archived: unarchive it on GitHub to install it"
+    return "installable", None
+
+
+def describe_repository(repository, config, subdomains):
+    name = repository["name"]
+    status, reason = installability(name, repository.get("archived") is True, config, subdomains)
+    try:
+        record = read_install(name, config) if status == "proto" else None
+    except NebulaError:
+        record = None
+    return {"name": name, "url": repository.get("html_url") or f"https://github.com/{config['github_org']}/{name}",
+            "description": repository.get("description") if isinstance(repository.get("description"), str) else None,
+            "private": repository.get("private") is True, "archived": repository.get("archived") is True,
+            "default_branch": repository.get("default_branch") if isinstance(repository.get("default_branch"), str)
+            else None,
+            "status": status, "reason": reason, "install": install_result(record) if record else None}
+
+
+def list_repositories(as_json, config):
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    subdomains = preview_subdomains(config)
+    entries = sorted((describe_repository(repository, config, subdomains)
+                      for repository in organization_repositories(token, config)), key=lambda entry: entry["name"])
+    if as_json:
+        print(json.dumps({"organization": org, "repositories": entries}, indent=2))
+        return
+    if not entries:
+        print(f"The GitHub App reaches no repository of {org}")
+        return
+    rows = [("REPOSITORY", "STATUS", "REASON")]
+    rows += [(entry["name"], entry["status"], entry["reason"] or "-") for entry in entries]
+    print_table(rows)
+
+
+def repository_metadata(name, token, config):
+    """What GitHub says of the repository <organization>/<name>: it must exist, nebula never creates nor forks one
+    to install it."""
+    org = config["github_org"]
+    path = f"/repos/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(name, safe='')}"
+    try:
+        answer = app_request("GET", path, token, config)
+    except GitHubRefusal as error:
+        if error.status == 404:
+            raise NebulaError(f"the GitHub App reaches no repository {org}/{name}: create it, or fork it into {org}, "
+                              "on GitHub; nebula never creates nor forks the repository of an installation") from None
+        raise NebulaError(f"GitHub refuses to read {org}/{name}: {error}") from None
+    if not isinstance(answer, dict) or answer.get("name") != name:
+        raise NebulaError(f"GitHub says nothing of {org}/{name}")
+    return answer
+
+
+def repository_text(clone, path, errors):
+    """The text of a file of the clone; None when absent, or when it is reached through a symbolic link, which could
+    lead out of the clone: then the error says so."""
+    current = clone
+    for part in pathlib.PurePosixPath(path).parts:
+        current = current / part
+        if current.is_symlink():
+            errors.append(f"{path} is a symbolic link: nebula reads only real files of the repository")
+            return None
+    if not current.is_file():
+        return None
+    try:
+        return current.read_text(errors="replace")
+    except OSError as error:
+        errors.append(f"cannot read {path}: {error}")
+        return None
+
+
+def repository_object(clone, path, errors):
+    """A JSON object of the clone; None when absent or unreadable, the error said."""
+    text = repository_text(clone, path, errors)
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        errors.append(f"{path} is no JSON: {error}")
+        return None
+    if not isinstance(value, dict):
+        errors.append(f"{path} is no JSON object")
+        return None
+    return value
+
+
+def hook_command(hook):
+    """What a hook runs, as a line: its command, its prompt or its URL, else its own JSON."""
+    for key in ("command", "prompt", "url"):
+        if isinstance(hook.get(key), str):
+            return hook[key]
+    return json.dumps(hook)
+
+
+def settings_hooks(settings, path, errors):
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        errors.append(f"hooks of {path} is no JSON object")
+        return []
+    found = []
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else [groups]:
+            group = group if isinstance(group, dict) else {}
+            matcher = group.get("matcher") if isinstance(group.get("matcher"), str) else None
+            entries = group.get("hooks", [])
+            for hook in entries if isinstance(entries, list) else []:
+                hook = hook if isinstance(hook, dict) else {"command": json.dumps(hook)}
+                found.append({"file": path, "event": event, "matcher": matcher,
+                              "type": hook.get("type") if isinstance(hook.get("type"), str) else None,
+                              "command": hook_command(hook)})
+    return found
+
+
+def settings_plugins(settings, path, errors):
+    plugins = settings.get("enabledPlugins", {})
+    if not isinstance(plugins, dict):
+        errors.append(f"enabledPlugins of {path} is no JSON object")
+        return []
+    return [{"file": path, "plugin": plugin, "enabled": enabled is True} for plugin, enabled in sorted(plugins.items())]
+
+
+def settings_marketplaces(settings, path, errors):
+    declared = settings.get("extraKnownMarketplaces", {})
+    if not isinstance(declared, dict):
+        errors.append(f"extraKnownMarketplaces of {path} is no JSON object")
+        return []
+    found = []
+    for name, entry in sorted(declared.items()):
+        source = entry.get("source", {}) if isinstance(entry, dict) else {}
+        source = source if isinstance(source, dict) else {}
+        repository = source.get("repo") or source.get("url")
+        found.append({"file": path, "name": name, "repository": repository if isinstance(repository, str) else None,
+                      "ref": source.get("ref") if isinstance(source.get("ref"), str) else None, "source": source})
+    return found
+
+
+def repository_mcp_servers(clone, errors):
+    document = repository_object(clone, MCP_PROJECT_FILE, errors)
+    servers = (document or {}).get(MCP_KEY, {})
+    if not isinstance(servers, dict):
+        errors.append(f"{MCP_KEY} of {MCP_PROJECT_FILE} is no JSON object")
+        return []
+    found = []
+    for name, server in servers.items():
+        try:
+            check_mcp_server(name, server)
+            error = None
+        except NebulaError as refusal:
+            error = str(refusal)
+        found.append({"name": name, "config": server, "variables": mcp_variables(server), "error": error})
+    return found
+
+
+def repository_skills(clone, errors):
+    folder = clone / SKILLS_FOLDER
+    if folder.is_symlink() or (clone / ".claude").is_symlink():
+        errors.append(f"{SKILLS_FOLDER} is a symbolic link: nebula reads only real files of the repository")
+        return []
+    if not folder.is_dir():
+        return []
+    skills = []
+    for skill in sorted(folder.iterdir()):
+        if skill.is_symlink() or not skill.is_dir() or not (skill / SKILL_FILE).exists():
+            continue
+        name, description, error = describe_skill(skill)
+        skills.append({"name": name, "description": description, "path": skill.relative_to(clone).as_posix(),
+                       "error": error})
+    return skills
+
+
+def inspect_repository(clone, url, commit):
+    """What a repository brings to the Proto it would become, read in its clone: nothing of it is run."""
+    errors = []
+    plan = {"claude_md": None, "hooks": [], "plugins": [], "marketplaces": [], "mcp_servers": [], "skills": []}
+    for path in CLAUDE_FILES:
+        if repository_text(clone, path, errors) is not None:
+            plan["claude_md"] = {"path": path, "url": f"{url}/blob/{commit}/{path}"}
+            break
+    for path in PROJECT_SETTINGS:
+        settings = repository_object(clone, path, errors)
+        if settings is None:
+            continue
+        plan["hooks"] += settings_hooks(settings, path, errors)
+        plan["plugins"] += settings_plugins(settings, path, errors)
+        plan["marketplaces"] += settings_marketplaces(settings, path, errors)
+    plan["mcp_servers"] = repository_mcp_servers(clone, errors)
+    plan["skills"] = repository_skills(clone, errors)
+    return {**plan, "errors": errors}
+
+
+def plan_install(name, as_json, config):
+    """nebula proto install --plan: reads the repository in a throwaway clone and tells what installing it would
+    bring. Changes nothing."""
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    metadata = repository_metadata(name, token, config)
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    url = metadata.get("html_url") or f"https://github.com/{org}/{name}"
+    plan = {"proto": name, "repository": f"{org}/{name}", "url": url,
+            "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
+            "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
+            "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
+            "mcp_servers": [], "skills": [], "errors": []}
+    if plan["installable"]:
+        with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
+            clone = pathlib.Path(temporary) / "repository"
+            result = run("gh", "repo", "clone", plan["repository"], str(clone), "--", "--quiet", "--depth", "1",
+                         env=github_environment(token))
+            if result.returncode != 0:
+                raise NebulaError(f"cannot read {plan['repository']}: {result.stderr.strip()}")
+            commit = run("git", "-C", str(clone), "rev-parse", "HEAD")
+            plan["commit"] = commit.stdout.strip() if commit.returncode == 0 else None
+            plan.update(inspect_repository(clone, url, plan["commit"] or plan["default_branch"] or "HEAD"))
+    if as_json:
+        print(json.dumps(plan, indent=2))
+        return
+    print_plan(plan)
+
+
+def print_plan(plan):
+    print(f"{plan['repository']} ({plan['url']})")
+    if not plan["installable"]:
+        print(f"Cannot be installed: {plan['reason']}")
+        return
+    print(f"Installs the Proto {plan['proto']} from {(plan['commit'] or '')[:12]}: {', '.join(plan['steps'])}")
+    print(f"CLAUDE.md: {plan['claude_md']['url'] if plan['claude_md'] else 'none'}")
+    for hook in plan["hooks"]:
+        print(f"Warning: a hook of {hook['file']} runs on {hook['event']}"
+              + (f" ({hook['matcher']})" if hook["matcher"] else "") + f": {hook['command']}")
+    for plugin in plan["plugins"]:
+        print(f"Warning: {plugin['file']} {'enables' if plugin['enabled'] else 'lists'} the plugin {plugin['plugin']}")
+    for marketplace in plan["marketplaces"]:
+        print(f"Warning: {marketplace['file']} adds the marketplace {marketplace['name']}"
+              + (f" ({marketplace['repository']})" if marketplace["repository"] else ""))
+    for server in plan["mcp_servers"]:
+        print(f"MCP server {server['name']}: approved only when given in the selection"
+              + (f"; {server['error']}" if server["error"] else ""))
+    for skill in plan["skills"]:
+        print(f"Skill {skill['name']}: {skill['error'] or skill['description'] or '-'}")
+    for error in plan["errors"]:
+        print(f"Unread: {error}")
+
+
+def check_selected_servers(value):
+    if not isinstance(value, list) or not all(isinstance(name, str) and MCP_NAME.fullmatch(name) for name in value):
+        raise NebulaError("mcp_servers of the selection must be a JSON array of names of MCP servers")
+    return list(dict.fromkeys(value))
+
+
+# The keys of the selection nebula proto install --accept reads on stdin, each with its check and its value when left
+# out; the secret ones are never saved with the installation, and are given again to run their step again.
+SELECTION_KEYS = {"mcp_servers": (check_selected_servers, list)}
+SECRET_SELECTION_KEYS = ()
+
+
+def default_selection():
+    return {key: default() for key, (_, default) in SELECTION_KEYS.items()}
+
+
+def read_selection(text):
+    """The selection read on stdin, its keys checked; {} when nothing was given."""
+    if not text.strip():
+        return {}
+    try:
+        given = json.loads(text)
+    except ValueError as error:
+        raise NebulaError(f"the selection read on stdin is no JSON: {error}") from None
+    if not isinstance(given, dict):
+        raise NebulaError("the selection read on stdin must be a JSON object: see nebula proto install --help")
+    unknown = sorted(set(given) - set(SELECTION_KEYS))
+    if unknown:
+        raise NebulaError(f"unknown key {unknown[0]} in the selection: it takes {', '.join(SELECTION_KEYS)}")
+    return {key: SELECTION_KEYS[key][0](value) for key, value in given.items()}
+
+
+class Installation(typing.NamedTuple):
+    """What the steps of an installation share: the Proto, its folder, its repository, its selection and its record."""
+
+    proto: str
+    folder: pathlib.Path
+    repository: str
+    selection: dict
+    record: dict
+    config: dict
+
+
+def install_clone(installation):
+    folder, config = installation.folder, installation.config
+    if (folder / ".git").is_dir():
+        return f"{folder} is cloned already"
+    # A Proto of that name left behind by hand: the new one is never privileged, limited nor installed without the owner.
+    forget_privileged(installation.proto, config)
+    forget_limit(installation.proto, config)
+    forget_oom_kills(installation.proto, config)
+    result = run("gh", "repo", "clone", installation.repository, str(folder), env=read_environment(config))
+    if result.returncode != 0:
+        raise NebulaError(f"could not clone {installation.repository} into {folder}: {result.stderr.strip()}")
+    commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
+    if commit.returncode == 0:
+        installation.record["commit"] = commit.stdout.strip()
+    return f"Cloned {installation.repository} into {folder}"
+
+
+def install_folder(installation):
+    give_to_containers(installation.folder, installation.config)
+    return f"Gave {installation.folder} to the containers"
+
+
+def install_trust(installation):
+    trust_folder(installation.folder)
+    return f"Trusted {installation.folder} for Claude (ADR 0012)"
+
+
+def install_mcp_servers(installation):
+    """Approves the servers of the .mcp.json of the Proto the selection ticks, and disables the others, in its
+    settings.local.json, never committed: whatever the repository says of them, none starts without the owner."""
+    folder, chosen = installation.folder, installation.selection["mcp_servers"]
+    path = mcp_path(installation.proto, installation.config)
+    _, servers, _ = read_mcp(path, installation.proto)
+    missing = [name for name in chosen if name not in servers]
+    if missing:
+        raise NebulaError(f"no MCP server {missing[0]} in {path}: tick one of its servers")
+    if not servers:
+        return "No MCP server in its .mcp.json: none to approve"
+    approval = folder / MCP_APPROVAL_FILE
+    for part in (approval.parent, approval):
+        if part.is_symlink():
+            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
+    data, _ = read_config_file(approval)
+    settings = settings_object(data.decode(errors="replace"), approval) if data else {}
+    settings = {**settings, "enableAllProjectMcpServers": False, "enabledMcpjsonServers": chosen,
+                "disabledMcpjsonServers": [name for name in servers if name not in chosen]}
+    try:
+        write_project_approval(folder, approval, json.dumps(settings, indent=2) + "\n")
+    except OSError as error:
+        raise NebulaError(f"cannot write {approval}: {error}") from None
+    refused = [name for name in servers if name not in chosen]
+    return ("Approved " + (f"the MCP servers {', '.join(chosen)}" if chosen else "no MCP server")
+            + (f"; disabled {', '.join(refused)}" if refused else ""))
+
+
+def install_session(installation):
+    unit = session_unit(installation.proto)
+    result = run("systemctl", "--user", "enable", "--now", unit)
+    if result.returncode != 0:
+        raise NebulaError(f"could not start the Claude session of {installation.proto}: {result.stderr.strip()}")
+    return f"Started its Claude session: '{installation.proto}' in the Claude app"
+
+
+class InstallStep(typing.NamedTuple):
+    """A step of nebula proto install: named, run in this order once those it requires are done, and safe to run
+    again after it failed."""
+
+    name: str
+    requires: tuple
+    run: typing.Callable
+
+
+# The steps of an installation, in their order. Each writes its result in Activity as install-<name>. What a session
+# reads (the .env, the tokens of its MCP servers, their approval) is written before it starts.
+INSTALL_STEPS = (
+    InstallStep("clone", (), install_clone),
+    InstallStep("folder", ("clone",), install_folder),
+    InstallStep("trust", ("clone",), install_trust),
+    InstallStep("mcp-servers", ("folder",), install_mcp_servers),
+    InstallStep("session", ("folder", "trust", "mcp-servers"), install_session),
+)
+INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
+
+
+def new_install(name, selection, config):
+    """The record of a new installation, once the repository is known to be installable."""
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    metadata = repository_metadata(name, token, config)
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    if status != "installable":
+        raise NebulaError(f"cannot install {org}/{name}: {reason}")
+    forget_install(name, config)
+    return {"proto": name, "repository": f"{org}/{name}", "commit": None,
+            "selection": {**default_selection(), **selection},
+            "steps": [{"name": step, "status": "pending", "message": None, "error": None} for step in INSTALL_STEP_NAMES]}
+
+
+def saved_selection(selection):
+    return {key: value for key, value in selection.items() if key not in SECRET_SELECTION_KEYS}
+
+
+def install(name, text, retry, as_json, config):
+    """nebula proto install --accept: runs the steps of the installation, or a failed one again (retry) and those that
+    waited for it. The result is saved once the folder of the Proto exists, and printed step by step."""
+    given = read_selection(text)
+    with install_lock(config):
+        if retry is None:
+            record = new_install(name, given, config)
+            selection = record["selection"]
+            chosen = set(INSTALL_STEP_NAMES)
+        else:
+            record = read_install(name, config)
+            if record is None:
+                raise NebulaError(f"no installation of {name} to take up: install it again, without --retry")
+            steps = {step["name"]: step for step in record["steps"]}
+            # A step added to nebula since: it waits as the others.
+            record["steps"] = [steps.get(step, {"name": step, "status": "pending", "message": None, "error": None})
+                               for step in INSTALL_STEP_NAMES]
+            if next(step for step in record["steps"] if step["name"] == retry)["status"] == "done":
+                raise NebulaError(f"the step {retry} of the installation of {name} is done: nothing to run again")
+            selection = {**default_selection(), **record.get("selection", {}), **given}
+            record["selection"] = selection
+            chosen = {retry} | {step["name"] for step in record["steps"] if step["status"] in ("pending", "skipped")}
+        installation = Installation(name, config["protos_dir"] / name, record["repository"], selection, record, config)
+        statuses = {step["name"]: step for step in record["steps"]}
+        for step in INSTALL_STEPS:
+            entry = statuses[step.name]
+            if step.name not in chosen:
+                continue
+            waiting = [required for required in step.requires if statuses[required]["status"] != "done"]
+            if waiting:
+                entry.update(status="skipped", message=None, error=f"waits for the step {waiting[0]}")
+                continue
+            try:
+                entry.update(status="done", message=step.run(installation), error=None)
+            except NebulaError as error:
+                entry.update(status="failed", message=None, error=str(error))
+            record_activity(f"install-{step.name}", name, None, BLUEPRINT_ORIGIN, entry["error"], config)
+            if installation.folder.exists():
+                write_install({**record, "selection": saved_selection(selection)}, config)
+    result = install_result(record)
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Installation of {record['repository']} as the Proto {name}:")
+        print_table([("STEP", "STATUS", "")] + [(step["name"], step["status"], step["message"] or step["error"] or "")
+                                                 for step in result["steps"]])
+    if not result["complete"]:
+        failed = next((step["name"] for step in result["steps"] if step["status"] == "failed"), "<step>")
+        if not installation.folder.exists():
+            raise InstallIncomplete(f"nothing of {name} was installed: install it again once the cause is fixed")
+        raise InstallIncomplete(f"the installation of {name} is incomplete: the Proto is created; once the cause is "
+                                f"fixed, run the step again: nebula proto install {name} --accept --retry {failed}")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -6658,6 +7312,26 @@ def parse_arguments():
         "--volumes", action="store_true",
         help="delete its volumes too, and the data they hold; default: they stay",
     )
+    repositories_parser = actions.add_parser(
+        "repositories", help="list the repositories of the organization of the Protos, and whether each can be "
+                             "installed as a Proto",
+        epilog=REPOSITORIES_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    repositories_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    install_parser = actions.add_parser(
+        "install", help="install a repository of the organization of the Protos as a Proto, after its review",
+        epilog=INSTALL_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    install_parser.add_argument("name", help="the name of the repository in the organization, that of the Proto")
+    install_mode = install_parser.add_mutually_exclusive_group(required=True)
+    install_mode.add_argument("--plan", action="store_true",
+                              help="change nothing: read the repository and print what installing it would bring")
+    install_mode.add_argument("--accept", action="store_true",
+                              help="install it with the selection read in JSON on stdin: format below")
+    install_parser.add_argument("--retry", choices=INSTALL_STEP_NAMES, metavar="STEP",
+                                help=f"with --accept: run a failed step again, then those that waited for it: "
+                                     f"{', '.join(INSTALL_STEP_NAMES)}")
+    install_parser.add_argument("--json", action="store_true", help="print the plan or the result in JSON: format below")
     session = commands.add_parser(
         "session", help="start, stop or restart the Claude session of a Proto, or start the Nursery"
     )
@@ -7154,6 +7828,15 @@ def main():
                          "remove": lambda: None}[arguments.env_action]()
                 change_env(arguments.proto, arguments.name, value, arguments.expect, arguments.origin, config,
                            arguments.env_action)
+        elif arguments.command == "proto" and arguments.action == "repositories":
+            list_repositories(arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.plan:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            plan_install(arguments.name, arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install":
+            install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
+                    config)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose" and arguments.propose:

@@ -1,6 +1,7 @@
 // Shared by the server and the interface: the journal of the actions of the Observatory, Activity.
 
 import type { PrivilegeVerb } from "./protos.ts";
+import type { InstallStepName } from "./repositories.ts";
 
 /** The actions on the containers of a Proto: each one has a route on a whole Proto. */
 export const PROTO_ACTIONS = ["start", "stop", "restart"] as const;
@@ -177,6 +178,24 @@ export const DOCKER_ACTIONS = ["docker"] as const;
 /** A command of nebula the enclosure of a Proto asked for, and the warden refused (ADR 0027): written by the warden alone. */
 export const COMMAND_ACTIONS = ["nebula"] as const;
 
+/**
+ * The steps of the installation of a repository as a Proto (spec #174), each written by the CLI itself with the origin
+ * blueprint: one action per step of INSTALL_STEPS.
+ */
+export const INSTALL_ACTIONS = [
+  "install-clone",
+  "install-folder",
+  "install-trust",
+  "install-mcp-servers",
+  "install-session",
+] as const satisfies readonly `install-${InstallStepName}`[];
+export type InstallAction = (typeof INSTALL_ACTIONS)[number];
+
+/** Whether the action is a step of the installation of a repository as a Proto. */
+export function isInstallAction(action: ActivityAction): action is InstallAction {
+  return (INSTALL_ACTIONS as readonly string[]).includes(action);
+}
+
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews, the Claude sessions and the code-servers, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
   ...PROTO_ACTIONS,
@@ -197,6 +216,7 @@ export const ACTIVITY_ACTIONS = [
   ...ENV_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
+  ...INSTALL_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -279,9 +299,10 @@ export function actionKey(target: ActionTarget): string {
  * (nursery), or a Pulse from its throwaway enclosure (pulse). The CLI
  * writes the refusals of its guard of the compose files, asked from a terminal or the Eyepiece; the warden those of the
  * requests of a Proto to its Docker (ADR 0026), and each command an enclosure asks for, refused or not (ADR 0027,
- * ADR 0029); a Pulse is refused every command (ADR 0018).
+ * ADR 0029); a Pulse is refused every command (ADR 0018). The steps of the installation of a repository as a Proto have the
+ * origin blueprint, whoever asked for it (spec #174).
  */
-export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "code-server", "nursery", "pulse"] as const;
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "code-server", "nursery", "pulse", "blueprint"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */

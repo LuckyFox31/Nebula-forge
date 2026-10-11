@@ -31,6 +31,7 @@ import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
+import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList } from "../shared/repositories.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
   checkEmail,
@@ -381,6 +382,61 @@ export function createApp({
       },
       (error) => (error instanceof NebulaError ? { status: 502, body: error.status === ENV_CHANGED_STATUS ? { changed: true } : {} } : null),
     );
+  }
+
+  // The repositories of the organization of the Protos, and whether each can be installed as a Proto (spec #174): read
+  // on the API of GitHub by the CLI, never what they hold. It only reads: Activity does not list it.
+  api.get("/repositories", async (c) => c.json(await readJson<RepositoryList>(["proto", "repositories", "--json"])));
+
+  // What installing a repository would bring, read by the CLI in a throwaway clone: the review screen shows it.
+  api.get("/repositories/:name/plan", async (c) => {
+    const name = c.req.param("name");
+    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
+  });
+
+  // Installs a repository as a Proto with the selection of the review screen, or runs a failed step again, then those that
+  // waited for it. Each needs the password typed again, as what the repository brings runs in the enclosure of the new
+  // Proto. The CLI writes each step in Activity itself, with the origin blueprint: the Observatory writes nothing more.
+  api.post("/repositories/:name/install", (c) => installRepository(c, false));
+  api.post("/repositories/:name/install/retry", (c) => installRepository(c, true));
+
+  async function installRepository(c: Context<Env>, retry: boolean) {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const name = c.req.param("name")!;
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown } | null;
+    const selection = body?.selection ?? {};
+    if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
+    const step = body?.step;
+    if (retry && !(typeof step === "string" && (INSTALL_STEPS as readonly string[]).includes(step))) {
+      return c.json({ error: `Give the step to run again: ${INSTALL_STEPS.join(", ")}.` }, 400);
+    }
+    // One action at a time on a Proto, its installation included.
+    if (busy.has(name)) return c.json({ error: `An action is already running on ${name}: wait for it to end.` }, 409);
+    busy.add(name);
+    const args = ["proto", "install", "--accept", "--json", ...(retry ? [`--retry=${step as string}`] : []), "--", name];
+    try {
+      const output = await runNebula(cli, args, JSON.stringify(selection));
+      try {
+        return c.json({ result: JSON.parse(output) as InstallResult });
+      } catch {
+        throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+      }
+    } catch (error) {
+      // A step failed: the result says which, and the Proto is created; the message tells how to run it again.
+      if (error instanceof NebulaError && error.status === INSTALL_INCOMPLETE_STATUS) {
+        let result: InstallResult | null = null;
+        try {
+          result = JSON.parse(error.output) as InstallResult;
+        } catch {
+          // No result printed: the failure is told as any other.
+        }
+        if (result) return c.json({ result, error: error.message });
+      }
+      throw error;
+    } finally {
+      busy.delete(name);
+    }
   }
 
   // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
