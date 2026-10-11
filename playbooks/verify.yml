@@ -21,8 +21,9 @@
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
 # of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted,
-# a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted
-# (thirty-two more entries in
+# a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted, a test Proto exposed,
+# with a paused test Pulsar and a variable, whose Blueprint the Observatory exports, then deleted
+# (thirty-five more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -211,6 +212,15 @@
     verify_env_given: NEBULA_VERIFY_GIVEN
     verify_env_generated: NEBULA_VERIFY_GENERATED
     verify_env_value: "verify value 4b1d, never in Activity"
+    # The Blueprint of a Proto (ADR 0033): a Proto made by hand, with one Preview, one paused Pulsar and one variable,
+    # whose Blueprint the Observatory exports from its state, then refuses to export over a stale read; the Blueprint
+    # holds the name of the variable, never its value, and is never committed. Then deleted.
+    verify_blueprint_proto: nebula-verify-blueprint
+    verify_blueprint_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_blueprint_proto }}"
+    verify_blueprint_variable: NEBULA_VERIFY_BLUEPRINT
+    verify_blueprint_value: "blueprint value 7c3e, never exported"
+    verify_blueprint_pulsar: nightly
+    verify_blueprint_schedule: "*-*-01 04:00:00"
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
     # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
     # restarted, has it in its environment, with the fake token of a global test server; the session of a
@@ -8721,6 +8731,253 @@
             state: absent
           become: true
           when: verify_env_proto_created is defined
+
+    # --- Blueprint of a Proto (ADR 0033) ------------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the Blueprint
+      ansible.builtin.stat:
+        path: "{{ verify_blueprint_proto_dir }}"
+      become: true
+      register: verify_blueprint_existing
+
+    - name: Assert that the test Proto of the Blueprint does not exist
+      ansible.builtin.assert:
+        that: not verify_blueprint_existing.stat.exists
+        fail_msg: "{{ verify_blueprint_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check that the Observatory exports the Blueprint of a Proto from its state, never a value, never committed
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        # Written as root for dev, like the test Proto of nebula proto expose.
+        - name: Create the test Proto of the Blueprint
+          ansible.builtin.file:
+            path: "{{ verify_blueprint_proto_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+          register: verify_blueprint_proto_created
+
+        - name: Write the compose file of the test Proto of the Blueprint
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+            dest: "{{ verify_blueprint_proto_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: As dev, make the test Proto of the Blueprint a repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_blueprint_proto_dir }}"
+            creates: "{{ verify_blueprint_proto_dir }}/.git"
+
+        # Its state: one Preview, one Pulsar (paused at once: it never runs here) and one variable, whose value the
+        # Blueprint never holds.
+        - name: As dev, expose the test Proto of the Blueprint
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - proto
+              - expose
+              - "{{ verify_blueprint_proto }}"
+              - web
+              - --subdomain
+              - "{{ verify_blueprint_proto }}"
+              - --port
+              - "80"
+              - --no-input
+          changed_when: true
+
+        - name: As dev, create a shell Pulsar on the test Proto of the Blueprint, then pause it
+          ansible.builtin.command:
+            argv: "{{ [nebula_cli_binary, 'pulsar'] + item }}"
+          loop:
+            - [create, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_pulsar }}", --shell, "true", --schedule, "{{ verify_blueprint_schedule }}"]
+            - [pause, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_pulsar }}"]
+          changed_when: true
+
+        - name: As dev, set a variable of the test Proto of the Blueprint, its value on the input
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, env, set, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_variable }}", --expect, none]
+            stdin: "{{ verify_blueprint_value }}"
+          changed_when: true
+          no_log: true
+
+        - name: From the Mac, log in to the Observatory to export the Blueprint of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_login
+          no_log: true
+
+        - name: Export the Blueprint of the test Proto through the Observatory
+          vars:
+            verify_blueprint_headers:
+              Cookie: "{{ verify_blueprint_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_blueprint_login.json.csrfToken }}"
+            verify_blueprint_api: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/blueprint"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the Blueprint of the test Proto, without one yet
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}"
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [200]
+              register: verify_blueprint_none
+
+            - name: From the Mac, export the Blueprint of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}/export"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_blueprint_none.json.blueprint.sha256 }}"
+                status_code: [200]
+
+            # Over the Blueprint as it was before the export: refused, as when the session wrote it meanwhile.
+            - name: From the Mac, try to export the Blueprint of the test Proto again over the one first read
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}/export"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_blueprint_none.json.blueprint.sha256 }}"
+                status_code: [502]
+              register: verify_blueprint_stale
+
+            - name: From the Mac, read the Blueprint of the test Proto and Activity after the export
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_blueprint_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_blueprint_after
+              no_log: true
+
+            - name: Assert that the Blueprint holds the Preview, the Pulsar and the name of the variable, valid, and Activity the export
+              vars:
+                verify_blueprint_read: "{{ verify_blueprint_after.results[0].json.blueprint }}"
+                verify_blueprint_declared: "{{ verify_blueprint_read.check.blueprint }}"
+                # Newest first: the two of this run, apart from those of the runs before.
+                verify_blueprint_entries: >-
+                  {{ (verify_blueprint_after.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_blueprint_proto)
+                      | selectattr('action', 'equalto', 'blueprint-export') | list)[:2] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_blueprint_none.json.blueprint.sha256 == 'none'
+                  - verify_blueprint_none.json.blueprint.check is none
+                  - verify_blueprint_stale.json.changed | default(false)
+                  - verify_blueprint_read.sha256 != 'none'
+                  - verify_blueprint_read.check.valid
+                  - verify_blueprint_read.check.errors == []
+                  - verify_blueprint_read.check.ignored == []
+                  - verify_blueprint_declared.version == 1
+                  - >-
+                    verify_blueprint_declared.env
+                    == [{'name': verify_blueprint_variable, 'description': none, 'mode': 'provide', 'default': none}]
+                  - verify_blueprint_declared.mcp_tokens == []
+                  - >-
+                    verify_blueprint_declared.previews
+                    == [{'service': 'web', 'port': 80, 'subdomain': verify_blueprint_proto}]
+                  - >-
+                    verify_blueprint_declared.pulsars
+                    == [{'name': verify_blueprint_pulsar, 'kind': 'shell', 'schedule': verify_blueprint_schedule,
+                         'command': 'true'}]
+                  - verify_blueprint_declared.memory_max is none
+                  - verify_blueprint_declared.privileged is none
+                  - verify_blueprint_entries | map(attribute='result') | list == ['failed', 'succeeded']
+                  - verify_blueprint_entries | map(attribute='origin') | list == ['observatory', 'observatory']
+                  - verify_blueprint_value not in (verify_blueprint_after.results | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_blueprint_read | to_json }}, answered
+                  {{ verify_blueprint_stale.json | default({}) | to_json }} to the stale export, and wrote in Activity
+                  {{ verify_blueprint_entries | map(attribute='result') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after exporting the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_blueprint_login.json.csrfToken is defined
+
+        - name: Read the Blueprint of the test Proto and its exclusions of git
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_blueprint_proto_dir }}/nebula.blueprint.yml", "{{ verify_blueprint_proto_dir }}/.git/info/exclude"]
+          become: true
+          become_user: root
+          register: verify_blueprint_files
+          no_log: true
+
+        - name: As dev, read what git sees of the test Proto of the Blueprint
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot read a status)
+            cmd: git status --porcelain --untracked-files=all
+            chdir: "{{ verify_blueprint_proto_dir }}"
+          register: verify_blueprint_git
+          changed_when: false
+
+        - name: Assert that the Blueprint holds no value, and stays for its author to commit
+          vars:
+            verify_blueprint_text: "{{ verify_blueprint_files.results[0].content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - "verify_blueprint_text is search('(?m)^version: 1$')"
+              - "verify_blueprint_text is search('(?m)^  - name: ' ~ verify_blueprint_variable ~ '$')"
+              - verify_blueprint_value not in verify_blueprint_text
+              - "'/nebula.blueprint.yml' not in (verify_blueprint_files.results[1].content | b64decode).splitlines()"
+              - "'?? nebula.blueprint.yml' in verify_blueprint_git.stdout_lines"
+            fail_msg: >-
+              the Blueprint of {{ verify_blueprint_proto }} holds a value, is kept out of git or was committed:
+              {{ verify_blueprint_git.stdout }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the Blueprint, its Pulsar, its Preview and its containers, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_blueprint_proto }}"]
+          register: verify_blueprint_deleted
+          changed_when: true
+          failed_when: false
+          when: verify_blueprint_proto_created is defined
+
+        - name: Remove the folder of the test Proto of the Blueprint, whatever happened
+          ansible.builtin.file:
+            path: "{{ verify_blueprint_proto_dir }}"
+            state: absent
+          become: true
+          become_user: root
+          when: verify_blueprint_proto_created is defined
 
     # --- MCP servers and their tokens (ADR 0022) -------------------------------
 
