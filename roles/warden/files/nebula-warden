@@ -231,6 +231,8 @@ NURSERY_ACTIONS = ("create", "list")
 NURSERY_OFFERED = "proto create, proto list and privileged request"
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
+# What the Nursery is told of an action of the platform: not that it never sees into a Proto, but where it is done.
+NURSERY_PLATFORM_ACTIONS = ("delete", "migrate", "install", "repositories", "env", "blueprint")
 NURSERY_GITHUB_REASON = "the Nursery has no repository: the platform creates that of each new Proto"
 # Each command the warden runs for the session or the code-server of a Proto: who asks, as the CLI notes the refusal of
 # its guard (the warden writes it itself, once).
@@ -1470,7 +1472,7 @@ def nursery_reason(arguments):
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in NURSERY_ACTIONS:
-        return (PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in ("delete", "migrate", "install", "repositories")
+        return (PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in NURSERY_PLATFORM_ACTIONS
                 else NURSERY_PROTO_REASON)
     return None
 

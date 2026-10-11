@@ -273,6 +273,43 @@ class NebulaInstallTest(unittest.TestCase):
         approval = json.loads((self.protos / "shop/.claude/settings.local.json").read_text())
         self.assertEqual((approval["enabledMcpjsonServers"], approval["disabledMcpjsonServers"]), (["local"], []))
 
+    def test_never_writes_the_approval_through_a_link_of_the_repository(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.add_repository("shop", {".mcp.json": json.dumps({"mcpServers": {"linear": {"command": "npx"}}})})
+        os.symlink(outside, self.root / "sources" / ORG / "shop" / ".claude")
+        self.add_skill_source(f"{ORG}/shop", {})
+
+        result = self.install("shop", {"mcp_servers": ["linear"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual(steps["mcp-servers"]["status"], "failed")
+        self.assertIn("is not a plain folder", steps["mcp-servers"]["error"])
+        self.assertEqual(steps["session"]["status"], "skipped")
+        self.assertEqual(list(outside.iterdir()), [])
+        # Written through the throwaway container, never by nebula itself.
+        self.assertTrue(any(call.startswith("docker run") and "--network none" in call for call in self.calls()))
+
+    def test_never_writes_the_exclusions_of_git_through_a_link(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "exclude").write_text("kept\n")
+        self.add_repository("shop", {".mcp.json": json.dumps({"mcpServers": {"linear": {"command": "npx"}}})})
+        result = self.install("shop", {"mcp_servers": ["linaer"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        info = self.protos / "shop/.git/info"
+        for path in sorted(info.iterdir(), reverse=True):
+            path.unlink()
+        info.rmdir()
+        os.symlink(outside, info)
+
+        retried = self.install("shop", {"mcp_servers": ["linear"]}, "--retry", "mcp-servers")
+        self.assertEqual(retried.returncode, INSTALL_INCOMPLETE_STATUS, retried.stderr)
+        steps = {step["name"]: step for step in json.loads(retried.stdout)["steps"]}
+        self.assertIn(".git/info is a symbolic link", steps["mcp-servers"]["error"])
+        self.assertEqual((outside / "exclude").read_text(), "kept\n")
+        self.assertFalse((self.protos / "shop/.claude/settings.local.json").exists())
+
     def test_a_failed_step_leaves_the_proto_created_and_runs_again(self):
         self.open_activity()
         self.add_repository("shop")
@@ -545,6 +582,65 @@ previews:
         self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
         self.assertIn(f"DATABASE_URL={self.SECRET}\n", (self.protos / "shop/.env").read_text())
         self.assertNoSecret(self.install_file("shop").read_text(), "\n".join(self.raw_calls()))
+
+    def test_the_env_of_the_repository_never_stands_for_a_value_of_the_blueprint(self):
+        committed = "DATABASE_URL=committed-url\nSECRET_KEY=committed-secret-key\nPORT=9999\n# Kept\nEXTRA=1\n"
+        self.add_blueprint_repository(**{".env": committed})
+        # A variable to provide is given in the selection, whatever the committed .env holds.
+        result = self.install("shop", {})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        env_step = {step["name"]: step for step in json.loads(result.stdout)["steps"]}["env"]
+        self.assertEqual(env_step["status"], "failed")
+        self.assertIn("asks for the value of DATABASE_URL", env_step["error"])
+        self.assertEqual((self.protos / "shop/.env").read_text(), committed)
+
+        retried = self.install("shop", {"env": {"DATABASE_URL": self.SECRET}}, "--retry", "env")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        env = (self.protos / "shop/.env").read_text()
+        self.assertIn(f"DATABASE_URL={self.SECRET}\n", env)
+        # A generated variable is generated, a default one gets its default: never the committed value.
+        self.assertNotIn("committed", env)
+        self.assertRegex(env, r"SECRET_KEY=[A-Za-z0-9]{32}\n")
+        self.assertIn("PORT=3000\n", env)
+        # What the Blueprint does not declare stays as committed.
+        self.assertIn("# Kept\nEXTRA=1\n", env)
+        message = {step["name"]: step for step in json.loads(retried.stdout)["steps"]}["env"]["message"]
+        self.assertIn("DATABASE_URL (given), SECRET_KEY (generated), PORT (default)", message)
+
+    def test_a_given_value_for_a_generated_or_default_variable_is_written(self):
+        self.add_blueprint_repository()
+        result = self.install("shop", {"env": {"DATABASE_URL": "x", "SECRET_KEY": "chosen-key", "PORT": "8080"}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = (self.protos / "shop/.env").read_text()
+        self.assertIn("SECRET_KEY=chosen-key\n", env)
+        self.assertIn("PORT=8080\n", env)
+
+    def test_masks_every_value_in_the_failure_of_a_step(self):
+        self.open_activity()
+        self.add_running_repository(blueprint=self.BLUEPRINT)
+        failure = f"failed to start web: DATABASE_URL={self.SECRET} token={self.TOKEN}"
+        result = self.install("shop", {"env": {"DATABASE_URL": self.SECRET}, "mcp_tokens": {"NEBULA_MCP_LINEAR": self.TOKEN}},
+                              FAKE_COMPOSE_FAILS=failure)
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        compose = {step["name"]: step for step in json.loads(result.stdout)["steps"]}["compose"]
+        self.assertEqual(compose["status"], "failed")
+        self.assertIn("DATABASE_URL=*** token=***", compose["error"])
+        entries = self.activity_entries()
+        self.assertTrue(any(entry["action"] == "install-compose" and "***" in entry["error"] for entry in entries))
+        self.assertNoSecret(result.stdout, result.stderr, json.dumps(entries), self.install_file("shop").read_text())
+
+        # A generated value too, and in a later run, which reads them from the .env of the Proto.
+        generated = (self.protos / "shop/.env").read_text().split("SECRET_KEY=", 1)[1].split("\n", 1)[0]
+        for run in range(2):
+            with self.subTest(run=run):
+                again = self.install("shop", None, "--retry", "compose",
+                                     FAKE_COMPOSE_FAILS=f"failed: SECRET_KEY={generated} DATABASE_URL={self.SECRET}")
+                self.assertEqual(again.returncode, INSTALL_INCOMPLETE_STATUS)
+                self.assertIn("failed: SECRET_KEY=*** DATABASE_URL=***", again.stdout)
+                for text in (again.stdout, again.stderr, json.dumps(self.activity_entries()),
+                             self.install_file("shop").read_text()):
+                    self.assertNotIn(generated, text)
+                    self.assertNotIn(self.SECRET, text)
 
     def test_refuses_a_variable_or_a_token_nothing_declares(self):
         self.add_blueprint_repository()

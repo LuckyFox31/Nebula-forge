@@ -26,10 +26,10 @@ import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
-import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
+import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
-import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
-import { BLUEPRINT_CHANGED_STATUS, BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
+import { ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
+import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
@@ -381,7 +381,7 @@ export function createApp({
         await runNebula(cli, args, value);
         return {};
       },
-      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === ENV_CHANGED_STATUS ? { changed: true } : {} } : null),
+      changedFailure,
     );
   }
 
@@ -429,32 +429,31 @@ export function createApp({
     if (retry && !(typeof step === "string" && (INSTALL_STEPS as readonly string[]).includes(step))) {
       return c.json({ error: `Give the step to run again: ${INSTALL_STEPS.join(", ")}.` }, 400);
     }
-    // One action at a time on a Proto, its installation included.
-    if (busy.has(name)) return c.json({ error: `An action is already running on ${name}: wait for it to end.` }, 409);
-    busy.add(name);
     const args = ["proto", "install", "--accept", "--json", ...(retry ? [`--retry=${step as string}`] : []), "--", name];
-    try {
-      const output = await runNebula(cli, args, JSON.stringify(selection));
+    // One action at a time on a Proto, its installation included; not through perform, which would write in Activity
+    // what the CLI writes already, step by step.
+    return exclusively(c, { action: "install-clone", proto: name, service: null }, async () => {
       try {
-        return c.json({ result: JSON.parse(output) as InstallResult });
-      } catch {
-        throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
-      }
-    } catch (error) {
-      // A step failed: the result says which, and the Proto is created; the message tells how to run it again.
-      if (error instanceof NebulaError && error.status === INSTALL_INCOMPLETE_STATUS) {
-        let result: InstallResult | null = null;
+        const output = await runNebula(cli, args, JSON.stringify(selection));
         try {
-          result = JSON.parse(error.output) as InstallResult;
+          return c.json({ result: JSON.parse(output) as InstallResult });
         } catch {
-          // No result printed: the failure is told as any other.
+          throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
         }
-        if (result) return c.json({ result, error: error.message });
+      } catch (error) {
+        // A step failed: the result says which, and the Proto is created; the message tells how to run it again.
+        if (error instanceof NebulaError && error.status === INSTALL_INCOMPLETE_STATUS) {
+          let result: InstallResult | null = null;
+          try {
+            result = JSON.parse(error.output) as InstallResult;
+          } catch {
+            // No result printed: the failure is told as any other.
+          }
+          if (result) return c.json({ result, error: error.message });
+        }
+        throw error;
       }
-      throw error;
-    } finally {
-      busy.delete(name);
-    }
+    });
   }
 
   // The Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml, as the CLI reads and checks it. Reading is no action.
@@ -480,7 +479,7 @@ export function createApp({
         await runNebula(cli, args);
         return {};
       },
-      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === BLUEPRINT_CHANGED_STATUS ? { changed: true } : {} } : null),
+      changedFailure,
     );
   });
 
@@ -536,7 +535,7 @@ export function createApp({
         await runNebula(cli, args, input);
         return {};
       },
-      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === BLUEPRINT_CHANGED_STATUS ? { changed: true } : {} } : null),
+      changedFailure,
     );
   });
 
@@ -868,8 +867,7 @@ export function createApp({
             store.noteConfigChange(proto, now());
             return {};
           },
-          (error) =>
-            error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null,
+          changedFailure,
         );
       });
     }
@@ -927,7 +925,7 @@ export function createApp({
         store.noteConfigChange(proto, now());
         return {};
       },
-      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null),
+      changedFailure,
     );
   }
 
@@ -1110,6 +1108,11 @@ export function createApp({
     );
   }
 
+  /** How the failure of a write over a file read before (--expect) is answered: changed when the file changed since. */
+  function changedFailure(error: unknown) {
+    return error instanceof NebulaError ? { status: 502 as const, body: error.status === FILE_CHANGED_STATUS ? { changed: true } : {} } : null;
+  }
+
   /**
    * The procedure of every action of the Observatory: one at a time on the same Proto, Pulsar, the
    * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
@@ -1123,6 +1126,26 @@ export function createApp({
     step: () => Promise<Record<string, unknown>>,
     failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
   ) {
+    return exclusively(c, what, async () => {
+      const at = now();
+      try {
+        const answer = await step();
+        return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
+      } catch (error) {
+        const known = failure(error);
+        if (known === null) throw error;
+        const message = (error as Error).message;
+        const entry = activity.record({ at, ...what, result: "failed", error: message });
+        return c.json({ error: message, ...known.body, entry }, known.status);
+      }
+    });
+  }
+
+  /**
+   * Runs run alone on what it acts on: one action at a time on the same Proto, Pulsar, the disk of Docker (DOCKER_DISK),
+   * all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); 409 while another runs.
+   */
+  async function exclusively(c: Context<Env>, what: ActionTarget, run: () => Promise<Response>) {
     const key = actionKey(what);
     if (busy.has(key)) {
       const on =
@@ -1142,16 +1165,8 @@ export function createApp({
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
     busy.add(key);
-    const at = now();
     try {
-      const answer = await step();
-      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
-    } catch (error) {
-      const known = failure(error);
-      if (known === null) throw error;
-      const message = (error as Error).message;
-      const entry = activity.record({ at, ...what, result: "failed", error: message });
-      return c.json({ error: message, ...known.body, entry }, known.status);
+      return await run();
     } finally {
       busy.delete(key);
     }

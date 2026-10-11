@@ -54,8 +54,11 @@ export function configPath(proto: string | null): string {
   return proto === null ? "/configurations/global/claude" : `/configurations/protos/${encodeURIComponent(proto)}/claude`;
 }
 
-/** The exit status of nebula config write when the file changed since it was read. */
-export const CONFIG_CHANGED_STATUS = 3;
+/**
+ * The exit status of a write of the CLI over a file it was given the SHA-256 of (--expect), when the file changed since
+ * it was read, by the session of the Proto maybe: nebula config write, nebula proto env, nebula proto blueprint.
+ */
+export const FILE_CHANGED_STATUS = 3;
 
 /** What --expect of nebula config write takes: a SHA-256, or none when there was no file. */
 export const EXPECTED_DIGEST = /^(?:[0-9a-f]{64}|none)$/;

@@ -333,6 +333,7 @@ export function protoBlueprint(fields: Partial<ProtoBlueprint> = {}): ProtoBluep
         privileged: null,
       },
     },
+    unexported: [],
     ...fields,
   };
 }

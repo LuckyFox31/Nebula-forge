@@ -329,6 +329,11 @@ describe("demo nebula CLI", () => {
     const shop = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/shop/blueprint")).blueprint;
     expect(shop.check).toMatchObject({ valid: true, version: 1 });
     expect(shop.check?.blueprint?.env.map((variable) => variable.mode)).toEqual(["default", "provide", "generate", "provide"]);
+    // Its Pulsars whose settings an export leaves out, by name.
+    expect(shop.unexported).toEqual([
+      { pulsar: "deps-update", settings: ["model", "timeout", "modify"] },
+      { pulsar: "weekly-report", settings: ["model", "max_turns"] },
+    ]);
     let blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
     expect(blog).toMatchObject({ sha256: "none", check: null });
     const exported = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });

@@ -1858,7 +1858,7 @@ class NurseryCommands(CommandsTest):
             (("proto", "logs", "shop", "web"), "creates and lists the Protos, and never sees into one"),
             (("proto", "delete", "shop"), "deleted from the Observatory"),
             (("proto", "migrate"), "the platform"),
-            (("proto", "env", "reveal", "shop", "API_KEY"), "creates and lists the Protos, and never sees into one"),
+            (("proto", "env", "reveal", "shop", "API_KEY"), "the variables of a Proto are managed from the Observatory alone"),
             (("github", "token"), "the Nursery has no repository"),
             (("github", "token", "shop"), "the Nursery has no repository"),
             (("guests", "write", "--expect", "none"), "the Guests are managed from the Observatory"),
@@ -1887,9 +1887,15 @@ class NurseryCommands(CommandsTest):
         for arguments in (("proto", "blueprint", "show", "shop"), ("proto", "blueprint", "export", "shop", "--expect", "none"),
                           ("proto", "blueprint", "declare", "shop", "--from-env", "--expect", "none")):
             with self.subTest(arguments=arguments):
-                self.assertNurseryRefused(*arguments, says=["creates and lists the Protos, and never sees into one"])
+                self.assertNurseryRefused(*arguments, says=["the Blueprint of a Proto is exported, and its variables "
+                                                            "declared, from the Observatory alone"])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
         self.assertEqual(len(self.activity_entries()), 3)
+
+    def test_explains_where_the_variables_of_a_proto_are_managed(self):
+        for arguments in (("proto", "env", "show", "shop"), ("proto", "env", "set", "shop", "API_KEY", "--expect", "none")):
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=["the variables of a Proto are managed from the Observatory alone"])
 
     def test_relays_a_request_for_a_privileged_proto_on_the_proto_it_names(self):
         result = self.nursery("privileged", "request", "blog", "--reason", "the network of the server")

@@ -119,6 +119,19 @@ describe("the installation of a repository", () => {
     expect(activity.list(Date.now())).toEqual([]);
   });
 
+  it("runs one installation at a time on a Proto, writing nothing in Activity for the one refused", async () => {
+    const session = await signIn();
+    fake.setDelay(1);
+    const first = install(session, { password: vector.password, selection: {} });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const second = await install(session, { password: vector.password, selection: {} });
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: "An action is already running on notes: wait for it to end." });
+    expect((await first).status).toBe(200);
+    expect(installCalls()).toEqual(["proto install --accept --json -- notes"]);
+    expect(activity.list(Date.now())).toEqual([]);
+  });
+
   it("gives the values of the variables and the MCP tokens on the input of the CLI alone, never in its arguments, the answer or Activity", async () => {
     const secret = "postgres://notes:s3cr3t@db/notes";
     const token = "lin_api_s3cr3t";

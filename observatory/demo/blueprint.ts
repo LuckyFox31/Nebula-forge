@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
-import { type Blueprint, type BlueprintEnvMode, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
+import {
+  type Blueprint,
+  type BlueprintEnvMode,
+  BLUEPRINT_ENV_MODES,
+  type ProtoBlueprint,
+  type UnexportedPulsar,
+  type UnexportedPulsarSetting,
+} from "../shared/blueprint.ts";
 import { ENV_NAME, isEnvValue } from "../shared/env.ts";
+import { DEFAULT_MAX_TURNS, DEFAULT_TIMEOUT } from "../shared/pulsars.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
@@ -49,7 +57,25 @@ export function showBlueprint(state: DemoState, proto: string): ProtoBlueprint {
     path: pathOf(proto),
     sha256: digest(blueprint),
     check: blueprint === undefined ? null : { valid: true, version: blueprint.version, newer: false, errors: [], ignored: [], blueprint },
+    unexported: unexported(state, proto),
   };
+}
+
+/** The defaults of the settings of a Pulsar the Blueprint does not carry, as the CLI gives them. */
+const PULSAR_DEFAULTS: Record<UnexportedPulsarSetting, unknown> = { model: "default", max_turns: DEFAULT_MAX_TURNS, timeout: DEFAULT_TIMEOUT, modify: false };
+
+/** The Pulsars of a Proto whose settings an export leaves out, as nebula proto blueprint show --json names them. */
+function unexported(state: DemoState, proto: string): UnexportedPulsar[] {
+  return state.pulsars
+    .filter((pulsar) => pulsar.proto === proto)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((pulsar) => ({
+      pulsar: pulsar.name,
+      settings: (Object.keys(PULSAR_DEFAULTS) as UnexportedPulsarSetting[]).filter(
+        (setting) => pulsar[setting] !== undefined && pulsar[setting] !== PULSAR_DEFAULTS[setting],
+      ),
+    }))
+    .filter((entry) => entry.settings.length > 0);
 }
 
 /** A size of memory in bytes as nebula proto limit --memory takes it, in the largest unit that holds it whole. */
