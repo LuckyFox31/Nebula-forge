@@ -18,9 +18,13 @@ export function missingVariables(variables: BlueprintVariable[], env: Record<str
   return variables.filter((variable) => variable.mode === "provide" && !env[variable.name]).map((variable) => variable.name);
 }
 
-/** The variables the selection gives: those of the form, a generated one left to the CLI. */
+/** The variables the selection gives: those of the form, a default left as it is and a generated one left to the CLI. */
 export function selectedEnv(variables: BlueprintVariable[], env: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(variables.filter((variable) => variable.mode !== "generate" && variable.name in env).map((variable) => [variable.name, env[variable.name]!]));
+  return Object.fromEntries(
+    variables
+      .filter((variable) => variable.mode !== "generate" && variable.name in env && !(variable.mode === "default" && env[variable.name] === variable.default))
+      .map((variable) => [variable.name, env[variable.name]!]),
+  );
 }
 
 /** The tokens the selection gives: those typed, an empty one left out, to set later in Configurations. */

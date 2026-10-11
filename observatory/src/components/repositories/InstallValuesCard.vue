@@ -47,7 +47,7 @@ function setToken(name: string, value: string | number) {
       <p v-if="variables.length === 0" class="text-sm text-muted-foreground">{{ t("repositories.noVariables") }}</p>
       <ul v-else class="grid gap-4">
         <li v-for="variable in variables" :key="variable.name" class="grid gap-1.5">
-          <Label :for="`variable-${variable.name}`" class="flex flex-wrap items-center gap-2">
+          <Label :for="variable.mode === 'generate' ? undefined : `variable-${variable.name}`" class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-sm break-all">{{ variable.name }}</span>
             <Badge variant="outline" class="font-normal">{{ t(`repositories.variableModes.${variable.mode}`) }}</Badge>
           </Label>
