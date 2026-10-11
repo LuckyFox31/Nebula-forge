@@ -56,6 +56,10 @@ _À éviter_ : démo, staging, URL du projet
 Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans surveillance : un prompt Claude ou une commande shell. Elle ne touche jamais le dossier du Proto ; ce qu'elle produit sort au plus sous forme de PR brouillon.
 _À éviter_ : tâche de nuit, cron, job, routine
 
+**Blueprint** :
+Le fichier `nebula.blueprint.yml` à la racine du dépôt d'un Proto, qui décrit ce qu'il faut pour l'installer sur un autre Nebula à partir d'un dépôt déjà dans l'organisation des Protos : variables d'environnement à fournir, tokens MCP, Previews, Pulsars, plafond de mémoire. Il n'est lu qu'à l'installation, après une revue unique par le propriétaire, et ne décide jamais seul : ensuite, le Proto vit comme les autres, et l'Observatory reste la source de vérité. Il n'accorde jamais de Guest ni de Privileged Proto. Nom de la plateforme, gardé en anglais.
+_À éviter_ : manifeste, recette, template, nebula.config.yml
+
 **Planning** :
 Les moments où un Pulsar se répète (toutes les heures, chaque jour, certains jours de la semaine, chaque mois), dans le fuseau horaire de Nebula.
 _À éviter_ : cron, schedule, horaire, récurrence
