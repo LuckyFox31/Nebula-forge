@@ -217,6 +217,8 @@ PLATFORM_PROTO_ACTIONS = {
     "migrate": "the platform alone migrates the Protos",
     "logs": "docker compose logs prints them, in the folder of the Proto",
     "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
+    "env": "the variables of a Proto are managed from the Observatory alone; the session reads and writes the .env "
+           "of its folder itself",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
