@@ -219,6 +219,8 @@ PLATFORM_PROTO_ACTIONS = {
     "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
     "env": "the variables of a Proto are managed from the Observatory alone; the session reads and writes the .env "
            "of its folder itself",
+    "blueprint": "the Blueprint of a Proto is exported from the Observatory alone; the session reads and writes "
+                 "nebula.blueprint.yml of its folder itself, and it is read only at an installation, after a review",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")

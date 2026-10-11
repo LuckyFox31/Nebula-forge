@@ -1554,6 +1554,19 @@ class Commands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
+    def test_refuses_the_blueprint_of_its_proto_with_a_clear_message(self):
+        # A Blueprint the session writes cannot validate itself: it is exported from the Observatory alone.
+        for arguments in (("proto", "blueprint", "show", "shop", "--json"),
+                          ("proto", "blueprint", "export", "shop", "--expect", "none")):
+            with self.subTest(arguments=arguments):
+                message = self.assertCommandRefused(*arguments, says=[
+                    "the Blueprint of a Proto is exported from the Observatory alone",
+                    "the session reads and writes nebula.blueprint.yml of its folder itself",
+                    "refused in the enclosure of shop"])
+                self.assertIn("nebula proto blueprint", message)
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
+        self.assertEqual(len(self.activity_entries()), 2)
+
     def test_relays_a_request_for_a_privileged_proto_and_writes_it_in_activity_with_its_reason(self):
         result = self.nebula("privileged", "request", "shop", "--reason", "it runs Docker in Docker")
         self.assertEqual(result.returncode, 0, result)
@@ -1753,6 +1766,12 @@ class CodeServerCommands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "code-server", "failed")})
 
+    def test_refuses_the_blueprint_of_its_proto(self):
+        self.assertCommandRefused("proto", "blueprint", "export", "shop", "--expect", "none", proto="shop+code-server",
+                                  says=["the Blueprint of a Proto is exported from the Observatory alone"])
+        self.assertEqual([entry[:5] for entry in self.activity_entries()],
+                         [("nebula", "shop", None, "code-server", "failed")])
+
     def test_gives_the_token_of_the_repository_of_its_proto(self):
         self.answer_with(stdout=json.dumps({"token": "ghs_shop_1", "repository": "my-protos/shop",
                                             "expires_at": "2099-01-01T00:00:00+00:00"}))
@@ -1840,6 +1859,13 @@ class NurseryCommands(CommandsTest):
         self.assertEqual(len(self.activity_entries()), 17)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
+    def test_refuses_the_blueprint_of_a_proto(self):
+        for arguments in (("proto", "blueprint", "show", "shop"), ("proto", "blueprint", "export", "shop", "--expect", "none")):
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=["creates and lists the Protos, and never sees into one"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+        self.assertEqual(len(self.activity_entries()), 2)
+
     def test_relays_a_request_for_a_privileged_proto_on_the_proto_it_names(self):
         result = self.nursery("privileged", "request", "blog", "--reason", "the network of the server")
         self.assertEqual(result.returncode, 0, result)
@@ -1901,6 +1927,11 @@ class PulseCommands(CommandsTest):
         entries = self.activity_entries()
         self.assertEqual(len(entries), 7)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_refuses_the_blueprint_of_its_proto(self):
+        self.assertCommandRefused("proto", "blueprint", "export", "shop", "--expect", "none", proto="shop.nightly",
+                                  says=["refused in the Pulse shop.nightly", "runner of Nebula alone"])
+        self.assertEqual([entry[:5] for entry in self.activity_entries()], [("nebula", "shop", None, "pulse", "failed")])
 
     def test_explains_why_without_writing_activity(self):
         result = self.nebula("--help", proto="shop.nightly")
