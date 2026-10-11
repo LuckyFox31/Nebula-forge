@@ -273,6 +273,43 @@ class NebulaInstallTest(unittest.TestCase):
         approval = json.loads((self.protos / "shop/.claude/settings.local.json").read_text())
         self.assertEqual((approval["enabledMcpjsonServers"], approval["disabledMcpjsonServers"]), (["local"], []))
 
+    def test_never_writes_the_approval_through_a_link_of_the_repository(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.add_repository("shop", {".mcp.json": json.dumps({"mcpServers": {"linear": {"command": "npx"}}})})
+        os.symlink(outside, self.root / "sources" / ORG / "shop" / ".claude")
+        self.add_skill_source(f"{ORG}/shop", {})
+
+        result = self.install("shop", {"mcp_servers": ["linear"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual(steps["mcp-servers"]["status"], "failed")
+        self.assertIn("is not a plain folder", steps["mcp-servers"]["error"])
+        self.assertEqual(steps["session"]["status"], "skipped")
+        self.assertEqual(list(outside.iterdir()), [])
+        # Written through the throwaway container, never by nebula itself.
+        self.assertTrue(any(call.startswith("docker run") and "--network none" in call for call in self.calls()))
+
+    def test_never_writes_the_exclusions_of_git_through_a_link(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "exclude").write_text("kept\n")
+        self.add_repository("shop", {".mcp.json": json.dumps({"mcpServers": {"linear": {"command": "npx"}}})})
+        result = self.install("shop", {"mcp_servers": ["linaer"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        info = self.protos / "shop/.git/info"
+        for path in sorted(info.iterdir(), reverse=True):
+            path.unlink()
+        info.rmdir()
+        os.symlink(outside, info)
+
+        retried = self.install("shop", {"mcp_servers": ["linear"]}, "--retry", "mcp-servers")
+        self.assertEqual(retried.returncode, INSTALL_INCOMPLETE_STATUS, retried.stderr)
+        steps = {step["name"]: step for step in json.loads(retried.stdout)["steps"]}
+        self.assertIn(".git/info is a symbolic link", steps["mcp-servers"]["error"])
+        self.assertEqual((outside / "exclude").read_text(), "kept\n")
+        self.assertFalse((self.protos / "shop/.claude/settings.local.json").exists())
+
     def test_a_failed_step_leaves_the_proto_created_and_runs_again(self):
         self.open_activity()
         self.add_repository("shop")

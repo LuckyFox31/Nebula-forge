@@ -520,8 +520,13 @@ class ProtoFileChanged(NebulaError):
     """A file of the folder of a Proto (its .env...) changed since it was read, by its session maybe: read it
     again, then write."""
 
+    @classmethod
+    def of(cls, path, proto):
+        return cls(f"{path} changed since it was read, by the session of {proto} maybe: read it again")
 
-# The exit status of a write in the folder of a Proto when the file changed since it was read, as for the Guests.
+
+# The exit status of a write in the folder of a Proto when the file changed since it was read, as for the Guests; the
+# script that writes it exits with it too.
 PROTO_FILE_CHANGED_STATUS = 3
 
 
@@ -5657,9 +5662,17 @@ def write_config(what, proto, expect, text, config):
 # The folder belongs to the root of the containers, and its session writes in it meanwhile: each is read and replaced
 # through a throwaway container, only if it is still the file read (its SHA-256), and never through a link.
 
-# Prints the SHA-256 of the file $2 of the folder $1, then the file; none alone without it.
-READ_PROTO_FILE_SCRIPT = """\
+# Refuses $2 of the folder $1 when the folder of its own it is in (.claude) is a link or no folder.
+PROTO_FILE_FOLDER_SCRIPT = """\
 file="$1/$2"
+folder=${file%/*}
+if [ "$folder" != "$1" ] && { [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; }; then
+  echo "$folder is not a plain folder: nebula reads and writes only in a folder of its own there" >&2
+  exit 2
+fi
+"""
+# Prints the SHA-256 of the file $2 of the folder $1, then the file; none alone without it.
+READ_PROTO_FILE_SCRIPT = PROTO_FILE_FOLDER_SCRIPT + """\
 if [ -L "$file" ]; then echo "$file is a symbolic link: nebula reads only a file of its own there" >&2; exit 2; fi
 if [ ! -e "$file" ]; then echo none; exit 0; fi
 if [ ! -f "$file" ]; then echo "$file is not a file" >&2; exit 2; fi
@@ -5671,11 +5684,21 @@ cat "$file"
 # file; any: whatever is there), else exits with 3, changing nothing. An existing file keeps its owner and its mode; a
 # new one belongs to the owner of the folder, readable by it and its group alone (and by dev, through the ACLs of the
 # folder). With $4 set to exclude, the file is kept out of git, in the exclusions of the clone, never its .gitignore.
-WRITE_PROTO_FILE_SCRIPT = """\
-file="$1/$2"
+# $2 may be in a folder of $1 (.claude/settings.local.json), made, owned as $1 is, when missing. No link is ever
+# followed: neither the file, nor its folder, nor .git/info and its exclude, which nothing checked since the clone.
+WRITE_PROTO_FILE_SCRIPT = PROTO_FILE_FOLDER_SCRIPT + """\
 if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
   echo "$file is not a plain file: nebula writes only a file of its own there" >&2
   exit 2
+fi
+info="$1/.git/info"
+exclusions="$info/exclude"
+if [ "$4" = exclude ] && [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then
+  for part in "$info" "$exclusions"; do
+    if [ -L "$part" ]; then echo "$part is a symbolic link: nebula writes only in a file of its own there" >&2; exit 2; fi
+  done
+  if [ -e "$info" ] && [ ! -d "$info" ]; then echo "$info is not a folder" >&2; exit 2; fi
+  if [ -e "$exclusions" ] && [ ! -f "$exclusions" ]; then echo "$exclusions is not a file" >&2; exit 2; fi
 fi
 if [ "$3" != any ]; then
   current=none
@@ -5689,19 +5712,21 @@ else
   owner=$(stat -c %u:%g "$1")
   mode=660
 fi
-rm -f "$1/.$2.nebula"
-cat > "$1/.$2.nebula"
-chown "$owner" "$1/.$2.nebula"
-chmod "$mode" "$1/.$2.nebula"
-mv -f "$1/.$2.nebula" "$file"
-if [ "$4" = exclude ] && [ -d "$1/.git" ] && ! grep -qxF "/$2" "$1/.git/info/exclude" 2>/dev/null; then
-  folder_owner=$(stat -c %u:%g "$1")
-  if [ ! -d "$1/.git/info" ]; then mkdir "$1/.git/info"; chown "$folder_owner" "$1/.git/info"; fi
-  if [ ! -e "$1/.git/info/exclude" ]; then : > "$1/.git/info/exclude"; chown "$folder_owner" "$1/.git/info/exclude"; fi
-  echo "/$2" >> "$1/.git/info/exclude"
+folder_owner=$(stat -c %u:%g "$1")
+if [ ! -d "$folder" ]; then mkdir "$folder"; chown "$folder_owner" "$folder"; fi
+temporary="$folder/.${file##*/}.nebula"
+rm -f "$temporary"
+cat > "$temporary"
+chown "$owner" "$temporary"
+chmod "$mode" "$temporary"
+mv -f "$temporary" "$file"
+if [ "$4" = exclude ] && [ -d "$1/.git" ] && [ ! -L "$1/.git" ] && ! grep -qxF "/$2" "$exclusions" 2>/dev/null; then
+  if [ ! -d "$info" ]; then mkdir "$info"; chown "$folder_owner" "$info"; fi
+  if [ ! -e "$exclusions" ]; then : > "$exclusions"; chown "$folder_owner" "$exclusions"; fi
+  if [ -s "$exclusions" ] && [ -n "$(tail -c 1 "$exclusions")" ]; then echo >> "$exclusions"; fi
+  echo "/$2" >> "$exclusions"
 fi
 """
-PROTO_FILE_CHANGED = 3
 
 
 @contextlib.contextmanager
@@ -5720,8 +5745,9 @@ def proto_files_lock(config):
 
 
 def read_proto_file(folder, name):
-    """The text of the file name at the root of the folder of a Proto, and its SHA-256: ("", "none") without it. Read
-    through a throwaway container: its session may have made it readable by itself alone. A link is refused."""
+    """The text of the file name at the root of the folder of a Proto, or in a folder of its own (.claude), and its
+    SHA-256: ("", "none") without it. Read through a throwaway container: its session may have made it readable by
+    itself alone. A link is refused, the file or its folder."""
     result = in_container(READ_PROTO_FILE_SCRIPT, folder, name, mounts=[folder])
     if result.returncode != 0:
         raise NebulaError(f"could not read {folder / name}: {result.stderr.strip()}")
@@ -5732,8 +5758,9 @@ def read_proto_file(folder, name):
 
 
 def write_proto_file(folder, name, text, expect, config, exclude=False):
-    """Replaces the file name at the root of the folder of a Proto with text, through a throwaway container without
-    network, in one step: never half written, never through a link. Only if it is still the file of the SHA-256 expect,
+    """Replaces the file name at the root of the folder of a Proto, or in a folder of its own (.claude, made when
+    missing), with text, through a throwaway container without network, in one step: never half written, never
+    through a link. Only if it is still the file of the SHA-256 expect,
     as read_proto_file gave it ("none": no file yet); None replaces whatever is there. Raises ProtoFileChanged (exit
     status 3) otherwise. An existing file keeps its owner and its mode, a new one belongs to the owner of the folder,
     mode 660. With exclude, the file is kept out of git in the exclusions of the clone (.git/info/exclude), never in its
@@ -5741,9 +5768,8 @@ def write_proto_file(folder, name, text, expect, config, exclude=False):
     with proto_files_lock(config):
         result = in_container(WRITE_PROTO_FILE_SCRIPT, folder, name, expect or "any", "exclude" if exclude else "",
                               mounts=[folder], input=text)
-    if result.returncode == PROTO_FILE_CHANGED:
-        raise ProtoFileChanged(f"{folder / name} changed since it was read, by the session of {folder.name} maybe: "
-                               "read it again")
+    if result.returncode == PROTO_FILE_CHANGED_STATUS:
+        raise ProtoFileChanged.of(folder / name, folder.name)
     if result.returncode != 0:
         raise NebulaError(f"could not write {folder / name}: {result.stderr.strip()}")
 
@@ -5934,8 +5960,7 @@ def change_env(proto, name, value, expect, origin, config, action="set"):
         folder = existing_proto(proto, config)
         text, digest = read_proto_file(folder, ENV_FILE)
         if expect is not None and digest != expect:
-            raise ProtoFileChanged(f"{folder / ENV_FILE} changed since it was read, by the session of {proto} maybe: "
-                                   "read it again")
+            raise ProtoFileChanged.of(folder / ENV_FILE, proto)
         if value is None and name not in env_variables(text):
             raise NebulaError(f"{proto} has no variable {name} in {folder / ENV_FILE}")
         write_proto_file(folder, ENV_FILE, with_variable(text, name, value), digest, config, exclude=True)
@@ -6795,8 +6820,7 @@ def declare_blueprint(proto, name, mode, default, description, not_secret, from_
         folder = existing_proto(proto, config)
         text, digest = read_proto_file(folder, BLUEPRINT_FILE)
         if digest != expect:
-            raise ProtoFileChanged(f"{folder / BLUEPRINT_FILE} changed since it was read, by the session of {proto} "
-                                   "maybe: read it again")
+            raise ProtoFileChanged.of(folder / BLUEPRINT_FILE, proto)
         blueprint = declarable_blueprint(folder, text, digest)
         if from_env:
             declared = {variable["name"] for variable in blueprint["env"]}
@@ -7074,16 +7098,19 @@ def show_mcp(proto, config):
 MCP_APPROVAL_FILE = ".claude/settings.local.json"
 
 
+def read_project_approval(folder):
+    """The settings.local.json of a Proto as a JSON object, and its SHA-256 to write it back: read through the throwaway
+    container, never through a link, as the files of its folder its session writes too."""
+    text, digest = read_proto_file(folder, MCP_APPROVAL_FILE)
+    return (settings_object(text, folder / MCP_APPROVAL_FILE) if text.strip() else {}), digest
+
+
 def project_approval(folder, name, approved):
-    """The settings.local.json of a Proto with its server approved, or the approval taken back, as a path and
-    its new text: Claude Code loads such a server once approved, and the session, headless, cannot ask.
-    Read before anything is written: a file that is no JSON object refuses the change."""
+    """The settings.local.json of a Proto with its server approved, or the approval taken back, as its new text and
+    the SHA-256 of the file read: Claude Code loads such a server once approved, and the session, headless, cannot
+    ask. Read before anything is written: a file that is no JSON object refuses the change."""
     path = folder / MCP_APPROVAL_FILE
-    for part in (path.parent, path):
-        if part.is_symlink():
-            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
-    data, _ = read_config_file(path)
-    settings = settings_object(data.decode(errors="replace"), path) if data else {}
+    settings, digest = read_project_approval(folder)
     enabled = settings.get("enabledMcpjsonServers", [])
     if not isinstance(enabled, list):
         raise NebulaError(f"enabledMcpjsonServers of {path} is no JSON array: fix it by hand")
@@ -7094,21 +7121,14 @@ def project_approval(folder, name, approved):
     disabled = settings.get("disabledMcpjsonServers")
     if approved and isinstance(disabled, list) and name in disabled:
         settings["disabledMcpjsonServers"] = [server for server in disabled if server != name]
-    return path, json.dumps(settings, indent=2) + "\n"
+    return json.dumps(settings, indent=2) + "\n", digest
 
 
-def write_project_approval(folder, path, text):
-    """Writes the approval of the servers of a Proto, and keeps its file out of git."""
-    path.parent.mkdir(mode=0o755, exist_ok=True)
-    write_atomically(path, text, path.stat().st_mode & 0o777 if path.exists() else 0o644)
-    exclude = folder / ".git" / "info" / "exclude"
-    line = "/" + MCP_APPROVAL_FILE
-    if exclude.parent.parent.is_dir() and not exclude.is_symlink():
-        lines = exclude.read_text().splitlines() if exclude.exists() else []
-        if line not in lines:
-            exclude.parent.mkdir(exist_ok=True)
-            with open(exclude, "a") as file:
-                file.write(("\n" if lines and not exclude.read_text().endswith("\n") else "") + line + "\n")
+def write_project_approval(folder, text, expect, config):
+    """Writes the approval of the servers of a Proto, and keeps its file out of git, through the throwaway container
+    without network, as its .env: the folder belongs to the root of the containers, its session writes in it, and a
+    repository just cloned may hold a link where .claude goes. Only if the file is still the one read (expect)."""
+    write_proto_file(folder, MCP_APPROVAL_FILE, text, expect, config, exclude=True)
 
 
 def change_mcp(name, proto, expect, server, tokens, config, new=False):
@@ -7145,7 +7165,7 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
             mode = path.stat().st_mode & 0o777 if path.exists() else (0o600 if global_level else 0o644)
             write_atomically(path, json.dumps(document, indent=2) + "\n", mode)
             if not global_level:
-                write_project_approval(config_dir(proto, config), *approval)
+                write_project_approval(config_dir(proto, config), *approval, config)
         except OSError as error:
             raise NebulaError(f"cannot write {path}: {error}") from None
         kept = forget_tokens(next_tokens, config, proto)
@@ -8289,24 +8309,18 @@ def install_mcp_servers(installation):
     settings.local.json, never committed: whatever the repository says of them, none starts without the owner."""
     folder, chosen = installation.folder, installation.selection["mcp_servers"]
     path = mcp_path(installation.proto, installation.config)
+    if path.is_symlink():
+        raise NebulaError(f"{path} is a symbolic link: nebula reads the MCP servers of a Proto only in its own file")
     _, servers, _ = read_mcp(path, installation.proto)
     missing = [name for name in chosen if name not in servers]
     if missing:
         raise NebulaError(f"no MCP server {missing[0]} in {path}: tick one of its servers")
     if not servers:
         return "No MCP server in its .mcp.json: none to approve"
-    approval = folder / MCP_APPROVAL_FILE
-    for part in (approval.parent, approval):
-        if part.is_symlink():
-            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
-    data, _ = read_config_file(approval)
-    settings = settings_object(data.decode(errors="replace"), approval) if data else {}
+    settings, digest = read_project_approval(folder)
     settings = {**settings, "enableAllProjectMcpServers": False, "enabledMcpjsonServers": chosen,
                 "disabledMcpjsonServers": [name for name in servers if name not in chosen]}
-    try:
-        write_project_approval(folder, approval, json.dumps(settings, indent=2) + "\n")
-    except OSError as error:
-        raise NebulaError(f"cannot write {approval}: {error}") from None
+    write_project_approval(folder, json.dumps(settings, indent=2) + "\n", digest, installation.config)
     refused = [name for name in servers if name not in chosen]
     return ("Approved " + (f"the MCP servers {', '.join(chosen)}" if chosen else "no MCP server")
             + (f"; disabled {', '.join(refused)}" if refused else ""))
