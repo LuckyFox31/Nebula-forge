@@ -2,9 +2,23 @@ import { randomInt } from "node:crypto";
 import type { BlueprintCheck } from "../shared/blueprint.ts";
 import { ENV_NAME, isEnvValue } from "../shared/env.ts";
 import { TOKEN_NAME } from "../shared/mcp.ts";
-import { INSTALL_STEPS, type InstallPlan, type InstallResult, type InstallSelection, type InstallStepName, type PlanToken, type Repository, type RepositoryStatus } from "../shared/repositories.ts";
+import { MIN_PROTO_MEMORY } from "../shared/protos.ts";
+import {
+  INSTALL_STEPS,
+  type InstallPlan,
+  type InstallResult,
+  type InstallSelection,
+  type InstallStepName,
+  type PlanPreview,
+  type PlanToken,
+  type Repository,
+  type RepositoryStatus,
+  type SelectedPreview,
+  type SelectionCheck,
+} from "../shared/repositories.ts";
+import { DEMO_MEMORY } from "./data.ts";
 import { DemoError } from "./errors.ts";
-import type { DemoState } from "./state.ts";
+import { DEMO_DOMAIN, type DemoState } from "./state.ts";
 
 // The repositories of the organization of the Protos in the demo, as nebula proto repositories lists them, and what each
 // brings to its installation, as nebula proto install --plan reads it (spec #174): journal has a valid Blueprint, recipes
@@ -26,6 +40,8 @@ export interface DemoRepository {
   blueprint?: BlueprintCheck;
   /** The step that fails the first time it runs; absent for none. */
   fails?: InstallStepName;
+  /** The services of its compose file, started by its installation; absent without one. */
+  services?: string[];
 }
 
 /** A check of a Blueprint, valid unless errors are given. */
@@ -85,9 +101,15 @@ export function seedRepositories(names: string[]): DemoRepository[] {
             { name: "PORT", description: "The port the server listens on.", mode: "default", default: "4000" },
           ],
           mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A personal key of Linear, to read the issues of the journal." }],
-          previews: [{ service: "web", port: 4000, subdomain: "journal" }],
+          previews: [
+            { service: "web", port: 4000, subdomain: "journal" },
+            // Taken by the Proto atlas: the review tells it, and asks for another.
+            { service: "api", port: 4001, subdomain: "atlas" },
+          ],
+          memory_max: "2G",
         },
       }),
+      services: ["web", "api", "search"],
     },
     {
       name: "kanban",
@@ -186,12 +208,83 @@ export function planInstall(state: DemoState, name: string): InstallPlan {
     reason,
     installable,
     steps: [...INSTALL_STEPS],
-    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} },
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true },
     ...(installable ? repository.brings : NOTHING),
     blueprint: installable && repository.blueprint ? { path: "nebula.blueprint.yml", url: `${GITHUB}/${name}/blob/${COMMIT}/nebula.blueprint.yml`, check: repository.blueprint } : null,
     mcp_tokens: installable ? planTokens(state, repository) : [],
+    ...(installable ? planSettings(state, repository) : { previews: [], memory_max: null, memory_max_error: null }),
+    domain: DEMO_DOMAIN,
   };
 }
+
+/** The subdomain each Preview of a Blueprint is suggested on: its own, else the name of the Proto, then <proto>-<service>. */
+function suggestedSubdomains(name: string, previews: { service: string; subdomain: string | null }[]): Map<string, string> {
+  return new Map(previews.map((preview, index) => [preview.service, preview.subdomain ?? (index === 0 ? name : `${name}-${preview.service}`)]));
+}
+
+/** Why the real CLI would refuse the subdomain of a Preview of the Proto installed; null when it is free. */
+function subdomainError(state: DemoState, name: string, service: string, subdomain: string, chosen: Map<string, string>): string | null {
+  if (!NAME_PATTERN.test(subdomain)) {
+    return `invalid subdomain '${subdomain}': use 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit`;
+  }
+  if (RESERVED_NAMES.includes(subdomain)) return `'${subdomain}' is reserved by Nebula: choose another subdomain`;
+  const other = [...chosen].find(([each, taken]) => taken === subdomain && each !== service);
+  if (other) return `'${subdomain}' is also the subdomain of the Preview of ${other[0]} in this installation`;
+  for (const proto of state.protos) {
+    if (proto.name === name) continue;
+    if (proto.name === subdomain) return `'${subdomain}' is the name of the Proto ${subdomain}, kept for its first Preview`;
+    const host = proto.previews.map((preview) => new URL(preview.url).hostname).find((each) => each.split(".")[0] === subdomain);
+    if (host) return `'${subdomain}' is the subdomain of a Preview of ${proto.name}: ${host}`;
+  }
+  return null;
+}
+
+/** A size of memory in bytes, as the real CLI reads one: 512M, 4G, 4GiB, 1.5G; null otherwise. */
+function memoryBytes(size: string): number | null {
+  const match = /^(\d+(?:\.\d+)?)\s*([KMGT])?(?:i?B)?$/i.exec(size.trim());
+  if (!match) return null;
+  const units: Record<string, number> = { "": 1, K: 2 ** 10, M: 2 ** 20, G: 2 ** 30, T: 2 ** 40 };
+  return Math.floor(Number(match[1]) * units[(match[2] ?? "").toUpperCase()]!);
+}
+
+/** Why the real CLI would refuse a ceiling of memory on the server of the demo; null otherwise. */
+function memoryError(size: string): string | null {
+  const bytes = memoryBytes(size);
+  if (bytes === null) return `${size} is not a size of memory: give one such as 512M, 4G or 4GiB`;
+  if (bytes < MIN_PROTO_MEMORY) return `${(bytes / 2 ** 20).toFixed(1)} MiB is too little for a Proto: its enclosure needs 512.0 MiB at least`;
+  if (bytes > DEMO_MEMORY) return `${(bytes / 2 ** 30).toFixed(1)} GiB is more than the memory of the server, ${(DEMO_MEMORY / 2 ** 30).toFixed(1)} GiB`;
+  return null;
+}
+
+/** The Previews and the ceiling of memory of a valid Blueprint, checked against the demo, as --plan gives them. */
+function planSettings(state: DemoState, repository: DemoRepository): Pick<InstallPlan, "previews" | "memory_max" | "memory_max_error"> {
+  const blueprint = repository.blueprint?.valid ? repository.blueprint.blueprint : null;
+  if (!blueprint) return { previews: [], memory_max: null, memory_max_error: null };
+  const chosen = suggestedSubdomains(repository.name, blueprint.previews);
+  const previews: PlanPreview[] = blueprint.previews.map((preview) => {
+    const subdomain = chosen.get(preview.service)!;
+    return { service: preview.service, port: preview.port, subdomain, subdomain_error: subdomainError(state, repository.name, preview.service, subdomain, chosen) };
+  });
+  return { previews, memory_max: blueprint.memory_max, memory_max_error: blueprint.memory_max ? memoryError(blueprint.memory_max) : null };
+}
+
+/** The subdomains and the ceiling the selection gives, checked as nebula proto install --check does. */
+function selectionErrors(state: DemoState, name: string, selection: InstallSelection): Omit<SelectionCheck, "proto"> {
+  const listed = Array.isArray(selection.previews) ? selection.previews : [];
+  const chosen = new Map(listed.filter((preview) => preview.subdomain).map((preview) => [preview.service, preview.subdomain!]));
+  return {
+    previews: [...chosen].map(([service, subdomain]) => ({ service, subdomain, subdomain_error: subdomainError(state, name, service, subdomain, chosen) })),
+    memory_max_error: typeof selection.memory_max === "string" ? memoryError(selection.memory_max) : null,
+  };
+}
+
+/** nebula proto install --check --json. */
+export function checkInstall(state: DemoState, name: string, input: string): SelectionCheck {
+  const selection: InstallSelection = { ...DEFAULT_SELECTION, ...readSelection(input) };
+  return { proto: name, ...selectionErrors(state, name, selection) };
+}
+
+const DEFAULT_SELECTION: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true };
 
 /** The tokens its MCP servers reference, then those its Blueprint declares alone, as the real CLI lists them. */
 function planTokens(state: DemoState, repository: DemoRepository): PlanToken[] {
@@ -219,10 +312,25 @@ function readSelection(input: string): Partial<InstallSelection> {
     throw new DemoError(`the selection read on stdin is no JSON: ${(error as Error).message}`);
   }
   if (typeof given !== "object" || given === null || Array.isArray(given)) throw new DemoError("the selection read on stdin must be a JSON object: see nebula proto install --help");
-  const keys = ["mcp_servers", "blueprint", "env", "mcp_tokens"];
+  const keys = ["mcp_servers", "blueprint", "env", "mcp_tokens", "memory_max", "previews"];
   const unknown = Object.keys(given).find((key) => !keys.includes(key));
   if (unknown) throw new DemoError(`unknown key ${unknown} in the selection: it takes ${keys.join(", ")}`);
-  const { mcp_servers: servers, blueprint, env, mcp_tokens: tokens } = given as Record<string, unknown>;
+  const { mcp_servers: servers, blueprint, env, mcp_tokens: tokens, memory_max: memory, previews } = given as Record<string, unknown>;
+  if (memory !== undefined && typeof memory !== "boolean" && !(typeof memory === "string" && memory.trim())) {
+    throw new DemoError("memory_max of the selection must be true (the ceiling the Blueprint suggests), false (the default ceiling of Nebula) or a size such as 4G");
+  }
+  if (previews !== undefined && previews !== true) {
+    const valid =
+      Array.isArray(previews) &&
+      previews.every(
+        (preview: unknown) =>
+          typeof preview === "object" &&
+          preview !== null &&
+          typeof (preview as SelectedPreview).service === "string" &&
+          ((preview as SelectedPreview).subdomain == null || typeof (preview as SelectedPreview).subdomain === "string"),
+      );
+    if (!valid) throw new DemoError("previews of the selection must be true (every Preview of the Blueprint) or a JSON array of the Previews to expose, each with its service and its subdomain");
+  }
   if (servers !== undefined && !(Array.isArray(servers) && servers.every((server) => typeof server === "string"))) {
     throw new DemoError("mcp_servers of the selection must be a JSON array of names of MCP servers");
   }
@@ -245,7 +353,7 @@ function readSelection(input: string): Partial<InstallSelection> {
   return given as Partial<InstallSelection>;
 }
 
-const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens">, (name: string) => string> = {
+const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens" | "memory-limit" | "compose" | "previews">, (name: string) => string> = {
   clone: (name) => `Cloned ${ORGANIZATION}/${name} into /home/dev/protos/${name}`,
   folder: (name) => `Gave /home/dev/protos/${name} to the containers`,
   trust: (name) => `Trusted /home/dev/protos/${name} for Claude (ADR 0012)`,
@@ -261,7 +369,98 @@ const REQUIRES: Record<InstallStepName, InstallStepName[]> = {
   "mcp-tokens": ["clone"],
   "mcp-servers": ["folder"],
   session: ["folder", "trust", "env", "mcp-tokens", "mcp-servers"],
+  "memory-limit": ["env"],
+  compose: ["env", "memory-limit"],
+  previews: ["compose"],
 };
+
+/** What an installation asks of the demo CLI, as the real one calls nebula proto create, limit and expose. */
+export interface InstallActions {
+  create(name: string): void;
+  limit(name: string, bytes: number): void;
+  expose(name: string, service: string, subdomain: string, port: number): void;
+}
+
+/** The Blueprint the steps after the session read: null when installed bare or without one. */
+function installedBlueprint(repository: DemoRepository, selection: InstallSelection) {
+  if (!selection.blueprint || !repository.blueprint) return null;
+  if (!repository.blueprint.valid || !repository.blueprint.blueprint) {
+    const first = repository.blueprint.errors[0]!;
+    throw new DemoError(
+      `the Blueprint of ${repository.name} is invalid (${first.line ? `line ${first.line}: ` : ""}${first.message}): fix it on GitHub and install the repository again, or install the Proto without its Blueprint: run this step again with {"blueprint": false} on stdin`,
+    );
+  }
+  return repository.blueprint.blueprint;
+}
+
+const withoutBlueprint = (selection: InstallSelection) => (selection.blueprint ? "No Blueprint" : "Installed without its Blueprint");
+
+/** The step memory-limit, as the real CLI runs it: the ceiling of the Blueprint, the one given, or the default one. */
+function installMemory(repository: DemoRepository, selection: InstallSelection, actions: InstallActions): string {
+  if (selection.memory_max === false) return "Refused the ceiling of memory of its Blueprint: the default ceiling of Nebula";
+  let size: string;
+  let origin: string;
+  if (selection.memory_max === true) {
+    const blueprint = installedBlueprint(repository, selection);
+    if (!blueprint) return `${withoutBlueprint(selection)}: the default ceiling of memory of Nebula`;
+    if (!blueprint.memory_max) return "Its Blueprint suggests no ceiling of memory: the default ceiling of Nebula";
+    [size, origin] = [blueprint.memory_max, "as its Blueprint suggests"];
+  } else {
+    [size, origin] = [selection.memory_max, "as the selection gives it"];
+  }
+  const refused = memoryError(size);
+  if (refused) throw new DemoError(refused);
+  actions.limit(repository.name, memoryBytes(size)!);
+  return `Set its ceiling of memory to ${size}, ${origin}`;
+}
+
+/** The step compose, as the real CLI runs it through the warden: the services of the repository started. */
+function installCompose(state: DemoState, repository: DemoRepository, selection: InstallSelection): string {
+  const name = repository.name;
+  if (!installedBlueprint(repository, selection)) return `${withoutBlueprint(selection)}: its compose file is left stopped, to start from the Observatory`;
+  if (!repository.services?.length) return "No compose file: nothing to start";
+  const proto = state.protos.find((candidate) => candidate.name === name)!;
+  proto.services = repository.services.map((service) => ({ name: service, state: "running", health: null }));
+  proto.status = "running";
+  return `Started the compose file of ${name} through the warden`;
+}
+
+/** The step previews, as the real CLI runs it: each Preview ticked exposed, one refused failing the step. */
+function installPreviews(state: DemoState, repository: DemoRepository, selection: InstallSelection, actions: InstallActions): string {
+  const name = repository.name;
+  const blueprint = installedBlueprint(repository, selection);
+  const declared = blueprint?.previews ?? [];
+  if (declared.length === 0) {
+    if (selection.previews !== true && selection.previews.length) throw new DemoError(`${name} declares no Preview in a Blueprint: give none in previews of the selection`);
+    return blueprint ? "Its Blueprint declares no Preview: none exposed" : `${withoutBlueprint(selection)}: no Preview exposed`;
+  }
+  const suggested = suggestedSubdomains(name, declared);
+  const chosen = selection.previews === true ? [...suggested.keys()].map((service) => ({ service, subdomain: null })) : selection.previews;
+  const unknown = chosen.find((preview) => !suggested.has(preview.service));
+  if (unknown) throw new DemoError(`the Blueprint of ${name} declares no Preview of ${unknown.service}: tick only those it declares`);
+  if (chosen.length === 0) return "No Preview ticked: none exposed";
+  const exposed: string[] = [];
+  const failed: string[] = [];
+  for (const preview of chosen) {
+    const subdomain = preview.subdomain || suggested.get(preview.service)!;
+    const port = declared.find((each) => each.service === preview.service)!.port ?? 80;
+    const refused = subdomainError(state, name, preview.service, subdomain, new Map([[preview.service, subdomain]]));
+    try {
+      if (refused) throw new DemoError(refused);
+      actions.expose(name, preview.service, subdomain, port);
+      exposed.push(`${preview.service} on https://${subdomain}.${DEMO_DOMAIN}`);
+    } catch (error) {
+      if (!(error instanceof DemoError)) throw error;
+      failed.push(`${preview.service} on ${subdomain}: ${error.message}`);
+    }
+  }
+  if (failed.length) {
+    throw new DemoError(
+      `could not expose ${failed.join("; ")}${exposed.length ? ` (exposed: ${exposed.join(", ")})` : ""}: fix the cause, or give another subdomain in previews of the selection, then run this step again`,
+    );
+  }
+  return `Exposed ${exposed.join(", ")}`;
+}
 
 const NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again";
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -320,8 +519,13 @@ function installTokens(state: DemoState, repository: DemoRepository, selection: 
  * repository names fails the first time. Gives the result, which the demo CLI prints, with the exit status 7 when a step
  * failed.
  */
-export function install(state: DemoState, name: string, retry: string | undefined, input: string, now: number, create: (name: string) => void): InstallResult {
-  const selection: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, ...readSelection(input) };
+export function install(state: DemoState, name: string, retry: string | undefined, input: string, now: number, actions: InstallActions): InstallResult {
+  const selection: InstallSelection = { ...DEFAULT_SELECTION, ...readSelection(input) };
+  // A subdomain or a ceiling the CLI would refuse: refused before any step, as the real one does.
+  const errors = selectionErrors(state, name, selection);
+  const refusedPreview = errors.previews.find((preview) => preview.subdomain_error);
+  if (refusedPreview) throw new DemoError(`the Preview of ${refusedPreview.service}: ${refusedPreview.subdomain_error}: give it another subdomain in previews of the selection`);
+  if (errors.memory_max_error) throw new DemoError(`memory_max of the selection: ${errors.memory_max_error}`);
   let result: InstallResult;
   let chosen: Set<string>;
   const repository = findRepository(state, name);
@@ -331,7 +535,7 @@ export function install(state: DemoState, name: string, retry: string | undefine
     const servers = repository.brings.mcp_servers.map((server) => server.name);
     const missing = (selection.mcp_servers ?? []).find((server) => !servers.includes(server));
     if (missing) throw new DemoError(`no MCP server ${missing} in the .mcp.json of ${name}`);
-    create(name);
+    actions.create(name);
     result = {
       proto: name,
       repository: `${ORGANIZATION}/${name}`,
@@ -364,6 +568,9 @@ export function install(state: DemoState, name: string, retry: string | undefine
         let message: string;
         if (step.name === "env") message = installEnv(state, repository, selection, now);
         else if (step.name === "mcp-tokens") message = installTokens(state, repository, selection);
+        else if (step.name === "memory-limit") message = installMemory(repository, selection, actions);
+        else if (step.name === "compose") message = installCompose(state, repository, selection);
+        else if (step.name === "previews") message = installPreviews(state, repository, selection, actions);
         else message = MESSAGES[step.name](name);
         if (step.name === "clone" && repository.brings.mcp_servers.length) {
           state.mcp[name] = Object.fromEntries(repository.brings.mcp_servers.map((server) => [server.name, server.config]));

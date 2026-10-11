@@ -7409,6 +7409,7 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
                                           why nebula proto expose would refuse that subdomain: reserved, given to
                                           another of its Previews, or taken by another Proto or its Previews; null
                                           when free. Empty without a valid Blueprint
+   "domain": "example.com",               a Preview is served on https://<subdomain>.<domain>
    "memory_max": "4G",                    the ceiling of memory its Blueprint suggests; null without one
    "memory_max_error": null,              why nebula proto limit would refuse it on this server; null otherwise
    "errors": []}                          what could not be read: a file that is no JSON, a symbolic link
@@ -7855,7 +7856,7 @@ def plan_install(name, as_json, config):
             "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
             "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
             "mcp_servers": [], "skills": [], "errors": [], "blueprint": None, "mcp_tokens": [], "previews": [],
-            "memory_max": None, "memory_max_error": None}
+            "domain": config["domain"], "memory_max": None, "memory_max_error": None}
     if plan["installable"]:
         with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
             clone = pathlib.Path(temporary) / "repository"

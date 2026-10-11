@@ -21,15 +21,15 @@ try {
     // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, nebula proto env set
     // the value, as on Nebula.
     let input = "";
-    // nebula proto install --accept the selection of the review screen.
+    // nebula proto install --accept the selection of the review screen, --check its subdomains and its ceiling.
     const reads =
       (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) ||
       (args[0] === "proto" && args[1] === "env" && args[2] === "set") ||
-      (args[0] === "proto" && args[1] === "install" && args.includes("--accept"));
+      (args[0] === "proto" && args[1] === "install" && (args.includes("--accept") || args.includes("--check")));
     if (reads) for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
-      ? runDemoCommand(readDemoState(statePath), args, Date.now())
+      ? runDemoCommand(readDemoState(statePath), args, Date.now(), input)
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);

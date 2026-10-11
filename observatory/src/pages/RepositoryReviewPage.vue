@@ -7,6 +7,7 @@ import type { ProtoBlueprint } from "../../shared/blueprint";
 import { mcpPath, type McpConfig } from "../../shared/mcp";
 import { SECRET_STEPS, type InstallPlan, type InstallResult, type InstallSelection, type InstallStepName, type PlanToken, type Repository } from "../../shared/repositories";
 import BlueprintReviewCard from "@/components/repositories/BlueprintReviewCard.vue";
+import InstallSettingsCard from "@/components/repositories/InstallSettingsCard.vue";
 import InstallValuesCard from "@/components/repositories/InstallValuesCard.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +19,18 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, errorMessage } from "@/lib/api";
 import { ICONS } from "@/lib/icons";
-import { initialEnv, missingTokens, missingVariables, selectedEnv, selectedTokens } from "@/lib/install";
+import {
+  initialEnv,
+  initialPreviews,
+  missingTokens,
+  missingVariables,
+  selectedEnv,
+  selectedMemory,
+  selectedPreviews,
+  selectedTokens,
+  type MemoryMode,
+  type PreviewChoice,
+} from "@/lib/install";
 
 // The review screen of a repository before it becomes a Proto (spec #174): its Blueprint checked (invalid, it can only be
 // installed bare), the values it asks for (variables, MCP tokens), the hooks and plugins of its Claude settings as
@@ -36,11 +48,17 @@ const error = ref("");
 const failure = ref("");
 const busy = ref(false);
 const password = ref("");
-const selection = ref<InstallSelection>({ mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} });
+const selection = ref<InstallSelection>({ mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true });
 /** Installed bare: its Blueprint is not read; always so when it is invalid. */
 const bare = ref(false);
 const env = ref<Record<string, string>>({});
 const tokenValues = ref<Record<string, string>>({});
+/** The Previews of the Blueprint as ticked, on their subdomains, and its ceiling of memory accepted, changed or refused. */
+const previewChoices = ref<PreviewChoice[]>([]);
+const memoryMode = ref<MemoryMode>("accept");
+const memorySize = ref("");
+/** Whether a subdomain or the ceiling would be refused, or is being checked: the installation waits. */
+const settingsBlocked = ref(false);
 /** Whether the plan read here was installed from here: else a step is run again from what the Proto created holds. */
 const installedHere = ref(false);
 /** The Blueprint and the missing tokens of the Proto created, to run a step that takes values again; null until read. */
@@ -68,6 +86,17 @@ const retryTokens = computed(() => {
   return installedHere.value ? (plan.value?.mcp_tokens ?? []) : (retrySource.value?.tokens ?? []);
 });
 const retryMissing = computed(() => missingVariables(retryVariables.value ?? [], env.value));
+/** Whether the steps of the ceiling or of the Previews are still to run, after an installation made here: their card
+ * shows again, a subdomain changeable before they run again. */
+const retrySettings = computed(
+  () =>
+    installedHere.value &&
+    !planBare.value &&
+    !!result.value &&
+    !result.value.complete &&
+    result.value.steps.some((step) => (step.name === "previews" || step.name === "memory-limit") && step.status !== "done"),
+);
+const settingsWait = computed(() => !planBare.value && settingsBlocked.value);
 const warnings = computed(() => (plan.value ? plan.value.hooks.length + plan.value.plugins.length + plan.value.marketplaces.length : 0));
 
 function toggleServer(server: string, on: boolean | "indeterminate") {
@@ -88,6 +117,10 @@ async function load() {
     bare.value = false;
     env.value = initialEnv(read.blueprint?.check.blueprint?.env ?? []);
     tokenValues.value = {};
+    previewChoices.value = initialPreviews(read.previews);
+    memoryMode.value = "accept";
+    memorySize.value = "";
+    settingsBlocked.value = false;
     // Already a Proto: the result of its installation, while it keeps one.
     if (read.status === "proto") {
       const { repositories } = await api<{ repositories: Repository[] }>("/repositories");
@@ -126,12 +159,21 @@ function reviewedSelection(): InstallSelection {
     blueprint: !planBare.value,
     env: planVariables.value ? selectedEnv(planVariables.value, env.value) : {},
     mcp_tokens: selectedTokens(plan.value?.mcp_tokens ?? [], tokenValues.value),
+    ...settingsSelection(),
   };
+}
+
+/** The Previews and the ceiling of memory of the selection: those of its Blueprint as suggested when installed bare. */
+function settingsSelection(): Pick<InstallSelection, "memory_max" | "previews"> {
+  if (planBare.value) return { memory_max: true, previews: true };
+  return { memory_max: selectedMemory(memoryMode.value, memorySize.value), previews: selectedPreviews(previewChoices.value) };
 }
 
 /** The selection to run a step again: what was reviewed here, and the values asked again for the steps that take them. */
 function retrySelection(): Partial<InstallSelection> {
-  const given: Partial<InstallSelection> = installedHere.value ? { mcp_servers: selection.value.mcp_servers, blueprint: !planBare.value } : {};
+  const given: Partial<InstallSelection> = installedHere.value
+    ? { mcp_servers: selection.value.mcp_servers, blueprint: !planBare.value, ...settingsSelection() }
+    : {};
   if (pendingSecret.value.includes("env")) {
     given.blueprint = !retryBare.value;
     given.env = retryVariables.value ? selectedEnv(retryVariables.value, env.value) : {};
@@ -210,6 +252,19 @@ onMounted(load);
       <template v-if="plan.installable && result === null">
         <BlueprintReviewCard v-model:bare="bare" :blueprint="planBlueprint" />
         <InstallValuesCard v-model:env="env" v-model:token-values="tokenValues" :variables="planVariables" :tokens="plan.mcp_tokens" />
+        <InstallSettingsCard
+          v-if="!planBare"
+          :key="`review-${plan.commit}`"
+          v-model:previews="previewChoices"
+          v-model:memory-mode="memoryMode"
+          v-model:memory-size="memorySize"
+          v-model:blocked="settingsBlocked"
+          :repository="plan.proto"
+          :domain="plan.domain"
+          :plan-previews="plan.previews"
+          :suggested-memory="plan.memory_max"
+          :suggested-memory-error="plan.memory_max_error"
+        />
 
         <Card class="card-elevated">
           <CardHeader>
@@ -326,7 +381,7 @@ onMounted(load);
                   {{ step.message ?? step.error ?? t(`repositories.stepStatuses.${step.status}`) }}
                 </span>
               </div>
-              <Button v-if="step.status === 'failed'" size="sm" variant="outline" :disabled="busy || !password || retryMissing.length > 0" @click="install(step.name)">
+              <Button v-if="step.status === 'failed'" size="sm" variant="outline" :disabled="busy || !password || retryMissing.length > 0 || (retrySettings && settingsWait)" @click="install(step.name)">
                 <LoaderCircle v-if="busy" class="animate-spin" />
                 <RotateCcw v-else />
                 {{ t("repositories.retry") }}
@@ -339,6 +394,20 @@ onMounted(load);
         </CardContent>
       </Card>
 
+      <InstallSettingsCard
+        v-if="retrySettings && plan"
+        :key="`retry-${plan.commit}`"
+        v-model:previews="previewChoices"
+        v-model:memory-mode="memoryMode"
+        v-model:memory-size="memorySize"
+        v-model:blocked="settingsBlocked"
+        :repository="plan.proto"
+        :domain="plan.domain"
+        :plan-previews="plan.previews"
+        :suggested-memory="plan.memory_max"
+        :suggested-memory-error="plan.memory_max_error"
+      />
+
       <template v-if="pendingSecret.length">
         <BlueprintReviewCard v-if="pendingSecret.includes('env')" v-model:bare="bare" :blueprint="retryBlueprint" />
         <InstallValuesCard v-model:env="env" v-model:token-values="tokenValues" :variables="retryVariables" :tokens="retryTokens" again />
@@ -350,7 +419,7 @@ onMounted(load);
       <form
         v-if="(plan.installable && result === null) || (result && !result.complete)"
         class="grid gap-3 rounded-xl border p-4"
-        @submit.prevent="result || planMissing.length ? undefined : install()"
+        @submit.prevent="result || planMissing.length || settingsWait ? undefined : install()"
       >
         <div class="grid gap-2">
           <Label for="install-password">{{ t("repositories.password") }}</Label>
@@ -358,7 +427,8 @@ onMounted(load);
           <p class="text-xs text-muted-foreground">{{ result ? t("repositories.passwordRetryHint") : t("repositories.passwordHint") }}</p>
         </div>
         <p v-if="result === null && planMissing.length" class="text-sm text-destructive" role="alert">{{ t("repositories.valuesMissing", { names: planMissing.join(", ") }) }}</p>
-        <Button v-if="result === null" type="submit" class="w-fit" :disabled="busy || !password || planMissing.length > 0">
+        <p v-if="result === null && settingsWait" class="text-sm text-muted-foreground">{{ t("repositories.settingsWait") }}</p>
+        <Button v-if="result === null" type="submit" class="w-fit" :disabled="busy || !password || planMissing.length > 0 || settingsWait">
           <LoaderCircle v-if="busy" class="animate-spin" />
           <Download v-else />
           {{ busy ? t("repositories.installing") : t("repositories.install") }}

@@ -32,7 +32,7 @@ import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoE
 import { BLUEPRINT_CHANGED_STATUS, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
-import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList } from "../shared/repositories.ts";
+import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
   checkEmail,
@@ -393,6 +393,23 @@ export function createApp({
   api.get("/repositories/:name/plan", async (c) => {
     const name = c.req.param("name");
     return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
+  });
+
+  // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
+  // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
+  api.post("/repositories/:name/check", async (c) => {
+    const name = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown } | null;
+    const selection = body?.selection ?? {};
+    if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
+    const checked = Object.fromEntries(Object.entries(selection).filter(([key]) => key === "previews" || key === "memory_max"));
+    const args = ["proto", "install", "--check", "--json", "--", name];
+    const output = await runNebula(cli, args, JSON.stringify(checked));
+    try {
+      return c.json({ check: JSON.parse(output) as SelectionCheck });
+    } catch {
+      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+    }
   });
 
   // Installs a repository as a Proto with the selection of the review screen, or runs a failed step again, then those that

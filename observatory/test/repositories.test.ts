@@ -202,3 +202,45 @@ describe("the installation of a repository", () => {
     expect(((await response.json()) as { error: string }).error).toBe("cannot install my-protos/notes: notes is already a Proto");
   });
 });
+
+describe("the subdomains and the ceiling of memory of the review (ticket #180)", () => {
+  const check = (session: Session, body: unknown) => request("/api/repositories/notes/check", { method: "POST", session, body });
+
+  it("checks them by the CLI as they change, without the password, writing nothing in Activity", async () => {
+    const answer = {
+      proto: "notes",
+      previews: [{ service: "web", subdomain: "admin", subdomain_error: "'admin' is reserved by Nebula: choose another subdomain" }],
+      memory_max_error: "64.0 GiB is more than the memory of the server, 8.0 GiB",
+    };
+    fake.setCheck(answer);
+    const session = await signIn();
+    const selection = { previews: [{ service: "web", subdomain: "admin" }], memory_max: "64G" };
+    const response = await check(session, { selection });
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { check: unknown }).check).toEqual(answer);
+    expect(fake.calls()).toContain("proto install --check --json -- notes");
+    expect(JSON.parse(fake.checkWritten()!)).toEqual(selection);
+    expect(activity.list(Date.now())).toEqual([]);
+  });
+
+  it("never gives the CLI a value of the selection to check them", async () => {
+    const session = await signIn();
+    const selection = { previews: true, memory_max: false, env: { DATABASE_URL: "s3cr3t" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_s3cr3t" } };
+    expect((await check(session, { selection })).status).toBe(200);
+    expect(JSON.parse(fake.checkWritten()!)).toEqual({ previews: true, memory_max: false });
+  });
+
+  it("refuses a selection that is no object, and needs a session", async () => {
+    const session = await signIn();
+    expect((await check(session, { selection: ["web"] })).status).toBe(400);
+    expect((await request("/api/repositories/notes/check", { method: "POST", body: { selection: {} } })).status).toBe(401);
+    expect(fake.calls().filter((call) => call.startsWith("proto install --check"))).toEqual([]);
+  });
+
+  it("gives the Previews and the ceiling of the selection to the installation", async () => {
+    const session = await signIn();
+    const selection = { previews: [{ service: "web", subdomain: "notes-web" }], memory_max: "2G" };
+    expect((await install(session, { password: vector.password, selection })).status).toBe(200);
+    expect(JSON.parse(fake.installWritten()!)).toEqual(selection);
+  });
+});

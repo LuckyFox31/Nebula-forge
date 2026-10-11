@@ -618,7 +618,7 @@ memory_max: 2G
             {"service": "api", "port": 8000, "subdomain": "blog",
              "subdomain_error": "'blog' is the name of the Proto blog, kept for its first Preview"},
         ])
-        self.assertEqual((plan["memory_max"], plan["memory_max_error"]), ("2G", None))
+        self.assertEqual((plan["memory_max"], plan["memory_max_error"], plan["domain"]), ("2G", None, "example.com"))
         text = self.nebula("proto", "install", "shop", "--plan").stdout
         self.assertIn("Preview of web, port 3000, on the subdomain shop\n", text)
         self.assertIn("the name of the Proto blog", text)
