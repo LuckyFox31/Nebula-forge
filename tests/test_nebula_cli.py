@@ -8307,9 +8307,9 @@ class NebulaCliTest(unittest.TestCase):
 
     # --- proto env: the variables of a Proto ------------------------------------
 
-    def proto_env(self, *args, input=None):
+    def proto_env(self, *args, input=None, **env):
         return subprocess.run([sys.executable, CLI, "proto", "env", *args], capture_output=True, text=True, cwd=self.root,
-                              env=self.env, input=input)
+                              env={**self.env, **env}, input=input)
 
     def env_shown(self, proto="shop"):
         result = self.proto_env("show", proto, "--json")
@@ -8412,6 +8412,16 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(entries[0], ("env-set", "shop", "cli", "succeeded", None, "SECRET_KEY"))
         self.assertEqual(len(entries), 6)
         self.assertNotIn("first value", json.dumps(entries))
+
+    def test_env_set_masks_its_value_in_a_failure(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", "none", input="sk-very-secret\n",
+                                FAKE_DOCKER_RUN_FAILS="docker: invalid input sk-very-secret")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid input ***", result.stderr)
+        self.assertNotIn("sk-very-secret", result.stderr + result.stdout + json.dumps(self.env_entries()))
+        self.assertEqual(self.env_entries()[0][:4], ("env-set", "shop", "cli", "failed"))
 
     def test_env_set_refuses_an_env_changed_since_it_was_read(self):
         self.open_activity()
