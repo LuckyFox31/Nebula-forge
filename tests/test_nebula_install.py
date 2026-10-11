@@ -17,7 +17,7 @@ import test_nebula_cli as cli_tests  # noqa: E402
 
 ORG = cli_tests.ORG
 INSTALL_INCOMPLETE_STATUS = 7
-STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"]
+STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "pulsars", "privileged"]
 
 
 def repository(name, archived=False):
@@ -142,7 +142,8 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(plan["repository"], f"{ORG}/shop")
         self.assertEqual(plan["commit"], commit)
         self.assertEqual(plan["steps"], STEPS)
-        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {},
+                                             "pulsars": []})
         self.assertEqual(plan["claude_md"], {"path": "CLAUDE.md", "url": f"https://github.com/{ORG}/shop/blob/{commit}/CLAUDE.md"})
         self.assertEqual(plan["hooks"], [
             {"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit|Write", "type": "command",
@@ -273,8 +274,9 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(self.statuses(result), {**{step: "done" for step in STEPS}, "session": "failed"})
         self.assertIn("--retry session", result.stderr)
         self.assertTrue((self.protos / "shop/.git").exists())
-        self.assertEqual(self.activity_entries()[-1]["result"], "failed")
-        self.assertIn("could not start the Claude session", self.activity_entries()[-1]["error"])
+        session = [entry for entry in self.activity_entries() if entry["action"] == "install-session"][-1]
+        self.assertEqual(session["result"], "failed")
+        self.assertIn("could not start the Claude session", session["error"])
 
         # Installed again, it is a Proto already.
         again = self.install("shop", {})
@@ -308,7 +310,7 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
         self.assertIn("systemctl --user enable --now claude-rc@shop.service", self.calls())
         self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"],
-                         {"mcp_servers": ["linear"], "blueprint": True})
+                         {"mcp_servers": ["linear"], "blueprint": True, "pulsars": []})
 
     def test_a_failed_clone_installs_nothing(self):
         self.github.repositories.append(repository("shop"))
@@ -403,7 +405,8 @@ previews:
                          [("DATABASE_URL", "provide", None), ("SECRET_KEY", "generate", None), ("PORT", "default", "3000")])
         self.assertEqual(plan["mcp_tokens"], [{"name": "NEBULA_MCP_LINEAR", "description": "A key of Linear",
                                                "servers": ["linear"], "global": False}])
-        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {},
+                                             "pulsars": []})
         # The services of the compose file read in the throwaway clone, never interpolated: it has no .env.
         self.assertTrue(any(call.startswith("docker compose config --no-interpolate") for call in self.calls()))
         self.no_temporary_left()
@@ -480,7 +483,7 @@ previews:
                             self.install_file("shop").read_text())
         self.assertNotIn(secret_key[0].split("=", 1)[1], result.stdout + "\n".join(self.raw_calls()))
         saved = json.loads(self.install_file("shop").read_text())["selection"]
-        self.assertEqual(saved, {"mcp_servers": ["linear"], "blueprint": True})
+        self.assertEqual(saved, {"mcp_servers": ["linear"], "blueprint": True, "pulsars": []})
         self.assertEqual([entry["action"] for entry in self.activity_entries()], [f"install-{step}" for step in STEPS])
 
     def test_an_invalid_blueprint_is_installed_bare_once_asked(self):
@@ -566,6 +569,135 @@ previews:
         self.assertFalse((self.mcp_proto_tokens / "shop.env").exists())
         message = {step["name"]: step for step in json.loads(result.stdout)["steps"]}["mcp-tokens"]["message"]
         self.assertIn("missing: NEBULA_MCP_LINEAR", message)
+
+    # --- nebula proto install: Pulsars and request of a Privileged Proto (ticket #181) --------------------------
+
+    PULSARS_BLUEPRINT = """\
+version: 1
+pulsars:
+  - name: nightly
+    kind: shell
+    schedule: "*-*-* 03:00:00"
+    command: "npm test"
+  - name: review
+    kind: claude
+    schedule: "Mon *-*-* 09:00:00"
+    prompt: |
+      Review the open issues.
+      Say what to do first.
+privileged:
+  reason: "It runs a Docker in Docker for its tests"
+"""
+
+    def test_plan_checks_the_schedule_of_each_pulsar_with_systemd(self):
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT)
+        check = self.plan("shop")["blueprint"]["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual([(pulsar["name"], pulsar["kind"], pulsar["schedule"]) for pulsar in check["blueprint"]["pulsars"]],
+                         [("nightly", "shell", "*-*-* 03:00:00"), ("review", "claude", "Mon *-*-* 09:00:00")])
+        self.assertEqual(check["blueprint"]["pulsars"][1]["prompt"], "Review the open issues.\nSay what to do first.\n")
+        self.assertEqual(check["blueprint"]["privileged"], {"reason": "It runs a Docker in Docker for its tests"})
+        self.assertIn("systemd-analyze calendar -- *-*-* 03:00:00", self.calls())
+
+        result = self.nebula("proto", "install", "shop", "--plan", "--json", FAKE_CALENDAR_INVALID="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = json.loads(result.stdout)["blueprint"]["check"]
+        self.assertFalse(check["valid"])
+        self.assertEqual(check["errors"][0]["key"], "pulsars[0].schedule")
+
+    def test_creates_the_pulsars_paused_unless_ticked_and_asks_for_a_privileged_proto(self):
+        self.open_activity()
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT)
+        result = self.install("shop", {"pulsars": ["nightly"]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statuses(result), {step: "done" for step in STEPS})
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertIn("nightly (enabled), review (paused)", steps["pulsars"]["message"])
+        self.assertIn("waits for the owner", steps["privileged"]["message"])
+
+        pulsars = {pulsar["name"]: pulsar for pulsar in cli_tests.NebulaCliTest.saved_pulsars(self)}
+        self.assertEqual((pulsars["nightly"]["kind"], pulsars["nightly"]["command"], pulsars["nightly"]["schedule"],
+                          pulsars["nightly"]["enabled"], pulsars["nightly"]["modify"]),
+                         ("shell", "npm test", "*-*-* 03:00:00", True, False))
+        self.assertEqual((pulsars["review"]["kind"], pulsars["review"]["prompt"], pulsars["review"]["enabled"]),
+                         ("claude", "Review the open issues.\nSay what to do first.\n", False))
+        # Both schedules written; only the ticked timer started.
+        for instance in ("shop.nightly", "shop.review"):
+            self.assertTrue(cli_tests.NebulaCliTest.timer_dropin(self, instance).is_file())
+        calls = self.calls()
+        self.assertIn("systemctl --user enable --now nebula-pulse@shop.nightly.timer", calls)
+        self.assertFalse(any("nebula-pulse@shop.review.timer" in call and "enable" in call for call in calls))
+
+        # A request that waits, with its reason and the origin blueprint: never granted.
+        state = json.loads(self.privileged_file.read_text())
+        self.assertEqual(state["privileged"], {})
+        self.assertEqual((state["requests"]["shop"]["reason"], state["requests"]["shop"]["origin"]),
+                         ("It runs a Docker in Docker for its tests", "blueprint"))
+        entries = [(entry["action"], entry["origin"], entry["result"]) for entry in self.activity_entries()]
+        self.assertIn(("privileged-request", "blueprint", "succeeded"), entries)
+        self.assertNotIn("privileged-grant", [entry[0] for entry in entries])
+        self.assertNotIn("privileged-approve", [entry[0] for entry in entries])
+        self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"]["pulsars"], ["nightly"])
+        # The output is the result alone: nothing the creation of a Pulsar or the request print.
+        self.assertTrue(result.stdout.lstrip().startswith("{"))
+
+    def test_a_pulsar_ticked_that_the_blueprint_does_not_declare_fails_its_step_alone(self):
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT)
+        result = self.install("shop", {"pulsars": ["ghost"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual(steps["pulsars"]["status"], "failed")
+        self.assertIn("declares no Pulsar ghost", steps["pulsars"]["error"])
+        self.assertEqual(steps["privileged"]["status"], "done")
+        self.assertFalse((self.pulsars / "shop.json").exists())
+
+        retried = self.install("shop", {"pulsars": ["review"]}, "--retry", "pulsars")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        enabled = {pulsar["name"]: pulsar["enabled"] for pulsar in cli_tests.NebulaCliTest.saved_pulsars(self)}
+        self.assertEqual(enabled, {"nightly": False, "review": True})
+
+    def test_a_pulsar_that_cannot_be_created_is_retried_without_creating_the_others_again(self):
+        self.open_activity()
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT)
+        self.pulsars.mkdir(mode=0o700, parents=True)
+        # Taken by hand meanwhile: the Pulsar of that name is kept as it is.
+        (self.pulsars / "shop.json").write_text(json.dumps({"pulsars": [{
+            "name": "review", "kind": "shell", "command": "true", "schedule": "daily", "modify": False,
+            "timeout": 30, "enabled": False}]}))
+        result = self.install("shop", {"pulsars": ["nightly", "review"]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertIn("review (kept)", steps["pulsars"]["message"])
+        pulsars = {pulsar["name"]: pulsar for pulsar in cli_tests.NebulaCliTest.saved_pulsars(self)}
+        self.assertEqual(pulsars["review"]["command"], "true")
+        self.assertTrue(pulsars["nightly"]["enabled"])
+
+    def test_a_request_already_waiting_is_not_asked_again_nor_granted(self):
+        self.open_activity()
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT + "env:\n  - name: TOKEN\n")
+        result = self.install("shop")
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = self.statuses(result)
+        self.assertEqual((steps["env"], steps["pulsars"], steps["privileged"]), ("failed", "skipped", "skipped"))
+        self.assertFalse(self.privileged_file.exists())
+
+        retried = self.install("shop", {"env": {"TOKEN": "x"}}, "--retry", "env")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        requests = json.loads(self.privileged_file.read_text())["requests"]
+        self.assertEqual(list(requests), ["shop"])
+        self.assertEqual([entry["action"] for entry in self.activity_entries()].count("privileged-request"), 1)
+
+    def test_a_bare_installation_creates_no_pulsar_and_asks_for_nothing(self):
+        self.add_blueprint_repository(blueprint=self.PULSARS_BLUEPRINT)
+        result = self.install("shop", {"blueprint": False, "pulsars": ["nightly"]})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        self.assertIn("declares no Pulsar nightly",
+                      {step["name"]: step for step in json.loads(result.stdout)["steps"]}["pulsars"]["error"])
+        bare = self.install("shop", {"pulsars": []}, "--retry", "pulsars")
+        self.assertEqual(bare.returncode, 0, bare.stderr)
+        self.assertFalse((self.pulsars / "shop.json").exists())
+        self.assertFalse(self.privileged_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

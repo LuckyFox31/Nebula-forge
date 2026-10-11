@@ -81,8 +81,11 @@ export type CodeServerState = "running" | "stopped";
 export interface PrivilegeRequest {
   /** Why it needs it, as the one who asked wrote it: one line. */
   reason: string;
-  /** Who asked: a terminal (cli), the Claude session of the Proto (session), its code-server, or the Nursery. */
-  origin: "cli" | "session" | "code-server" | "nursery";
+  /**
+   * Who asked: a terminal (cli), the Claude session of the Proto (session), its code-server, the Nursery, or the
+   * installation of its repository, from its Blueprint (blueprint).
+   */
+  origin: "cli" | "session" | "code-server" | "nursery" | "blueprint";
   /** When, in UTC. */
   at: string;
 }

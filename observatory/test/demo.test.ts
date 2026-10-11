@@ -550,7 +550,8 @@ describe("demo nebula CLI", () => {
     expect(plan.hooks.length).toBeGreaterThan(0);
     expect(plan.blueprint?.check.valid).toBe(true);
     expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
-    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" } };
+    expect(plan.blueprint?.check.blueprint?.pulsars.map((pulsar) => pulsar.name)).toEqual(["nightly-index", "weekly-digest"]);
+    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" }, pulsars: ["nightly-index"] };
     const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection } });
     expect(installed.status).toBe(200);
     expect(((await installed.json()) as { result: InstallResult }).result.complete).toBe(true);
@@ -558,6 +559,12 @@ describe("demo nebula CLI", () => {
     expect(env.variables.map((variable) => variable.name)).toEqual(["SEARCH_API_KEY", "SESSION_SECRET", "PORT"]);
     const { mcp } = await json<{ mcp: { servers: { name: string; missing: boolean }[] } }>("/api/configurations/protos/journal/mcp");
     expect(mcp.servers.find((server) => server.name === "linear")?.missing).toBe(false);
+    // Its Pulsars created, paused unless ticked; its request for a Privileged Proto waiting, never granted.
+    const { pulsars } = await json<PulsarsState>("/api/protos/journal/pulsars");
+    expect(pulsars.map((pulsar) => [pulsar.name, pulsar.enabled])).toEqual([["nightly-index", true], ["weekly-digest", false]]);
+    const { protos } = await json<{ protos: { name: string; privileged: boolean; privileged_request: { origin: string } | null }[] }>("/api/protos");
+    const journal = protos.find((proto) => proto.name === "journal");
+    expect([journal?.privileged, journal?.privileged_request?.origin]).toEqual([false, "blueprint"]);
 
     // An invalid Blueprint: explained, and the Proto installed bare once its step is run again without it.
     const { plan: recipes } = await json<{ plan: InstallPlan }>("/api/repositories/recipes/plan");

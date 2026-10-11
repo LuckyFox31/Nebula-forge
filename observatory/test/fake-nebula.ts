@@ -376,7 +376,7 @@ export function installPlan(fields: Partial<InstallPlan> = {}): InstallPlan {
     reason: null,
     installable: true,
     steps: [...INSTALL_STEPS],
-    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} },
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, pulsars: [] },
     claude_md: { path: "CLAUDE.md", url: "https://github.com/my-protos/notes/blob/3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49/CLAUDE.md" },
     hooks: [{ file: ".claude/settings.json", event: "PostToolUse", matcher: "Edit", type: "command", command: "npm run lint" }],
     plugins: [],

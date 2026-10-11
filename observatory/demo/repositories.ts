@@ -9,7 +9,8 @@ import type { DemoState } from "./state.ts";
 // The repositories of the organization of the Protos in the demo, as nebula proto repositories lists them, and what each
 // brings to its installation, as nebula proto install --plan reads it (spec #174): journal has a valid Blueprint, recipes
 // an invalid one, kanban one of a newer version. An installation creates the Proto and runs its steps, writing the .env
-// and the MCP tokens of the selection, never kept with the installation; the step a repository names fails once, to show
+// and the MCP tokens of the selection, never kept with the installation, creating the Pulsars of the Blueprint, paused
+// unless ticked, and its request for a Privileged Proto, never granted; the step a repository names fails once, to show
 // a step run again.
 
 const ORGANIZATION = "nebula-protos";
@@ -86,6 +87,16 @@ export function seedRepositories(names: string[]): DemoRepository[] {
           ],
           mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A personal key of Linear, to read the issues of the journal." }],
           previews: [{ service: "web", port: 4000, subdomain: "journal" }],
+          pulsars: [
+            { name: "nightly-index", kind: "shell", schedule: "*-*-* 02:30:00", command: "npm run index -- --rebuild" },
+            {
+              name: "weekly-digest",
+              kind: "claude",
+              schedule: "Mon *-*-* 08:00:00",
+              prompt: "Read the notes written this week and write a digest of them in digests/<date>.md:\n- the topics that came back,\n- the open questions,\n- three notes worth reading again.",
+            },
+          ],
+          privileged: { reason: "its search indexes the notes in a container of its own, with Docker in Docker" },
         },
       }),
     },
@@ -186,7 +197,7 @@ export function planInstall(state: DemoState, name: string): InstallPlan {
     reason,
     installable,
     steps: [...INSTALL_STEPS],
-    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} },
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, pulsars: [] },
     ...(installable ? repository.brings : NOTHING),
     blueprint: installable && repository.blueprint ? { path: "nebula.blueprint.yml", url: `${GITHUB}/${name}/blob/${COMMIT}/nebula.blueprint.yml`, check: repository.blueprint } : null,
     mcp_tokens: installable ? planTokens(state, repository) : [],
@@ -219,12 +230,15 @@ function readSelection(input: string): Partial<InstallSelection> {
     throw new DemoError(`the selection read on stdin is no JSON: ${(error as Error).message}`);
   }
   if (typeof given !== "object" || given === null || Array.isArray(given)) throw new DemoError("the selection read on stdin must be a JSON object: see nebula proto install --help");
-  const keys = ["mcp_servers", "blueprint", "env", "mcp_tokens"];
+  const keys = ["mcp_servers", "blueprint", "env", "mcp_tokens", "pulsars"];
   const unknown = Object.keys(given).find((key) => !keys.includes(key));
   if (unknown) throw new DemoError(`unknown key ${unknown} in the selection: it takes ${keys.join(", ")}`);
-  const { mcp_servers: servers, blueprint, env, mcp_tokens: tokens } = given as Record<string, unknown>;
+  const { mcp_servers: servers, blueprint, env, mcp_tokens: tokens, pulsars } = given as Record<string, unknown>;
   if (servers !== undefined && !(Array.isArray(servers) && servers.every((server) => typeof server === "string"))) {
     throw new DemoError("mcp_servers of the selection must be a JSON array of names of MCP servers");
+  }
+  if (pulsars !== undefined && !(Array.isArray(pulsars) && pulsars.every((pulsar) => typeof pulsar === "string" && NAME_PATTERN.test(pulsar)))) {
+    throw new DemoError("pulsars of the selection must be a JSON array of names of Pulsars: those to enable");
   }
   if (blueprint !== undefined && typeof blueprint !== "boolean") throw new DemoError("blueprint of the selection must be true (installed with its Blueprint) or false (bare)");
   if (env !== undefined) {
@@ -245,7 +259,7 @@ function readSelection(input: string): Partial<InstallSelection> {
   return given as Partial<InstallSelection>;
 }
 
-const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens">, (name: string) => string> = {
+const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens" | "pulsars" | "privileged">, (name: string) => string> = {
   clone: (name) => `Cloned ${ORGANIZATION}/${name} into /home/dev/protos/${name}`,
   folder: (name) => `Gave /home/dev/protos/${name} to the containers`,
   trust: (name) => `Trusted /home/dev/protos/${name} for Claude (ADR 0012)`,
@@ -261,6 +275,8 @@ const REQUIRES: Record<InstallStepName, InstallStepName[]> = {
   "mcp-tokens": ["clone"],
   "mcp-servers": ["folder"],
   session: ["folder", "trust", "env", "mcp-tokens", "mcp-servers"],
+  pulsars: ["folder", "env"],
+  privileged: ["clone", "env"],
 };
 
 const NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again";
@@ -315,13 +331,56 @@ function installTokens(state: DemoState, repository: DemoRepository, selection: 
   return missing.length ? `${done}; missing: ${missing.join(", ")}, to set in the Configurations of ${name}, where their servers show them missing` : done;
 }
 
+/** The Blueprint of the repository as the steps after env read it: null when installed bare or without one. */
+function installedBlueprint(repository: DemoRepository, selection: InstallSelection) {
+  if (!selection.blueprint || !repository.blueprint) return null;
+  const check = repository.blueprint;
+  if (!check.valid || !check.blueprint) {
+    throw new DemoError(`the Blueprint of ${repository.name} is invalid: install the Proto without its Blueprint: run this step again with {"blueprint": false} on stdin`);
+  }
+  return check.blueprint;
+}
+
+/** The step pulsars, as the real CLI runs it: the Pulsars of the Blueprint, paused unless ticked. */
+function installPulsars(state: DemoState, repository: DemoRepository, selection: InstallSelection): string {
+  const name = repository.name;
+  const blueprint = installedBlueprint(repository, selection);
+  const declared = blueprint?.pulsars ?? [];
+  const unknown = selection.pulsars.find((pulsar) => !declared.some((each) => each.name === pulsar));
+  if (unknown) throw new DemoError(`the Blueprint of ${name} declares no Pulsar ${unknown}: tick only those it declares`);
+  if (declared.length === 0) return blueprint ? "No Pulsar in its Blueprint: none created" : "No Blueprint: no Pulsar created";
+  const done = declared.map((pulsar) => {
+    if (state.pulsars.some((each) => each.proto === name && each.name === pulsar.name)) return `${pulsar.name} (kept)`;
+    const enabled = selection.pulsars.includes(pulsar.name);
+    state.pulsars.push(
+      pulsar.kind === "shell"
+        ? { proto: name, name: pulsar.name, kind: "shell", command: pulsar.command, schedule: pulsar.schedule, modify: false, timeout: 30, enabled }
+        : { proto: name, name: pulsar.name, kind: "claude", prompt: pulsar.prompt, schedule: pulsar.schedule, modify: false, timeout: 30, max_turns: 50, model: "default", enabled },
+    );
+    return `${pulsar.name} (${enabled ? "enabled" : "paused"})`;
+  });
+  return `Created the Pulsars ${done.join(", ")}`;
+}
+
+/** The step privileged, as the real CLI runs it: a request with the reason of the Blueprint, never granted. */
+function installPrivileged(state: DemoState, repository: DemoRepository, selection: InstallSelection, now: number): string {
+  const name = repository.name;
+  const blueprint = installedBlueprint(repository, selection);
+  if (!blueprint?.privileged) return blueprint ? "Its Blueprint asks for no Privileged Proto" : "No Blueprint: nothing asked";
+  const proto = state.protos.find((candidate) => candidate.name === name)!;
+  if (proto.privileged) return `${name} is a Privileged Proto already: nothing asked`;
+  if (proto.privileged_request?.reason === blueprint.privileged.reason) return `A request to make ${name} a Privileged Proto waits already for the owner, in the Observatory`;
+  proto.privileged_request = { reason: blueprint.privileged.reason, origin: "blueprint", at: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z") };
+  return `Asked for ${name} to become a Privileged Proto: the request waits for the owner, who approves or refuses it in the Observatory, with the password`;
+}
+
 /**
  * nebula proto install --accept, or --retry of a step: creates the Proto (create), then runs the steps; the one the
  * repository names fails the first time. Gives the result, which the demo CLI prints, with the exit status 7 when a step
  * failed.
  */
 export function install(state: DemoState, name: string, retry: string | undefined, input: string, now: number, create: (name: string) => void): InstallResult {
-  const selection: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, ...readSelection(input) };
+  const selection: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, pulsars: [], ...readSelection(input) };
   let result: InstallResult;
   let chosen: Set<string>;
   const repository = findRepository(state, name);
@@ -364,6 +423,8 @@ export function install(state: DemoState, name: string, retry: string | undefine
         let message: string;
         if (step.name === "env") message = installEnv(state, repository, selection, now);
         else if (step.name === "mcp-tokens") message = installTokens(state, repository, selection);
+        else if (step.name === "pulsars") message = installPulsars(state, repository, selection);
+        else if (step.name === "privileged") message = installPrivileged(state, repository, selection, now);
         else message = MESSAGES[step.name](name);
         if (step.name === "clone" && repository.brings.mcp_servers.length) {
           state.mcp[name] = Object.fromEntries(repository.brings.mcp_servers.map((server) => [server.name, server.config]));

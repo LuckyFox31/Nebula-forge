@@ -7,6 +7,7 @@ import type { ProtoBlueprint } from "../../shared/blueprint";
 import { mcpPath, type McpConfig } from "../../shared/mcp";
 import { SECRET_STEPS, type InstallPlan, type InstallResult, type InstallSelection, type InstallStepName, type PlanToken, type Repository } from "../../shared/repositories";
 import BlueprintReviewCard from "@/components/repositories/BlueprintReviewCard.vue";
+import InstallPulsarsCard from "@/components/repositories/InstallPulsarsCard.vue";
 import InstallValuesCard from "@/components/repositories/InstallValuesCard.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +37,7 @@ const error = ref("");
 const failure = ref("");
 const busy = ref(false);
 const password = ref("");
-const selection = ref<InstallSelection>({ mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} });
+const selection = ref<InstallSelection>({ mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, pulsars: [] });
 /** Installed bare: its Blueprint is not read; always so when it is invalid. */
 const bare = ref(false);
 const env = ref<Record<string, string>>({});
@@ -51,6 +52,9 @@ const planBare = computed(() => bare.value || (planBlueprint.value !== null && !
 /** The variables the review asks for: none when installed bare or without a Blueprint. */
 const planVariables = computed(() => (planBare.value ? null : (planBlueprint.value?.check.blueprint?.env ?? null)));
 const planMissing = computed(() => missingVariables(planVariables.value ?? [], env.value));
+/** What the Blueprint declares that acts on its own: none when installed bare. */
+const planPulsars = computed(() => (planBare.value ? null : (planBlueprint.value?.check.blueprint?.pulsars ?? null)));
+const planPrivileged = computed(() => (planBare.value ? null : (planBlueprint.value?.check.blueprint?.privileged ?? null)));
 
 /** The steps that take values the CLI never kept, still to run. */
 const pendingSecret = computed(() =>
@@ -126,12 +130,13 @@ function reviewedSelection(): InstallSelection {
     blueprint: !planBare.value,
     env: planVariables.value ? selectedEnv(planVariables.value, env.value) : {},
     mcp_tokens: selectedTokens(plan.value?.mcp_tokens ?? [], tokenValues.value),
+    pulsars: planPulsars.value ? selection.value.pulsars.filter((pulsar) => planPulsars.value!.some((each) => each.name === pulsar)) : [],
   };
 }
 
 /** The selection to run a step again: what was reviewed here, and the values asked again for the steps that take them. */
 function retrySelection(): Partial<InstallSelection> {
-  const given: Partial<InstallSelection> = installedHere.value ? { mcp_servers: selection.value.mcp_servers, blueprint: !planBare.value } : {};
+  const given: Partial<InstallSelection> = installedHere.value ? { mcp_servers: selection.value.mcp_servers, blueprint: !planBare.value, pulsars: reviewedSelection().pulsars } : {};
   if (pendingSecret.value.includes("env")) {
     given.blueprint = !retryBare.value;
     given.env = retryVariables.value ? selectedEnv(retryVariables.value, env.value) : {};
@@ -210,6 +215,7 @@ onMounted(load);
       <template v-if="plan.installable && result === null">
         <BlueprintReviewCard v-model:bare="bare" :blueprint="planBlueprint" />
         <InstallValuesCard v-model:env="env" v-model:token-values="tokenValues" :variables="planVariables" :tokens="plan.mcp_tokens" />
+        <InstallPulsarsCard v-model:enabled="selection.pulsars" :pulsars="planPulsars" :privileged="planPrivileged" />
 
         <Card class="card-elevated">
           <CardHeader>
