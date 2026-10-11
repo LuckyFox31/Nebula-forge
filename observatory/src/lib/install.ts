@@ -1,6 +1,6 @@
 import type { BlueprintVariable } from "../../shared/blueprint";
 import type { McpConfig } from "../../shared/mcp";
-import type { PlanToken } from "../../shared/repositories";
+import type { PlanPreview, PlanToken, SelectedPreview } from "../../shared/repositories";
 
 // The values the review screen of an installation asks for (spec #174): the variables of the Blueprint of the repository
 // and the MCP tokens of its servers. They go to the CLI once, in the selection, never kept by Nebula: running their step
@@ -49,4 +49,40 @@ export function missingTokens(mcp: McpConfig, described: { name: string; descrip
     servers: names,
     global: false,
   }));
+}
+
+/** A Preview of the Blueprint as the review shows it: ticked or not, on the subdomain its owner may change. */
+export interface PreviewChoice {
+  service: string;
+  port: number | null;
+  /** The one the plan suggests. */
+  suggested: string;
+  subdomain: string;
+  ticked: boolean;
+}
+
+/** accept: the ceiling the Blueprint suggests; change: the size typed; refuse: the default ceiling of Nebula. */
+export type MemoryMode = "accept" | "change" | "refuse";
+
+/** The Previews the form starts with: each ticked, on its suggested subdomain. */
+export function initialPreviews(previews: PlanPreview[]): PreviewChoice[] {
+  return previews.map((preview) => ({ service: preview.service, port: preview.port, suggested: preview.subdomain, subdomain: preview.subdomain, ticked: true }));
+}
+
+/** The Previews the selection gives: true when each is ticked on its suggested subdomain, else those ticked. */
+export function selectedPreviews(choices: PreviewChoice[]): true | SelectedPreview[] {
+  if (choices.every((choice) => choice.ticked && choice.subdomain.trim() === choice.suggested)) return true;
+  return choices
+    .filter((choice) => choice.ticked)
+    .map((choice) => ({ service: choice.service, subdomain: choice.subdomain.trim() === choice.suggested ? null : choice.subdomain.trim() }));
+}
+
+/** The Previews ticked, each with the subdomain it would be exposed on: what the CLI checks before the installation. */
+export function checkedPreviews(choices: PreviewChoice[]): SelectedPreview[] {
+  return choices.filter((choice) => choice.ticked).map((choice) => ({ service: choice.service, subdomain: choice.subdomain.trim() }));
+}
+
+/** The ceiling of memory the selection gives. */
+export function selectedMemory(mode: MemoryMode, size: string): boolean | string {
+  return mode === "accept" ? true : mode === "refuse" ? false : size.trim();
 }

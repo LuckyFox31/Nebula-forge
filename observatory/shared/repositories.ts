@@ -17,7 +17,20 @@ export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
  * The tickets that follow add theirs (the .env and the MCP tokens before the session; the ceiling of memory, the
  * compose, the Previews, the Pulsars and the request for a Privileged Proto after it), each with its action.
  */
-export const INSTALL_STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "pulsars", "privileged"] as const;
+export const INSTALL_STEPS = [
+  "clone",
+  "folder",
+  "trust",
+  "env",
+  "mcp-tokens",
+  "mcp-servers",
+  "session",
+  "memory-limit",
+  "compose",
+  "previews",
+  "pulsars",
+  "privileged",
+] as const;
 export type InstallStepName = (typeof INSTALL_STEPS)[number];
 
 /** pending: not run yet; done; failed; skipped: waits for a step that did not end. */
@@ -78,8 +91,36 @@ export interface InstallSelection {
   env: Record<string, string>;
   /** The values of the MCP tokens by name, the Proto's alone (ADR 0022). */
   mcp_tokens: Record<string, string>;
+  /** true: the ceiling of memory its Blueprint suggests; false: refused, the default ceiling of Nebula; else a size. */
+  memory_max: boolean | string;
+  /** true: every Preview of its Blueprint on its suggested subdomain; else those to expose, on the subdomain given. */
+  previews: true | SelectedPreview[];
   /** The Pulsars of its Blueprint to enable: the others are created paused, none runs before it is read. */
   pulsars: string[];
+}
+
+/** A Preview of its Blueprint the selection exposes: on the subdomain given, else on its suggested one. */
+export interface SelectedPreview {
+  service: string;
+  subdomain?: string | null;
+}
+
+/** A Preview of the Blueprint of a repository, on the subdomain it suggests, checked against this Nebula. */
+export interface PlanPreview {
+  service: string;
+  /** The port it listens on inside its container; null: the one the service declares. */
+  port: number | null;
+  /** Its own in the Blueprint, else the name of the Proto for the first Preview, <proto>-<service> after. */
+  subdomain: string;
+  /** Why nebula proto expose would refuse it: reserved, taken by another Proto or its Previews; null when free. */
+  subdomain_error: string | null;
+}
+
+/** The selection checked against the state of Nebula, as nebula proto install --check --json gives it. */
+export interface SelectionCheck {
+  proto: string;
+  previews: { service: string; subdomain: string; subdomain_error: string | null }[];
+  memory_max_error: string | null;
 }
 
 /** The steps that take values of the selection the CLI never saves: run again, they need them given again. */
@@ -163,4 +204,12 @@ export interface InstallPlan {
   blueprint: PlanBlueprint | null;
   /** The tokens its MCP servers reference, then those its Blueprint declares alone. */
   mcp_tokens: PlanToken[];
+  /** The Previews of its valid Blueprint, each on its suggested subdomain; empty otherwise. */
+  previews: PlanPreview[];
+  /** A Preview is served on https://<subdomain>.<domain>. */
+  domain: string;
+  /** The ceiling of memory its Blueprint suggests; null without one. */
+  memory_max: string | null;
+  /** Why nebula proto limit would refuse it on this server; null otherwise. */
+  memory_max_error: string | null;
 }

@@ -12,7 +12,7 @@ import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint 
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
-import { addProtoRepository, install, listRepositories, planInstall } from "./repositories.ts";
+import { addProtoRepository, checkInstall, install, listRepositories, planInstall } from "./repositories.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -36,7 +36,7 @@ export function readsOnly(args: string[]): boolean {
     words.slice(0, 3).join(" ") === "proto env reveal" ||
     words.slice(0, 3).join(" ") === "proto blueprint show" ||
     ["proto list", "proto repositories", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
-    (command === "proto install" && args.includes("--plan")) ||
+    (command === "proto install" && (args.includes("--plan") || args.includes("--check"))) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
@@ -63,7 +63,18 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return json(listRepositories(state));
     case "proto install":
       if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
-      return json(install(state, names[0]!, option("retry"), input, now, (name) => createProto(state, name)));
+      if (flags.includes("--check")) return json(checkInstall(state, names[0]!, input));
+      return json(
+        install(state, names[0]!, option("retry"), input, now, {
+          create: (name) => createProto(state, name),
+          limit: (name, bytes) => limit(state, name, bytes),
+          expose: (name, service, subdomain, port) => {
+            const proto = findProto(state, name);
+            if (!proto.ports[service]) proto.ports[service] = [port];
+            expose(state, name, service, subdomain, port);
+          },
+        }),
+      );
     case "proto start":
     case "proto stop":
     case "proto restart": {

@@ -112,6 +112,9 @@ const VERBS: Record<ActivityAction, Verb> = {
   "install-mcp-tokens": "install",
   "install-mcp-servers": "install",
   "install-session": "install",
+  "install-memory-limit": "install",
+  "install-compose": "install",
+  "install-previews": "install",
   "install-pulsars": "install",
   "install-privileged": "install",
 };

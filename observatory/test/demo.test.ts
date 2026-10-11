@@ -18,7 +18,7 @@ import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
 import { declaredButUnset, type ProtoBlueprint, undeclared } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
-import type { InstallPlan, InstallResult, RepositoryList } from "../shared/repositories.ts";
+import type { InstallPlan, InstallResult, RepositoryList, SelectionCheck } from "../shared/repositories.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -551,10 +551,35 @@ describe("demo nebula CLI", () => {
     expect(plan.blueprint?.check.valid).toBe(true);
     expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
     expect(plan.blueprint?.check.blueprint?.pulsars.map((pulsar) => pulsar.name)).toEqual(["nightly-index", "weekly-digest"]);
-    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" }, pulsars: ["nightly-index"] };
+    // Its second Preview is suggested on the subdomain of a Preview of atlas: told, refused, then given another.
+    expect(plan.previews.map((preview) => [preview.service, preview.subdomain, preview.subdomain_error !== null])).toEqual([
+      ["web", "journal", false],
+      ["api", "atlas", true],
+    ]);
+    expect(plan.memory_max).toBe("2G");
+    const taken = { previews: [{ service: "web" }, { service: "api", subdomain: "atlas" }] };
+    const checked = await request("/api/repositories/journal/check", { method: "POST", body: { selection: taken } });
+    expect(((await checked.json()) as { check: SelectionCheck }).check.previews[0]?.subdomain_error).toContain("atlas");
+    const free = { previews: [{ service: "web" }, { service: "api", subdomain: "journal-api" }], memory_max: "3G" };
+    const freed = await request("/api/repositories/journal/check", { method: "POST", body: { selection: free } });
+    expect(((await freed.json()) as { check: SelectionCheck }).check).toEqual({
+      proto: "journal",
+      previews: [{ service: "api", subdomain: "journal-api", subdomain_error: null }],
+      memory_max_error: null,
+    });
+    const refused = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection: { ...taken, mcp_servers: [] } } });
+    expect(refused.status).toBe(502);
+    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" }, ...free, pulsars: ["nightly-index"] };
     const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection } });
     expect(installed.status).toBe(200);
     expect(((await installed.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const { protos } = await json<{
+      protos: { name: string; status: string; previews: { url: string }[]; memory: { limit: number }; privileged: boolean; privileged_request: { origin: string } | null }[];
+    }>("/api/protos");
+    const journal = protos.find((proto) => proto.name === "journal")!;
+    expect(journal.status).toBe("running");
+    expect(journal.previews.map((preview) => preview.url)).toEqual(["https://journal.example.com", "https://journal-api.example.com"]);
+    expect(journal.memory.limit).toBe(3 * 2 ** 30);
     const { env } = await json<{ env: { variables: { name: string }[] } }>("/api/protos/journal/env");
     expect(env.variables.map((variable) => variable.name)).toEqual(["SEARCH_API_KEY", "SESSION_SECRET", "PORT"]);
     const { mcp } = await json<{ mcp: { servers: { name: string; missing: boolean }[] } }>("/api/configurations/protos/journal/mcp");
@@ -562,9 +587,7 @@ describe("demo nebula CLI", () => {
     // Its Pulsars created, paused unless ticked; its request for a Privileged Proto waiting, never granted.
     const { pulsars } = await json<PulsarsState>("/api/protos/journal/pulsars");
     expect(pulsars.map((pulsar) => [pulsar.name, pulsar.enabled])).toEqual([["nightly-index", true], ["weekly-digest", false]]);
-    const { protos } = await json<{ protos: { name: string; privileged: boolean; privileged_request: { origin: string } | null }[] }>("/api/protos");
-    const journal = protos.find((proto) => proto.name === "journal");
-    expect([journal?.privileged, journal?.privileged_request?.origin]).toEqual([false, "blueprint"]);
+    expect([journal.privileged, journal.privileged_request?.origin]).toEqual([false, "blueprint"]);
 
     // An invalid Blueprint: explained, and the Proto installed bare once its step is run again without it.
     const { plan: recipes } = await json<{ plan: InstallPlan }>("/api/repositories/recipes/plan");
