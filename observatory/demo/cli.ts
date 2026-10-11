@@ -8,6 +8,7 @@ import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
+import { exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
@@ -33,6 +34,7 @@ export function readsOnly(args: string[]): boolean {
     words.slice(0, 3).join(" ") === "config plugin show" ||
     words.slice(0, 3).join(" ") === "proto env show" ||
     words.slice(0, 3).join(" ") === "proto env reveal" ||
+    words.slice(0, 3).join(" ") === "proto blueprint show" ||
     ["proto list", "proto repositories", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
     (command === "proto install" && args.includes("--plan")) ||
     args.includes("--dry-run") ||
@@ -80,6 +82,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "proto env remove":
       findProto(state, names[0]!);
       return changeEnv(state, words[2]!, names[0]!, names[1]!, option("expect")!, now, input, Number(option("length") ?? 32));
+    case "proto blueprint show":
+      findProto(state, names[0]!);
+      return json(showBlueprint(state, names[0]!));
+    case "proto blueprint export":
+      return exportBlueprint(state, names[0]!, option("expect")!);
     case "proto expose":
       if (flags.includes("--propose")) return json(propose(state, names[0]!, names[1]!));
       return expose(state, names[0]!, names[1]!, option("subdomain")!, Number(option("port")));
@@ -286,6 +293,7 @@ function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   forgetProtoMcp(state, name);
   forgetProtoPlugins(state, name);
   forgetProtoEnv(state, name);
+  forgetProtoBlueprint(state, name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

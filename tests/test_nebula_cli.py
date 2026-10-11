@@ -8519,5 +8519,338 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse(self.env_shown()["restart_needed"])
 
 
+    # --- proto blueprint: the Blueprint of a Proto (ADR 0033) -------------------
+
+    def blueprint(self, *args, **env):
+        return self.nebula("proto", "blueprint", *args, **env)
+
+    def blueprint_shown(self, proto="shop", **env):
+        result = self.blueprint("show", proto, "--json", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def blueprint_check(self, text, proto="shop", **env):
+        (self.protos / proto / "nebula.blueprint.yml").write_text(textwrap.dedent(text))
+        return self.blueprint_shown(proto, **env)["check"]
+
+    BLUEPRINT_TEXT = textwrap.dedent("""\
+        # The Blueprint of shop
+        version: 1
+        env:
+          - name: DATABASE_URL   # where the database is
+            description: |
+              The address of the database.
+              # Not a comment: a line of the description.
+            default: "postgres://app@db:5432/app"
+          - name: SECRET_KEY
+            generate: true
+          - name: STRIPE_KEY
+            description: The key of the test mode of Stripe
+        mcp_tokens:
+        - name: NEBULA_MCP_GITHUB
+          description: >
+            A token of GitHub
+            in read only.
+        previews:
+          - service: web
+            port: 3000
+            subdomain: shop
+          - service: api
+        pulsars:
+          - name: nightly
+            kind: shell
+            schedule: '*-*-* 03:00:00'
+            command: npm test
+          - name: audit
+            kind: claude
+            schedule: daily
+            prompt: |-
+              Audit the dependencies.
+
+              Then say: done.
+        memory_max: 4G
+        privileged:
+          reason: It runs a container on the network of the server
+    """)
+
+    def test_blueprint_show_reads_a_valid_blueprint_as_its_check(self):
+        folder = self.add_proto("shop")
+        (folder / "nebula.blueprint.yml").write_text(self.BLUEPRINT_TEXT)
+        shown = self.blueprint_shown()
+        self.assertEqual(shown["proto"], "shop")
+        self.assertEqual(shown["path"], str(folder / "nebula.blueprint.yml"))
+        self.assertEqual(shown["sha256"], self.sha256(folder / "nebula.blueprint.yml"))
+        self.assertEqual(shown["check"], {
+            "valid": True, "version": 1, "newer": False, "errors": [], "ignored": [],
+            "blueprint": {
+                "version": 1,
+                "env": [
+                    {"name": "DATABASE_URL", "mode": "default", "default": "postgres://app@db:5432/app",
+                     "description": "The address of the database.\n# Not a comment: a line of the description.\n"},
+                    {"name": "SECRET_KEY", "description": None, "mode": "generate", "default": None},
+                    {"name": "STRIPE_KEY", "description": "The key of the test mode of Stripe", "mode": "provide",
+                     "default": None},
+                ],
+                "mcp_tokens": [{"name": "NEBULA_MCP_GITHUB", "description": "A token of GitHub in read only.\n"}],
+                "previews": [{"service": "web", "port": 3000, "subdomain": "shop"},
+                             {"service": "api", "port": None, "subdomain": None}],
+                "pulsars": [
+                    {"name": "nightly", "kind": "shell", "schedule": "*-*-* 03:00:00", "command": "npm test"},
+                    {"name": "audit", "kind": "claude", "schedule": "daily",
+                     "prompt": "Audit the dependencies.\n\nThen say: done."},
+                ],
+                "memory_max": "4G",
+                "privileged": {"reason": "It runs a container on the network of the server"},
+            },
+        })
+        # Read through a throwaway container without network.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        result = self.blueprint("show", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{folder / 'nebula.blueprint.yml'}: valid\n"
+                                        "3 variables, 1 MCP tokens, 2 Previews, 2 Pulsars\n")
+
+    def test_blueprint_show_without_a_blueprint(self):
+        self.add_proto("shop")
+        self.assertEqual(self.blueprint_shown(), {"proto": "shop", "path": str(self.protos / "shop/nebula.blueprint.yml"),
+                                                  "sha256": "none", "check": None})
+        self.assertIn("shop has no Blueprint", self.blueprint("show", "shop").stdout)
+        result = self.blueprint("show", "nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_blueprint_check_reports_each_error_with_its_line(self):
+        self.add_proto("shop")
+        cases = {
+            # YAML nebula does not read: the first error alone, the Blueprint null.
+            "version: 1\nenv:\n\t- name: A\n": [(3, None, "a tab indents this line")],
+            "version: 1\nenv: [A, B]\n": [(2, None, "no list nor mapping between [ ] or { }")],
+            "version: 1\nenv:\n  - name: &a A\n": [(3, None, "no anchor (&), alias (*) nor tag (!)")],
+            "version: 1\nmemory_max: '4G\n": [(2, None, "a single quote is not closed")],
+            "version: 1\nversion: 2\n": [(2, None, "the key version is given twice")],
+            "version: 1\nenv:\n  - name: A\n   description: B\n": [(4, None, "unexpected indentation")],
+            "version: 1\nenv: A: B\n": [(2, None, "a value holds ': '")],
+            "- version: 1\n": [(1, None, "a Blueprint is a mapping of keys")],
+            "# nothing\n": [(None, None, "a Blueprint is a mapping of keys")],
+            # Its version.
+            "env: []\n": [(None, "version", "a Blueprint starts with its version")],
+            "version: one\n": [(1, "version", "version is a whole number")],
+            "version: 0\n": [(1, "version", "version is a whole number")],
+            # Its entries.
+            "version: 1\nenv: A\n": [(2, "env", "env is a list")],
+            "version: 1\nenv:\n  - A\n": [(3, "env[0]", "each item of env is a mapping")],
+            "version: 1\nenv:\n  - description: no name\n": [(3, "env[0].name", "env[0] needs its name")],
+            "version: 1\nenv:\n  - name: 1A\n": [(3, "env[0].name", "invalid name of variable '1A'")],
+            "version: 1\nenv:\n  - name: A\n    generate: yes\n": [(4, "env[0].generate", "generate is true or false")],
+            "version: 1\nenv:\n  - name: A\n    generate: true\n    default: x\n":
+                [(5, "env[0].default", "either generated or given a default")],
+            "version: 1\nenv:\n  - name: A\n    default: |\n      two\n      lines\n": [(4, "env[0].default", "default is one line")],
+            "version: 1\nenv:\n  - name: A\n  - name: A\n": [(4, "env[1].name", "the variable A is given twice")],
+            "version: 1\nmcp_tokens:\n  - name: GITHUB_TOKEN\n": [(3, "mcp_tokens[0].name", "invalid name of MCP token")],
+            "version: 1\npreviews:\n  - port: 80\n": [(3, "previews[0].service", "previews[0] needs its service")],
+            "version: 1\npreviews:\n  - service: web\n    port: 70000\n": [(4, "previews[0].port", "between 1 and 65535")],
+            "version: 1\npreviews:\n  - service: web\n    subdomain: Shop_1\n": [(4, "previews[0].subdomain", "invalid subdomain")],
+            "version: 1\npreviews:\n  - service: web\n    subdomain: a\n  - service: api\n    subdomain: a\n":
+                [(6, "previews[1].subdomain", "the subdomain a is given twice")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: cron\n    schedule: daily\n":
+                [(4, "pulsars[0].kind", "kind is shell (a command) or claude (a prompt)")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: shell\n    schedule: daily\n":
+                [(3, "pulsars[0].command", "pulsars[0] needs its command")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: claude\n    schedule: daily\n    prompt: Go\n    command: ls\n":
+                [(7, "pulsars[0].command", "a claude Pulsar has a prompt, not a command")],
+            "version: 1\nmemory_max: 50%\n": [(2, "memory_max", "a size, not a share")],
+            "version: 1\nmemory_max: 100M\n": [(2, "memory_max", "too little for a Proto")],
+            "version: 1\nmemory_max: lots\n": [(2, "memory_max", "lots is not a size of memory")],
+            "version: 1\nprivileged: please\n": [(2, "privileged", "privileged is a mapping")],
+            "version: 1\nprivileged:\n  reason: ''\n": [(3, "privileged.reason", "reason is empty")],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                check = self.blueprint_check(text)
+                self.assertFalse(check["valid"])
+                self.assertIsNone(check["blueprint"])
+                self.assertEqual([(error["line"], error["key"]) for error in check["errors"]],
+                                 [(line, key) for line, key, _ in expected])
+                for error, (_, _, message) in zip(check["errors"], expected):
+                    self.assertIn(message, error["message"])
+        result = self.blueprint("show", "shop")
+        self.assertIn("invalid", result.stdout)
+        self.assertIn("error: line 3: reason is empty", result.stdout)
+
+    def test_blueprint_check_ignores_and_reports_the_keys_it_does_not_know(self):
+        self.add_proto("shop")
+        check = self.blueprint_check("""\
+            version: 1
+            guests:
+              - someone@example.com
+            env:
+              - name: A
+                secret: true
+            previews:
+              - service: web
+                public: true
+            privileged:
+              reason: Docker in Docker
+              grant: true
+        """)
+        self.assertTrue(check["valid"])
+        self.assertEqual(check["ignored"], [{"line": 2, "key": "guests"}, {"line": 6, "key": "env[0].secret"},
+                                            {"line": 9, "key": "previews[0].public"},
+                                            {"line": 12, "key": "privileged.grant"}])
+        self.assertEqual(check["blueprint"]["env"], [{"name": "A", "description": None, "mode": "provide", "default": None}])
+        self.assertEqual(check["blueprint"]["privileged"], {"reason": "Docker in Docker"})
+        self.assertIn("ignored: line 2: guests, a key nebula does not know", self.blueprint("show", "shop").stdout)
+
+    def test_blueprint_check_reads_what_it_knows_of_a_newer_version(self):
+        self.add_proto("shop")
+        check = self.blueprint_check("""\
+            version: 3
+            env:
+              - name: A
+                generate: true
+                length: 64
+            volumes:
+              - data
+        """)
+        self.assertTrue(check["valid"])
+        self.assertTrue(check["newer"])
+        self.assertEqual(check["version"], 3)
+        self.assertEqual(check["ignored"], [{"line": 5, "key": "env[0].length"}, {"line": 6, "key": "volumes"}])
+        self.assertEqual(check["blueprint"]["env"], [{"name": "A", "description": None, "mode": "generate", "default": None}])
+        self.assertIn("newer than nebula reads", self.blueprint("show", "shop").stdout)
+
+    def test_blueprint_check_refuses_a_preview_of_a_service_the_compose_file_does_not_have(self):
+        self.add_compose_proto("shop")
+        text = "version: 1\npreviews:\n  - service: web\n  - service: admin-panel\n"
+        check = self.blueprint_check(text, FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}, db={"image": "pg"}))
+        self.assertFalse(check["valid"])
+        self.assertEqual(check["errors"], [{"line": 4, "key": "previews[1].service",
+                                            "message": "no service admin-panel in the compose file of the Proto: its "
+                                                       "services are db, web"}])
+        # Without a compose file Docker Compose reads, the services are not checked.
+        self.add_proto("bare")
+        self.assertTrue(self.blueprint_check(text, proto="bare")["valid"])
+
+    def export(self, *args, proto="shop", expect="none", **env):
+        return self.blueprint("export", proto, "--expect", expect, *args, **env)
+
+    def test_blueprint_export_writes_the_state_of_the_proto_never_a_value_never_committed(self):
+        self.open_activity()
+        folder = self.add_compose_proto("shop")
+        self.assertEqual(self.expose("shop", "web", "--port", "3000", "--subdomain", "shop-web").returncode, 0)
+        self.create_pulsar(name="nightly", command="npm test")
+        result = self.pulsar("create", "shop", "audit", "--claude", "Audit it.\nThen say: done.\n", "--schedule", "daily")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (folder / ".env").write_text("DATABASE_URL=postgres://hidden-db\nAPI_KEY='sk hidden-key'\n")
+        self.mcp_proto_tokens.mkdir(parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_GITHUB="ghp_hidden"\n')
+        self.limits_file.write_text(json.dumps({"memory": {"shop": 4 * 2**30}}))
+        self.log.write_text("")
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Exported the Blueprint of shop to {folder / 'nebula.blueprint.yml'}, not committed", result.stdout)
+        text = (folder / "nebula.blueprint.yml").read_text()
+        self.assertEqual(text, textwrap.dedent("""\
+            # The Blueprint of shop: what another Nebula needs to install it, read once at its installation,
+            # after a review (ADR 0033). Never a value of a secret: give them at the installation.
+            version: 1
+            env:
+              - name: DATABASE_URL
+              - name: API_KEY
+            mcp_tokens:
+              - name: NEBULA_MCP_GITHUB
+            previews:
+              - service: web
+                port: 3000
+                subdomain: shop-web
+            pulsars:
+              - name: audit
+                kind: claude
+                schedule: daily
+                prompt: |
+                  Audit it.
+                  Then say: done.
+              - name: nightly
+                kind: shell
+                schedule: "*-*-* 03:00:00"
+                command: "npm test"
+            memory_max: "4G"
+        """))
+        for value in ("hidden", "ghp_"):
+            self.assertNotIn(value, text + result.stdout)
+        # It reads back as what it exported, every variable to provide.
+        check = self.blueprint_shown(FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}))["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual([variable["mode"] for variable in check["blueprint"]["env"]], ["provide", "provide"])
+        self.assertEqual(check["blueprint"]["pulsars"][0]["prompt"], "Audit it.\nThen say: done.\n")
+        # Written through a throwaway container, by the owner of the folder, mode 660, never committed nor kept out of
+        # git: its author commits it.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        self.assertEqual((folder / "nebula.blueprint.yml").stat().st_mode & 0o777, 0o660)
+        self.assertNotIn("nebula.blueprint.yml", (folder / ".git/info/exclude").read_text())
+        self.assertFalse([call for call in self.calls() if call.startswith("git")])
+        self.assertEqual([(entry["action"], entry["proto"], entry["origin"], entry["result"]) for entry in self.activity_entries()],
+                         [("blueprint-export", "shop", "cli", "succeeded")])
+
+    def test_blueprint_export_of_a_bare_proto(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.export("--origin", "observatory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((folder / "nebula.blueprint.yml").read_text().endswith(
+            "version: 1\nenv: []\nmcp_tokens: []\npreviews: []\npulsars: []\n"))
+        self.assertEqual(self.blueprint_shown()["check"]["blueprint"], {
+            "version": 1, "env": [], "mcp_tokens": [], "previews": [], "pulsars": [], "memory_max": None,
+            "privileged": None})
+        # The Observatory writes its own actions in Activity.
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_blueprint_export_replaces_only_the_blueprint_it_read(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        blueprint.write_text("version: 1\n")
+        read = self.sha256(blueprint)
+        blueprint.write_text("version: 1\nenv: []\n")
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.export(expect=expect)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(blueprint.read_text(), "version: 1\nenv: []\n")
+        blueprint.chmod(0o644)
+        result = self.export(expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pulsars: []", blueprint.read_text())
+        # An existing Blueprint keeps its mode.
+        self.assertEqual(blueprint.stat().st_mode & 0o777, 0o644)
+        self.assertEqual([entry["result"] for entry in self.activity_entries()], ["failed", "failed", "succeeded"])
+        result = self.export(proto="nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_blueprint_export_reads_back_every_prompt_and_command_as_it_is(self):
+        folder = self.add_proto("shop")
+        texts = {
+            "indented": "  starts with spaces\nthen a line",
+            "blanks": "ends with blank lines\n\n\n",
+            "quotes": "say \"yes\" and 'no' # not a comment: really",
+            "unicode": "café: ünïcode — ok",
+            "tabs": "a\ttab\n\tthen an indented line\n",
+            "colon": "key: value\n- not a list\n# not a comment\n",
+            "true": "true",
+            "number": "42",
+        }
+        for name, text in texts.items():
+            result = self.pulsar("create", "shop", name, "--claude", text, "--schedule", "daily")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = self.blueprint_shown()["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual({pulsar["name"]: pulsar["prompt"] for pulsar in check["blueprint"]["pulsars"]}, texts)
+        self.assertIn("prompt: |\n      key: value\n      - not a list\n", (folder / "nebula.blueprint.yml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,15 @@
                                  the same with a random value of letters and digits, never printed
     nebula proto env remove <proto> <name> --expect <sha256> [--origin O]
                                  remove a variable; Activity notes the name of each variable changed, never its value
+    nebula proto blueprint show <proto> [--json]
+                                 check the nebula.blueprint.yml of a Proto, its Blueprint (ADR 0033): its errors with
+                                 their lines, the keys it ignores; in JSON with its SHA-256: see
+                                 nebula proto blueprint --help
+    nebula proto blueprint export <proto> --expect <sha256|none> [--origin O]
+                                 write it from the state of the Proto: its Previews, its Pulsars, the names of the
+                                 variables of its .env, each to provide, of its MCP tokens, its ceiling of memory;
+                                 never a value, only if it is still the file of the SHA-256 (exit status 3 when it
+                                 changed), through a throwaway container, never committed
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -5927,6 +5936,783 @@ def env_input(text):
     return text[:-1] if text.endswith("\n") else text
 
 
+# The Blueprint of a Proto (ADR 0033): nebula.blueprint.yml at the root of its repository, what another Nebula needs to
+# install it: the variables of its .env to provide, its MCP tokens, its Previews, its Pulsars, a ceiling of memory and
+# maybe the reason of a request for a Privileged Proto. Never a value of a secret. Read once, at the installation,
+# after a review; never reconciled with the platform afterwards. Its YAML is a strict subset, read by nebula itself
+# with the standard library: block mappings and sequences, plain and quoted scalars, literal (|) and folded (>) blocks,
+# comments. Anchors, aliases, tags and flow collections other than [] and {} are refused, with the line.
+BLUEPRINT_FILE = "nebula.blueprint.yml"
+BLUEPRINT_VERSION = 1
+BLUEPRINT_KEYS = ("version", "env", "mcp_tokens", "previews", "pulsars", "memory_max", "privileged")
+BLUEPRINT_EXPORT_ACTION = "blueprint-export"
+# The modes of a variable: a value to provide at the installation, a random one, or a default that is no secret.
+BLUEPRINT_ENV_MODES = ("provide", "generate", "default")
+SERVICE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+# A plain scalar nebula writes without quotes: it reads back as the same string, never as a number, a boolean or null.
+YAML_PLAIN = re.compile(r"[A-Za-z_/][A-Za-z0-9_./-]*")
+YAML_SPECIAL = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+YAML_KEY = re.compile(r"""(?P<key>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#:\-?&*!|>%@`{\[\]},][^:]*?|-[^\s:][^:]*?)"""
+                      r"""\s*:(?:\s+(?P<rest>.*)|)""")
+YAML_BLOCK_HEADER = re.compile(r"([|>])(?:([1-9])([+-]?)|([+-])([1-9]?))?")
+BLUEPRINT_JSON_FORMAT = """\
+nebula proto blueprint show --json prints one JSON object. Fields may be added, never renamed nor removed:
+
+  {"proto": "shop",
+   "path": "/home/dev/protos/shop/nebula.blueprint.yml",
+   "sha256": "3f2a...",                     its SHA-256, for --expect; none without it
+   "check": {...}}                          what nebula reads of it, below; null without it
+
+The check of a Blueprint, here and in nebula proto install --plan:
+
+  {"valid": true,                           false with an error: then blueprint is null
+   "version": 1,                            the version it declares; null when it has none
+   "newer": false,                          whether it is of a version newer than nebula reads: what nebula
+                                            knows is read, the rest ignored and listed below
+   "errors": [{"line": 12,                  each error, with its line (null for the whole file)
+               "key": "previews[0].port",   where it is, null for the whole file
+               "message": "..."}],
+   "ignored": [{"line": 3, "key": "color"}], each key nebula does not know, ignored
+   "blueprint": {                           what it declares, each key present
+     "version": 1,
+     "env": [{"name": "DATABASE_URL",
+              "description": "..." | null,
+              "mode": "provide",            provide: a value to give at the installation; generate: a random
+                                            one; default: the default below, no secret
+              "default": "..." | null}],
+     "mcp_tokens": [{"name": "NEBULA_MCP_GITHUB", "description": "..." | null}],
+     "previews": [{"service": "web", "port": 3000 | null, "subdomain": "shop" | null}],
+     "pulsars": [{"name": "nightly", "kind": "shell", "schedule": "*-*-* 03:00:00",
+                  "command": "npm test"}],  a claude Pulsar has a prompt instead of a command
+     "memory_max": "4G" | null,             a ceiling of memory, as nebula proto limit --memory takes it
+     "privileged": {"reason": "..."} | null}}  the reason of a request for a Privileged Proto, never a grant
+"""
+
+
+class BlueprintSyntaxError(Exception):
+    """YAML nebula does not read, at a line."""
+
+    def __init__(self, line, message):
+        super().__init__(message)
+        self.line = line
+
+
+class YamlMap(dict):
+    """A mapping of the YAML of a Blueprint, with the line of each key."""
+
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+        self.lines = {}
+
+
+class YamlList(list):
+    """A sequence of the YAML of a Blueprint, with the line of each item."""
+
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+        self.lines = []
+
+
+def yaml_comment_start(text):
+    """Where the comment of a line starts (a # at its start or after a space, out of a quoted scalar); None without."""
+    quote, index = None, 0
+    while index < len(text):
+        character = text[index]
+        if quote == '"':
+            if character == "\\":
+                index += 1
+            elif character == '"':
+                quote = None
+        elif quote == "'":
+            if character == "'" and text[index + 1:index + 2] == "'":
+                index += 1
+            elif character == "'":
+                quote = None
+        elif character == "#" and (index == 0 or text[index - 1] in " \t"):
+            return index
+        elif character in "\"'" and (index == 0 or text[index - 1] in " \t[{,"):
+            quote = character
+        index += 1
+    return None
+
+
+class YamlReader:
+    """Reads the strict subset of YAML of a Blueprint: what nebula writes, and what a person writes by hand."""
+
+    def __init__(self, text):
+        if "\r" in text.replace("\r\n", "\n"):
+            raise BlueprintSyntaxError(None, "a line ends with a lone carriage return: save it with line feeds")
+        self.lines = text.replace("\r\n", "\n").split("\n")
+        if self.lines[:1] and self.lines[0].startswith("﻿"):
+            self.lines[0] = self.lines[0][1:]
+        self.index = 0
+
+    def content(self, index):
+        """The line without its comment and its trailing spaces."""
+        line = self.lines[index]
+        start = yaml_comment_start(line)
+        return (line if start is None else line[:start]).rstrip()
+
+    def meaningful(self):
+        """The index of the next line that holds something, after blank lines and comments; None at the end."""
+        while self.index < len(self.lines):
+            line = self.lines[self.index]
+            indentation = line[:len(line) - len(line.lstrip(" \t"))]
+            if "\t" in indentation and line.strip():
+                raise BlueprintSyntaxError(self.index + 1, "a tab indents this line: indent with spaces")
+            if self.content(self.index).strip():
+                return self.index
+            self.index += 1
+        return None
+
+    def indent(self, index):
+        line = self.lines[index]
+        return len(line) - len(line.lstrip(" "))
+
+    def document(self):
+        index = self.meaningful()
+        if index is not None and self.content(index) == "---":
+            self.index += 1
+            index = self.meaningful()
+        if index is None:
+            return None
+        value = self.block(self.indent(index))
+        index = self.meaningful()
+        if index is not None:
+            raise BlueprintSyntaxError(index + 1, "unexpected text: check the indentation of this line")
+        return value
+
+    def block(self, indent):
+        index = self.meaningful()
+        text = self.content(index).lstrip()
+        if text == "-" or text.startswith("- "):
+            return self.sequence(indent)
+        return self.mapping(indent)
+
+    def mapping(self, indent):
+        mapping = YamlMap(self.index + 1)
+        while (index := self.meaningful()) is not None:
+            current = self.indent(index)
+            if current < indent:
+                break
+            if current > indent:
+                raise BlueprintSyntaxError(index + 1, "unexpected indentation: align it with the key above")
+            text = self.content(index)[indent:]
+            if text == "-" or text.startswith("- "):
+                raise BlueprintSyntaxError(index + 1, "an item of a list where a key was expected: indent the list "
+                                                      "under its key")
+            match = YAML_KEY.fullmatch(text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "expected key: value")
+            key = self.key(match["key"], index)
+            if key in mapping:
+                raise BlueprintSyntaxError(index + 1, f"the key {key} is given twice")
+            self.index += 1
+            mapping[key] = self.value(match["rest"] or "", indent, index, compact=True)
+            mapping.lines[key] = index + 1
+        return mapping
+
+    def key(self, raw, index):
+        if raw[0] in "\"'":
+            value = self.quoted(raw, index)
+            if not isinstance(value, str):
+                raise BlueprintSyntaxError(index + 1, "expected key: value")
+            return value
+        return raw.rstrip()
+
+    def sequence(self, indent):
+        sequence = YamlList(self.index + 1)
+        while (index := self.meaningful()) is not None:
+            current = self.indent(index)
+            if current < indent:
+                break
+            if current > indent:
+                raise BlueprintSyntaxError(index + 1, "unexpected indentation: align it with the item above")
+            text = self.content(index)[indent:]
+            if not (text == "-" or text.startswith("- ")):
+                break
+            rest = text[1:].lstrip(" ")
+            column = indent + len(text) - len(rest)
+            sequence.lines.append(index + 1)
+            if rest and (YAML_KEY.fullmatch(rest) or rest == "-" or rest.startswith("- ")):
+                # The item starts on the line of its dash: read it as if the dash were a space.
+                line = self.lines[index]
+                self.lines[index] = " " * column + line[column:]
+                sequence.append(self.block(column))
+            else:
+                self.index += 1
+                sequence.append(self.value(rest, indent, index))
+        return sequence
+
+    def value(self, text, indent, index, compact=False):
+        """The value after a key or a dash at indent, on the line index: a scalar, a block below it, or nothing."""
+        text = text.strip()
+        if not text:
+            following = self.meaningful()
+            if following is not None:
+                current = self.indent(following)
+                rest = self.content(following).lstrip()
+                if current > indent:
+                    return self.block(current)
+                # A list may stand at the indentation of its key.
+                if compact and current == indent and (rest == "-" or rest.startswith("- ")):
+                    return self.sequence(indent)
+            return None
+        if text[0] in "|>":
+            return self.block_scalar(text, indent, index)
+        if text[0] in "[{":
+            if text in ("[]", "{}"):
+                return YamlList(index + 1) if text == "[]" else YamlMap(index + 1)
+            raise BlueprintSyntaxError(index + 1, "nebula reads no list nor mapping between [ ] or { }: write it as a "
+                                                  "block, an item or a key on each line")
+        if text[0] in "&*!":
+            raise BlueprintSyntaxError(index + 1, "nebula reads no anchor (&), alias (*) nor tag (!): write the value "
+                                                  "itself")
+        if text[0] in "\"'":
+            return self.quoted(text, index)
+        if text[0] in "@`%" or text in ("?", ":") or text.startswith(("? ", ": ")):
+            raise BlueprintSyntaxError(index + 1, f"{text} starts with a character YAML reserves: quote it")
+        if ": " in text or text.endswith(":"):
+            raise BlueprintSyntaxError(index + 1, "a value holds ': ': quote it, or indent it as a mapping on its own "
+                                                  "line")
+        return self.plain(text)
+
+    @staticmethod
+    def plain(text):
+        if text in ("true", "True", "TRUE"):
+            return True
+        if text in ("false", "False", "FALSE"):
+            return False
+        if text in ("null", "Null", "NULL", "~"):
+            return None
+        if re.fullmatch(r"[-+]?[0-9]+", text):
+            return int(text)
+        return text
+
+    @staticmethod
+    def quoted(text, index):
+        if text[0] == '"':
+            match = re.match(r'"(?:[^"\\]|\\.)*"', text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "a double quote is not closed on its line: close it, or write "
+                                                      "the text as a block (|)")
+            try:
+                value = json.loads(match[0])
+            except ValueError:
+                raise BlueprintSyntaxError(index + 1, "an escape between double quotes that nebula does not read: use "
+                                                      "\\\\, \\\", \\n, \\t or \\uXXXX") from None
+        else:
+            match = re.match(r"'(?:[^']|'')*'", text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "a single quote is not closed on its line: close it, or write "
+                                                      "the text as a block (|)")
+            value = match[0][1:-1].replace("''", "'")
+        if text[match.end():].strip():
+            raise BlueprintSyntaxError(index + 1, "unexpected text after the quoted value")
+        return value
+
+    def block_scalar(self, text, indent, index):
+        """A literal (|) or folded (>) block: its lines below, more indented than its key."""
+        header = YAML_BLOCK_HEADER.fullmatch(text)
+        if not header:
+            raise BlueprintSyntaxError(index + 1, f"unexpected text after {text[0]}: start the block on the next line")
+        style = header[1]
+        explicit = header[2] or header[5]
+        chomping = header[3] or header[4] or ""
+        lines = []
+        block_indent = indent + int(explicit) if explicit else None
+        position = self.index
+        while position < len(self.lines):
+            line = self.lines[position]
+            if not line.strip():
+                lines.append("")
+                position += 1
+                continue
+            current = len(line) - len(line.lstrip(" "))
+            if block_indent is None:
+                if current <= indent:
+                    break
+                block_indent = current
+            if current < block_indent:
+                break
+            lines.append(line[block_indent:])
+            position += 1
+        trailing = 0
+        while lines and lines[-1] == "":
+            lines.pop()
+            trailing += 1
+        self.index = position
+        if style == "|":
+            body = "\n".join(lines)
+        else:
+            # Folded: the lines of a paragraph join with a space, each blank line between two is a line break, and a
+            # more indented line keeps its own.
+            body, previous, blank = "", None, 0
+            for line in lines:
+                if line == "":
+                    blank += 1
+                    continue
+                more = line[:1] == " "
+                if previous is None or blank:
+                    body += "\n" * blank
+                else:
+                    body += "\n" if more or previous == "more" else " "
+                body += line
+                previous, blank = "more" if more else "text", 0
+        if not body:
+            return "\n" * trailing if chomping == "+" else ""
+        if chomping == "-":
+            return body
+        return body + "\n" + ("\n" * trailing if chomping == "+" else "")
+
+
+def read_yaml(text):
+    """The value of the YAML of a Blueprint, its mappings and sequences with their lines; raises BlueprintSyntaxError."""
+    return YamlReader(text).document()
+
+
+def yaml_scalar(value):
+    """A scalar as nebula writes it: plain when it reads back the same, else between double quotes (JSON is YAML)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if YAML_PLAIN.fullmatch(value) and value.lower() not in YAML_SPECIAL:
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def yaml_text(value, indent):
+    """A string after its key at indent: a literal block when it holds lines and reads back as is, else a scalar."""
+    if "\n" in value and value.strip("\n") and not value.startswith((" ", "\n")) and all(
+            line.isprintable() or line == "" for line in value.replace("\t", " ").split("\n")):
+        body = value.rstrip("\n")
+        trailing = len(value) - len(body)
+        chomping = "-" if trailing == 0 else "" if trailing == 1 else "+"
+        lines = [f"{' ' * (indent + 2)}{line}" if line else "" for line in body.split("\n")]
+        lines += [""] * (trailing - 1 if trailing > 1 else 0)
+        return f"|{chomping}\n" + "\n".join(lines)
+    return yaml_scalar(value)
+
+
+def render_blueprint(blueprint, proto=None):
+    """The text of a Blueprint, as nebula writes it: every key nebula knows, in its order, each value read back the same
+    by read_yaml and check_blueprint. A comment on the Proto at its top; no other comment is kept."""
+    lines = []
+    if proto:
+        lines += [f"# The Blueprint of {proto}: what another Nebula needs to install it, read once at its installation,",
+                  "# after a review (ADR 0033). Never a value of a secret: give them at the installation."]
+    lines.append(f"version: {yaml_scalar(blueprint.get('version', BLUEPRINT_VERSION))}")
+
+    def items(key, entries, fields):
+        if not entries:
+            lines.append(f"{key}: []")
+            return
+        lines.append(f"{key}:")
+        for entry in entries:
+            first = True
+            for field in fields:
+                value = entry.get(field)
+                if value is None:
+                    continue
+                prefix = "  - " if first else "    "
+                rendered = yaml_text(value, 4) if isinstance(value, str) else yaml_scalar(value)
+                lines.append(f"{prefix}{field}: {rendered}")
+                first = False
+
+    env = []
+    for variable in blueprint.get("env", []):
+        entry = {"name": variable["name"], "description": variable.get("description")}
+        if variable.get("mode") == "generate":
+            entry["generate"] = True
+        elif variable.get("mode") == "default":
+            entry["default"] = variable.get("default")
+        env.append(entry)
+    items("env", env, ("name", "description", "generate", "default"))
+    items("mcp_tokens", blueprint.get("mcp_tokens", []), ("name", "description"))
+    items("previews", blueprint.get("previews", []), ("service", "port", "subdomain"))
+    items("pulsars", blueprint.get("pulsars", []), ("name", "kind", "schedule", "command", "prompt"))
+    if blueprint.get("memory_max") is not None:
+        lines.append(f"memory_max: {yaml_scalar(blueprint['memory_max'])}")
+    if blueprint.get("privileged") is not None:
+        lines += ["privileged:", f"  reason: {yaml_scalar(blueprint['privileged']['reason'])}"]
+    return "\n".join(lines) + "\n"
+
+
+class BlueprintCheck:
+    """The errors and the ignored keys found while checking a Blueprint."""
+
+    def __init__(self):
+        self.errors = []
+        self.ignored = []
+
+    def error(self, line, key, message):
+        self.errors.append({"line": line, "key": key, "message": message})
+
+    def ignore(self, line, key):
+        self.ignored.append({"line": line, "key": key})
+
+
+def blueprint_entries(check, document, key, known):
+    """The mappings of the list under key, each with its path and the line of each field; unknown fields ignored."""
+    value = document.get(key)
+    line = document.lines.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        check.error(line, key, f"{key} is a list: an item (- ) on each line")
+        return []
+    entries = []
+    for position, entry in enumerate(value):
+        path = f"{key}[{position}]"
+        entry_line = value.lines[position] if position < len(value.lines) else line
+        if not isinstance(entry, dict):
+            check.error(entry_line, path, f"each item of {key} is a mapping: {', '.join(known)}")
+            continue
+        for field in entry:
+            if field not in known:
+                check.ignore(entry.lines.get(field, entry_line), f"{path}.{field}")
+        entries.append((path, entry, entry_line))
+    return entries
+
+
+def blueprint_string(check, entry, field, path, line, required=False, one_line=True):
+    """The string of a field of an entry; None when it is absent, or wrong (an error then)."""
+    value = entry.get(field)
+    line = entry.lines.get(field, line)
+    if value is None:
+        if required:
+            check.error(line, f"{path}.{field}", f"{path} needs its {field}")
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        check.error(line, f"{path}.{field}", f"{field} is a text: quote it")
+        return None
+    value = str(value)
+    if one_line and any(character in value for character in "\n\r\0"):
+        check.error(line, f"{path}.{field}", f"{field} is one line")
+        return None
+    if "\0" in value:
+        check.error(line, f"{path}.{field}", f"{field} holds a null character")
+        return None
+    if required and not value.strip():
+        check.error(line, f"{path}.{field}", f"{field} is empty")
+        return None
+    return value
+
+
+def unique(check, entries, field, what):
+    """Reports each value of field given twice."""
+    seen = set()
+    for path, value, line in entries:
+        if value is None:
+            continue
+        if value in seen:
+            check.error(line, f"{path}.{field}", f"the {what} {value} is given twice")
+        seen.add(value)
+
+
+def check_blueprint_env(check, document):
+    variables, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "env", ("name", "description", "generate", "default")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not ENV_NAME.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid name of variable '{name}': letters, digits and _, not starting with a digit")
+            name = None
+        description = blueprint_string(check, entry, "description", path, line, one_line=False)
+        generate = entry.get("generate")
+        if generate is not None and not isinstance(generate, bool):
+            check.error(entry.lines.get("generate", line), f"{path}.generate", "generate is true or false")
+            generate = None
+        default = entry.get("default")
+        if isinstance(default, bool):
+            check.error(entry.lines.get("default", line), f"{path}.default", "default is a text: quote it")
+            default = None
+        elif default is not None:
+            default = blueprint_string(check, entry, "default", path, line)
+        if generate and default is not None:
+            check.error(entry.lines.get("default", line), f"{path}.default",
+                        "a variable is either generated or given a default, not both")
+        mode = "generate" if generate else "default" if default is not None else "provide"
+        names.append((path, name, entry.lines.get("name", line)))
+        variables.append({"name": name, "description": description, "mode": mode,
+                          "default": default if mode == "default" else None})
+    unique(check, names, "name", "variable")
+    return variables
+
+
+def check_blueprint_tokens(check, document):
+    tokens, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "mcp_tokens", ("name", "description")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not MCP_TOKEN_NAME.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid name of MCP token '{name}': {MCP_TOKEN_PREFIX} then capitals, digits and _, as the "
+                        ".mcp.json of the Proto calls it (${...})")
+            name = None
+        names.append((path, name, entry.lines.get("name", line)))
+        tokens.append({"name": name, "description": blueprint_string(check, entry, "description", path, line,
+                                                                     one_line=False)})
+    unique(check, names, "name", "MCP token")
+    return tokens
+
+
+def check_blueprint_previews(check, document, services):
+    previews, served, subdomains = [], [], []
+    for path, entry, line in blueprint_entries(check, document, "previews", ("service", "port", "subdomain")):
+        service = blueprint_string(check, entry, "service", path, line, required=True)
+        service_line = entry.lines.get("service", line)
+        if service is not None and not SERVICE_NAME.fullmatch(service):
+            check.error(service_line, f"{path}.service", f"invalid name of service '{service}'")
+            service = None
+        if service is not None and services is not None and service not in services:
+            known = ", ".join(sorted(services)) or "none"
+            check.error(service_line, f"{path}.service",
+                        f"no service {service} in the compose file of the Proto: its services are {known}")
+        port = entry.get("port")
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            check.error(entry.lines.get("port", line), f"{path}.port", "port is a number between 1 and 65535")
+            port = None
+        subdomain = blueprint_string(check, entry, "subdomain", path, line)
+        if subdomain is not None and not NAME_PATTERN.fullmatch(subdomain):
+            check.error(entry.lines.get("subdomain", line), f"{path}.subdomain",
+                        f"invalid subdomain '{subdomain}': use 1 to 63 lowercase letters, digits and dashes, starting "
+                        "and ending with a letter or a digit")
+            subdomain = None
+        served.append((path, service, service_line))
+        subdomains.append((path, subdomain, entry.lines.get("subdomain", line)))
+        previews.append({"service": service, "port": port, "subdomain": subdomain})
+    unique(check, served, "service", "service")
+    unique(check, subdomains, "subdomain", "subdomain")
+    return previews
+
+
+def check_blueprint_pulsars(check, document, check_schedules):
+    pulsars, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "pulsars",
+                                               ("name", "kind", "schedule", "command", "prompt")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not NAME_PATTERN.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid Pulsar name '{name}': use 1 to 63 lowercase letters, digits and dashes, starting and "
+                        "ending with a letter or a digit")
+            name = None
+        kind = blueprint_string(check, entry, "kind", path, line, required=True)
+        if kind is not None and kind not in ("shell", "claude"):
+            check.error(entry.lines.get("kind", line), f"{path}.kind", "kind is shell (a command) or claude (a prompt)")
+            kind = None
+        schedule = blueprint_string(check, entry, "schedule", path, line, required=True)
+        if schedule is not None and not schedule.isprintable():
+            check.error(entry.lines.get("schedule", line), f"{path}.schedule", "schedule is one printable line")
+            schedule = None
+        if schedule is not None and check_schedules:
+            try:
+                check_schedule(schedule)
+            except NebulaError as error:
+                check.error(entry.lines.get("schedule", line), f"{path}.schedule", str(error))
+        field, other = ("command", "prompt") if kind == "shell" else ("prompt", "command")
+        text = None
+        if kind is not None:
+            if other in entry:
+                check.error(entry.lines.get(other, line), f"{path}.{other}",
+                            f"a {kind} Pulsar has a {field}, not a {other}")
+            text = blueprint_string(check, entry, field, path, line, required=True, one_line=False)
+        names.append((path, name, entry.lines.get("name", line)))
+        pulsar = {"name": name, "kind": kind, "schedule": schedule}
+        pulsar[field if kind else "command"] = text
+        pulsars.append(pulsar)
+    unique(check, names, "name", "Pulsar")
+    return pulsars
+
+
+def check_blueprint_memory(check, document):
+    if "memory_max" not in document or document["memory_max"] is None:
+        return None
+    value, line = document["memory_max"], document.lines["memory_max"]
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        check.error(line, "memory_max", "memory_max is a size of memory: 512M, 4G...")
+        return None
+    value = str(value).strip()
+    if MEMORY_SHARE.fullmatch(value):
+        check.error(line, "memory_max", "memory_max is a size, not a share of a server it does not know: 512M, 4G...")
+        return None
+    size = parse_memory(value, None) if MEMORY_SIZE.fullmatch(value) else None
+    if size is None:
+        check.error(line, "memory_max", f"{value} is not a size of memory: give one such as 512M, 4G or 4GiB")
+        return None
+    if size < MIN_PROTO_MEMORY:
+        check.error(line, "memory_max", f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
+                                        f"{format_bytes(MIN_PROTO_MEMORY)} at least")
+        return None
+    return value
+
+
+def check_blueprint_privileged(check, document):
+    if "privileged" not in document or document["privileged"] is None:
+        return None
+    value, line = document["privileged"], document.lines["privileged"]
+    if not isinstance(value, dict):
+        check.error(line, "privileged", "privileged is a mapping, with the reason of the request: reason: <why>")
+        return None
+    for field in value:
+        if field != "reason":
+            check.ignore(value.lines.get(field, line), f"privileged.{field}")
+    reason = blueprint_string(check, value, "reason", "privileged", line, required=True)
+    if reason is None:
+        return None
+    try:
+        return {"reason": check_reason(reason)}
+    except NebulaError as error:
+        check.error(value.lines.get("reason", line), "privileged.reason", str(error))
+        return None
+
+
+def check_blueprint(text, services=None, check_schedules=False):
+    """What nebula reads of the text of a Blueprint, as nebula proto blueprint show --json and nebula proto install
+    --plan give it (BLUEPRINT_JSON_FORMAT): valid, its version and whether it is newer than nebula reads, its errors with
+    their lines, the keys it ignores, and the Blueprint itself, each key present, when valid. services, the services of
+    the compose file of the Proto, makes a Preview of another an error; check_schedules checks each Planning with
+    systemd. Never raises on the text."""
+    check = BlueprintCheck()
+    result = {"valid": False, "version": None, "newer": False, "errors": check.errors, "ignored": check.ignored,
+              "blueprint": None}
+    try:
+        document = read_yaml(text)
+    except BlueprintSyntaxError as error:
+        check.error(error.line, None, str(error))
+        return result
+    if not isinstance(document, dict):
+        check.error(getattr(document, "line", None), None,
+                    "a Blueprint is a mapping of keys: version: 1, then env, mcp_tokens, previews, pulsars, memory_max, "
+                    "privileged")
+        return result
+    version = document.get("version")
+    if "version" not in document:
+        check.error(None, "version", f"a Blueprint starts with its version: version: {BLUEPRINT_VERSION}")
+    elif isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        check.error(document.lines["version"], "version", f"version is a whole number: version: {BLUEPRINT_VERSION}")
+    else:
+        result["version"] = version
+        result["newer"] = version > BLUEPRINT_VERSION
+    for key in document:
+        if key not in BLUEPRINT_KEYS:
+            check.ignore(document.lines[key], key)
+    blueprint = {
+        "version": result["version"],
+        "env": check_blueprint_env(check, document),
+        "mcp_tokens": check_blueprint_tokens(check, document),
+        "previews": check_blueprint_previews(check, document, services),
+        "pulsars": check_blueprint_pulsars(check, document, check_schedules),
+        "memory_max": check_blueprint_memory(check, document),
+        "privileged": check_blueprint_privileged(check, document),
+    }
+    check.errors.sort(key=lambda error: (error["line"] is not None, error["line"] or 0))
+    check.ignored.sort(key=lambda ignored: ignored["line"] or 0)
+    if not check.errors:
+        result["valid"] = True
+        result["blueprint"] = blueprint
+    return result
+
+
+def describe_check(check):
+    """The lines a person reads of the check of a Blueprint."""
+    lines = []
+    if check["newer"]:
+        lines.append(f"It is of version {check['version']}, newer than nebula reads ({BLUEPRINT_VERSION}): what nebula "
+                     "knows is read, the rest ignored")
+    for error in check["errors"]:
+        where = f"line {error['line']}: " if error["line"] else ""
+        lines.append(f"error: {where}{error['message']}")
+    for ignored in check["ignored"]:
+        lines.append(f"ignored: line {ignored['line']}: {ignored['key']}, a key nebula does not know")
+    return lines
+
+
+def compose_service_names(folder):
+    """The services of the compose file of the Proto, to check its Previews; None when Docker Compose cannot tell."""
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return None
+    try:
+        return list(compose_services(folder))
+    except (NebulaError, ValueError):
+        return None
+
+
+def show_blueprint(proto, as_json, config):
+    folder = existing_proto(proto, config)
+    text, digest = read_proto_file(folder, BLUEPRINT_FILE)
+    check = None if digest == "none" else check_blueprint(text, compose_service_names(folder))
+    if as_json:
+        print(json.dumps({"proto": proto, "path": str(folder / BLUEPRINT_FILE), "sha256": digest, "check": check},
+                         indent=2))
+        return
+    if check is None:
+        print(f"{proto} has no Blueprint: nebula proto blueprint export {proto} writes it from its state")
+        return
+    blueprint = check["blueprint"]
+    print(f"{folder / BLUEPRINT_FILE}: " + ("valid" if check["valid"] else "invalid"))
+    if blueprint:
+        print(f"{len(blueprint['env'])} variables, {len(blueprint['mcp_tokens'])} MCP tokens, "
+              f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
+    for line in describe_check(check):
+        print(line)
+
+
+def memory_text(size):
+    """A size of memory in bytes as nebula proto limit --memory takes it, in the largest unit that holds it whole."""
+    for unit in ("T", "G", "M", "K"):
+        if size % MEMORY_UNITS[unit] == 0:
+            return f"{size // MEMORY_UNITS[unit]}{unit}"
+    return str(size)
+
+
+def exported_blueprint(proto, folder, config):
+    """The Blueprint of the state of a Proto: its Previews, its Pulsars, the names of the variables of its .env, each to
+    provide, the names of its own MCP tokens, its own ceiling of memory. Never a value; never a Privileged Proto."""
+    exposures = read_exposures(folder)
+    variables = env_variables(read_proto_file(folder, ENV_FILE)[0])
+    limit = read_limits(config).get(proto)
+    pulsars = []
+    for pulsar in sorted(read_pulsars(proto, config), key=lambda pulsar: pulsar["name"]):
+        field = "command" if pulsar["kind"] == "shell" else "prompt"
+        pulsars.append({"name": pulsar["name"], "kind": pulsar["kind"], "schedule": pulsar["schedule"],
+                        field: pulsar[field]})
+    return {
+        "version": BLUEPRINT_VERSION,
+        "env": [{"name": name, "description": None, "mode": "provide", "default": None} for name in variables],
+        "mcp_tokens": [{"name": name, "description": None} for name in sorted(read_tokens(config, proto))],
+        "previews": [{"service": service, "port": preview.port, "subdomain": preview.subdomain}
+                     for service, preview in sorted(exposures.items())],
+        "pulsars": pulsars,
+        "memory_max": None if limit is None else memory_text(limit),
+        "privileged": None,
+    }
+
+
+def export_blueprint(proto, expect, origin, config):
+    """Writes the Blueprint of the state of a Proto in its folder, only if it is still the file of the SHA-256 expect
+    (none: no Blueprint yet). Never committed: its author reads it, then commits it."""
+    try:
+        folder = existing_proto(proto, config)
+        blueprint = exported_blueprint(proto, folder, config)
+        write_proto_file(folder, BLUEPRINT_FILE, render_blueprint(blueprint, proto), expect, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(BLUEPRINT_EXPORT_ACTION, proto, None, origin, str(error), config)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(BLUEPRINT_EXPORT_ACTION, proto, None, origin, None, config)
+    print(f"Exported the Blueprint of {proto} to {folder / BLUEPRINT_FILE}, not committed: "
+          f"{len(blueprint['env'])} variables to provide, {len(blueprint['mcp_tokens'])} MCP tokens, "
+          f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
+    print("No value is in it: read it, mark the variables to generate or give a default that is no secret, then "
+          "commit it")
+
+
 # The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
 # every session of dev, the Nursery and the Pulsars included; or of a Proto, in the .mcp.json of its
 # repository, never committed by nebula. Their tokens are never in them: only ${NEBULA_MCP_...}, whose
@@ -7304,6 +8090,30 @@ def parse_arguments():
         env_change.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
                                 help="who asks, as Activity notes it, with the name of the variable alone: default: "
                                      "cli; the Observatory writes its own actions in Activity")
+    blueprint_parser = actions.add_parser(
+        "blueprint", help="show or export the Blueprint of a Proto (ADR 0033)",
+        epilog=BLUEPRINT_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    blueprint_actions = blueprint_parser.add_subparsers(dest="blueprint_action", required=True)
+    blueprint_show = blueprint_actions.add_parser(
+        "show", help=f"check the {BLUEPRINT_FILE} of a Proto: its errors with their lines, the keys it ignores",
+    )
+    blueprint_show.add_argument("proto")
+    blueprint_show.add_argument("--json", action="store_true", help="print it in JSON, with its SHA-256: see nebula "
+                                                                    "proto blueprint --help")
+    blueprint_export = blueprint_actions.add_parser(
+        "export", help=f"write its {BLUEPRINT_FILE} from its state: its Previews, its Pulsars, the names of its "
+                       "variables and MCP tokens, its ceiling of memory; never a value, never committed",
+    )
+    blueprint_export.add_argument("proto")
+    blueprint_export.add_argument(
+        "--expect", required=True, metavar="SHA256",
+        help="the SHA-256 of the Blueprint as it was read (nebula proto blueprint show --json), or none when there was "
+             "none: exit status 3 when it changed meanwhile, by the session maybe",
+    )
+    blueprint_export.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                  help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
+                                       "actions in Activity")
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -7837,6 +8647,11 @@ def main():
         elif arguments.command == "proto" and arguments.action == "install":
             install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
                     config)
+        elif arguments.command == "proto" and arguments.action == "blueprint":
+            if arguments.blueprint_action == "show":
+                show_blueprint(arguments.proto, arguments.json, config)
+            else:
+                export_blueprint(arguments.proto, arguments.expect, arguments.origin, config)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose" and arguments.propose:

@@ -172,6 +172,9 @@ export function isEnvAction(action: ActivityAction): action is EnvAction {
   return (ENV_ACTIONS as readonly string[]).includes(action);
 }
 
+/** The export of the Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml written from its state: never a value. */
+export const BLUEPRINT_ACTIONS = ["blueprint-export"] as const;
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -214,6 +217,7 @@ export const ACTIVITY_ACTIONS = [
   ...PRIVILEGED_ACTIONS,
   ...RESOURCE_ACTIONS,
   ...ENV_ACTIONS,
+  ...BLUEPRINT_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
   ...INSTALL_ACTIONS,

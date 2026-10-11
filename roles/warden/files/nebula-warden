@@ -222,6 +222,8 @@ PLATFORM_PROTO_ACTIONS = {
     # What a repository brings, its CLAUDE.md included, never approves its own installation (spec #174).
     "install": "a repository is installed as a Proto from the Observatory alone, after the review of the owner",
     "repositories": "the repositories of the organization are listed from the Observatory alone",
+    "blueprint": "the Blueprint of a Proto is exported from the Observatory alone; the session reads and writes "
+                 "nebula.blueprint.yml of its folder itself, and it is read only at an installation, after a review",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")

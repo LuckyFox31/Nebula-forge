@@ -16,6 +16,7 @@ import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
+import type { ProtoBlueprint } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstallPlan, InstallResult, RepositoryList } from "../shared/repositories.ts";
 import { noMetrics } from "./no-metrics.ts";
@@ -322,6 +323,27 @@ describe("demo nebula CLI", () => {
     expect(env).toMatchObject({ restart_needed: false });
     expect(env.variables.some((variable) => variable.name === "API_KEY")).toBe(false);
     expect((await json<{ env: ProtoEnv }>("/api/protos/blog/env")).env).toMatchObject({ sha256: "none", variables: [] });
+  });
+
+  it("shows the Blueprint of a Proto, and exports one from the state of another, never with a value", async () => {
+    const shop = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/shop/blueprint")).blueprint;
+    expect(shop.check).toMatchObject({ valid: true, version: 1 });
+    expect(shop.check?.blueprint?.env.map((variable) => variable.mode)).toEqual(["default", "provide", "generate"]);
+    let blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
+    expect(blog).toMatchObject({ sha256: "none", check: null });
+    const exported = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(exported.status).toBe(200);
+    blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
+    expect(blog.check).toMatchObject({ valid: true });
+    expect(blog.check?.blueprint?.version).toBe(1);
+    const stale = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    const atlas = await request("/api/protos/atlas/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(atlas.status).toBe(200);
+    const written = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/atlas/blueprint")).blueprint;
+    expect(written.check?.blueprint?.env).toEqual([{ name: "MAPBOX_TOKEN", description: null, mode: "provide", default: null }]);
+    expect(JSON.stringify(written)).not.toContain("pk.demo");
   });
 
   it("keeps the tokens of each level apart: a Proto finds the global ones, never those of another Proto", async () => {

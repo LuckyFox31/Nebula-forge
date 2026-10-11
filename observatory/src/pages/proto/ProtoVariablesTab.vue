@@ -5,6 +5,7 @@ import { Dices, Eye, EyeOff, Info, LoaderCircle, Pencil, Plus, RefreshCw, Rotate
 import { toast } from "vue-sonner";
 import type { Proto } from "../../../shared/protos";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import BlueprintCard from "@/components/variables/BlueprintCard.vue";
 import VariableDialog from "@/components/variables/VariableDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,8 @@ import { useEnvStore } from "@/stores/env";
 
 // The variables of a Proto, Blueprint or not: its .env, at the root of its folder. The values are hidden, and revealed
 // one at a time, kept by this tab alone until it is left or read again. Add, edit, generate or remove a variable: the
-// containers read it once recreated, so the tab says "Restart needed", and Nebula restarts nothing by itself.
+// containers read it once recreated, so the tab says "Restart needed", and Nebula restarts nothing by itself. Below,
+// the Blueprint of the Proto (ADR 0033): checked, and exported from its state.
 const props = defineProps<{ proto: Proto }>();
 
 const { t } = useI18n();
@@ -169,6 +171,8 @@ watch(name, load);
         </ul>
       </CardContent>
     </Card>
+
+    <BlueprintCard :proto="name" />
 
     <VariableDialog v-model:open="editing" :proto="name" :variable="edited" />
 
