@@ -33,7 +33,7 @@ DOMAIN = "example.com"
 
 # gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" clones the bare
 # repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
-# creates the folder, like a clone of an empty repository; with flags of git, as nebula skill clones,
+# creates the folder, like a clone of an empty repository, or fails with FAKE_GH_CLONE_FAILS; with flags of git, as nebula skill clones,
 # a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
 # exist or that the token cannot read; "api --method POST orgs/<org>/repos -f name=<name> ..." creates
 # a repository, and fails when FAKE_GH_CREATE_FAILS is set. "api repos/<owner>/<name>/commits/<ref>" prints
@@ -60,6 +60,10 @@ case "$1 $2" in
     echo "GraphQL: Could not resolve to a Repository with the name '$3'." >&2
     exit 1 ;;
   "repo clone")
+    if [ -n "$FAKE_GH_CLONE_FAILS" ]; then
+      echo "$FAKE_GH_CLONE_FAILS" >&2
+      exit 1
+    fi
     repo="$3" folder="$4"
     shift 4
     [ "$1" = "--" ] && shift
@@ -205,7 +209,8 @@ fi
 # "container ls --filter label=nebula.code-server" prints FAKE_CODE_SERVERS, the Protos whose code-server runs;
 # "container inspect" prints the networks of a container, proxy and those it is connected to, or fails
 # like for a missing container when FAKE_NO_TRAEFIK is set. "compose ps --quiet ... <service>" prints the
-# container <proto>-<service>-1 when the service is in FAKE_RUNNING; with FAKE_COMPOSE_UP_JOINS, "compose up"
+# container <proto>-<service>-1 when the service is in FAKE_RUNNING, and "compose ps --quiet --status running" those
+# of every service in it, each started at FAKE_STARTED_AT for "container inspect --format {{.State.StartedAt}}"; with FAKE_COMPOSE_UP_JOINS, "compose up"
 # connects the containers of the services it names to proto-<proto>, as the override of nebula has it.
 # Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
@@ -238,6 +243,11 @@ if [ "$1" = "create" ]; then
 fi
 if [ "$1 $2 $3" = "network ls --quiet" ]; then
   for network in $FAKE_PROJECT_NETWORKS; do echo "$network"; done
+  exit 0
+fi
+if [ "$1 $2 $3 $4" = "container inspect --format {{.State.StartedAt}}" ]; then
+  shift 4
+  for container; do echo "${FAKE_STARTED_AT:-2020-01-01T00:00:00.123456789Z}"; done
   exit 0
 fi
 if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
@@ -398,6 +408,10 @@ case "$1 $2" in
     fi
     printf '%s\\n' "$FAKE_IMAGE_PORTS" ;;
   "compose ps")
+    if [ "$3 $4 $5" = "--quiet --status running" ]; then
+      for service in $FAKE_RUNNING; do echo "$(basename "$PWD")-$service-1"; done
+      exit 0
+    fi
     if [ "$3" = "--quiet" ]; then
       for service in $FAKE_RUNNING; do
         [ "$service" = "$last" ] && echo "$(basename "$PWD")-$service-1"
@@ -508,7 +522,7 @@ sys.exit(subprocess.run(args[index + 1:], env=environment).returncode)
 """
 
 # chown and stat of the containers: "chown -h <uid>:<gid> <path>..." notes the owners in FAKE_OWNERS, one at a time, and
-# "stat -c %u:%g <path>" prints them, else the real ones.
+# "stat -c %u:%g <path>" prints them, else the real ones; "stat -c %a <path>" prints its real mode.
 FAKE_CONTAINER_CHOWN = """\
 #!PYTHON
 import fcntl, json, os, pathlib, sys
@@ -525,10 +539,13 @@ with open(f"{path}.lock", "w") as lock:
 FAKE_CONTAINER_STAT = """\
 #!PYTHON
 import json, os, pathlib, sys
-assert sys.argv[1:3] == ["-c", "%u:%g"], sys.argv
+assert sys.argv[1:3] in (["-c", "%u:%g"], ["-c", "%a"]), sys.argv
 path = pathlib.Path(os.environ["FAKE_OWNERS"])
 owners = json.loads(path.read_text()) if path.exists() else {}
 real = os.lstat(sys.argv[3])
+if sys.argv[2] == "%a":
+    print(format(real.st_mode & 0o7777, "o"))
+    sys.exit(0)
 print(owners.get(os.path.abspath(sys.argv[3]), f"{real.st_uid}:{real.st_gid}"))
 """
 
@@ -790,6 +807,9 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         self.tokens = []
         self.missing = set()
         self.installed = True
+        # The repositories of ORG the installation reaches, as GitHub describes them: GET /installation/repositories
+        # gives them by page, GET /repos/ORG/<name> each one.
+        self.repositories = []
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
     @property
@@ -814,8 +834,17 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
+        path, _, query = self.path.partition("?")
+        parameters = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+        named = [repository for repository in self.server.repositories if f"/repos/{ORG}/{repository['name']}" == path]
         if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
             self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}})
+        elif path == "/installation/repositories":
+            size, page = int(parameters.get("per_page", 30)), int(parameters.get("page", 1))
+            self.answer(200, {"total_count": len(self.server.repositories),
+                              "repositories": self.server.repositories[(page - 1) * size:page * size]})
+        elif named:
+            self.answer(200, named[0])
         else:
             self.answer(404, {"message": "Not Found"})
 
@@ -2865,7 +2894,7 @@ class NebulaCliTest(unittest.TestCase):
         db = sqlite3.connect(self.activity)
         db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
                    "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT, "
-                   "reason TEXT)")
+                   "reason TEXT, variable TEXT)")
         db.commit()
         db.close()
 
@@ -8275,6 +8304,749 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing.conf", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    # --- proto env: the variables of a Proto ------------------------------------
+
+    def proto_env(self, *args, input=None, **env):
+        return subprocess.run([sys.executable, CLI, "proto", "env", *args], capture_output=True, text=True, cwd=self.root,
+                              env={**self.env, **env}, input=input)
+
+    def env_shown(self, proto="shop"):
+        result = self.proto_env("show", proto, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def reveal(self, name, proto="shop"):
+        result = self.proto_env("reveal", proto, name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout[:-1]
+
+    def env_entries(self):
+        db = sqlite3.connect(self.activity)
+        rows = db.execute("SELECT action, proto, origin, result, error, variable FROM activity ORDER BY id").fetchall()
+        db.close()
+        return rows
+
+    ENV_TEXT = textwrap.dedent("""\
+        # The database
+        DATABASE_URL=postgres://app@db:5432/app  # its address
+        export API_KEY='sk $ secret'
+        GREETING="hello \\"world\\" \\$HOME"
+
+        EMPTY=
+        DATABASE_URL=postgres://app@db:5432/other
+    """)
+
+    def test_env_show_lists_the_names_of_the_variables_never_a_value(self):
+        folder = self.add_proto("shop")
+        (folder / ".env").write_text(self.ENV_TEXT)
+        result = self.proto_env("show", "shop", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = json.loads(result.stdout)
+        self.assertEqual(shown["proto"], "shop")
+        self.assertEqual(shown["path"], str(folder / ".env"))
+        self.assertEqual(shown["sha256"], self.sha256(folder / ".env"))
+        self.assertEqual(shown["variables"], [{"name": "DATABASE_URL", "empty": False}, {"name": "API_KEY", "empty": False},
+                                              {"name": "GREETING", "empty": False}, {"name": "EMPTY", "empty": True}])
+        self.assertRegex(shown["changed"], r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+        self.assertFalse(shown["restart_needed"])
+        for value in ("postgres", "secret", "world"):
+            self.assertNotIn(value, result.stdout)
+        # Read through a throwaway container without network, the folder alone mounted.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        result = self.proto_env("show", "shop")
+        self.assertEqual(result.stdout, "DATABASE_URL\nAPI_KEY\nGREETING\nEMPTY (empty)\n")
+
+    def test_env_show_without_an_env(self):
+        self.add_proto("shop")
+        self.assertEqual(self.env_shown(), {"proto": "shop", "path": str(self.protos / "shop/.env"), "sha256": "none",
+                                            "variables": [], "changed": None, "restart_needed": False})
+        self.assertEqual(self.proto_env("show", "shop").stdout, f"shop has no variable in {self.protos / 'shop/.env'}\n")
+        result = self.proto_env("show", "nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_env_reveal_prints_one_value_as_docker_compose_reads_it(self):
+        folder = self.add_proto("shop")
+        (folder / ".env").write_text(self.ENV_TEXT)
+        self.assertEqual(self.reveal("DATABASE_URL"), "postgres://app@db:5432/other")
+        self.assertEqual(self.reveal("API_KEY"), "sk $ secret")
+        self.assertEqual(self.reveal("GREETING"), 'hello "world" $HOME')
+        self.assertEqual(self.reveal("EMPTY"), "")
+        result = self.proto_env("reveal", "shop", "API_KEY", "--json")
+        self.assertEqual(json.loads(result.stdout), {"name": "API_KEY", "value": "sk $ secret"})
+        result = self.proto_env("reveal", "shop", "MISSING")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no variable MISSING", result.stderr)
+
+    def test_env_set_writes_the_value_read_on_stdin_through_a_container_and_keeps_the_other_lines(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", "none", input="first value\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Set SECRET_KEY", result.stdout)
+        self.assertIn("nebula proto restart shop", result.stdout)
+        env = folder / ".env"
+        self.assertEqual(env.read_text(), "SECRET_KEY='first value'\n")
+        # A new .env is readable by the owner of the folder and its group alone; kept out of git.
+        self.assertEqual(env.stat().st_mode & 0o777, 0o660)
+        self.assertEqual((folder / ".git/info/exclude").read_text(), "/.env\n")
+        env.write_text("# keep me\nA=1\nSECRET_KEY=old\nB=2\nSECRET_KEY=older\n")
+        env.chmod(0o640)
+        for value in ("plain-value_1.2", "with space", "it's $HOME \\ \"quoted\"", "", "café #1"):
+            with self.subTest(value=value):
+                result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", self.sha256(env), input=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.reveal("SECRET_KEY"), value)
+                lines = env.read_text().splitlines()
+                self.assertEqual([lines[0], lines[1], lines[3]], ["# keep me", "A=1", "B=2"])
+                self.assertEqual(len(lines), 4)
+        # An existing .env keeps its mode, and is excluded from git once.
+        self.assertEqual(env.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((folder / ".git/info/exclude").read_text(), "/.env\n")
+        # The value never reaches an argument of a process, nor Activity: the name alone.
+        for call in self.raw_calls():
+            self.assertNotIn("first value", call)
+            self.assertNotIn("with space", call)
+        entries = self.env_entries()
+        self.assertEqual(entries[0], ("env-set", "shop", "cli", "succeeded", None, "SECRET_KEY"))
+        self.assertEqual(len(entries), 6)
+        self.assertNotIn("first value", json.dumps(entries))
+
+    def test_env_set_masks_its_value_in_a_failure(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", "none", input="sk-very-secret\n",
+                                FAKE_DOCKER_RUN_FAILS="docker: invalid input sk-very-secret")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid input ***", result.stderr)
+        self.assertNotIn("sk-very-secret", result.stderr + result.stdout + json.dumps(self.env_entries()))
+        self.assertEqual(self.env_entries()[0][:4], ("env-set", "shop", "cli", "failed"))
+
+    def test_env_set_refuses_an_env_changed_since_it_was_read(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\n")
+        read = self.sha256(env)
+        env.write_text("A=2\n")
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.proto_env("set", "shop", "A", "--expect", expect, input="3")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(env.read_text(), "A=2\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", "none")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.env_entries()[0][:4], ("env-set", "shop", "cli", "failed"))
+        self.assertEqual(self.env_entries()[0][5], "A")
+
+    def test_env_set_refuses_a_change_of_the_env_made_while_it_writes(self):
+        # The session writes the .env between the read of nebula and its write: the container checks it again.
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\n")
+        fake_run = self.root / "bin/fake-docker-run"
+        real = fake_run.read_text()
+        fake_run.write_text(real.replace("if host:\n", f"if host and any('cat >' in a for a in args):\n"
+                                                        f"    open({str(env)!r}, 'a').write('B=2\\n')\n"
+                                                        "if host:\n", 1))
+        result = self.proto_env("set", "shop", "A", "--expect", self.sha256(env), input="3")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(env.read_text(), "A=1\nB=2\n")
+
+    def test_env_generate_sets_a_random_value_it_never_prints(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.proto_env("generate", "shop", "DB_PASSWORD", "--expect", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = self.reveal("DB_PASSWORD")
+        self.assertRegex(value, r"^[A-Za-z0-9]{32}$")
+        self.assertNotIn(value, result.stdout + result.stderr)
+        self.assertNotIn(value, "\n".join(self.raw_calls()))
+        env = folder / ".env"
+        result = self.proto_env("generate", "shop", "DB_PASSWORD", "--expect", self.sha256(env), "--length", "20")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        second = self.reveal("DB_PASSWORD")
+        self.assertRegex(second, r"^[A-Za-z0-9]{20}$")
+        self.assertEqual(env.read_text(), f"DB_PASSWORD={second}\n")
+        for length in ("8", "500", "many"):
+            with self.subTest(length=length):
+                self.assertEqual(self.proto_env("generate", "shop", "X", "--expect", "none", "--length", length).returncode, 2)
+        self.assertEqual([entry[:4] + entry[5:] for entry in self.env_entries()],
+                         [("env-generate", "shop", "cli", "succeeded", "DB_PASSWORD")] * 2)
+
+    def test_env_remove_removes_every_line_of_the_variable(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\nB=2\nA=3\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", self.sha256(env), "--origin", "eyepiece")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(env.read_text(), "B=2\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", self.sha256(env))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no variable A", result.stderr)
+        self.assertEqual([entry[:4] for entry in self.env_entries()],
+                         [("env-remove", "shop", "eyepiece", "succeeded"), ("env-remove", "shop", "cli", "failed")])
+
+    def test_env_leaves_activity_to_the_observatory_when_it_asks(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.proto_env("set", "shop", "A", "--expect", "none", "--origin", "observatory", input="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_entries(), [])
+
+    def test_env_refuses_a_bad_name_a_value_of_several_lines_and_a_link(self):
+        folder = self.add_proto("shop")
+        for name in ("1A", "A-B", "A B", "-A"):
+            with self.subTest(name=name):
+                result = self.proto_env("set", "shop", "--expect", "none", "--", name, input="1") if name.startswith("-") \
+                    else self.proto_env("set", "shop", name, "--expect", "none", input="1")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("invalid name of variable", result.stderr)
+        result = self.proto_env("set", "shop", "A", "--expect", "none", input="one\ntwo\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no line break", result.stderr)
+        self.assertFalse((folder / ".env").exists())
+        (self.root / "elsewhere").write_text("A=1\n")
+        (folder / ".env").symlink_to(self.root / "elsewhere")
+        for result in (self.proto_env("show", "shop"), self.proto_env("set", "shop", "A", "--expect", "any", input="2")):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("symbolic link", result.stderr)
+        self.assertEqual((self.root / "elsewhere").read_text(), "A=1\n")
+
+    def test_env_tells_when_running_containers_started_before_its_last_change(self):
+        folder = self.add_compose_proto("shop")
+        (folder / ".env").write_text("A=1\n")
+        self.env.update(FAKE_RUNNING="web", FAKE_STARTED_AT="2020-01-01T00:00:00.5Z")
+        self.assertTrue(self.env_shown()["restart_needed"])
+        self.assertIn("nebula proto restart shop", self.proto_env("show", "shop").stdout)
+        self.env["FAKE_STARTED_AT"] = "2999-01-01T00:00:00Z"
+        self.assertFalse(self.env_shown()["restart_needed"])
+        self.env["FAKE_RUNNING"] = ""
+        self.env["FAKE_STARTED_AT"] = "2020-01-01T00:00:00Z"
+        self.assertFalse(self.env_shown()["restart_needed"])
+
+
+    # --- proto blueprint: the Blueprint of a Proto (ADR 0033) -------------------
+
+    def blueprint(self, *args, **env):
+        return self.nebula("proto", "blueprint", *args, **env)
+
+    def blueprint_shown(self, proto="shop", **env):
+        result = self.blueprint("show", proto, "--json", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def blueprint_check(self, text, proto="shop", **env):
+        (self.protos / proto / "nebula.blueprint.yml").write_text(textwrap.dedent(text))
+        return self.blueprint_shown(proto, **env)["check"]
+
+    BLUEPRINT_TEXT = textwrap.dedent("""\
+        # The Blueprint of shop
+        version: 1
+        env:
+          - name: DATABASE_URL   # where the database is
+            description: |
+              The address of the database.
+              # Not a comment: a line of the description.
+            default: "postgres://app@db:5432/app"
+          - name: SECRET_KEY
+            generate: true
+          - name: STRIPE_KEY
+            description: The key of the test mode of Stripe
+        mcp_tokens:
+        - name: NEBULA_MCP_GITHUB
+          description: >
+            A token of GitHub
+            in read only.
+        previews:
+          - service: web
+            port: 3000
+            subdomain: shop
+          - service: api
+        pulsars:
+          - name: nightly
+            kind: shell
+            schedule: '*-*-* 03:00:00'
+            command: npm test
+          - name: audit
+            kind: claude
+            schedule: daily
+            prompt: |-
+              Audit the dependencies.
+
+              Then say: done.
+        memory_max: 4G
+        privileged:
+          reason: It runs a container on the network of the server
+    """)
+
+    def test_blueprint_show_reads_a_valid_blueprint_as_its_check(self):
+        folder = self.add_proto("shop")
+        (folder / "nebula.blueprint.yml").write_text(self.BLUEPRINT_TEXT)
+        shown = self.blueprint_shown()
+        self.assertEqual(shown["proto"], "shop")
+        self.assertEqual(shown["path"], str(folder / "nebula.blueprint.yml"))
+        self.assertEqual(shown["sha256"], self.sha256(folder / "nebula.blueprint.yml"))
+        self.assertEqual(shown["check"], {
+            "valid": True, "version": 1, "newer": False, "errors": [], "ignored": [],
+            "blueprint": {
+                "version": 1,
+                "env": [
+                    {"name": "DATABASE_URL", "mode": "default", "default": "postgres://app@db:5432/app",
+                     "description": "The address of the database.\n# Not a comment: a line of the description.\n"},
+                    {"name": "SECRET_KEY", "description": None, "mode": "generate", "default": None},
+                    {"name": "STRIPE_KEY", "description": "The key of the test mode of Stripe", "mode": "provide",
+                     "default": None},
+                ],
+                "mcp_tokens": [{"name": "NEBULA_MCP_GITHUB", "description": "A token of GitHub in read only.\n"}],
+                "previews": [{"service": "web", "port": 3000, "subdomain": "shop"},
+                             {"service": "api", "port": None, "subdomain": None}],
+                "pulsars": [
+                    {"name": "nightly", "kind": "shell", "schedule": "*-*-* 03:00:00", "command": "npm test"},
+                    {"name": "audit", "kind": "claude", "schedule": "daily",
+                     "prompt": "Audit the dependencies.\n\nThen say: done."},
+                ],
+                "memory_max": "4G",
+                "privileged": {"reason": "It runs a container on the network of the server"},
+            },
+        })
+        # Read through a throwaway container without network.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        result = self.blueprint("show", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{folder / 'nebula.blueprint.yml'}: valid\n"
+                                        "3 variables, 1 MCP tokens, 2 Previews, 2 Pulsars\n")
+
+    def test_blueprint_show_without_a_blueprint(self):
+        self.add_proto("shop")
+        self.assertEqual(self.blueprint_shown(), {"proto": "shop", "path": str(self.protos / "shop/nebula.blueprint.yml"),
+                                                  "sha256": "none", "check": None, "unexported": []})
+        self.assertIn("shop has no Blueprint", self.blueprint("show", "shop").stdout)
+        result = self.blueprint("show", "nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_blueprint_check_reports_each_error_with_its_line(self):
+        self.add_proto("shop")
+        cases = {
+            # YAML nebula does not read: the first error alone, the Blueprint null.
+            "version: 1\nenv:\n\t- name: A\n": [(3, None, "a tab indents this line")],
+            "version: 1\nenv: [A, B]\n": [(2, None, "no list nor mapping between [ ] or { }")],
+            "version: 1\nenv:\n  - name: &a A\n": [(3, None, "no anchor (&), alias (*) nor tag (!)")],
+            "version: 1\nmemory_max: '4G\n": [(2, None, "a single quote is not closed")],
+            "version: 1\nversion: 2\n": [(2, None, "the key version is given twice")],
+            "version: 1\nenv:\n  - name: A\n   description: B\n": [(4, None, "unexpected indentation")],
+            "version: 1\nenv: A: B\n": [(2, None, "a value holds ': '")],
+            "- version: 1\n": [(1, None, "a Blueprint is a mapping of keys")],
+            "# nothing\n": [(None, None, "a Blueprint is a mapping of keys")],
+            # Its version.
+            "env: []\n": [(None, "version", "a Blueprint starts with its version")],
+            "version: one\n": [(1, "version", "version is a whole number")],
+            "version: 0\n": [(1, "version", "version is a whole number")],
+            # Its entries.
+            "version: 1\nenv: A\n": [(2, "env", "env is a list")],
+            "version: 1\nenv:\n  - A\n": [(3, "env[0]", "each item of env is a mapping")],
+            "version: 1\nenv:\n  - description: no name\n": [(3, "env[0].name", "env[0] needs its name")],
+            "version: 1\nenv:\n  - name: 1A\n": [(3, "env[0].name", "invalid name of variable '1A'")],
+            "version: 1\nenv:\n  - name: A\n    generate: yes\n": [(4, "env[0].generate", "generate is true or false")],
+            "version: 1\nenv:\n  - name: A\n    generate: true\n    default: x\n":
+                [(5, "env[0].default", "either generated or given a default")],
+            "version: 1\nenv:\n  - name: A\n    default: |\n      two\n      lines\n": [(4, "env[0].default", "default is one line")],
+            "version: 1\nenv:\n  - name: A\n  - name: A\n": [(4, "env[1].name", "the variable A is given twice")],
+            "version: 1\nmcp_tokens:\n  - name: GITHUB_TOKEN\n": [(3, "mcp_tokens[0].name", "invalid name of MCP token")],
+            "version: 1\npreviews:\n  - port: 80\n": [(3, "previews[0].service", "previews[0] needs its service")],
+            "version: 1\npreviews:\n  - service: web\n    port: 70000\n": [(4, "previews[0].port", "between 1 and 65535")],
+            "version: 1\npreviews:\n  - service: web\n    subdomain: Shop_1\n": [(4, "previews[0].subdomain", "invalid subdomain")],
+            "version: 1\npreviews:\n  - service: web\n    subdomain: a\n  - service: api\n    subdomain: a\n":
+                [(6, "previews[1].subdomain", "the subdomain a is given twice")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: cron\n    schedule: daily\n":
+                [(4, "pulsars[0].kind", "kind is shell (a command) or claude (a prompt)")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: shell\n    schedule: daily\n":
+                [(3, "pulsars[0].command", "pulsars[0] needs its command")],
+            "version: 1\npulsars:\n  - name: nightly\n    kind: claude\n    schedule: daily\n    prompt: Go\n    command: ls\n":
+                [(7, "pulsars[0].command", "a claude Pulsar has a prompt, not a command")],
+            "version: 1\nmemory_max: 50%\n": [(2, "memory_max", "a size, not a share")],
+            "version: 1\nmemory_max: 100M\n": [(2, "memory_max", "too little for a Proto")],
+            "version: 1\nmemory_max: lots\n": [(2, "memory_max", "lots is not a size of memory")],
+            "version: 1\nprivileged: please\n": [(2, "privileged", "privileged is a mapping")],
+            "version: 1\nprivileged:\n  reason: ''\n": [(3, "privileged.reason", "reason is empty")],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                check = self.blueprint_check(text)
+                self.assertFalse(check["valid"])
+                self.assertIsNone(check["blueprint"])
+                self.assertEqual([(error["line"], error["key"]) for error in check["errors"]],
+                                 [(line, key) for line, key, _ in expected])
+                for error, (_, _, message) in zip(check["errors"], expected):
+                    self.assertIn(message, error["message"])
+        result = self.blueprint("show", "shop")
+        self.assertIn("invalid", result.stdout)
+        self.assertIn("error: line 3: reason is empty", result.stdout)
+
+    def test_blueprint_check_ignores_and_reports_the_keys_it_does_not_know(self):
+        self.add_proto("shop")
+        check = self.blueprint_check("""\
+            version: 1
+            guests:
+              - someone@example.com
+            env:
+              - name: A
+                secret: true
+            previews:
+              - service: web
+                public: true
+            privileged:
+              reason: Docker in Docker
+              grant: true
+        """)
+        self.assertTrue(check["valid"])
+        self.assertEqual(check["ignored"], [{"line": 2, "key": "guests"}, {"line": 6, "key": "env[0].secret"},
+                                            {"line": 9, "key": "previews[0].public"},
+                                            {"line": 12, "key": "privileged.grant"}])
+        self.assertEqual(check["blueprint"]["env"], [{"name": "A", "description": None, "mode": "provide", "default": None}])
+        self.assertEqual(check["blueprint"]["privileged"], {"reason": "Docker in Docker"})
+        self.assertIn("ignored: line 2: guests, a key nebula does not know", self.blueprint("show", "shop").stdout)
+
+    def test_blueprint_check_reads_what_it_knows_of_a_newer_version(self):
+        self.add_proto("shop")
+        check = self.blueprint_check("""\
+            version: 3
+            env:
+              - name: A
+                generate: true
+                length: 64
+            volumes:
+              - data
+        """)
+        self.assertTrue(check["valid"])
+        self.assertTrue(check["newer"])
+        self.assertEqual(check["version"], 3)
+        self.assertEqual(check["ignored"], [{"line": 5, "key": "env[0].length"}, {"line": 6, "key": "volumes"}])
+        self.assertEqual(check["blueprint"]["env"], [{"name": "A", "description": None, "mode": "generate", "default": None}])
+        self.assertIn("newer than nebula reads", self.blueprint("show", "shop").stdout)
+
+    def test_blueprint_check_refuses_a_preview_of_a_service_the_compose_file_does_not_have(self):
+        self.add_compose_proto("shop")
+        text = "version: 1\npreviews:\n  - service: web\n  - service: admin-panel\n"
+        check = self.blueprint_check(text, FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}, db={"image": "pg"}))
+        self.assertFalse(check["valid"])
+        self.assertEqual(check["errors"], [{"line": 4, "key": "previews[1].service",
+                                            "message": "no service admin-panel in the compose file of the Proto: its "
+                                                       "services are db, web"}])
+        # Without a compose file Docker Compose reads, the services are not checked.
+        self.add_proto("bare")
+        self.assertTrue(self.blueprint_check(text, proto="bare")["valid"])
+
+    def export(self, *args, proto="shop", expect="none", **env):
+        return self.blueprint("export", proto, "--expect", expect, *args, **env)
+
+    def test_blueprint_export_writes_the_state_of_the_proto_never_a_value_never_committed(self):
+        self.open_activity()
+        folder = self.add_compose_proto("shop")
+        self.assertEqual(self.expose("shop", "web", "--port", "3000", "--subdomain", "shop-web").returncode, 0)
+        self.create_pulsar(name="nightly", command="npm test")
+        result = self.pulsar("create", "shop", "audit", "--claude", "Audit it.\nThen say: done.\n", "--schedule", "daily")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (folder / ".env").write_text("DATABASE_URL=postgres://hidden-db\nAPI_KEY='sk hidden-key'\n")
+        self.mcp_proto_tokens.mkdir(parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_GITHUB="ghp_hidden"\n')
+        self.limits_file.write_text(json.dumps({"memory": {"shop": 4 * 2**30}}))
+        self.log.write_text("")
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Exported the Blueprint of shop to {folder / 'nebula.blueprint.yml'}, not committed", result.stdout)
+        text = (folder / "nebula.blueprint.yml").read_text()
+        self.assertEqual(text, textwrap.dedent("""\
+            # The Blueprint of shop: what another Nebula needs to install it, read once at its installation,
+            # after a review (ADR 0033). Never a value of a secret: give them at the installation.
+            version: 1
+            env:
+              - name: DATABASE_URL
+              - name: API_KEY
+            mcp_tokens:
+              - name: NEBULA_MCP_GITHUB
+            previews:
+              - service: web
+                port: 3000
+                subdomain: shop-web
+            pulsars:
+              - name: audit
+                kind: claude
+                schedule: daily
+                prompt: |
+                  Audit it.
+                  Then say: done.
+              - name: nightly
+                kind: shell
+                schedule: "*-*-* 03:00:00"
+                command: "npm test"
+            memory_max: "4G"
+        """))
+        for value in ("hidden", "ghp_"):
+            self.assertNotIn(value, text + result.stdout)
+        # It reads back as what it exported, every variable to provide.
+        check = self.blueprint_shown(FAKE_COMPOSE_CONFIG=compose_config(web={"image": "nginx"}))["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual([variable["mode"] for variable in check["blueprint"]["env"]], ["provide", "provide"])
+        self.assertEqual(check["blueprint"]["pulsars"][0]["prompt"], "Audit it.\nThen say: done.\n")
+        # Written through a throwaway container, by the owner of the folder, mode 660, never committed nor kept out of
+        # git: its author commits it.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        self.assertEqual((folder / "nebula.blueprint.yml").stat().st_mode & 0o777, 0o660)
+        self.assertNotIn("nebula.blueprint.yml", (folder / ".git/info/exclude").read_text())
+        self.assertFalse([call for call in self.calls() if call.startswith("git")])
+        self.assertEqual([(entry["action"], entry["proto"], entry["origin"], entry["result"]) for entry in self.activity_entries()],
+                         [("blueprint-export", "shop", "cli", "succeeded")])
+
+    def test_blueprint_export_names_the_pulsars_whose_settings_it_does_not_carry(self):
+        self.add_compose_proto("shop")
+        self.create_pulsar(name="nightly", command="npm test")
+        result = self.pulsar("create", "shop", "audit", "--claude", "Audit it.", "--schedule", "daily", "--model", "sonnet",
+                             "--max-turns", "10", "--timeout", "60")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.pulsar("create", "shop", "lint", "--shell", "npm run lint", "--schedule", "daily", "--timeout", "5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        unexported = [{"pulsar": "audit", "settings": ["model", "max_turns", "timeout"]},
+                      {"pulsar": "lint", "settings": ["timeout"]}]
+        # Told before the export, by show, and by the export itself.
+        self.assertEqual(self.blueprint_shown()["unexported"], unexported)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("The Blueprint does not carry these settings of its Pulsars, which get their default at an "
+                      "installation: audit (model, max_turns, timeout), lint (timeout)", result.stdout)
+        self.assertNotIn("nightly", result.stdout.split("settings of its Pulsars")[1])
+        self.assertEqual(self.blueprint_shown()["unexported"], unexported)
+
+    def test_blueprint_export_of_a_bare_proto(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.export("--origin", "observatory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((folder / "nebula.blueprint.yml").read_text().endswith(
+            "version: 1\nenv: []\nmcp_tokens: []\npreviews: []\npulsars: []\n"))
+        self.assertEqual(self.blueprint_shown()["check"]["blueprint"], {
+            "version": 1, "env": [], "mcp_tokens": [], "previews": [], "pulsars": [], "memory_max": None,
+            "privileged": None})
+        # The Observatory writes its own actions in Activity.
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_blueprint_export_replaces_only_the_blueprint_it_read(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        blueprint.write_text("version: 1\n")
+        read = self.sha256(blueprint)
+        blueprint.write_text("version: 1\nenv: []\n")
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.export(expect=expect)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(blueprint.read_text(), "version: 1\nenv: []\n")
+        blueprint.chmod(0o644)
+        result = self.export(expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pulsars: []", blueprint.read_text())
+        # An existing Blueprint keeps its mode.
+        self.assertEqual(blueprint.stat().st_mode & 0o777, 0o644)
+        self.assertEqual([entry["result"] for entry in self.activity_entries()], ["failed", "failed", "succeeded"])
+        result = self.export(proto="nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_blueprint_export_reads_back_every_prompt_and_command_as_it_is(self):
+        folder = self.add_proto("shop")
+        texts = {
+            "indented": "  starts with spaces\nthen a line",
+            "blanks": "ends with blank lines\n\n\n",
+            "quotes": "say \"yes\" and 'no' # not a comment: really",
+            "unicode": "café: ünïcode — ok",
+            "tabs": "a\ttab\n\tthen an indented line\n",
+            "colon": "key: value\n- not a list\n# not a comment\n",
+            "true": "true",
+            "number": "42",
+        }
+        for name, text in texts.items():
+            result = self.pulsar("create", "shop", name, "--claude", text, "--schedule", "daily")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = self.blueprint_shown()["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual({pulsar["name"]: pulsar["prompt"] for pulsar in check["blueprint"]["pulsars"]}, texts)
+        self.assertIn("prompt: |\n      key: value\n      - not a list\n", (folder / "nebula.blueprint.yml").read_text())
+
+
+    def declare(self, *args, proto="shop", expect="none", input=""):
+        return subprocess.run([sys.executable, CLI, "proto", "blueprint", "declare", proto, *args, "--expect", expect],
+                              capture_output=True, text=True, cwd=self.root, env=self.env, input=input)
+
+    def test_blueprint_declare_creates_the_blueprint_with_the_mode_of_each_variable(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        result = self.declare("SECRET_KEY", "--mode", "generate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Declared SECRET_KEY in {blueprint}, generated at random at the installation; not committed",
+                      result.stdout)
+        result = self.declare("DATABASE_URL", "--mode", "default", "--not-secret", expect=self.sha256(blueprint),
+                              input="postgres://app@db:5432/app\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.declare("STRIPE_KEY", "--description", "The key of the test mode of Stripe",
+                              expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(blueprint.read_text(), textwrap.dedent("""\
+            # The Blueprint of shop: what another Nebula needs to install it, read once at its installation,
+            # after a review (ADR 0033). Never a value of a secret: give them at the installation.
+            version: 1
+            env:
+              - name: SECRET_KEY
+                generate: true
+              - name: DATABASE_URL
+                default: "postgres://app@db:5432/app"
+              - name: STRIPE_KEY
+                description: "The key of the test mode of Stripe"
+            mcp_tokens: []
+            previews: []
+            pulsars: []
+        """))
+        check = self.blueprint_shown()["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual([(variable["name"], variable["mode"], variable["default"]) for variable in check["blueprint"]["env"]],
+                         [("SECRET_KEY", "generate", None), ("DATABASE_URL", "default", "postgres://app@db:5432/app"),
+                          ("STRIPE_KEY", "provide", None)])
+        # Written through a throwaway container, mode 660, commitable and never committed; the default never in an
+        # argument of a process, Activity the name alone.
+        self.assertEqual(blueprint.stat().st_mode & 0o777, 0o660)
+        self.assertFalse((folder / ".git/info/exclude").exists() and
+                         "nebula.blueprint.yml" in (folder / ".git/info/exclude").read_text())
+        self.assertFalse([call for call in self.calls() if call.startswith("git")])
+        for call in self.raw_calls():
+            self.assertNotIn("postgres://", call)
+        entries = self.env_entries()
+        self.assertEqual(entries, [("blueprint-declare", "shop", "cli", "succeeded", None, name)
+                                   for name in ("SECRET_KEY", "DATABASE_URL", "STRIPE_KEY")])
+
+    def test_blueprint_declare_writes_a_default_only_when_marked_as_no_secret(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.declare("API_KEY", "--mode", "default", input="sk_live_hidden\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--not-secret", result.stderr)
+        self.assertNotIn("sk_live_hidden", result.stderr + result.stdout)
+        self.assertFalse((folder / "nebula.blueprint.yml").exists())
+        result = self.declare("API_KEY", "--mode", "generate", "--not-secret")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--not-secret marks the default", result.stderr)
+        # Any other mode reads no value, even given one.
+        result = self.declare("API_KEY", input="sk_live_hidden\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("sk_live_hidden", (folder / "nebula.blueprint.yml").read_text())
+        entries = self.env_entries()
+        self.assertEqual([entry[3] for entry in entries], ["failed", "failed", "succeeded"])
+        self.assertNotIn("sk_live_hidden", json.dumps(entries))
+        for args in (("bad-name",), ()):
+            with self.subTest(args=args):
+                result = self.declare(*args, expect=self.sha256(folder / "nebula.blueprint.yml"))
+                self.assertEqual(result.returncode, 1)
+
+    def test_blueprint_declare_changes_the_mode_of_a_declared_variable_and_keeps_the_rest(self):
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        blueprint.write_text(self.BLUEPRINT_TEXT)
+        result = self.declare("DATABASE_URL", "--mode", "generate", expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = self.blueprint_shown()["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        declared = check["blueprint"]
+        self.assertEqual(declared["env"][0], {
+            "name": "DATABASE_URL", "mode": "generate", "default": None,
+            "description": "The address of the database.\n# Not a comment: a line of the description.\n"})
+        self.assertEqual(len(declared["env"]), 3)
+        self.assertEqual(len(declared["previews"]), 2)
+        self.assertEqual(declared["pulsars"][1]["prompt"], "Audit the dependencies.\n\nThen say: done.")
+        self.assertEqual(declared["memory_max"], "4G")
+        self.assertEqual(declared["privileged"], {"reason": "It runs a container on the network of the server"})
+        self.assertNotIn("postgres://", blueprint.read_text())
+
+    def test_blueprint_declare_from_env_adds_the_missing_names_without_a_value(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        (folder / ".env").write_text("DATABASE_URL=postgres://hidden\nAPI_KEY='sk hidden'\nEMPTY=\n")
+        # Without a Blueprint, it is created.
+        result = self.declare("--from-env")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Declared 3 variables of the .env", result.stdout)
+        self.assertEqual([(variable["name"], variable["mode"]) for variable in self.blueprint_shown()["check"]["blueprint"]["env"]],
+                         [("DATABASE_URL", "provide"), ("API_KEY", "provide"), ("EMPTY", "provide")])
+        self.assertNotIn("hidden", blueprint.read_text())
+        # Then only the names it does not declare yet.
+        blueprint.write_text("version: 1\nenv:\n  - name: API_KEY\n    generate: true\npreviews:\n  - service: web\n")
+        (folder / ".env").write_text("DATABASE_URL=postgres://hidden\nAPI_KEY=x\nNEW_ONE=y\n")
+        result = self.declare("--from-env", expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DATABASE_URL, NEW_ONE", result.stdout)
+        declared = self.blueprint_shown()["check"]["blueprint"]
+        self.assertEqual([(variable["name"], variable["mode"]) for variable in declared["env"]],
+                         [("API_KEY", "generate"), ("DATABASE_URL", "provide"), ("NEW_ONE", "provide")])
+        self.assertEqual(declared["previews"], [{"service": "web", "port": None, "subdomain": None}])
+        # Nothing left to declare: the file stays as it is.
+        text = blueprint.read_text()
+        result = self.declare("--from-env", expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing changed", result.stdout)
+        self.assertEqual(blueprint.read_text(), text)
+        self.assertEqual(self.env_entries(), [("blueprint-declare", "shop", "cli", "succeeded", None, None)] * 3)
+        # A name and --from-env go apart.
+        result = self.declare("API_KEY", "--from-env", expect=self.sha256(blueprint))
+        self.assertEqual(result.returncode, 1)
+
+    def test_blueprint_declare_replaces_only_the_blueprint_it_read(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        blueprint.write_text("version: 1\n")
+        read = self.sha256(blueprint)
+        blueprint.write_text("version: 1\nenv: []\n")
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.declare("API_KEY", expect=expect)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(blueprint.read_text(), "version: 1\nenv: []\n")
+        result = self.declare("--from-env", expect=read)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual([entry[3] for entry in self.env_entries()], ["failed"] * 3)
+        result = self.declare("API_KEY", proto="nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_blueprint_declare_refuses_a_blueprint_it_would_not_write_back_whole(self):
+        folder = self.add_proto("shop")
+        blueprint = folder / "nebula.blueprint.yml"
+        for text, says in (
+            ("version: 1\nenv: oops\n", "is not a valid Blueprint (line 2: env is a list"),
+            ("version: 2\nenv: []\nlater: true\n", "newer than nebula reads"),
+            ("version: 1\ncolor: blue\n", "keys nebula does not know (color)"),
+        ):
+            with self.subTest(text=text):
+                blueprint.write_text(text)
+                result = self.declare("API_KEY", expect=self.sha256(blueprint))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(says, result.stderr)
+                self.assertEqual(blueprint.read_text(), text)
+
+    def test_blueprint_declare_leaves_activity_to_the_observatory_when_it_asks(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.declare("API_KEY", "--origin", "observatory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_entries(), [])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import {
   Database,
   Eraser,
   ExternalLink,
+  FolderGit2,
   HardDrive,
   LayoutDashboard,
   MemoryStick,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Sunrise,
   UsersRound,
+  Variable,
   Zap,
 } from "@lucide/vue";
 
@@ -47,4 +49,6 @@ export const ICONS = {
   configurations: SlidersHorizontal,
   skill: BookMarked,
   mcp: Server,
+  variables: Variable,
+  repository: FolderGit2,
 } as const;

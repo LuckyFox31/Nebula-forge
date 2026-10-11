@@ -15,7 +15,10 @@ import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts"
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
+import type { ProtoEnv } from "../shared/env.ts";
+import { declaredButUnset, type ProtoBlueprint, undeclared } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
+import type { InstallPlan, InstallResult, RepositoryList, SelectionCheck } from "../shared/repositories.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -295,6 +298,82 @@ describe("demo nebula CLI", () => {
     expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
   });
 
+  it("gives the variables of a Proto without their values, reveals one, and sets, generates and removes them", async () => {
+    let { env } = await json<{ env: ProtoEnv }>("/api/protos/shop/env");
+    expect(env.variables.map((variable) => variable.name)).toContain("DATABASE_URL");
+    expect(env.variables.find((variable) => variable.name === "DEBUG")?.empty).toBe(true);
+    expect(JSON.stringify(env)).not.toContain("demo-password");
+    const revealed = await request("/api/protos/shop/env/DATABASE_URL/reveal", { method: "POST" });
+    expect(((await revealed.json()) as { value: string }).value).toContain("demo-password");
+    const set = await request("/api/protos/shop/env/API_KEY", { method: "POST", body: { value: "demo-key", expect: env.sha256 } });
+    expect(set.status).toBe(200);
+    expect(await set.text()).not.toContain("demo-key");
+    const stale = await request("/api/protos/shop/env/API_KEY/remove", { method: "POST", body: { expect: env.sha256 } });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect(env.restart_needed).toBe(true);
+    expect((await request("/api/protos/shop/env/API_KEY/generate", { method: "POST", body: { expect: env.sha256 } })).status).toBe(200);
+    const generated = ((await (await request("/api/protos/shop/env/API_KEY/reveal", { method: "POST" })).json()) as { value: string }).value;
+    expect(generated).toMatch(/^[A-Za-z0-9]{32}$/);
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect((await request("/api/protos/shop/env/API_KEY/remove", { method: "POST", body: { expect: env.sha256 } })).status).toBe(200);
+    expect((await request("/api/protos/shop/restart", { method: "POST" })).status).toBe(200);
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect(env).toMatchObject({ restart_needed: false });
+    expect(env.variables.some((variable) => variable.name === "API_KEY")).toBe(false);
+    expect((await json<{ env: ProtoEnv }>("/api/protos/blog/env")).env).toMatchObject({ sha256: "none", variables: [] });
+  });
+
+  it("shows the Blueprint of a Proto, and exports one from the state of another, never with a value", async () => {
+    const shop = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/shop/blueprint")).blueprint;
+    expect(shop.check).toMatchObject({ valid: true, version: 1 });
+    expect(shop.check?.blueprint?.env.map((variable) => variable.mode)).toEqual(["default", "provide", "generate", "provide"]);
+    // Its Pulsars whose settings an export leaves out, by name.
+    expect(shop.unexported).toEqual([
+      { pulsar: "deps-update", settings: ["model", "timeout", "modify"] },
+      { pulsar: "weekly-report", settings: ["model", "max_turns"] },
+    ]);
+    let blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
+    expect(blog).toMatchObject({ sha256: "none", check: null });
+    const exported = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(exported.status).toBe(200);
+    blog = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/blog/blueprint")).blueprint;
+    expect(blog.check).toMatchObject({ valid: true });
+    expect(blog.check?.blueprint?.version).toBe(1);
+    const stale = await request("/api/protos/blog/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    const atlas = await request("/api/protos/atlas/blueprint/export", { method: "POST", body: { expect: "none" } });
+    expect(atlas.status).toBe(200);
+    const written = (await json<{ blueprint: ProtoBlueprint }>("/api/protos/atlas/blueprint")).blueprint;
+    expect(written.check?.blueprint?.env).toEqual([{ name: "MAPBOX_TOKEN", description: null, mode: "provide", default: null }]);
+    expect(JSON.stringify(written)).not.toContain("pk.demo");
+  });
+
+  it("declares variables in the Blueprint of a Proto, a default only marked as no secret, and tells those its .env lacks", async () => {
+    const read = async (proto: string) => (await json<{ blueprint: ProtoBlueprint }>(`/api/protos/${proto}/blueprint`)).blueprint;
+    const env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    let shop = await read("shop");
+    expect(declaredButUnset(shop.check!.blueprint, env)).toEqual([{ name: "SMTP_URL", missing: true }]);
+    expect(undeclared(shop.check!.blueprint, env)).toEqual(["DEBUG"]);
+    const declare = (proto: string, body: Record<string, unknown>) => request(`/api/protos/${proto}/blueprint/declare`, { method: "POST", body });
+    expect((await declare("shop", { expect: shop.sha256, fromEnv: true })).status).toBe(200);
+    shop = await read("shop");
+    expect(undeclared(shop.check!.blueprint, env)).toEqual([]);
+    expect(shop.check!.blueprint!.env.at(-1)).toEqual({ name: "DEBUG", description: null, mode: "provide", default: null });
+    expect((await declare("shop", { expect: shop.sha256, variable: "LOCALE", mode: "default", default: "fr-FR" })).status).toBe(400);
+    expect((await declare("shop", { expect: shop.sha256, variable: "LOCALE", mode: "default", default: "fr-FR", notSecret: true })).status).toBe(200);
+    const stale = await declare("shop", { expect: shop.sha256, variable: "OTHER" });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    shop = await read("shop");
+    expect(shop.check!.blueprint!.env.at(-1)).toEqual({ name: "LOCALE", description: null, mode: "default", default: "fr-FR" });
+    // A Proto without a Blueprint gets one.
+    expect((await declare("blog", { expect: "none", variable: "SECRET", mode: "generate", description: "Signs the sessions." })).status).toBe(200);
+    expect((await read("blog")).check!.blueprint!.env).toEqual([{ name: "SECRET", description: "Signs the sessions.", mode: "generate", default: null }]);
+  });
+
   it("keeps the tokens of each level apart: a Proto finds the global ones, never those of another Proto", async () => {
     const server = (token: string) => ({ type: "http", url: "https://mcp.example.com/mcp", headers: { Authorization: `Bearer \${${token}}` } });
     const level = async (path: string) => (await json<{ mcp: McpConfig }>(`/api/configurations/${path}/mcp`)).mcp;
@@ -464,5 +543,72 @@ describe("demo nebula CLI", () => {
     const { pulsars, paused } = await json<PulsarsState>("/api/protos/shop/pulsars");
     expect(paused).toBe(true);
     expect(pulsars.every((pulsar) => pulsar.next === null)).toBe(true);
+  });
+
+  it("lists the repositories, reviews one and installs it as a Proto, a failed step run again", async () => {
+    const { repositories } = await json<RepositoryList>("/api/repositories");
+    const status = (name: string) => repositories.find((repository) => repository.name === name)?.status;
+    expect([status("journal"), status("shop"), status("Old_Site"), status("legacy-api")]).toEqual(["installable", "proto", "invalid", "archived"]);
+
+    const { plan } = await json<{ plan: InstallPlan }>("/api/repositories/journal/plan");
+    expect(plan.installable).toBe(true);
+    expect(plan.hooks.length).toBeGreaterThan(0);
+    expect(plan.blueprint?.check.valid).toBe(true);
+    expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
+    expect(plan.blueprint?.check.blueprint?.pulsars.map((pulsar) => pulsar.name)).toEqual(["nightly-index", "weekly-digest"]);
+    // Its second Preview is suggested on the subdomain of a Preview of atlas: told, refused, then given another.
+    expect(plan.previews.map((preview) => [preview.service, preview.subdomain, preview.subdomain_error !== null])).toEqual([
+      ["web", "journal", false],
+      ["api", "atlas", true],
+    ]);
+    expect(plan.memory_max).toBe("2G");
+    const taken = { previews: [{ service: "web" }, { service: "api", subdomain: "atlas" }] };
+    const checked = await request("/api/repositories/journal/check", { method: "POST", body: { selection: taken } });
+    expect(((await checked.json()) as { check: SelectionCheck }).check.previews[0]?.subdomain_error).toContain("atlas");
+    const free = { previews: [{ service: "web" }, { service: "api", subdomain: "journal-api" }], memory_max: "3G" };
+    const freed = await request("/api/repositories/journal/check", { method: "POST", body: { selection: free } });
+    expect(((await freed.json()) as { check: SelectionCheck }).check).toEqual({
+      proto: "journal",
+      previews: [{ service: "api", subdomain: "journal-api", subdomain_error: null }],
+      memory_max_error: null,
+    });
+    const refused = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection: { ...taken, mcp_servers: [] } } });
+    expect(refused.status).toBe(502);
+    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" }, ...free, pulsars: ["nightly-index"] };
+    const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection } });
+    expect(installed.status).toBe(200);
+    expect(((await installed.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const { protos } = await json<{
+      protos: { name: string; status: string; previews: { url: string }[]; memory: { limit: number }; privileged: boolean; privileged_request: { origin: string } | null }[];
+    }>("/api/protos");
+    const journal = protos.find((proto) => proto.name === "journal")!;
+    expect(journal.status).toBe("running");
+    expect(journal.previews.map((preview) => preview.url)).toEqual(["https://journal.example.com", "https://journal-api.example.com"]);
+    expect(journal.memory.limit).toBe(3 * 2 ** 30);
+    const { env } = await json<{ env: { variables: { name: string }[] } }>("/api/protos/journal/env");
+    expect(env.variables.map((variable) => variable.name)).toEqual(["SEARCH_API_KEY", "SESSION_SECRET", "PORT"]);
+    const { mcp } = await json<{ mcp: { servers: { name: string; missing: boolean }[] } }>("/api/configurations/protos/journal/mcp");
+    expect(mcp.servers.find((server) => server.name === "linear")?.missing).toBe(false);
+    // Its Pulsars created, paused unless ticked; its request for a Privileged Proto waiting, never granted.
+    const { pulsars } = await json<PulsarsState>("/api/protos/journal/pulsars");
+    expect(pulsars.map((pulsar) => [pulsar.name, pulsar.enabled])).toEqual([["nightly-index", true], ["weekly-digest", false]]);
+    expect([journal.privileged, journal.privileged_request?.origin]).toEqual([false, "blueprint"]);
+
+    // An invalid Blueprint: explained, and the Proto installed bare once its step is run again without it.
+    const { plan: recipes } = await json<{ plan: InstallPlan }>("/api/repositories/recipes/plan");
+    expect(recipes.blueprint?.check.valid).toBe(false);
+    const invalid = await request("/api/repositories/recipes/install", { method: "POST", body: { password: vector.password } });
+    const invalidResult = ((await invalid.json()) as { result: InstallResult }).result;
+    expect(invalidResult.steps.find((step) => step.name === "env")?.error).toContain('{"blueprint": false}');
+    const bare = await request("/api/repositories/recipes/install/retry", { method: "POST", body: { password: vector.password, step: "env", selection: { blueprint: false } } });
+    expect(((await bare.json()) as { result: InstallResult }).result.complete).toBe(true);
+
+    const failed = await request("/api/repositories/kanban/install", { method: "POST", body: { password: vector.password } });
+    const { result } = (await failed.json()) as { result: InstallResult };
+    expect(result.steps.find((step) => step.name === "session")?.status).toBe("failed");
+    const retried = await request("/api/repositories/kanban/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
+    expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const after = await json<RepositoryList>("/api/repositories");
+    expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
   });
 });

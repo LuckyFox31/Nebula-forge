@@ -7,9 +7,12 @@ import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
+import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
+import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
+import { addProtoRepository, checkInstall, install, listRepositories, planInstall } from "./repositories.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -29,7 +32,11 @@ export function readsOnly(args: string[]): boolean {
   return (
     words.slice(0, 3).join(" ") === "config mcp show" ||
     words.slice(0, 3).join(" ") === "config plugin show" ||
-    ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
+    words.slice(0, 3).join(" ") === "proto env show" ||
+    words.slice(0, 3).join(" ") === "proto env reveal" ||
+    words.slice(0, 3).join(" ") === "proto blueprint show" ||
+    ["proto list", "proto repositories", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
+    (command === "proto install" && (args.includes("--plan") || args.includes("--check"))) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
@@ -52,10 +59,54 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return createProto(state, names[0]!);
     case "proto delete":
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
+    case "proto repositories":
+      return json(listRepositories(state));
+    case "proto install":
+      if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
+      if (flags.includes("--check")) return json(checkInstall(state, names[0]!, input));
+      return json(
+        install(state, names[0]!, option("retry"), input, now, {
+          create: (name) => createProto(state, name),
+          limit: (name, bytes) => limit(state, name, bytes),
+          expose: (name, service, subdomain, port) => {
+            const proto = findProto(state, name);
+            if (!proto.ports[service]) proto.ports[service] = [port];
+            expose(state, name, service, subdomain, port);
+          },
+        }),
+      );
     case "proto start":
     case "proto stop":
-    case "proto restart":
-      return lifecycle(state, words[1]!, names[0]!, names[1]);
+    case "proto restart": {
+      const done = lifecycle(state, words[1]!, names[0]!, names[1]);
+      if (names[1] === undefined) envApplied(state, names[0]!);
+      return done;
+    }
+    case "proto env show":
+      findProto(state, names[0]!);
+      return json(showEnv(state, names[0]!));
+    case "proto env reveal":
+      findProto(state, names[0]!);
+      return json(revealEnv(state, names[0]!, names[1]!));
+    case "proto env set":
+    case "proto env generate":
+    case "proto env remove":
+      findProto(state, names[0]!);
+      return changeEnv(state, words[2]!, names[0]!, names[1]!, option("expect")!, now, input, Number(option("length") ?? 32));
+    case "proto blueprint show":
+      findProto(state, names[0]!);
+      return json(showBlueprint(state, names[0]!));
+    case "proto blueprint export":
+      return exportBlueprint(state, names[0]!, option("expect")!);
+    case "proto blueprint declare":
+      return declareBlueprint(state, names[0]!, option("expect")!, {
+        variable: names[1],
+        mode: option("mode") ?? "provide",
+        description: option("description"),
+        notSecret: flags.includes("--not-secret"),
+        fromEnv: flags.includes("--from-env"),
+        input,
+      });
     case "proto expose":
       if (flags.includes("--propose")) return json(propose(state, names[0]!, names[1]!));
       return expose(state, names[0]!, names[1]!, option("subdomain")!, Number(option("port")));
@@ -210,6 +261,7 @@ function createProto(state: DemoState, name: string): string {
     ports: {},
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
+  addProtoRepository(state, name);
   return `Created the Proto ${name}: its Claude session is ready.\n`;
 }
 
@@ -256,9 +308,12 @@ function skillLevel(state: DemoState, proto: string | undefined): string | null 
 function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   findProto(state, name);
   state.protos = state.protos.filter((proto) => proto.name !== name);
+  delete state.installs[name];
   state.skills = state.skills.filter((skill) => skill.proto !== name);
   forgetProtoMcp(state, name);
   forgetProtoPlugins(state, name);
+  forgetProtoEnv(state, name);
+  forgetProtoBlueprint(state, name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

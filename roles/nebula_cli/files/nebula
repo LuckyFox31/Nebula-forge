@@ -37,10 +37,63 @@
                                  together (512M, 4G...); a container that would go beyond it is killed
     nebula proto limit <proto> --default [--origin O]
                                  give it back the ceiling of every Proto (ADR 0032)
+    nebula proto env show <proto> [--json]
+                                 list the variables of the .env at the root of a Proto, never a value; in JSON with
+                                 its SHA-256: see nebula proto env --help
+    nebula proto env reveal <proto> <name> [--json]
+                                 print the value of one of them
+    nebula proto env set <proto> <name> --expect <sha256|none> [--origin O]
+                                 set a variable to the value read on stdin, never given as an argument, only if the
+                                 .env is still that of the SHA-256 (none: no .env yet; exit status 3 when it changed);
+                                 written through a throwaway container, kept out of git, never committed
+    nebula proto env generate <proto> <name> --expect <sha256|none> [--length N] [--origin O]
+                                 the same with a random value of letters and digits, never printed
+    nebula proto env remove <proto> <name> --expect <sha256> [--origin O]
+                                 remove a variable; Activity notes the name of each variable changed, never its value
+    nebula proto blueprint show <proto> [--json]
+                                 check the nebula.blueprint.yml of a Proto, its Blueprint (ADR 0033): its errors with
+                                 their lines, the keys it ignores; in JSON with its SHA-256: see
+                                 nebula proto blueprint --help
+    nebula proto blueprint export <proto> --expect <sha256|none> [--origin O]
+                                 write it from the state of the Proto: its Previews, its Pulsars, the names of the
+                                 variables of its .env, each to provide, of its MCP tokens, its ceiling of memory;
+                                 never a value, only if it is still the file of the SHA-256 (exit status 3 when it
+                                 changed), through a throwaway container, never committed
+    nebula proto blueprint declare <proto> <name> [--mode provide|generate|default] [--not-secret]
+                                 [--description TEXT] --expect <sha256|none> [--origin O]
+                                 declare a variable in it with its mode, creating it without one: a default is
+                                 read on stdin, never given as an argument, and written only when marked
+                                 --not-secret; rewritten as nebula writes it, its comments dropped, never committed
+    nebula proto blueprint declare <proto> --from-env --expect <sha256|none> [--origin O]
+                                 declare the variables of the .env it does not declare yet, by their names alone
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
                                  only with --volumes; never its repository
+    nebula proto repositories [--json]
+                                 list the repositories of the organization of the Protos and whether each can be
+                                 installed as a Proto, without reading what they hold: see
+                                 nebula proto repositories --help
+    nebula proto install <name> --plan [--json]
+                                 read the repository <organization>/<name> and print what installing it would
+                                 bring: hooks, plugins and marketplaces of its .claude/settings.json, servers of
+                                 its .mcp.json and their tokens, Skills, CLAUDE.md, its Blueprint checked; changes
+                                 nothing: see nebula proto install --help
+    nebula proto install <name> --accept [--json]
+                                 install it as a Proto: its folder cloned from the existing repository, given to
+                                 the containers, trusted, the variables of its Blueprint in its .env, the MCP tokens
+                                 of the selection its own, the MCP servers of the selection approved, its Claude
+                                 session started, its ceiling of memory set, its compose file started through the
+                                 warden, the Previews of the selection exposed, the Pulsars of its Blueprint
+                                 created, paused unless ticked, and a request of a Privileged Proto when it asks for
+                                 one, never granted; reads the selection in JSON on stdin, values included, never
+                                 saved; prints the result step by step, each written in Activity with the origin
+                                 blueprint (spec #174)
+    nebula proto install <name> --accept --retry <step> [--json]
+                                 run a failed step of the installation again, then those that waited for it
+    nebula proto install <name> --check [--json]
+                                 check the subdomains and the ceiling of memory of the selection read in JSON on
+                                 stdin against the state of Nebula, as the review does; changes nothing
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -216,10 +269,12 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -322,7 +377,10 @@ NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{e
 # Claude session of a Proto, its code-server or the Nursery from its enclosure, through the warden (session,
 # code-server, nursery). The Observatory and the warden write the actions they ask for in Activity themselves, refused
 # or not.
-ORIGINS = ("cli", "eyepiece", "observatory", "session", "code-server", "nursery")
+# blueprint: nebula proto install (spec #174), which writes each of its steps in Activity as install-<step>; the
+# actions a step runs as nebula would for a terminal (the ceiling of memory, the start of the compose file and the
+# refusal of its guard, each exposure, the request of a Privileged Proto) write their own entries too, of that origin.
+ORIGINS = ("cli", "eyepiece", "observatory", "session", "code-server", "nursery", "blueprint")
 DEFAULT_ORIGIN = "cli"
 # The Docker docker compose reaches, when given: the warden runs the commands of an enclosure with the socket of Docker
 # of its Proto there, so that a compose file asked from the enclosure meets the policy of the warden (ADR 0026), and the
@@ -457,9 +515,32 @@ class ComposeRefused(NebulaError):
 # The exit status of a launch of a compose file the guard refuses: the Observatory shows its message as is.
 COMPOSE_REFUSED_STATUS = 5
 
+
+class ProtoFileChanged(NebulaError):
+    """A file of the folder of a Proto (its .env...) changed since it was read, by its session maybe: read it
+    again, then write."""
+
+    @classmethod
+    def of(cls, path, proto):
+        return cls(f"{path} changed since it was read, by the session of {proto} maybe: read it again")
+
+
+# The exit status of a write in the folder of a Proto when the file changed since it was read, as for the Guests; the
+# script that writes it exits with it too.
+PROTO_FILE_CHANGED_STATUS = 3
+
+
+class InstallIncomplete(NebulaError):
+    """A step of nebula proto install failed, or waits for one that did: its result, step by step, is printed."""
+
+
+# The exit status of nebula proto install when a step failed: 6 is that of a refusal of the warden.
+INSTALL_INCOMPLETE_STATUS = 7
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
 ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
-                  (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS))
+                  (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS),
+                  (ProtoFileChanged, PROTO_FILE_CHANGED_STATUS), (InstallIncomplete, INSTALL_INCOMPLETE_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -1405,18 +1486,41 @@ def record_refusal(proto, action, service, origin, message, config):
     record_activity(action, proto, service, origin, message, config, what="the refusal")
 
 
-def record_activity(action, proto, service, origin, error, config, reason=None, what=None):
+# The values nebula writes and never shows, while it runs: those of the variables and the tokens it is given, or
+# generates. A message that holds one (the error of docker compose, of a session...) has it masked, in Activity as in
+# what nebula prints.
+MASKED_VALUES = set()
+MASK = "***"
+
+
+def mask(*values):
+    MASKED_VALUES.update(value for value in values if value)
+
+
+def masked(text):
+    """The text with every value nebula never shows replaced by ***, the longest first."""
+    if not text:
+        return text
+    for value in sorted(MASKED_VALUES, key=len, reverse=True):
+        text = text.replace(value, MASK)
+    return text
+
+
+def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None):
     """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
-    Privileged Proto: the journal of the Observatory, which creates it and its columns. A journal that cannot be
-    written changes nothing of the action."""
+    Privileged Proto, or the name of the variable of the .env it changes, never its value: the journal of the
+    Observatory, which creates it and its columns. A journal that cannot be written changes nothing of the action."""
     path = config["activity_file"]
+    columns = {"at": int(time.time() * 1000), "action": action, "proto": proto, "service": service, "origin": origin,
+               "result": "succeeded" if error is None else "failed", "error": masked(error), "reason": masked(reason)}
+    # Only when given: a journal of an Observatory older than the column still takes the other actions.
+    if variable is not None:
+        columns["variable"] = variable
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO activity (at, action, proto, service, origin, result, error, reason) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (int(time.time() * 1000), action, proto, service, origin, "succeeded" if error is None else "failed",
-                 error, reason),
+                f"INSERT INTO activity ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                tuple(columns.values()),
             )
     except sqlite3.Error as error:
         print(f"nebula: could not write {what or action} in Activity ({path}): {error}", file=sys.stderr)
@@ -2739,6 +2843,7 @@ def delete(name, volumes, config):
     forget_privileged(name, config)
     forget_limit(name, config)
     forget_oom_kills(name, config)
+    forget_install(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
     # Its Guests stay, without it; the sync then removes its application from Access.
@@ -2988,21 +3093,25 @@ def forget_oom_kills(name, config):
             write_oom_state(state, config)
 
 
+def check_memory(memory, config):
+    """The size in bytes of the ceiling of memory of a Proto, once checked against the memory of the server."""
+    total = memory_total(config)
+    size = None if MEMORY_SHARE.fullmatch(memory.strip()) else parse_memory(memory, total)
+    if size is None:
+        raise NebulaError(f"{memory} is not a size of memory: give one such as 512M, 4G or 4GiB")
+    if size < MIN_PROTO_MEMORY:
+        raise NebulaError(f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
+                          f"{format_bytes(MIN_PROTO_MEMORY)} at least")
+    if total is not None and size > total:
+        raise NebulaError(f"{format_bytes(size)} is more than the memory of the server, {format_bytes(total)}")
+    return size
+
+
 def set_limit(proto, memory, origin, config):
     """Gives a Proto its own ceiling of memory, or the default one back (memory None)."""
     try:
         existing_proto(proto, config)
-        size = None
-        if memory is not None:
-            total = memory_total(config)
-            size = None if MEMORY_SHARE.fullmatch(memory.strip()) else parse_memory(memory, total)
-            if size is None:
-                raise NebulaError(f"{memory} is not a size of memory: give one such as 512M, 4G or 4GiB")
-            if size < MIN_PROTO_MEMORY:
-                raise NebulaError(f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
-                                  f"{format_bytes(MIN_PROTO_MEMORY)} at least")
-            if total is not None and size > total:
-                raise NebulaError(f"{format_bytes(size)} is more than the memory of the server, {format_bytes(total)}")
+        size = None if memory is None else check_memory(memory, config)
         with limits_lock(config):
             limits = read_limits(config)
             if size is None:
@@ -3624,15 +3733,15 @@ def remove_timer(proto, name):
     systemctl("daemon-reload")
 
 
-def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
-    """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude."""
+def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify, enabled=True):
+    """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude; paused unless enabled."""
     if kind == "shell":
         if max_turns is not None or model is not None:
             raise NebulaError("--model and --max-turns are only for a claude Pulsar, given --claude <prompt>")
         if not text.strip():
             raise NebulaError("empty command: give the command of the Pulsar with --shell")
         return {"name": name, "kind": "shell", "command": text, "schedule": schedule,
-                "modify": modify, "timeout": timeout, "enabled": True}
+                "modify": modify, "timeout": timeout, "enabled": enabled}
     model = DEFAULT_MODEL if model is None else model
     if model not in MODELS:
         raise NebulaError(f"unknown model '{model}': use {', '.join(MODELS)}")
@@ -3645,7 +3754,7 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
         raise NebulaError("empty prompt: give the prompt of the Pulsar with --claude")
     return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": modify,
             "timeout": timeout, "max_turns": DEFAULT_MAX_TURNS if max_turns is None else max_turns,
-            "model": model, "enabled": True}
+            "model": model, "enabled": enabled}
 
 
 def check_modify(pulsar, folder, config):
@@ -3661,10 +3770,12 @@ def pulsar_text(pulsar):
     return pulsar["command"] if pulsar["kind"] == "shell" else pulsar["prompt"]
 
 
-def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+def add_pulsar(proto, name, kind, text, schedule, *, timeout, max_turns, model, modify, config, enabled=True):
+    """Creates a Pulsar and its timer, started unless paused (enabled False); returns the Pulsar and when its next
+    Pulse comes. Prints nothing."""
     folder = existing_proto(proto, config)
     check_pulsar_name(name)
-    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify)
+    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify, enabled)
     check_modify(pulsar, folder, config)
     next_elapse = check_schedule(schedule)
     with pulsars_lock(config):
@@ -3681,6 +3792,12 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
             shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
             run("systemctl", "--user", "daemon-reload")
             raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
+    return pulsar, next_elapse
+
+
+def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+    pulsar, next_elapse = add_pulsar(proto, name, kind, text, schedule, timeout=timeout, max_turns=max_turns, model=model,
+                                     modify=modify, config=config)
     print(f"Created the Pulsar {name} of {proto}: {describe_pulsar(pulsar)}, on {schedule}")
     if modify:
         print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
@@ -5562,6 +5679,1247 @@ def write_config(what, proto, expect, text, config):
               "committed and pushed")
 
 
+# The files nebula writes in the folder of a Proto besides its override: its .env (nebula proto env), its Blueprint.
+# The folder belongs to the root of the containers, and its session writes in it meanwhile: each is read and replaced
+# through a throwaway container, only if it is still the file read (its SHA-256), and never through a link.
+
+# Refuses $2 of the folder $1 when the folder of its own it is in (.claude) is a link or no folder.
+PROTO_FILE_FOLDER_SCRIPT = """\
+file="$1/$2"
+folder=${file%/*}
+if [ "$folder" != "$1" ] && { [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; }; then
+  echo "$folder is not a plain folder: nebula reads and writes only in a folder of its own there" >&2
+  exit 2
+fi
+"""
+# Prints the SHA-256 of the file $2 of the folder $1, then the file; none alone without it.
+READ_PROTO_FILE_SCRIPT = PROTO_FILE_FOLDER_SCRIPT + """\
+if [ -L "$file" ]; then echo "$file is a symbolic link: nebula reads only a file of its own there" >&2; exit 2; fi
+if [ ! -e "$file" ]; then echo none; exit 0; fi
+if [ ! -f "$file" ]; then echo "$file is not a file" >&2; exit 2; fi
+sum=$(sha256sum < "$file")
+echo "${sum%% *}"
+cat "$file"
+"""
+# Replaces the file $2 of the folder $1 with what it reads, only if it is still the file of the SHA-256 $3 (none: no
+# file; any: whatever is there), else exits with 3, changing nothing. An existing file keeps its owner and its mode; a
+# new one belongs to the owner of the folder, readable by it and its group alone (and by dev, through the ACLs of the
+# folder). With $4 set to exclude, the file is kept out of git, in the exclusions of the clone, never its .gitignore.
+# $2 may be in a folder of $1 (.claude/settings.local.json), made, owned as $1 is, when missing. No link is ever
+# followed: neither the file, nor its folder, nor .git/info and its exclude, which nothing checked since the clone.
+WRITE_PROTO_FILE_SCRIPT = PROTO_FILE_FOLDER_SCRIPT + """\
+if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+  echo "$file is not a plain file: nebula writes only a file of its own there" >&2
+  exit 2
+fi
+info="$1/.git/info"
+exclusions="$info/exclude"
+if [ "$4" = exclude ] && [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then
+  for part in "$info" "$exclusions"; do
+    if [ -L "$part" ]; then echo "$part is a symbolic link: nebula writes only in a file of its own there" >&2; exit 2; fi
+  done
+  if [ -e "$info" ] && [ ! -d "$info" ]; then echo "$info is not a folder" >&2; exit 2; fi
+  if [ -e "$exclusions" ] && [ ! -f "$exclusions" ]; then echo "$exclusions is not a file" >&2; exit 2; fi
+fi
+if [ "$3" != any ]; then
+  current=none
+  if [ -e "$file" ]; then current=$(sha256sum < "$file"); current=${current%% *}; fi
+  if [ "$current" != "$3" ]; then exit 3; fi
+fi
+if [ -e "$file" ]; then
+  owner=$(stat -c %u:%g "$file")
+  mode=$(stat -c %a "$file")
+else
+  owner=$(stat -c %u:%g "$1")
+  mode=660
+fi
+folder_owner=$(stat -c %u:%g "$1")
+if [ ! -d "$folder" ]; then mkdir "$folder"; chown "$folder_owner" "$folder"; fi
+temporary="$folder/.${file##*/}.nebula"
+rm -f "$temporary"
+cat > "$temporary"
+chown "$owner" "$temporary"
+chmod "$mode" "$temporary"
+mv -f "$temporary" "$file"
+if [ "$4" = exclude ] && [ -d "$1/.git" ] && [ ! -L "$1/.git" ] && ! grep -qxF "/$2" "$exclusions" 2>/dev/null; then
+  if [ ! -d "$info" ]; then mkdir "$info"; chown "$folder_owner" "$info"; fi
+  if [ ! -e "$exclusions" ]; then : > "$exclusions"; chown "$folder_owner" "$exclusions"; fi
+  if [ -s "$exclusions" ] && [ -n "$(tail -c 1 "$exclusions")" ]; then echo >> "$exclusions"; fi
+  echo "/$2" >> "$exclusions"
+fi
+"""
+
+
+@contextlib.contextmanager
+def proto_files_lock(config):
+    """One write of a file of the folder of a Proto at a time, by nebula: the Observatory and a terminal may write the
+    same at once. Next to the state file of the Skills."""
+    path = config["skills_file"].parent / "proto-files.lock"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(path, "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the files of the Protos: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_proto_file(folder, name):
+    """The text of the file name at the root of the folder of a Proto, or in a folder of its own (.claude), and its
+    SHA-256: ("", "none") without it. Read through a throwaway container: its session may have made it readable by
+    itself alone. A link is refused, the file or its folder."""
+    result = in_container(READ_PROTO_FILE_SCRIPT, folder, name, mounts=[folder])
+    if result.returncode != 0:
+        raise NebulaError(f"could not read {folder / name}: {result.stderr.strip()}")
+    digest, _, text = result.stdout.partition("\n")
+    if not re.fullmatch(r"[0-9a-f]{64}|none", digest):
+        raise NebulaError(f"could not read {folder / name}: {result.stdout[:200]}")
+    return text, digest
+
+
+def write_proto_file(folder, name, text, expect, config, exclude=False):
+    """Replaces the file name at the root of the folder of a Proto, or in a folder of its own (.claude, made when
+    missing), with text, through a throwaway container without network, in one step: never half written, never
+    through a link. Only if it is still the file of the SHA-256 expect,
+    as read_proto_file gave it ("none": no file yet); None replaces whatever is there. Raises ProtoFileChanged (exit
+    status 3) otherwise. An existing file keeps its owner and its mode, a new one belongs to the owner of the folder,
+    mode 660. With exclude, the file is kept out of git in the exclusions of the clone (.git/info/exclude), never in its
+    .gitignore: for a file of secrets (.env), not for one meant to be committed (a Blueprint). Never commits."""
+    with proto_files_lock(config):
+        result = in_container(WRITE_PROTO_FILE_SCRIPT, folder, name, expect or "any", "exclude" if exclude else "",
+                              mounts=[folder], input=text)
+    if result.returncode == PROTO_FILE_CHANGED_STATUS:
+        raise ProtoFileChanged.of(folder / name, folder.name)
+    if result.returncode != 0:
+        raise NebulaError(f"could not write {folder / name}: {result.stderr.strip()}")
+
+
+# The variables of a Proto (nebula proto env): its .env at the root of its folder, which Docker Compose reads, that
+# the Pulses copy (ADR 0018) and the backups keep with the folder. Never committed by nebula, kept out of git. A value
+# comes on stdin, never as an argument, and is printed only when asked for by its name; Activity notes the name alone.
+ENV_FILE = ".env"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A line of the .env as Docker Compose reads it: KEY=value, maybe after export; a name alone takes its value from the
+# environment. Blank lines and comments (#) are kept as they are.
+ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*(?:=(.*))?")
+# What a value may hold without quotes: Docker Compose reads it as is.
+ENV_BARE_VALUE = re.compile(r"[A-Za-z0-9_./:@%+,=-]*")
+ENV_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "$": "$"}
+GENERATED_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+DEFAULT_GENERATED_LENGTH = 32
+GENERATED_LENGTHS = (16, 128)
+# The action Activity notes for each change, with the name of the variable alone.
+ENV_ACTIONS = {"set": "env-set", "generate": "env-generate", "remove": "env-remove"}
+ENV_JSON_FORMAT = """\
+nebula proto env show --json prints one JSON object, never a value. Fields may be added, never renamed nor removed:
+
+  {"proto": "shop",
+   "path": "/home/dev/protos/shop/.env",   the .env at the root of the Proto
+   "sha256": "3f2a...",                    its SHA-256, for --expect; none without it
+   "variables": [                          its variables, in the order of the file
+     {"name": "DATABASE_URL",
+      "empty": false}],                    whether its value is empty
+   "changed": "2026-10-04T12:00:01Z",      when the .env last changed, in UTC; null without it
+   "restart_needed": true}                 whether a running container of the Proto started before that
+                                           change: it reads the .env once recreated (nebula proto restart)
+
+nebula proto env reveal --json prints {"name": "DATABASE_URL", "value": "..."}.
+"""
+
+
+def env_value(raw):
+    """The value of a line of the .env as Docker Compose reads it: between single quotes as written, between double
+    quotes with its escapes, else up to a comment ( #), without the spaces around it."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        quote, characters, index = raw[0], [], 1
+        while index < len(raw):
+            character = raw[index]
+            if quote == '"' and character == "\\" and index + 1 < len(raw):
+                following = raw[index + 1]
+                characters.append(ENV_ESCAPES.get(following, "\\" + following))
+                index += 2
+                continue
+            if character == quote:
+                return "".join(characters)
+            characters.append(character)
+            index += 1
+        return raw
+    return re.split(r"\s#", raw, maxsplit=1)[0].strip()
+
+
+def env_variables(text):
+    """The variables of a .env, in the order of the file: {name: value}, the last line of a name winning, as for Docker
+    Compose."""
+    variables = {}
+    for line in text.splitlines():
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        match = ENV_LINE.fullmatch(line)
+        if match:
+            variables[match[1]] = env_value(match[2] or "")
+    return variables
+
+
+def env_line(name, value):
+    """The line of a variable, its value quoted so that Docker Compose reads it back as is."""
+    if ENV_BARE_VALUE.fullmatch(value):
+        return f"{name}={value}"
+    if "'" not in value:
+        return f"{name}='{value}'"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'{name}="{escaped}"'
+
+
+def with_variable(text, name, value):
+    """The .env with the variable set to value, on its first line, its other lines dropped; at the end when new; or
+    without it when value is None. Every other line is kept as it is."""
+    lines, placed = [], False
+    for line in text.splitlines():
+        match = None if line.lstrip().startswith("#") else ENV_LINE.fullmatch(line)
+        if match and match[1] == name:
+            if value is not None and not placed:
+                lines.append(env_line(name, value))
+                placed = True
+            continue
+        lines.append(line)
+    if value is not None and not placed:
+        lines.append(env_line(name, value))
+    return "".join(f"{line}\n" for line in lines)
+
+
+def check_env_name(name):
+    if not ENV_NAME.fullmatch(name):
+        raise NebulaError(f"invalid name of variable '{name}': letters, digits and _, not starting with a digit")
+
+
+def check_env_value(value):
+    if any(character in value for character in "\n\r\0"):
+        raise NebulaError("a value of the .env is one line: it holds no line break")
+
+
+def utc_text(timestamp):
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def docker_time(text):
+    """A time of Docker (2026-10-04T12:00:01.123456789Z) in seconds since the epoch; None when it is none."""
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)", text.strip())
+    if not match:
+        return None
+    moment = datetime.datetime.fromisoformat(match[1] + ("+00:00" if match[3] == "Z" else match[3]))
+    return moment.timestamp() + float(f"0.{match[2] or 0}")
+
+
+def started_before(folder, changed):
+    """Whether a running container of the Proto started before the time changed: it reads the .env once recreated.
+    False when Docker cannot tell."""
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return False
+    running = run("docker", "compose", "ps", "--quiet", "--status", "running", cwd=folder)
+    containers = running.stdout.split() if running.returncode == 0 else []
+    if not containers:
+        return False
+    started = run("docker", "container", "inspect", "--format", "{{.State.StartedAt}}", *containers)
+    if started.returncode != 0:
+        return False
+    times = [docker_time(line) for line in started.stdout.splitlines()]
+    return any(moment is not None and moment < changed for moment in times)
+
+
+def env_changed(folder):
+    """When the .env of the Proto last changed, in seconds since the epoch; None without it."""
+    try:
+        return os.lstat(folder / ENV_FILE).st_mtime
+    except OSError:
+        return None
+
+
+def show_env(proto, as_json, config):
+    folder = existing_proto(proto, config)
+    text, digest = read_proto_file(folder, ENV_FILE)
+    variables = env_variables(text)
+    changed = env_changed(folder) if digest != "none" else None
+    restart_needed = changed is not None and started_before(folder, changed)
+    if as_json:
+        print(json.dumps({
+            "proto": proto, "path": str(folder / ENV_FILE), "sha256": digest,
+            "variables": [{"name": name, "empty": value == ""} for name, value in variables.items()],
+            "changed": None if changed is None else utc_text(changed), "restart_needed": restart_needed,
+        }, indent=2))
+        return
+    if not variables:
+        print(f"{proto} has no variable in {folder / ENV_FILE}")
+    for name, value in variables.items():
+        print(f"{name} (empty)" if value == "" else name)
+    if restart_needed:
+        print(f"Its running containers started before the last change of the .env: nebula proto restart {proto}")
+
+
+def reveal_env(proto, name, as_json, config):
+    folder = existing_proto(proto, config)
+    variables = env_variables(read_proto_file(folder, ENV_FILE)[0])
+    if name not in variables:
+        raise NebulaError(f"{proto} has no variable {name} in {folder / ENV_FILE}: see nebula proto env show {proto}")
+    print(json.dumps({"name": name, "value": variables[name]}, indent=2) if as_json else variables[name])
+
+
+def generated_value(length=DEFAULT_GENERATED_LENGTH):
+    """A random value: letters and digits, read as is by Docker Compose, a URL or a database."""
+    return "".join(secrets.choice(GENERATED_ALPHABET) for _ in range(length))
+
+
+def change_env(proto, name, value, expect, origin, config, action="set"):
+    """Sets a variable of the .env of a Proto to value (None removes it), only if the .env is still that of the SHA-256
+    expect (none: no .env yet); None changes it whatever it is. Activity notes the name of the variable, never its
+    value, unless the Observatory writes it itself (origin)."""
+    mask(value)
+    try:
+        check_env_name(name)
+        if value is not None:
+            check_env_value(value)
+        folder = existing_proto(proto, config)
+        text, digest = read_proto_file(folder, ENV_FILE)
+        if expect is not None and digest != expect:
+            raise ProtoFileChanged.of(folder / ENV_FILE, proto)
+        if value is None and name not in env_variables(text):
+            raise NebulaError(f"{proto} has no variable {name} in {folder / ENV_FILE}")
+        write_proto_file(folder, ENV_FILE, with_variable(text, name, value), digest, config, exclude=True)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(ENV_ACTIONS[action], proto, None, origin, str(error), config, variable=name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(ENV_ACTIONS[action], proto, None, origin, None, config, variable=name)
+    done = {"set": "Set", "generate": f"Generated a value of {len(value or '')} characters for",
+            "remove": "Removed"}[action]
+    print(f"{done} {name} in {folder / ENV_FILE}, not committed: the containers of {proto} read it once recreated "
+          f"(nebula proto restart {proto})")
+
+
+def generated_length(value):
+    try:
+        length = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value} is not a number of characters") from None
+    if not GENERATED_LENGTHS[0] <= length <= GENERATED_LENGTHS[1]:
+        raise argparse.ArgumentTypeError(f"between {GENERATED_LENGTHS[0]} and {GENERATED_LENGTHS[1]} characters")
+    return length
+
+
+def env_input(text):
+    """The value read on stdin: one line, its final line break dropped."""
+    return text[:-1] if text.endswith("\n") else text
+
+
+# The Blueprint of a Proto (ADR 0033): nebula.blueprint.yml at the root of its repository, what another Nebula needs to
+# install it: the variables of its .env to provide, its MCP tokens, its Previews, its Pulsars, a ceiling of memory and
+# maybe the reason of a request for a Privileged Proto. Never a value of a secret. Read once, at the installation,
+# after a review; never reconciled with the platform afterwards. Its YAML is a strict subset, read by nebula itself
+# with the standard library: block mappings and sequences, plain and quoted scalars, literal (|) and folded (>) blocks,
+# comments. Anchors, aliases, tags and flow collections other than [] and {} are refused, with the line.
+BLUEPRINT_FILE = "nebula.blueprint.yml"
+BLUEPRINT_VERSION = 1
+BLUEPRINT_KEYS = ("version", "env", "mcp_tokens", "previews", "pulsars", "memory_max", "privileged")
+BLUEPRINT_EXPORT_ACTION = "blueprint-export"
+BLUEPRINT_DECLARE_ACTION = "blueprint-declare"
+# The modes of a variable: a value to provide at the installation, a random one, or a default that is no secret.
+BLUEPRINT_ENV_MODES = ("provide", "generate", "default")
+SERVICE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+# A plain scalar nebula writes without quotes: it reads back as the same string, never as a number, a boolean or null.
+YAML_PLAIN = re.compile(r"[A-Za-z_/][A-Za-z0-9_./-]*")
+YAML_SPECIAL = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+YAML_KEY = re.compile(r"""(?P<key>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#:\-?&*!|>%@`{\[\]},][^:]*?|-[^\s:][^:]*?)"""
+                      r"""\s*:(?:\s+(?P<rest>.*)|)""")
+YAML_BLOCK_HEADER = re.compile(r"([|>])(?:([1-9])([+-]?)|([+-])([1-9]?))?")
+BLUEPRINT_JSON_FORMAT = """\
+nebula proto blueprint show --json prints one JSON object. Fields may be added, never renamed nor removed:
+
+  {"proto": "shop",
+   "path": "/home/dev/protos/shop/nebula.blueprint.yml",
+   "sha256": "3f2a...",                     its SHA-256, for --expect; none without it
+   "check": {...},                          what nebula reads of it, below; null without it
+   "unexported": [{"pulsar": "audit",       each Pulsar of the Proto with settings a Blueprint does not carry
+                   "settings": ["model"]}]] (model, max_turns, timeout, modify) other than their default: an
+                                            export leaves them out, and an installation gives them their default
+
+The check of a Blueprint, here and in nebula proto install --plan:
+
+  {"valid": true,                           false with an error: then blueprint is null
+   "version": 1,                            the version it declares; null when it has none
+   "newer": false,                          whether it is of a version newer than nebula reads: what nebula
+                                            knows is read, the rest ignored and listed below
+   "errors": [{"line": 12,                  each error, with its line (null for the whole file)
+               "key": "previews[0].port",   where it is, null for the whole file
+               "message": "..."}],
+   "ignored": [{"line": 3, "key": "color"}], each key nebula does not know, ignored
+   "blueprint": {                           what it declares, each key present
+     "version": 1,
+     "env": [{"name": "DATABASE_URL",
+              "description": "..." | null,
+              "mode": "provide",            provide: a value to give at the installation; generate: a random
+                                            one; default: the default below, no secret
+              "default": "..." | null}],
+     "mcp_tokens": [{"name": "NEBULA_MCP_GITHUB", "description": "..." | null}],
+     "previews": [{"service": "web", "port": 3000 | null, "subdomain": "shop" | null}],
+     "pulsars": [{"name": "nightly", "kind": "shell", "schedule": "*-*-* 03:00:00",
+                  "command": "npm test"}],  a claude Pulsar has a prompt instead of a command
+     "memory_max": "4G" | null,             a ceiling of memory, as nebula proto limit --memory takes it
+     "privileged": {"reason": "..."} | null}}  the reason of a request for a Privileged Proto, never a grant
+"""
+
+
+class BlueprintSyntaxError(Exception):
+    """YAML nebula does not read, at a line."""
+
+    def __init__(self, line, message):
+        super().__init__(message)
+        self.line = line
+
+
+class YamlMap(dict):
+    """A mapping of the YAML of a Blueprint, with the line of each key."""
+
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+        self.lines = {}
+
+
+class YamlList(list):
+    """A sequence of the YAML of a Blueprint, with the line of each item."""
+
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+        self.lines = []
+
+
+def yaml_comment_start(text):
+    """Where the comment of a line starts (a # at its start or after a space, out of a quoted scalar); None without."""
+    quote, index = None, 0
+    while index < len(text):
+        character = text[index]
+        if quote == '"':
+            if character == "\\":
+                index += 1
+            elif character == '"':
+                quote = None
+        elif quote == "'":
+            if character == "'" and text[index + 1:index + 2] == "'":
+                index += 1
+            elif character == "'":
+                quote = None
+        elif character == "#" and (index == 0 or text[index - 1] in " \t"):
+            return index
+        elif character in "\"'" and (index == 0 or text[index - 1] in " \t[{,"):
+            quote = character
+        index += 1
+    return None
+
+
+class YamlReader:
+    """Reads the strict subset of YAML of a Blueprint: what nebula writes, and what a person writes by hand."""
+
+    def __init__(self, text):
+        if "\r" in text.replace("\r\n", "\n"):
+            raise BlueprintSyntaxError(None, "a line ends with a lone carriage return: save it with line feeds")
+        self.lines = text.replace("\r\n", "\n").split("\n")
+        if self.lines[:1] and self.lines[0].startswith("﻿"):
+            self.lines[0] = self.lines[0][1:]
+        self.index = 0
+
+    def content(self, index):
+        """The line without its comment and its trailing spaces."""
+        line = self.lines[index]
+        start = yaml_comment_start(line)
+        return (line if start is None else line[:start]).rstrip()
+
+    def meaningful(self):
+        """The index of the next line that holds something, after blank lines and comments; None at the end."""
+        while self.index < len(self.lines):
+            line = self.lines[self.index]
+            indentation = line[:len(line) - len(line.lstrip(" \t"))]
+            if "\t" in indentation and line.strip():
+                raise BlueprintSyntaxError(self.index + 1, "a tab indents this line: indent with spaces")
+            if self.content(self.index).strip():
+                return self.index
+            self.index += 1
+        return None
+
+    def indent(self, index):
+        line = self.lines[index]
+        return len(line) - len(line.lstrip(" "))
+
+    def document(self):
+        index = self.meaningful()
+        if index is not None and self.content(index) == "---":
+            self.index += 1
+            index = self.meaningful()
+        if index is None:
+            return None
+        value = self.block(self.indent(index))
+        index = self.meaningful()
+        if index is not None:
+            raise BlueprintSyntaxError(index + 1, "unexpected text: check the indentation of this line")
+        return value
+
+    def block(self, indent):
+        index = self.meaningful()
+        text = self.content(index).lstrip()
+        if text == "-" or text.startswith("- "):
+            return self.sequence(indent)
+        return self.mapping(indent)
+
+    def mapping(self, indent):
+        mapping = YamlMap(self.index + 1)
+        while (index := self.meaningful()) is not None:
+            current = self.indent(index)
+            if current < indent:
+                break
+            if current > indent:
+                raise BlueprintSyntaxError(index + 1, "unexpected indentation: align it with the key above")
+            text = self.content(index)[indent:]
+            if text == "-" or text.startswith("- "):
+                raise BlueprintSyntaxError(index + 1, "an item of a list where a key was expected: indent the list "
+                                                      "under its key")
+            match = YAML_KEY.fullmatch(text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "expected key: value")
+            key = self.key(match["key"], index)
+            if key in mapping:
+                raise BlueprintSyntaxError(index + 1, f"the key {key} is given twice")
+            self.index += 1
+            mapping[key] = self.value(match["rest"] or "", indent, index, compact=True)
+            mapping.lines[key] = index + 1
+        return mapping
+
+    def key(self, raw, index):
+        if raw[0] in "\"'":
+            value = self.quoted(raw, index)
+            if not isinstance(value, str):
+                raise BlueprintSyntaxError(index + 1, "expected key: value")
+            return value
+        return raw.rstrip()
+
+    def sequence(self, indent):
+        sequence = YamlList(self.index + 1)
+        while (index := self.meaningful()) is not None:
+            current = self.indent(index)
+            if current < indent:
+                break
+            if current > indent:
+                raise BlueprintSyntaxError(index + 1, "unexpected indentation: align it with the item above")
+            text = self.content(index)[indent:]
+            if not (text == "-" or text.startswith("- ")):
+                break
+            rest = text[1:].lstrip(" ")
+            column = indent + len(text) - len(rest)
+            sequence.lines.append(index + 1)
+            if rest and (YAML_KEY.fullmatch(rest) or rest == "-" or rest.startswith("- ")):
+                # The item starts on the line of its dash: read it as if the dash were a space.
+                line = self.lines[index]
+                self.lines[index] = " " * column + line[column:]
+                sequence.append(self.block(column))
+            else:
+                self.index += 1
+                sequence.append(self.value(rest, indent, index))
+        return sequence
+
+    def value(self, text, indent, index, compact=False):
+        """The value after a key or a dash at indent, on the line index: a scalar, a block below it, or nothing."""
+        text = text.strip()
+        if not text:
+            following = self.meaningful()
+            if following is not None:
+                current = self.indent(following)
+                rest = self.content(following).lstrip()
+                if current > indent:
+                    return self.block(current)
+                # A list may stand at the indentation of its key.
+                if compact and current == indent and (rest == "-" or rest.startswith("- ")):
+                    return self.sequence(indent)
+            return None
+        if text[0] in "|>":
+            return self.block_scalar(text, indent, index)
+        if text[0] in "[{":
+            if text in ("[]", "{}"):
+                return YamlList(index + 1) if text == "[]" else YamlMap(index + 1)
+            raise BlueprintSyntaxError(index + 1, "nebula reads no list nor mapping between [ ] or { }: write it as a "
+                                                  "block, an item or a key on each line")
+        if text[0] in "&*!":
+            raise BlueprintSyntaxError(index + 1, "nebula reads no anchor (&), alias (*) nor tag (!): write the value "
+                                                  "itself")
+        if text[0] in "\"'":
+            return self.quoted(text, index)
+        if text[0] in "@`%" or text in ("?", ":") or text.startswith(("? ", ": ")):
+            raise BlueprintSyntaxError(index + 1, f"{text} starts with a character YAML reserves: quote it")
+        if ": " in text or text.endswith(":"):
+            raise BlueprintSyntaxError(index + 1, "a value holds ': ': quote it, or indent it as a mapping on its own "
+                                                  "line")
+        return self.plain(text)
+
+    @staticmethod
+    def plain(text):
+        if text in ("true", "True", "TRUE"):
+            return True
+        if text in ("false", "False", "FALSE"):
+            return False
+        if text in ("null", "Null", "NULL", "~"):
+            return None
+        if re.fullmatch(r"[-+]?[0-9]+", text):
+            return int(text)
+        return text
+
+    @staticmethod
+    def quoted(text, index):
+        if text[0] == '"':
+            match = re.match(r'"(?:[^"\\]|\\.)*"', text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "a double quote is not closed on its line: close it, or write "
+                                                      "the text as a block (|)")
+            try:
+                value = json.loads(match[0])
+            except ValueError:
+                raise BlueprintSyntaxError(index + 1, "an escape between double quotes that nebula does not read: use "
+                                                      "\\\\, \\\", \\n, \\t or \\uXXXX") from None
+        else:
+            match = re.match(r"'(?:[^']|'')*'", text)
+            if not match:
+                raise BlueprintSyntaxError(index + 1, "a single quote is not closed on its line: close it, or write "
+                                                      "the text as a block (|)")
+            value = match[0][1:-1].replace("''", "'")
+        if text[match.end():].strip():
+            raise BlueprintSyntaxError(index + 1, "unexpected text after the quoted value")
+        return value
+
+    def block_scalar(self, text, indent, index):
+        """A literal (|) or folded (>) block: its lines below, more indented than its key."""
+        header = YAML_BLOCK_HEADER.fullmatch(text)
+        if not header:
+            raise BlueprintSyntaxError(index + 1, f"unexpected text after {text[0]}: start the block on the next line")
+        style = header[1]
+        explicit = header[2] or header[5]
+        chomping = header[3] or header[4] or ""
+        lines = []
+        block_indent = indent + int(explicit) if explicit else None
+        position = self.index
+        while position < len(self.lines):
+            line = self.lines[position]
+            if not line.strip():
+                lines.append("")
+                position += 1
+                continue
+            current = len(line) - len(line.lstrip(" "))
+            if block_indent is None:
+                if current <= indent:
+                    break
+                block_indent = current
+            if current < block_indent:
+                break
+            lines.append(line[block_indent:])
+            position += 1
+        trailing = 0
+        while lines and lines[-1] == "":
+            lines.pop()
+            trailing += 1
+        self.index = position
+        if style == "|":
+            body = "\n".join(lines)
+        else:
+            # Folded: the lines of a paragraph join with a space, each blank line between two is a line break, and a
+            # more indented line keeps its own.
+            body, previous, blank = "", None, 0
+            for line in lines:
+                if line == "":
+                    blank += 1
+                    continue
+                more = line[:1] == " "
+                if previous is None or blank:
+                    body += "\n" * blank
+                else:
+                    body += "\n" if more or previous == "more" else " "
+                body += line
+                previous, blank = "more" if more else "text", 0
+        if not body:
+            return "\n" * trailing if chomping == "+" else ""
+        if chomping == "-":
+            return body
+        return body + "\n" + ("\n" * trailing if chomping == "+" else "")
+
+
+def read_yaml(text):
+    """The value of the YAML of a Blueprint, its mappings and sequences with their lines; raises BlueprintSyntaxError."""
+    return YamlReader(text).document()
+
+
+def yaml_scalar(value):
+    """A scalar as nebula writes it: plain when it reads back the same, else between double quotes (JSON is YAML)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if YAML_PLAIN.fullmatch(value) and value.lower() not in YAML_SPECIAL:
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def yaml_text(value, indent):
+    """A string after its key at indent: a literal block when it holds lines and reads back as is, else a scalar."""
+    if "\n" in value and value.strip("\n") and not value.startswith((" ", "\n")) and all(
+            line.isprintable() or line == "" for line in value.replace("\t", " ").split("\n")):
+        body = value.rstrip("\n")
+        trailing = len(value) - len(body)
+        chomping = "-" if trailing == 0 else "" if trailing == 1 else "+"
+        lines = [f"{' ' * (indent + 2)}{line}" if line else "" for line in body.split("\n")]
+        lines += [""] * (trailing - 1 if trailing > 1 else 0)
+        return f"|{chomping}\n" + "\n".join(lines)
+    return yaml_scalar(value)
+
+
+def render_blueprint(blueprint, proto=None):
+    """The text of a Blueprint, as nebula writes it: every key nebula knows, in its order, each value read back the same
+    by read_yaml and check_blueprint. A comment on the Proto at its top; no other comment is kept."""
+    lines = []
+    if proto:
+        lines += [f"# The Blueprint of {proto}: what another Nebula needs to install it, read once at its installation,",
+                  "# after a review (ADR 0033). Never a value of a secret: give them at the installation."]
+    lines.append(f"version: {yaml_scalar(blueprint.get('version', BLUEPRINT_VERSION))}")
+
+    def items(key, entries, fields):
+        if not entries:
+            lines.append(f"{key}: []")
+            return
+        lines.append(f"{key}:")
+        for entry in entries:
+            first = True
+            for field in fields:
+                value = entry.get(field)
+                if value is None:
+                    continue
+                prefix = "  - " if first else "    "
+                rendered = yaml_text(value, 4) if isinstance(value, str) else yaml_scalar(value)
+                lines.append(f"{prefix}{field}: {rendered}")
+                first = False
+
+    env = []
+    for variable in blueprint.get("env", []):
+        entry = {"name": variable["name"], "description": variable.get("description")}
+        if variable.get("mode") == "generate":
+            entry["generate"] = True
+        elif variable.get("mode") == "default":
+            entry["default"] = variable.get("default")
+        env.append(entry)
+    items("env", env, ("name", "description", "generate", "default"))
+    items("mcp_tokens", blueprint.get("mcp_tokens", []), ("name", "description"))
+    items("previews", blueprint.get("previews", []), ("service", "port", "subdomain"))
+    items("pulsars", blueprint.get("pulsars", []), ("name", "kind", "schedule", "command", "prompt"))
+    if blueprint.get("memory_max") is not None:
+        lines.append(f"memory_max: {yaml_scalar(blueprint['memory_max'])}")
+    if blueprint.get("privileged") is not None:
+        lines += ["privileged:", f"  reason: {yaml_scalar(blueprint['privileged']['reason'])}"]
+    return "\n".join(lines) + "\n"
+
+
+class BlueprintCheck:
+    """The errors and the ignored keys found while checking a Blueprint."""
+
+    def __init__(self):
+        self.errors = []
+        self.ignored = []
+
+    def error(self, line, key, message):
+        self.errors.append({"line": line, "key": key, "message": message})
+
+    def ignore(self, line, key):
+        self.ignored.append({"line": line, "key": key})
+
+
+def blueprint_entries(check, document, key, known):
+    """The mappings of the list under key, each with its path and the line of each field; unknown fields ignored."""
+    value = document.get(key)
+    line = document.lines.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        check.error(line, key, f"{key} is a list: an item (- ) on each line")
+        return []
+    entries = []
+    for position, entry in enumerate(value):
+        path = f"{key}[{position}]"
+        entry_line = value.lines[position] if position < len(value.lines) else line
+        if not isinstance(entry, dict):
+            check.error(entry_line, path, f"each item of {key} is a mapping: {', '.join(known)}")
+            continue
+        for field in entry:
+            if field not in known:
+                check.ignore(entry.lines.get(field, entry_line), f"{path}.{field}")
+        entries.append((path, entry, entry_line))
+    return entries
+
+
+def blueprint_string(check, entry, field, path, line, required=False, one_line=True):
+    """The string of a field of an entry; None when it is absent, or wrong (an error then)."""
+    value = entry.get(field)
+    line = entry.lines.get(field, line)
+    if value is None:
+        if required:
+            check.error(line, f"{path}.{field}", f"{path} needs its {field}")
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        check.error(line, f"{path}.{field}", f"{field} is a text: quote it")
+        return None
+    value = str(value)
+    if one_line and any(character in value for character in "\n\r\0"):
+        check.error(line, f"{path}.{field}", f"{field} is one line")
+        return None
+    if "\0" in value:
+        check.error(line, f"{path}.{field}", f"{field} holds a null character")
+        return None
+    if required and not value.strip():
+        check.error(line, f"{path}.{field}", f"{field} is empty")
+        return None
+    return value
+
+
+def unique(check, entries, field, what):
+    """Reports each value of field given twice."""
+    seen = set()
+    for path, value, line in entries:
+        if value is None:
+            continue
+        if value in seen:
+            check.error(line, f"{path}.{field}", f"the {what} {value} is given twice")
+        seen.add(value)
+
+
+def check_blueprint_env(check, document):
+    variables, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "env", ("name", "description", "generate", "default")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not ENV_NAME.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid name of variable '{name}': letters, digits and _, not starting with a digit")
+            name = None
+        description = blueprint_string(check, entry, "description", path, line, one_line=False)
+        generate = entry.get("generate")
+        if generate is not None and not isinstance(generate, bool):
+            check.error(entry.lines.get("generate", line), f"{path}.generate", "generate is true or false")
+            generate = None
+        default = entry.get("default")
+        if isinstance(default, bool):
+            check.error(entry.lines.get("default", line), f"{path}.default", "default is a text: quote it")
+            default = None
+        elif default is not None:
+            default = blueprint_string(check, entry, "default", path, line)
+        if generate and default is not None:
+            check.error(entry.lines.get("default", line), f"{path}.default",
+                        "a variable is either generated or given a default, not both")
+        mode = "generate" if generate else "default" if default is not None else "provide"
+        names.append((path, name, entry.lines.get("name", line)))
+        variables.append({"name": name, "description": description, "mode": mode,
+                          "default": default if mode == "default" else None})
+    unique(check, names, "name", "variable")
+    return variables
+
+
+def check_blueprint_tokens(check, document):
+    tokens, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "mcp_tokens", ("name", "description")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not MCP_TOKEN_NAME.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid name of MCP token '{name}': {MCP_TOKEN_PREFIX} then capitals, digits and _, as the "
+                        ".mcp.json of the Proto calls it (${...})")
+            name = None
+        names.append((path, name, entry.lines.get("name", line)))
+        tokens.append({"name": name, "description": blueprint_string(check, entry, "description", path, line,
+                                                                     one_line=False)})
+    unique(check, names, "name", "MCP token")
+    return tokens
+
+
+def check_blueprint_previews(check, document, services):
+    previews, served, subdomains = [], [], []
+    for path, entry, line in blueprint_entries(check, document, "previews", ("service", "port", "subdomain")):
+        service = blueprint_string(check, entry, "service", path, line, required=True)
+        service_line = entry.lines.get("service", line)
+        if service is not None and not SERVICE_NAME.fullmatch(service):
+            check.error(service_line, f"{path}.service", f"invalid name of service '{service}'")
+            service = None
+        if service is not None and services is not None and service not in services:
+            known = ", ".join(sorted(services)) or "none"
+            check.error(service_line, f"{path}.service",
+                        f"no service {service} in the compose file of the Proto: its services are {known}")
+        port = entry.get("port")
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            check.error(entry.lines.get("port", line), f"{path}.port", "port is a number between 1 and 65535")
+            port = None
+        subdomain = blueprint_string(check, entry, "subdomain", path, line)
+        if subdomain is not None and not NAME_PATTERN.fullmatch(subdomain):
+            check.error(entry.lines.get("subdomain", line), f"{path}.subdomain",
+                        f"invalid subdomain '{subdomain}': use 1 to 63 lowercase letters, digits and dashes, starting "
+                        "and ending with a letter or a digit")
+            subdomain = None
+        served.append((path, service, service_line))
+        subdomains.append((path, subdomain, entry.lines.get("subdomain", line)))
+        previews.append({"service": service, "port": port, "subdomain": subdomain})
+    unique(check, served, "service", "service")
+    unique(check, subdomains, "subdomain", "subdomain")
+    return previews
+
+
+def check_blueprint_pulsars(check, document, check_schedules):
+    pulsars, names = [], []
+    for path, entry, line in blueprint_entries(check, document, "pulsars",
+                                               ("name", "kind", "schedule", "command", "prompt")):
+        name = blueprint_string(check, entry, "name", path, line, required=True)
+        if name is not None and not NAME_PATTERN.fullmatch(name):
+            check.error(entry.lines.get("name", line), f"{path}.name",
+                        f"invalid Pulsar name '{name}': use 1 to 63 lowercase letters, digits and dashes, starting and "
+                        "ending with a letter or a digit")
+            name = None
+        kind = blueprint_string(check, entry, "kind", path, line, required=True)
+        if kind is not None and kind not in ("shell", "claude"):
+            check.error(entry.lines.get("kind", line), f"{path}.kind", "kind is shell (a command) or claude (a prompt)")
+            kind = None
+        schedule = blueprint_string(check, entry, "schedule", path, line, required=True)
+        if schedule is not None and not schedule.isprintable():
+            check.error(entry.lines.get("schedule", line), f"{path}.schedule", "schedule is one printable line")
+            schedule = None
+        if schedule is not None and check_schedules:
+            try:
+                check_schedule(schedule)
+            except NebulaError as error:
+                check.error(entry.lines.get("schedule", line), f"{path}.schedule", str(error))
+        field, other = ("command", "prompt") if kind == "shell" else ("prompt", "command")
+        text = None
+        if kind is not None:
+            if other in entry:
+                check.error(entry.lines.get(other, line), f"{path}.{other}",
+                            f"a {kind} Pulsar has a {field}, not a {other}")
+            text = blueprint_string(check, entry, field, path, line, required=True, one_line=False)
+        names.append((path, name, entry.lines.get("name", line)))
+        pulsar = {"name": name, "kind": kind, "schedule": schedule}
+        pulsar[field if kind else "command"] = text
+        pulsars.append(pulsar)
+    unique(check, names, "name", "Pulsar")
+    return pulsars
+
+
+def check_blueprint_memory(check, document):
+    if "memory_max" not in document or document["memory_max"] is None:
+        return None
+    value, line = document["memory_max"], document.lines["memory_max"]
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        check.error(line, "memory_max", "memory_max is a size of memory: 512M, 4G...")
+        return None
+    value = str(value).strip()
+    if MEMORY_SHARE.fullmatch(value):
+        check.error(line, "memory_max", "memory_max is a size, not a share of a server it does not know: 512M, 4G...")
+        return None
+    size = parse_memory(value, None) if MEMORY_SIZE.fullmatch(value) else None
+    if size is None:
+        check.error(line, "memory_max", f"{value} is not a size of memory: give one such as 512M, 4G or 4GiB")
+        return None
+    if size < MIN_PROTO_MEMORY:
+        check.error(line, "memory_max", f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
+                                        f"{format_bytes(MIN_PROTO_MEMORY)} at least")
+        return None
+    return value
+
+
+def check_blueprint_privileged(check, document):
+    if "privileged" not in document or document["privileged"] is None:
+        return None
+    value, line = document["privileged"], document.lines["privileged"]
+    if not isinstance(value, dict):
+        check.error(line, "privileged", "privileged is a mapping, with the reason of the request: reason: <why>")
+        return None
+    for field in value:
+        if field != "reason":
+            check.ignore(value.lines.get(field, line), f"privileged.{field}")
+    reason = blueprint_string(check, value, "reason", "privileged", line, required=True)
+    if reason is None:
+        return None
+    try:
+        return {"reason": check_reason(reason)}
+    except NebulaError as error:
+        check.error(value.lines.get("reason", line), "privileged.reason", str(error))
+        return None
+
+
+def check_blueprint(text, services=None, check_schedules=False):
+    """What nebula reads of the text of a Blueprint, as nebula proto blueprint show --json and nebula proto install
+    --plan give it (BLUEPRINT_JSON_FORMAT): valid, its version and whether it is newer than nebula reads, its errors with
+    their lines, the keys it ignores, and the Blueprint itself, each key present, when valid. services, the services of
+    the compose file of the Proto, makes a Preview of another an error; check_schedules checks each Planning with
+    systemd. Never raises on the text."""
+    check = BlueprintCheck()
+    result = {"valid": False, "version": None, "newer": False, "errors": check.errors, "ignored": check.ignored,
+              "blueprint": None}
+    try:
+        document = read_yaml(text)
+    except BlueprintSyntaxError as error:
+        check.error(error.line, None, str(error))
+        return result
+    if not isinstance(document, dict):
+        check.error(getattr(document, "line", None), None,
+                    "a Blueprint is a mapping of keys: version: 1, then env, mcp_tokens, previews, pulsars, memory_max, "
+                    "privileged")
+        return result
+    version = document.get("version")
+    if "version" not in document:
+        check.error(None, "version", f"a Blueprint starts with its version: version: {BLUEPRINT_VERSION}")
+    elif isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        check.error(document.lines["version"], "version", f"version is a whole number: version: {BLUEPRINT_VERSION}")
+    else:
+        result["version"] = version
+        result["newer"] = version > BLUEPRINT_VERSION
+    for key in document:
+        if key not in BLUEPRINT_KEYS:
+            check.ignore(document.lines[key], key)
+    blueprint = {
+        "version": result["version"],
+        "env": check_blueprint_env(check, document),
+        "mcp_tokens": check_blueprint_tokens(check, document),
+        "previews": check_blueprint_previews(check, document, services),
+        "pulsars": check_blueprint_pulsars(check, document, check_schedules),
+        "memory_max": check_blueprint_memory(check, document),
+        "privileged": check_blueprint_privileged(check, document),
+    }
+    check.errors.sort(key=lambda error: (error["line"] is not None, error["line"] or 0))
+    check.ignored.sort(key=lambda ignored: ignored["line"] or 0)
+    if not check.errors:
+        result["valid"] = True
+        result["blueprint"] = blueprint
+    return result
+
+
+def describe_check(check):
+    """The lines a person reads of the check of a Blueprint."""
+    lines = []
+    if check["newer"]:
+        lines.append(f"It is of version {check['version']}, newer than nebula reads ({BLUEPRINT_VERSION}): what nebula "
+                     "knows is read, the rest ignored")
+    for error in check["errors"]:
+        where = f"line {error['line']}: " if error["line"] else ""
+        lines.append(f"error: {where}{error['message']}")
+    for ignored in check["ignored"]:
+        lines.append(f"ignored: line {ignored['line']}: {ignored['key']}, a key nebula does not know")
+    return lines
+
+
+def compose_service_names(folder):
+    """The services of the compose file of the Proto, to check its Previews; None when Docker Compose cannot tell."""
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return None
+    try:
+        return list(compose_services(folder))
+    except (NebulaError, ValueError):
+        return None
+
+
+# The settings of a Pulsar the Blueprint does not carry (version 1), with the value a Pulsar created from it gets.
+UNEXPORTED_PULSAR_SETTINGS = {"model": DEFAULT_MODEL, "max_turns": DEFAULT_MAX_TURNS, "timeout": DEFAULT_TIMEOUT,
+                              "modify": False}
+
+
+def unexported_settings(proto, config):
+    """The Pulsars of a Proto with settings a Blueprint does not carry other than their default, by name: installed from
+    its Blueprint, each gets them back at their default."""
+    unexported = []
+    for pulsar in sorted(read_pulsars(proto, config), key=lambda pulsar: pulsar["name"]):
+        settings = [setting for setting, default in UNEXPORTED_PULSAR_SETTINGS.items()
+                    if setting in pulsar and pulsar[setting] != default]
+        if settings:
+            unexported.append({"pulsar": pulsar["name"], "settings": settings})
+    return unexported
+
+
+def describe_unexported(unexported):
+    """The line that names the settings of the Pulsars an export leaves out; None when it leaves none out."""
+    if not unexported:
+        return None
+    return ("The Blueprint does not carry these settings of its Pulsars, which get their default at an installation: "
+            + ", ".join(f"{entry['pulsar']} ({', '.join(entry['settings'])})" for entry in unexported))
+
+
+def show_blueprint(proto, as_json, config):
+    folder = existing_proto(proto, config)
+    text, digest = read_proto_file(folder, BLUEPRINT_FILE)
+    check = None if digest == "none" else check_blueprint(text, compose_service_names(folder))
+    unexported = unexported_settings(proto, config)
+    if as_json:
+        print(json.dumps({"proto": proto, "path": str(folder / BLUEPRINT_FILE), "sha256": digest, "check": check,
+                          "unexported": unexported}, indent=2))
+        return
+    if describe_unexported(unexported):
+        print(describe_unexported(unexported))
+    if check is None:
+        print(f"{proto} has no Blueprint: nebula proto blueprint export {proto} writes it from its state")
+        return
+    blueprint = check["blueprint"]
+    print(f"{folder / BLUEPRINT_FILE}: " + ("valid" if check["valid"] else "invalid"))
+    if blueprint:
+        print(f"{len(blueprint['env'])} variables, {len(blueprint['mcp_tokens'])} MCP tokens, "
+              f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
+    for line in describe_check(check):
+        print(line)
+
+
+def memory_text(size):
+    """A size of memory in bytes as nebula proto limit --memory takes it, in the largest unit that holds it whole."""
+    for unit in ("T", "G", "M", "K"):
+        if size % MEMORY_UNITS[unit] == 0:
+            return f"{size // MEMORY_UNITS[unit]}{unit}"
+    return str(size)
+
+
+def exported_blueprint(proto, folder, config):
+    """The Blueprint of the state of a Proto: its Previews, its Pulsars, the names of the variables of its .env, each to
+    provide, the names of its own MCP tokens, its own ceiling of memory. Never a value; never a Privileged Proto."""
+    exposures = read_exposures(folder)
+    variables = env_variables(read_proto_file(folder, ENV_FILE)[0])
+    limit = read_limits(config).get(proto)
+    pulsars = []
+    for pulsar in sorted(read_pulsars(proto, config), key=lambda pulsar: pulsar["name"]):
+        field = "command" if pulsar["kind"] == "shell" else "prompt"
+        pulsars.append({"name": pulsar["name"], "kind": pulsar["kind"], "schedule": pulsar["schedule"],
+                        field: pulsar[field]})
+    return {
+        "version": BLUEPRINT_VERSION,
+        "env": [{"name": name, "description": None, "mode": "provide", "default": None} for name in variables],
+        "mcp_tokens": [{"name": name, "description": None} for name in sorted(read_tokens(config, proto))],
+        "previews": [{"service": service, "port": preview.port, "subdomain": preview.subdomain}
+                     for service, preview in sorted(exposures.items())],
+        "pulsars": pulsars,
+        "memory_max": None if limit is None else memory_text(limit),
+        "privileged": None,
+    }
+
+
+def export_blueprint(proto, expect, origin, config):
+    """Writes the Blueprint of the state of a Proto in its folder, only if it is still the file of the SHA-256 expect
+    (none: no Blueprint yet). Never committed: its author reads it, then commits it."""
+    try:
+        folder = existing_proto(proto, config)
+        blueprint = exported_blueprint(proto, folder, config)
+        write_proto_file(folder, BLUEPRINT_FILE, render_blueprint(blueprint, proto), expect, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(BLUEPRINT_EXPORT_ACTION, proto, None, origin, str(error), config)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(BLUEPRINT_EXPORT_ACTION, proto, None, origin, None, config)
+    print(f"Exported the Blueprint of {proto} to {folder / BLUEPRINT_FILE}, not committed: "
+          f"{len(blueprint['env'])} variables to provide, {len(blueprint['mcp_tokens'])} MCP tokens, "
+          f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
+    print("No value is in it: read it, mark the variables to generate or give a default that is no secret, then "
+          "commit it")
+    unexported = describe_unexported(unexported_settings(proto, config))
+    if unexported:
+        print(unexported)
+
+
+def first_error(check):
+    """The first error of an invalid Blueprint, with its line when it has one."""
+    first = check["errors"][0]
+    return (f"line {first['line']}: " if first["line"] else "") + first["message"]
+
+
+def declarable_blueprint(folder, text, digest):
+    """The Blueprint of a Proto to declare variables in, as nebula writes it back; a new one when it has none. One that
+    nebula would not write back whole is refused: invalid, of a newer version, or with keys nebula does not know."""
+    if digest == "none":
+        return {"version": BLUEPRINT_VERSION, "env": [], "mcp_tokens": [], "previews": [], "pulsars": [],
+                "memory_max": None, "privileged": None}
+    check = check_blueprint(text)
+    path = folder / BLUEPRINT_FILE
+    if not check["valid"]:
+        raise NebulaError(f"{path} is not a valid Blueprint ({first_error(check)}): correct it first, see nebula "
+                          f"proto blueprint show {folder.name}")
+    if check["newer"]:
+        raise NebulaError(f"{path} is of version {check['version']}, newer than nebula reads ({BLUEPRINT_VERSION}): "
+                          "nebula would drop what it does not know; declare the variable by hand")
+    if check["ignored"]:
+        keys = ", ".join(ignored["key"] for ignored in check["ignored"])
+        raise NebulaError(f"{path} holds keys nebula does not know ({keys}), which it would drop: remove them, or "
+                          "declare the variable by hand")
+    return check["blueprint"]
+
+
+def declared_variable(name, mode, default, description, not_secret):
+    """The entry of a variable in the Blueprint; a default only for a value marked as no secret."""
+    check_env_name(name)
+    if mode == "default":
+        if not not_secret:
+            raise NebulaError("a default is written in the Blueprint, which its author commits: give one only for a "
+                              "value that is no secret, with --not-secret; else --mode provide or --mode generate")
+        check_env_value(default)
+    elif not_secret:
+        raise NebulaError("--not-secret marks the default of --mode default: the other modes write no value")
+    if description is not None and "\0" in description:
+        raise NebulaError("a description holds no null character")
+    return {"name": name, "description": description if description and description.strip() else None, "mode": mode,
+            "default": default if mode == "default" else None}
+
+
+def declare_blueprint(proto, name, mode, default, description, not_secret, from_env, expect, origin, config):
+    """Declares a variable in the Blueprint of a Proto with its mode (to provide, generated, or a default marked as no
+    secret), or, from_env, the names of the variables of its .env it does not declare yet, each to provide and without
+    a value. Creates the Blueprint without one. Only if it is still the file of the SHA-256 expect (none: no Blueprint
+    yet). Rewritten as nebula writes it, its comments dropped; never committed. Activity notes the name of the variable,
+    never a value."""
+    try:
+        if from_env == (name is not None):
+            raise NebulaError("give the name of a variable to declare, or --from-env for those of the .env")
+        folder = existing_proto(proto, config)
+        text, digest = read_proto_file(folder, BLUEPRINT_FILE)
+        if digest != expect:
+            raise ProtoFileChanged.of(folder / BLUEPRINT_FILE, proto)
+        blueprint = declarable_blueprint(folder, text, digest)
+        if from_env:
+            declared = {variable["name"] for variable in blueprint["env"]}
+            added = [variable for variable in env_variables(read_proto_file(folder, ENV_FILE)[0])
+                     if variable not in declared]
+            blueprint["env"] += [{"name": variable, "description": None, "mode": "provide", "default": None}
+                                 for variable in added]
+        else:
+            entry = declared_variable(name, mode, default, description, not_secret)
+            known = next((variable for variable in blueprint["env"] if variable["name"] == name), None)
+            if known is None:
+                blueprint["env"].append(entry)
+            else:
+                if entry["description"] is None:
+                    entry["description"] = known["description"]
+                known.update(entry)
+            added = [name]
+        if added or digest == "none":
+            write_proto_file(folder, BLUEPRINT_FILE, render_blueprint(blueprint, proto), digest, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(BLUEPRINT_DECLARE_ACTION, proto, None, origin, str(error), config, variable=name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(BLUEPRINT_DECLARE_ACTION, proto, None, origin, None, config, variable=name)
+    path = folder / BLUEPRINT_FILE
+    if not from_env:
+        how = {"provide": "to provide at the installation", "generate": "generated at random at the installation",
+               "default": "with its default, no secret"}[mode]
+        print(f"Declared {name} in {path}, {how}; not committed")
+    elif added:
+        print(f"Declared {len(added)} variables of the .env in {path}, each to provide, without a value: "
+              f"{', '.join(added)}; not committed")
+    elif digest == "none":
+        print(f"Wrote {path}, not committed: the .env of {proto} has no variable to declare")
+    else:
+        print(f"{path} declares every variable of the .env already: nothing changed")
+
+
 # The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
 # every session of dev, the Nursery and the Pulsars included; or of a Proto, in the .mcp.json of its
 # repository, never committed by nebula. Their tokens are never in them: only ${NEBULA_MCP_...}, whose
@@ -5800,35 +7158,37 @@ def show_mcp(proto, config):
 MCP_APPROVAL_FILE = ".claude/settings.local.json"
 
 
+def read_project_approval(folder):
+    """The settings.local.json of a Proto as a JSON object, and its SHA-256 to write it back: read through the throwaway
+    container, never through a link, as the files of its folder its session writes too."""
+    text, digest = read_proto_file(folder, MCP_APPROVAL_FILE)
+    return (settings_object(text, folder / MCP_APPROVAL_FILE) if text.strip() else {}), digest
+
+
 def project_approval(folder, name, approved):
-    """The settings.local.json of a Proto with its server approved, or the approval taken back, as a path and
-    its new text: Claude Code loads such a server once approved, and the session, headless, cannot ask.
-    Read before anything is written: a file that is no JSON object refuses the change."""
+    """The settings.local.json of a Proto with its server approved, or the approval taken back, as its new text and
+    the SHA-256 of the file read: Claude Code loads such a server once approved, and the session, headless, cannot
+    ask. Read before anything is written: a file that is no JSON object refuses the change."""
     path = folder / MCP_APPROVAL_FILE
-    for part in (path.parent, path):
-        if part.is_symlink():
-            raise NebulaError(f"{part} is a symbolic link: nebula writes the configuration of Claude only in its own files")
-    data, _ = read_config_file(path)
-    settings = settings_object(data.decode(errors="replace"), path) if data else {}
+    settings, digest = read_project_approval(folder)
     enabled = settings.get("enabledMcpjsonServers", [])
     if not isinstance(enabled, list):
         raise NebulaError(f"enabledMcpjsonServers of {path} is no JSON array: fix it by hand")
     enabled = [server for server in enabled if server != name]
-    return path, json.dumps({**settings, "enabledMcpjsonServers": enabled + [name] if approved else enabled}, indent=2) + "\n"
+    settings = {**settings, "enabledMcpjsonServers": enabled + [name] if approved else enabled}
+    # nebula proto install disables the servers of the .mcp.json the owner left unticked: approved later, one is no
+    # longer disabled.
+    disabled = settings.get("disabledMcpjsonServers")
+    if approved and isinstance(disabled, list) and name in disabled:
+        settings["disabledMcpjsonServers"] = [server for server in disabled if server != name]
+    return json.dumps(settings, indent=2) + "\n", digest
 
 
-def write_project_approval(folder, path, text):
-    """Writes the approval of the servers of a Proto, and keeps its file out of git."""
-    path.parent.mkdir(mode=0o755, exist_ok=True)
-    write_atomically(path, text, path.stat().st_mode & 0o777 if path.exists() else 0o644)
-    exclude = folder / ".git" / "info" / "exclude"
-    line = "/" + MCP_APPROVAL_FILE
-    if exclude.parent.parent.is_dir() and not exclude.is_symlink():
-        lines = exclude.read_text().splitlines() if exclude.exists() else []
-        if line not in lines:
-            exclude.parent.mkdir(exist_ok=True)
-            with open(exclude, "a") as file:
-                file.write(("\n" if lines and not exclude.read_text().endswith("\n") else "") + line + "\n")
+def write_project_approval(folder, text, expect, config):
+    """Writes the approval of the servers of a Proto, and keeps its file out of git, through the throwaway container
+    without network, as its .env: the folder belongs to the root of the containers, its session writes in it, and a
+    repository just cloned may hold a link where .claude goes. Only if the file is still the one read (expect)."""
+    write_proto_file(folder, MCP_APPROVAL_FILE, text, expect, config, exclude=True)
 
 
 def change_mcp(name, proto, expect, server, tokens, config, new=False):
@@ -5865,7 +7225,7 @@ def change_mcp(name, proto, expect, server, tokens, config, new=False):
             mode = path.stat().st_mode & 0o777 if path.exists() else (0o600 if global_level else 0o644)
             write_atomically(path, json.dumps(document, indent=2) + "\n", mode)
             if not global_level:
-                write_project_approval(config_dir(proto, config), *approval)
+                write_project_approval(config_dir(proto, config), *approval, config)
         except OSError as error:
             raise NebulaError(f"cannot write {path}: {error}") from None
         kept = forget_tokens(next_tokens, config, proto)
@@ -6162,6 +7522,1201 @@ def change_plugin(action, plugin, proto, config):
     plugin_done(f"{PLUGIN_DONE[action]} the plugin {plugin}", proto)
 
 
+# --- nebula proto install: a repository of the organization of the Protos as a Proto (spec #174) ---------------------
+
+# Who asks for the steps of an installation, as Activity notes them: nebula writes each one itself, whoever called it.
+BLUEPRINT_ORIGIN = "blueprint"
+# The repositories GitHub gives by page; the list asks for the next one while a page is full.
+REPOSITORIES_PAGE = 100
+# Where Claude Code reads the instructions of a Proto, in this order.
+CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
+# The settings of Claude a repository may commit: their hooks run, their plugins load, in the enclosure of the Proto.
+PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+INSTALL_STATUSES = ("pending", "done", "failed", "skipped")
+
+REPOSITORIES_JSON_FORMAT = """\
+JSON format (--json), the repositories of the organization the GitHub App reaches, sorted by name. Fields may be
+added, never renamed nor removed:
+  {"organization": "my-protos",
+   "repositories": [{
+     "name": "shop",
+     "url": "https://github.com/my-protos/shop",
+     "description": "A shop",            or null
+     "private": true,
+     "archived": false,
+     "default_branch": "main",
+     "status": "installable",            installable; proto: already a Proto, never installed again; invalid: its
+                                         name is no name of a Proto, reserved, or the subdomain of a Preview;
+                                         archived
+     "reason": null,                     why it cannot be installed, and how to fix it on GitHub; null when it can
+     "install": null}]}                  the result of its installation, as nebula proto install --accept --json
+                                         prints it, while the Proto keeps one: null otherwise
+
+nebula never reads what a repository holds to list it: nebula proto install --plan does, for one.
+"""
+
+INSTALL_JSON_FORMAT = """\
+JSON format of --plan --json: what installing the repository <organization>/<name> would bring, read from its default
+branch; nothing is changed. Fields may be added, never renamed nor removed:
+  {"proto": "shop",
+   "repository": "my-protos/shop",
+   "url": "https://github.com/my-protos/shop",
+   "default_branch": "main",
+   "commit": "0123abcd...",               null when it cannot be installed: then nothing is read
+   "status": "installable",               as nebula proto repositories --json gives it
+   "reason": null,
+   "installable": true,
+   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "memory-limit", "compose",
+             "previews", "pulsars", "privileged"],
+                                          the steps of --accept, in their order
+   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}, "memory_max": true,
+                 "previews": true, "pulsars": []},
+                                          the selection --accept takes when given nothing: none of the sensitive
+                                          elements, each to tick
+   "blueprint": {"path": "nebula.blueprint.yml",
+                 "url": "https://github.com/my-protos/shop/blob/0123abcd.../nebula.blueprint.yml",
+                 "check": {...}},         as nebula proto blueprint show --json gives it (nebula proto blueprint
+                                          --help), its Previews checked against the services of its compose file,
+                                          the schedule of each Pulsar by systemd, in the time zone of the server;
+                                          null without a Blueprint. Invalid, the Proto is installed bare or not at all
+   "mcp_tokens": [{"name": "NEBULA_MCP_LINEAR",
+                   "description": "...",  as its Blueprint declares it; null otherwise
+                   "servers": ["linear"], the servers of its .mcp.json that reference it: none, and nothing keeps it
+                   "global": false}],     whether a global token of that name exists: then it needs none of its own
+   "claude_md": {"path": "CLAUDE.md",     or null without one
+                 "url": "https://github.com/my-protos/shop/blob/0123abcd.../CLAUDE.md"},
+   "hooks": [{"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit",
+              "type": "command", "command": "npm run lint"}],
+                                          they run in the enclosure of the Proto as soon as its session opens
+   "plugins": [{"file": ".claude/settings.json", "plugin": "tdd@skills", "enabled": true}],
+   "marketplaces": [{"file": ".claude/settings.json", "name": "skills", "repository": "mattpocock/skills",
+                     "ref": null, "source": {...}}],
+   "mcp_servers": [{"name": "linear", "config": {...}, "variables": ["NEBULA_MCP_LINEAR"], "error": null}],
+                                          the servers of its .mcp.json, approved only when ticked
+   "skills": [{"name": "tdd", "description": "...", "path": ".claude/skills/tdd", "error": null}],
+   "previews": [{"service": "web", "port": 3000,
+                 "subdomain": "shop",     the subdomain its Blueprint suggests, else the name of the Proto for the
+                                          first Preview, <proto>-<service> after
+                 "subdomain_error": null}],
+                                          why nebula proto expose would refuse that subdomain: reserved, given to
+                                          another of its Previews, or taken by another Proto or its Previews; null
+                                          when free. Empty without a valid Blueprint
+   "domain": "example.com",               a Preview is served on https://<subdomain>.<domain>
+   "memory_max": "4G",                    the ceiling of memory its Blueprint suggests; null without one
+   "memory_max_error": null,              why nebula proto limit would refuse it on this server; null otherwise
+   "errors": []}                          what could not be read: a file that is no JSON, a symbolic link
+
+The selection --accept reads on stdin, as JSON; a key left out takes its value of "selection":
+  {"mcp_servers": ["linear"],             the servers of the .mcp.json to approve; the others are disabled
+   "blueprint": true,                     false installs the Proto bare: its Blueprint is not read
+   "env": {"DATABASE_URL": "..."},        the values of the variables of its Blueprint: required for each to provide,
+                                          over its default otherwise; one to generate is random unless given
+   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."},
+                                          the tokens of the servers of its .mcp.json, the Proto's alone (ADR 0022)
+   "memory_max": true,                    true: the ceiling of memory its Blueprint suggests; false: refused, the
+                                          default ceiling of Nebula; else a size such as "4G", over it
+   "previews": [{"service": "web", "subdomain": "shop"}],
+                                          true: every Preview of its Blueprint on its suggested subdomain; else those
+                                          to expose, each on the subdomain given, or its suggested one without
+   "pulsars": ["nightly"]}                the Pulsars of its Blueprint to enable: the others are created paused
+--accept refuses, before any step, a subdomain or a ceiling of memory nebula would refuse: --check says which.
+Installed bare or without a Blueprint, its compose file is left stopped and no Preview is exposed.
+A privileged key of its Blueprint makes one request of a Privileged Proto, with its reason and the origin blueprint,
+which waits for the owner in the Observatory: an installation never grants it (ADR 0030).
+env and mcp_tokens are never saved, printed nor written in Activity: to run their step again, give them again.
+
+The result --accept --json prints, also that of each Proto in nebula proto repositories --json:
+  {"proto": "shop", "repository": "my-protos/shop", "commit": "0123abcd...", "complete": false,
+   "steps": [{"name": "clone", "status": "done",      pending, done, failed, or skipped: waits for a step that
+              "message": "Cloned ...",                did not end; its message once done
+              "error": null}, ...]}                   why it failed, or what it waits for
+
+Each step that runs is written in Activity as install-<step>, with the origin blueprint. A step that fails leaves the
+Proto created (exit status 7): --accept --retry <step> runs it again, then those that waited for it; the selection,
+saved without any secret value, is read again from stdin when given. A step that is done is never run again.
+"""
+
+
+def installs_dir(config):
+    """Where the result of the installation of each Proto is kept, with its selection, never a secret value."""
+    return config["limits_file"].parent / "installs"
+
+
+@contextlib.contextmanager
+def install_lock(config):
+    """One installation at a time: a second one of the same name finds the Proto created by the first."""
+    folder = installs_dir(config)
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(folder / "install.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the installations: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def install_path(name, config):
+    return installs_dir(config) / f"{name}.json"
+
+
+def read_install(name, config):
+    """The installation of a Proto as nebula proto install saved it; None without one, or once its folder is gone."""
+    path = install_path(name, config)
+    if not (config["protos_dir"] / name).exists():
+        return None
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read {path}: {error}") from None
+    if not isinstance(record, dict) or not isinstance(record.get("steps"), list):
+        raise NebulaError(f"{path} is no installation of nebula: remove it")
+    return record
+
+
+def write_install(record, config):
+    path = install_path(record["proto"], config)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomically(path, json.dumps(record, indent=2) + "\n", 0o600)
+    except OSError as error:
+        raise NebulaError(f"cannot write {path}: {error}; run nebula as dev") from None
+
+
+def forget_install(name, config):
+    """Forgets the installation of a Proto deleted, or of a name about to be that of a new one."""
+    try:
+        install_path(name, config).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Could not forget the installation of {name}: {error}", file=sys.stderr)
+
+
+def install_result(record):
+    """What an installation gives back, step by step: its record without its selection."""
+    return {"proto": record["proto"], "repository": record["repository"], "commit": record.get("commit"),
+            "complete": all(step["status"] == "done" for step in record["steps"]), "steps": record["steps"]}
+
+
+def organization_repositories(token, config):
+    """Every repository of the organization of the Protos the GitHub App reaches, page after page, with a token that
+    reads: never what they hold."""
+    org = config["github_org"]
+    repositories, page = [], 1
+    while True:
+        try:
+            answer = app_request("GET", f"/installation/repositories?per_page={REPOSITORIES_PAGE}&page={page}", token,
+                                 config)
+        except GitHubRefusal as error:
+            raise NebulaError(f"GitHub refuses the list of the repositories of {org}: {error}") from None
+        batch = answer.get("repositories") if isinstance(answer, dict) else None
+        if not isinstance(batch, list):
+            raise NebulaError(f"GitHub gave no list of the repositories of {org}")
+        repositories += [repository for repository in batch
+                         if isinstance(repository, dict) and isinstance(repository.get("name"), str)
+                         and (repository.get("owner") or {}).get("login", org).lower() == org.lower()]
+        total = answer.get("total_count")
+        if len(batch) < REPOSITORIES_PAGE or (isinstance(total, int) and page * REPOSITORIES_PAGE >= total):
+            return repositories
+        page += 1
+
+
+def preview_subdomains(config):
+    """The first label of the host of each Preview, with the Proto it belongs to."""
+    return {host.split(".")[0]: proto.name
+            for proto in proto_folders(config["protos_dir"]) for host in read_previews(proto)}
+
+
+def installability(name, archived, config, subdomains):
+    """Whether the repository of that name can be installed as a Proto: its status, and the reason it cannot. Its
+    name is that of the Proto, and of its first Preview (ADR 0028): nebula never renames a repository."""
+    if (config["protos_dir"] / name).exists():
+        return "proto", f"{name} is already a Proto: delete it before installing its repository again"
+    try:
+        check_label(name)
+    except NebulaError as error:
+        return "invalid", f"{error}. A Proto is named after its repository: rename the repository on GitHub"
+    if name in subdomains:
+        return "invalid", (f"'{name}' is the subdomain of a Preview of {subdomains[name]}: rename the repository on "
+                           "GitHub, or stop that Preview")
+    if archived:
+        return "archived", "it is archived: unarchive it on GitHub to install it"
+    return "installable", None
+
+
+def describe_repository(repository, config, subdomains):
+    name = repository["name"]
+    status, reason = installability(name, repository.get("archived") is True, config, subdomains)
+    try:
+        record = read_install(name, config) if status == "proto" else None
+    except NebulaError:
+        record = None
+    return {"name": name, "url": repository.get("html_url") or f"https://github.com/{config['github_org']}/{name}",
+            "description": repository.get("description") if isinstance(repository.get("description"), str) else None,
+            "private": repository.get("private") is True, "archived": repository.get("archived") is True,
+            "default_branch": repository.get("default_branch") if isinstance(repository.get("default_branch"), str)
+            else None,
+            "status": status, "reason": reason, "install": install_result(record) if record else None}
+
+
+def list_repositories(as_json, config):
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    subdomains = preview_subdomains(config)
+    entries = sorted((describe_repository(repository, config, subdomains)
+                      for repository in organization_repositories(token, config)), key=lambda entry: entry["name"])
+    if as_json:
+        print(json.dumps({"organization": org, "repositories": entries}, indent=2))
+        return
+    if not entries:
+        print(f"The GitHub App reaches no repository of {org}")
+        return
+    rows = [("REPOSITORY", "STATUS", "REASON")]
+    rows += [(entry["name"], entry["status"], entry["reason"] or "-") for entry in entries]
+    print_table(rows)
+
+
+def repository_metadata(name, token, config):
+    """What GitHub says of the repository <organization>/<name>: it must exist, nebula never creates nor forks one
+    to install it."""
+    org = config["github_org"]
+    path = f"/repos/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(name, safe='')}"
+    try:
+        answer = app_request("GET", path, token, config)
+    except GitHubRefusal as error:
+        if error.status == 404:
+            raise NebulaError(f"the GitHub App reaches no repository {org}/{name}: create it, or fork it into {org}, "
+                              "on GitHub; nebula never creates nor forks the repository of an installation") from None
+        raise NebulaError(f"GitHub refuses to read {org}/{name}: {error}") from None
+    if not isinstance(answer, dict) or answer.get("name") != name:
+        raise NebulaError(f"GitHub says nothing of {org}/{name}")
+    return answer
+
+
+def repository_text(clone, path, errors):
+    """The text of a file of the clone; None when absent, or when it is reached through a symbolic link, which could
+    lead out of the clone: then the error says so."""
+    current = clone
+    for part in pathlib.PurePosixPath(path).parts:
+        current = current / part
+        if current.is_symlink():
+            errors.append(f"{path} is a symbolic link: nebula reads only real files of the repository")
+            return None
+    if not current.is_file():
+        return None
+    try:
+        return current.read_text(errors="replace")
+    except OSError as error:
+        errors.append(f"cannot read {path}: {error}")
+        return None
+
+
+def repository_object(clone, path, errors):
+    """A JSON object of the clone; None when absent or unreadable, the error said."""
+    text = repository_text(clone, path, errors)
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        errors.append(f"{path} is no JSON: {error}")
+        return None
+    if not isinstance(value, dict):
+        errors.append(f"{path} is no JSON object")
+        return None
+    return value
+
+
+def hook_command(hook):
+    """What a hook runs, as a line: its command, its prompt or its URL, else its own JSON."""
+    for key in ("command", "prompt", "url"):
+        if isinstance(hook.get(key), str):
+            return hook[key]
+    return json.dumps(hook)
+
+
+def settings_hooks(settings, path, errors):
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        errors.append(f"hooks of {path} is no JSON object")
+        return []
+    found = []
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else [groups]:
+            group = group if isinstance(group, dict) else {}
+            matcher = group.get("matcher") if isinstance(group.get("matcher"), str) else None
+            entries = group.get("hooks", [])
+            for hook in entries if isinstance(entries, list) else []:
+                hook = hook if isinstance(hook, dict) else {"command": json.dumps(hook)}
+                found.append({"file": path, "event": event, "matcher": matcher,
+                              "type": hook.get("type") if isinstance(hook.get("type"), str) else None,
+                              "command": hook_command(hook)})
+    return found
+
+
+def settings_plugins(settings, path, errors):
+    plugins = settings.get("enabledPlugins", {})
+    if not isinstance(plugins, dict):
+        errors.append(f"enabledPlugins of {path} is no JSON object")
+        return []
+    return [{"file": path, "plugin": plugin, "enabled": enabled is True} for plugin, enabled in sorted(plugins.items())]
+
+
+def settings_marketplaces(settings, path, errors):
+    declared = settings.get("extraKnownMarketplaces", {})
+    if not isinstance(declared, dict):
+        errors.append(f"extraKnownMarketplaces of {path} is no JSON object")
+        return []
+    found = []
+    for name, entry in sorted(declared.items()):
+        source = entry.get("source", {}) if isinstance(entry, dict) else {}
+        source = source if isinstance(source, dict) else {}
+        repository = source.get("repo") or source.get("url")
+        found.append({"file": path, "name": name, "repository": repository if isinstance(repository, str) else None,
+                      "ref": source.get("ref") if isinstance(source.get("ref"), str) else None, "source": source})
+    return found
+
+
+def repository_mcp_servers(clone, errors):
+    document = repository_object(clone, MCP_PROJECT_FILE, errors)
+    servers = (document or {}).get(MCP_KEY, {})
+    if not isinstance(servers, dict):
+        errors.append(f"{MCP_KEY} of {MCP_PROJECT_FILE} is no JSON object")
+        return []
+    found = []
+    for name, server in servers.items():
+        try:
+            check_mcp_server(name, server)
+            error = None
+        except NebulaError as refusal:
+            error = str(refusal)
+        found.append({"name": name, "config": server, "variables": mcp_variables(server), "error": error})
+    return found
+
+
+def repository_skills(clone, errors):
+    folder = clone / SKILLS_FOLDER
+    if folder.is_symlink() or (clone / ".claude").is_symlink():
+        errors.append(f"{SKILLS_FOLDER} is a symbolic link: nebula reads only real files of the repository")
+        return []
+    if not folder.is_dir():
+        return []
+    skills = []
+    for skill in sorted(folder.iterdir()):
+        if skill.is_symlink() or not skill.is_dir() or not (skill / SKILL_FILE).exists():
+            continue
+        name, description, error = describe_skill(skill)
+        skills.append({"name": name, "description": description, "path": skill.relative_to(clone).as_posix(),
+                       "error": error})
+    return skills
+
+
+def inspect_repository(clone, url, commit):
+    """What a repository brings to the Proto it would become, read in its clone: nothing of it is run."""
+    errors = []
+    plan = {"claude_md": None, "hooks": [], "plugins": [], "marketplaces": [], "mcp_servers": [], "skills": []}
+    for path in CLAUDE_FILES:
+        if repository_text(clone, path, errors) is not None:
+            plan["claude_md"] = {"path": path, "url": f"{url}/blob/{commit}/{path}"}
+            break
+    for path in PROJECT_SETTINGS:
+        settings = repository_object(clone, path, errors)
+        if settings is None:
+            continue
+        plan["hooks"] += settings_hooks(settings, path, errors)
+        plan["plugins"] += settings_plugins(settings, path, errors)
+        plan["marketplaces"] += settings_marketplaces(settings, path, errors)
+    plan["mcp_servers"] = repository_mcp_servers(clone, errors)
+    plan["skills"] = repository_skills(clone, errors)
+    plan["blueprint"] = repository_blueprint(clone, url, commit)
+    return {**plan, "errors": errors}
+
+
+def repository_services(clone):
+    """The names of the services of the compose file of a clone, to check the Previews of its Blueprint; None when
+    Docker Compose cannot read it. Not interpolated: the clone has no .env yet. Only the names are kept: nothing else
+    Docker Compose prints is shown."""
+    if not any((clone / name).is_file() for name in COMPOSE_FILES):
+        return None
+    result = run("docker", "compose", "config", "--no-interpolate", "--format", "json", cwd=clone)
+    try:
+        services = json.loads(result.stdout).get("services") if result.returncode == 0 else None
+    except (ValueError, AttributeError):
+        return None
+    return list(services) if isinstance(services, dict) else None
+
+
+def invalid_check(message):
+    """The check of a Blueprint nebula cannot read at all."""
+    return {"valid": False, "version": None, "newer": False, "errors": [{"line": None, "key": None, "message": message}],
+            "ignored": [], "blueprint": None}
+
+
+def repository_blueprint(clone, url, commit):
+    """The Blueprint of a repository, checked (ADR 0033), its Previews against the services of its compose file; None
+    without one. A link is never followed: the Blueprint is then invalid, and the Proto can be installed bare."""
+    path = clone / BLUEPRINT_FILE
+    if not path.is_symlink() and not path.exists():
+        return None
+    entry = {"path": BLUEPRINT_FILE, "url": f"{url}/blob/{commit}/{BLUEPRINT_FILE}"}
+    if path.is_symlink() or not path.is_file():
+        return {**entry, "check": invalid_check(f"{BLUEPRINT_FILE} is not a plain file (a symbolic link?): nebula reads "
+                                                "only real files of the repository")}
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as error:
+        return {**entry, "check": invalid_check(f"cannot read {BLUEPRINT_FILE}: {error}")}
+    return {**entry, "check": check_blueprint(text, repository_services(clone), check_schedules=True)}
+
+
+def plan_tokens(plan, config):
+    """The tokens the servers of the .mcp.json of the repository reference, with what its Blueprint says of each, then
+    those its Blueprint declares that no server references: the review asks for their values, never shown again."""
+    check = (plan["blueprint"] or {}).get("check") or {}
+    declared = {token["name"]: token["description"] for token in ((check.get("blueprint") or {}).get("mcp_tokens") or [])}
+    servers = {}
+    for server in plan["mcp_servers"]:
+        for name in server["variables"]:
+            if MCP_TOKEN_NAME.fullmatch(name):
+                servers.setdefault(name, []).append(server["name"])
+    try:
+        global_tokens = read_tokens(config)
+    except NebulaError:
+        global_tokens = {}
+    names = list(servers) + [name for name in declared if name not in servers]
+    return [{"name": name, "description": declared.get(name), "servers": servers.get(name, []),
+             "global": name in global_tokens} for name in names]
+
+
+def suggested_subdomains(proto, previews):
+    """The subdomain each Preview of a Blueprint is suggested on: its own, else the name of the Proto for the first, and
+    <proto>-<service> after, as nebula proto expose proposes."""
+    return {preview["service"]: preview["subdomain"] or (proto if index == 0 else f"{proto}-{preview['service']}")
+            for index, preview in enumerate(previews)}
+
+
+def preview_subdomain_error(proto, service, subdomain, chosen, config):
+    """Why nebula proto expose would refuse the subdomain of a Preview of the Proto installed (reserved, invalid, also
+    that of another of its Previews, or taken by another Proto or its Previews); None when it is free. chosen: the
+    services and subdomains of all the Previews of the installation."""
+    try:
+        check_label(subdomain, "subdomain")
+    except NebulaError as error:
+        return str(error)
+    others = [other for other, taken in chosen.items() if taken == subdomain and other != service]
+    if others:
+        return f"'{subdomain}' is also the subdomain of the Preview of {others[0]} in this installation"
+    if owner := subdomain_owner(subdomain, proto, config):
+        return f"'{subdomain}' is {owner}"
+    return None
+
+
+def memory_error(memory, config):
+    """Why the ceiling of memory would be refused on this server; None when it would not."""
+    try:
+        check_memory(memory, config)
+    except NebulaError as error:
+        return str(error)
+    return None
+
+
+def plan_settings(plan, config):
+    """What a valid Blueprint sets on the platform, checked against this Nebula: each Preview on its suggested
+    subdomain, with why it would be refused, and the ceiling of memory it suggests."""
+    check = (plan["blueprint"] or {}).get("check") or {}
+    blueprint = check.get("blueprint") if check.get("valid") else None
+    if blueprint is None:
+        return {"previews": [], "memory_max": None, "memory_max_error": None}
+    chosen = suggested_subdomains(plan["proto"], blueprint["previews"])
+    previews = [{"service": preview["service"], "port": preview["port"], "subdomain": chosen[preview["service"]],
+                 "subdomain_error": preview_subdomain_error(plan["proto"], preview["service"],
+                                                            chosen[preview["service"]], chosen, config)}
+                for preview in blueprint["previews"]]
+    memory = blueprint["memory_max"]
+    return {"previews": previews, "memory_max": memory,
+            "memory_max_error": memory_error(memory, config) if memory else None}
+
+
+def plan_install(name, as_json, config):
+    """nebula proto install --plan: reads the repository in a throwaway clone and tells what installing it would
+    bring. Changes nothing."""
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    metadata = repository_metadata(name, token, config)
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    url = metadata.get("html_url") or f"https://github.com/{org}/{name}"
+    plan = {"proto": name, "repository": f"{org}/{name}", "url": url,
+            "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
+            "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
+            "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
+            "mcp_servers": [], "skills": [], "errors": [], "blueprint": None, "mcp_tokens": [], "previews": [],
+            "domain": config["domain"], "memory_max": None, "memory_max_error": None}
+    if plan["installable"]:
+        with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
+            clone = pathlib.Path(temporary) / "repository"
+            result = run("gh", "repo", "clone", plan["repository"], str(clone), "--", "--quiet", "--depth", "1",
+                         env=github_environment(token))
+            if result.returncode != 0:
+                raise NebulaError(f"cannot read {plan['repository']}: {result.stderr.strip()}")
+            commit = run("git", "-C", str(clone), "rev-parse", "HEAD")
+            plan["commit"] = commit.stdout.strip() if commit.returncode == 0 else None
+            plan.update(inspect_repository(clone, url, plan["commit"] or plan["default_branch"] or "HEAD"))
+            plan["mcp_tokens"] = plan_tokens(plan, config)
+            plan.update(plan_settings(plan, config))
+    if as_json:
+        print(json.dumps(plan, indent=2))
+        return
+    print_plan(plan)
+
+
+def print_plan(plan):
+    print(f"{plan['repository']} ({plan['url']})")
+    if not plan["installable"]:
+        print(f"Cannot be installed: {plan['reason']}")
+        return
+    print(f"Installs the Proto {plan['proto']} from {(plan['commit'] or '')[:12]}: {', '.join(plan['steps'])}")
+    print(f"CLAUDE.md: {plan['claude_md']['url'] if plan['claude_md'] else 'none'}")
+    for hook in plan["hooks"]:
+        print(f"Warning: a hook of {hook['file']} runs on {hook['event']}"
+              + (f" ({hook['matcher']})" if hook["matcher"] else "") + f": {hook['command']}")
+    for plugin in plan["plugins"]:
+        print(f"Warning: {plugin['file']} {'enables' if plugin['enabled'] else 'lists'} the plugin {plugin['plugin']}")
+    for marketplace in plan["marketplaces"]:
+        print(f"Warning: {marketplace['file']} adds the marketplace {marketplace['name']}"
+              + (f" ({marketplace['repository']})" if marketplace["repository"] else ""))
+    for server in plan["mcp_servers"]:
+        print(f"MCP server {server['name']}: approved only when given in the selection"
+              + (f"; {server['error']}" if server["error"] else ""))
+    for skill in plan["skills"]:
+        print(f"Skill {skill['name']}: {skill['error'] or skill['description'] or '-'}")
+    for error in plan["errors"]:
+        print(f"Unread: {error}")
+    print_plan_blueprint(plan)
+
+
+def print_plan_blueprint(plan):
+    entry = plan["blueprint"]
+    if entry is None:
+        print("Blueprint: none, installed bare")
+    else:
+        check = entry["check"]
+        print(f"Blueprint: {entry['url']}, " + ("valid" if check["valid"] else
+                                                'invalid: install it bare, with {"blueprint": false} on stdin'))
+        for line in describe_check(check):
+            print(f"  {line}")
+        for variable in (check["blueprint"] or {}).get("env", []):
+            mode = {"provide": "to give on stdin", "generate": "generated",
+                    "default": f"default {variable['default']}"}[variable["mode"]]
+            print(f"  Variable {variable['name']}: {mode}"
+                  + (f" ({variable['description'].strip()})" if variable["description"] else ""))
+    for token in plan["mcp_tokens"]:
+        print(f"MCP token {token['name']}: " + (f"for {', '.join(token['servers'])}" if token["servers"]
+                                               else "referenced by no MCP server, never kept")
+              + ("; a global one exists" if token["global"] else "")
+              + (f" ({token['description'].strip()})" if token["description"] else ""))
+    for preview in plan["previews"]:
+        print(f"Preview of {preview['service']}" + (f", port {preview['port']}" if preview["port"] else "")
+              + f", on the subdomain {preview['subdomain']}"
+              + (f": {preview['subdomain_error']}; choose another in previews of the selection"
+                 if preview["subdomain_error"] else ""))
+    if plan["memory_max"]:
+        print(f"Ceiling of memory suggested: {plan['memory_max']}"
+              + (f": {plan['memory_max_error']}; change it or refuse it in memory_max of the selection"
+                 if plan["memory_max_error"] else ""))
+
+
+def check_selected_servers(value):
+    if not isinstance(value, list) or not all(isinstance(name, str) and MCP_NAME.fullmatch(name) for name in value):
+        raise NebulaError("mcp_servers of the selection must be a JSON array of names of MCP servers")
+    return list(dict.fromkeys(value))
+
+
+def check_selected_blueprint(value):
+    if not isinstance(value, bool):
+        raise NebulaError("blueprint of the selection must be true (installed with its Blueprint) or false (bare)")
+    return value
+
+
+def check_selected_pulsars(value):
+    if not isinstance(value, list) or not all(isinstance(name, str) and NAME_PATTERN.fullmatch(name) for name in value):
+        raise NebulaError("pulsars of the selection must be a JSON array of names of Pulsars: those to enable")
+    return list(dict.fromkeys(value))
+
+
+def check_selected_env(value):
+    """The values of the variables of the selection: never printed, even in an error."""
+    if not isinstance(value, dict):
+        raise NebulaError("env of the selection must be a JSON object: the value of each variable by its name")
+    for name, given in value.items():
+        check_env_name(name)
+        if not isinstance(given, str):
+            raise NebulaError(f"the value of the variable {name} must be a string")
+        if any(character in given for character in "\n\r\0"):
+            raise NebulaError(f"the value of the variable {name} holds a line break: a value of the .env is one line")
+    return dict(value)
+
+
+def check_selected_tokens(value):
+    """The MCP tokens of the selection: never printed, even in an error."""
+    if not isinstance(value, dict):
+        raise NebulaError("mcp_tokens of the selection must be a JSON object: the value of each token by its name")
+    for name, given in value.items():
+        if not MCP_TOKEN_NAME.fullmatch(name):
+            raise NebulaError(f"invalid token name '{name}': a token of Nebula is named {MCP_TOKEN_PREFIX}…, in "
+                              "capitals, digits and _")
+        if not isinstance(given, str) or given == "":
+            raise NebulaError(f"the value of the token {name} must be a string, not empty")
+        if any(character in given for character in "\n\r\0"):
+            raise NebulaError(f"the value of the token {name} holds a new line or a NUL: an environment file cannot "
+                              "hold it")
+    return dict(value)
+
+
+def check_selected_previews(value):
+    """true: every Preview of the Blueprint, on its suggested subdomain; else those listed, each on the subdomain
+    given, or its suggested one."""
+    if value is True:
+        return True
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise NebulaError("previews of the selection must be true (every Preview of the Blueprint) or a JSON array of "
+                          "the Previews to expose, each with its service and its subdomain")
+    previews, services = [], set()
+    for entry in value:
+        unknown = sorted(set(entry) - {"service", "subdomain"})
+        if unknown:
+            raise NebulaError(f"unknown key {unknown[0]} in a Preview of the selection: it takes service and subdomain")
+        service, subdomain = entry.get("service"), entry.get("subdomain")
+        if not isinstance(service, str) or not SERVICE_NAME.fullmatch(service):
+            raise NebulaError("each Preview of the selection names its service, a service of the compose file")
+        if subdomain is not None and not isinstance(subdomain, str):
+            raise NebulaError(f"the subdomain of the Preview of {service} in the selection must be a string")
+        if service in services:
+            raise NebulaError(f"the Preview of {service} is twice in the selection")
+        services.add(service)
+        previews.append({"service": service, "subdomain": subdomain})
+    return previews
+
+
+def check_selected_memory(value):
+    """true: the ceiling of memory the Blueprint suggests; false: refused, the default ceiling of Nebula; else a size."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    raise NebulaError("memory_max of the selection must be true (the ceiling the Blueprint suggests), false (the default "
+                      "ceiling of Nebula) or a size such as 4G")
+
+
+# The keys of the selection nebula proto install --accept reads on stdin, each with its check and its value when left
+# out; the secret ones are never saved with the installation, and are given again to run their step again.
+SELECTION_KEYS = {
+    "mcp_servers": (check_selected_servers, list),
+    "blueprint": (check_selected_blueprint, lambda: True),
+    "env": (check_selected_env, dict),
+    "mcp_tokens": (check_selected_tokens, dict),
+    "memory_max": (check_selected_memory, lambda: True),
+    "previews": (check_selected_previews, lambda: True),
+    "pulsars": (check_selected_pulsars, list),
+}
+SECRET_SELECTION_KEYS = ("env", "mcp_tokens")
+
+
+def default_selection():
+    return {key: default() for key, (_, default) in SELECTION_KEYS.items()}
+
+
+def read_selection(text):
+    """The selection read on stdin, its keys checked; {} when nothing was given."""
+    if not text.strip():
+        return {}
+    try:
+        given = json.loads(text)
+    except ValueError as error:
+        raise NebulaError(f"the selection read on stdin is no JSON: {error}") from None
+    if not isinstance(given, dict):
+        raise NebulaError("the selection read on stdin must be a JSON object: see nebula proto install --help")
+    unknown = sorted(set(given) - set(SELECTION_KEYS))
+    if unknown:
+        raise NebulaError(f"unknown key {unknown[0]} in the selection: it takes {', '.join(SELECTION_KEYS)}")
+    return {key: SELECTION_KEYS[key][0](value) for key, value in given.items()}
+
+
+class Installation(typing.NamedTuple):
+    """What the steps of an installation share: the Proto, its folder, its repository, its selection and its record;
+    and what one step reads for those after it in the same run (its Blueprint)."""
+
+    proto: str
+    folder: pathlib.Path
+    repository: str
+    selection: dict
+    record: dict
+    config: dict
+    read: dict
+
+
+def install_clone(installation):
+    folder, config = installation.folder, installation.config
+    if (folder / ".git").is_dir():
+        return f"{folder} is cloned already"
+    # A Proto of that name left behind by hand: the new one is never privileged, limited nor installed without the owner.
+    forget_privileged(installation.proto, config)
+    forget_limit(installation.proto, config)
+    forget_oom_kills(installation.proto, config)
+    forget_proto_tokens(installation.proto, config)
+    result = run("gh", "repo", "clone", installation.repository, str(folder), env=read_environment(config))
+    if result.returncode != 0:
+        raise NebulaError(f"could not clone {installation.repository} into {folder}: {result.stderr.strip()}")
+    commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
+    if commit.returncode == 0:
+        installation.record["commit"] = commit.stdout.strip()
+    return f"Cloned {installation.repository} into {folder}"
+
+
+def install_folder(installation):
+    give_to_containers(installation.folder, installation.config)
+    return f"Gave {installation.folder} to the containers"
+
+
+def install_trust(installation):
+    trust_folder(installation.folder)
+    return f"Trusted {installation.folder} for Claude (ADR 0012)"
+
+
+# Why the value of a variable or of a token is asked again: nebula never keeps one with the installation.
+NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again"
+
+
+def invalid_blueprint(proto, check):
+    """The failure of a step that reads an invalid Blueprint, and how to install the Proto bare."""
+    return NebulaError(f"the Blueprint of {proto} is invalid ({first_error(check)}): fix it on GitHub and "
+                       "install the repository again, or install the Proto without its Blueprint: run this step "
+                       'again with {"blueprint": false} on stdin')
+
+
+def installed_blueprint(installation):
+    """The Blueprint of the Proto installed, as check_blueprint reads it from its folder; None when installed bare or
+    without one. An invalid one fails each step that reads it, env first. Read once in a run of the steps."""
+    if not installation.selection["blueprint"]:
+        return None
+    if "blueprint" not in installation.read:
+        text, digest = read_proto_file(installation.folder, BLUEPRINT_FILE)
+        installation.read["blueprint"] = None if digest == "none" else check_blueprint(text)
+    check = installation.read["blueprint"]
+    if check is None:
+        return None
+    if not check["valid"]:
+        raise invalid_blueprint(installation.proto, check)
+    return check["blueprint"]
+
+
+def mask_installed_values(installation):
+    """Masks the values of the .env of the Proto its Blueprint asks for or generates, written by a former run of the
+    step env: a step run again may fail with a message that holds one. Masks nothing it cannot read."""
+    try:
+        if not installation.folder.is_dir():
+            return
+        blueprint = installed_blueprint(installation)
+        if blueprint is None:
+            return
+        present = env_variables(read_proto_file(installation.folder, ENV_FILE)[0])
+    except NebulaError:
+        return
+    mask(*(present.get(variable["name"]) for variable in blueprint["env"] if variable["mode"] != "default"))
+
+
+def install_env(installation):
+    """Writes the variables the Blueprint of the Proto declares in its .env, through the throwaway container, kept out
+    of git: the value given in the selection, else its default, or a random value for one to generate; never the value
+    the .env of the repository has, whose other lines are kept. A variable to provide without a value in the selection
+    fails the step. Bare, or without a Blueprint, writes nothing. Never a value in its message."""
+    folder, proto, config = installation.folder, installation.proto, installation.config
+    given = installation.selection["env"]
+    blueprint = installed_blueprint(installation)
+    if blueprint is None:
+        if not installation.selection["blueprint"]:
+            return "Installed without its Blueprint: no variable written"
+        if given:
+            raise NebulaError(f"{proto} has no Blueprint: it declares no variable, give none in env of the selection")
+        return "No Blueprint: no variable written"
+    declared = {variable["name"]: variable for variable in blueprint["env"]}
+    unknown = [name for name in given if name not in declared]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no variable {unknown[0]}: give only those it declares")
+    missing = [name for name, variable in declared.items() if variable["mode"] == "provide" and name not in given]
+    if missing:
+        raise NebulaError(f"the Blueprint of {proto} asks for the value of {', '.join(missing)}: give it in env of the "
+                          f"selection; {NEVER_SAVED}")
+    if not declared:
+        return "Its Blueprint declares no variable: none written"
+    env_text, env_digest = read_proto_file(folder, ENV_FILE)
+    written = []
+    for name, variable in declared.items():
+        if name in given:
+            value, origin = given[name], "given"
+        elif variable["mode"] == "default":
+            value, origin = variable["default"], "default"
+        else:
+            value, origin = generated_value(), "generated"
+            mask(value)
+        env_text = with_variable(env_text, name, value)
+        written.append(f"{name} ({origin})")
+    write_proto_file(folder, ENV_FILE, env_text, env_digest, config, exclude=True)
+    return f"Wrote {len(written)} variables in {folder / ENV_FILE}, kept out of git: {', '.join(written)}"
+
+
+def install_mcp_tokens(installation):
+    """Keeps the MCP tokens of the selection in the tokens of the Proto (ADR 0022): its enclosure, its code-server and
+    its Pulses alone get them. Each must be referenced by a server of its .mcp.json. Never a value in its message."""
+    proto, config = installation.proto, installation.config
+    given = installation.selection["mcp_tokens"]
+    referenced = referenced_tokens(config, proto)
+    if referenced is None:
+        raise NebulaError(f"cannot read the {MCP_PROJECT_FILE} of {proto} (no JSON object, or a symbolic link): fix it "
+                          "on GitHub, then run this step again")
+    unknown = [name for name in given if name not in referenced]
+    if unknown:
+        raise NebulaError(f"no MCP server of the {MCP_PROJECT_FILE} of {proto} references the token {unknown[0]}: "
+                          "give only the tokens its servers reference")
+    if given:
+        with config_lock(config):
+            write_tokens({**read_tokens(config, proto), **given}, config, proto)
+    missing = sorted(referenced - set(proto_tokens(config, proto)))
+    done = f"Kept the MCP tokens {', '.join(sorted(given))} for {proto} alone" if given else "No MCP token given"
+    if missing:
+        return (f"{done}; missing: {', '.join(missing)}, to set in the Configurations of {proto}, where their servers "
+                "show them missing")
+    return done
+
+
+def install_mcp_servers(installation):
+    """Approves the servers of the .mcp.json of the Proto the selection ticks, and disables the others, in its
+    settings.local.json, never committed: whatever the repository says of them, none starts without the owner."""
+    folder, chosen = installation.folder, installation.selection["mcp_servers"]
+    path = mcp_path(installation.proto, installation.config)
+    if path.is_symlink():
+        raise NebulaError(f"{path} is a symbolic link: nebula reads the MCP servers of a Proto only in its own file")
+    _, servers, _ = read_mcp(path, installation.proto)
+    missing = [name for name in chosen if name not in servers]
+    if missing:
+        raise NebulaError(f"no MCP server {missing[0]} in {path}: tick one of its servers")
+    if not servers:
+        return "No MCP server in its .mcp.json: none to approve"
+    settings, digest = read_project_approval(folder)
+    settings = {**settings, "enableAllProjectMcpServers": False, "enabledMcpjsonServers": chosen,
+                "disabledMcpjsonServers": [name for name in servers if name not in chosen]}
+    write_project_approval(folder, json.dumps(settings, indent=2) + "\n", digest, installation.config)
+    refused = [name for name in servers if name not in chosen]
+    return ("Approved " + (f"the MCP servers {', '.join(chosen)}" if chosen else "no MCP server")
+            + (f"; disabled {', '.join(refused)}" if refused else ""))
+
+
+def install_session(installation):
+    unit = session_unit(installation.proto)
+    result = run("systemctl", "--user", "enable", "--now", unit)
+    if result.returncode != 0:
+        raise NebulaError(f"could not start the Claude session of {installation.proto}: {result.stderr.strip()}")
+    return f"Started its Claude session: '{installation.proto}' in the Claude app"
+
+
+def without_blueprint(installation):
+    return "Installed without its Blueprint" if not installation.selection["blueprint"] else "No Blueprint"
+
+
+def quietly(action, *arguments):
+    """Runs an action of nebula that prints what it does, its lines kept for the message of the step: the output of
+    --accept --json stays one JSON document."""
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        action(*arguments)
+    return " ".join(line.strip() for line in output.getvalue().splitlines() if line.strip())
+
+
+def install_memory_limit(installation):
+    """Gives the Proto the ceiling of memory its Blueprint suggests, the one the selection gives instead, or leaves it
+    the default ceiling of Nebula when the selection refuses it (ADR 0032), as nebula proto limit does."""
+    proto, config, chosen = installation.proto, installation.config, installation.selection["memory_max"]
+    if chosen is False:
+        return "Refused the ceiling of memory of its Blueprint: the default ceiling of Nebula"
+    if chosen is True:
+        blueprint = installed_blueprint(installation)
+        if blueprint is None:
+            return f"{without_blueprint(installation)}: the default ceiling of memory of Nebula"
+        if blueprint["memory_max"] is None:
+            return "Its Blueprint suggests no ceiling of memory: the default ceiling of Nebula"
+        memory, origin = blueprint["memory_max"], "as its Blueprint suggests"
+    else:
+        memory, origin = chosen, "as the selection gives it"
+    quietly(set_limit, proto, memory, BLUEPRINT_ORIGIN, config)
+    return f"Set its ceiling of memory to {memory}, {origin}"
+
+
+def install_compose(installation):
+    """Starts the compose file of the Proto through the socket of Docker the warden opens for it, as nebula proto start
+    does, its guard included. Installed bare, or without a Blueprint, nebula does not know what it needs: left stopped."""
+    proto, folder = installation.proto, installation.folder
+    if installed_blueprint(installation) is None:
+        return f"{without_blueprint(installation)}: its compose file is left stopped, to start from the Observatory"
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return "No compose file: nothing to start"
+    quietly(start, proto, BLUEPRINT_ORIGIN, installation.config)
+    return f"Started the compose file of {proto} through the warden"
+
+
+def install_previews(installation):
+    """Exposes the Previews of its Blueprint the selection ticks, each on the subdomain it gives or its suggested one,
+    as nebula proto expose does, its guard and the sync of the Guests included. Each is tried: one that fails fails the
+    step, which exposes them all again when it runs again."""
+    proto, config = installation.proto, installation.config
+    blueprint = installed_blueprint(installation)
+    declared = blueprint["previews"] if blueprint else []
+    chosen = installation.selection["previews"]
+    if not declared:
+        if chosen not in (True, []):
+            raise NebulaError(f"{proto} declares no Preview in a Blueprint: give none in previews of the selection")
+        return f"{without_blueprint(installation)}: no Preview exposed" if blueprint is None else (
+            "Its Blueprint declares no Preview: none exposed")
+    suggested = suggested_subdomains(proto, declared)
+    ports = {preview["service"]: preview["port"] for preview in declared}
+    if chosen is True:
+        chosen = [{"service": service, "subdomain": None} for service in suggested]
+    unknown = [entry["service"] for entry in chosen if entry["service"] not in ports]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no Preview of {unknown[0]}: tick only those it declares")
+    if not chosen:
+        return "No Preview ticked: none exposed"
+    exposed, failed = [], []
+    for entry in chosen:
+        service = entry["service"]
+        subdomain = entry["subdomain"] or suggested[service]
+        try:
+            quietly(expose, proto, service, subdomain, ports[service], False, BLUEPRINT_ORIGIN, config)
+            exposed.append(f"{service} on https://{subdomain}.{config['domain']}")
+        except NebulaError as error:
+            failed.append(f"{service} on {subdomain}: {error}")
+    if failed:
+        raise NebulaError("could not expose " + "; ".join(failed)
+                          + (f" (exposed: {', '.join(exposed)})" if exposed else "")
+                          + ": fix the cause, or give another subdomain in previews of the selection, then run this "
+                          "step again")
+    return f"Exposed {', '.join(exposed)}"
+
+
+def install_pulsars(installation):
+    """Creates the Pulsars of the Blueprint with their schedule, paused unless the selection ticks them: none runs
+    before the owner has read it. A Pulsar of that name already there is kept as it is."""
+    proto, config = installation.proto, installation.config
+    chosen = installation.selection["pulsars"]
+    blueprint = installed_blueprint(installation)
+    declared = [] if blueprint is None else blueprint["pulsars"]
+    names = [pulsar["name"] for pulsar in declared]
+    unknown = [name for name in chosen if name not in names]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no Pulsar {unknown[0]}: tick only those it declares")
+    if not declared:
+        return "No Pulsar in its Blueprint: none created" if blueprint is not None else "No Blueprint: no Pulsar created"
+    existing = {pulsar["name"] for pulsar in read_pulsars(proto, config)}
+    done, failed = [], []
+    for pulsar in declared:
+        name = pulsar["name"]
+        if name in existing:
+            done.append(f"{name} (kept)")
+            continue
+        enabled = name in chosen
+        try:
+            add_pulsar(proto, name, pulsar["kind"], pulsar_text(pulsar), pulsar["schedule"], timeout=DEFAULT_TIMEOUT,
+                       max_turns=None, model=None, modify=False, config=config, enabled=enabled)
+        except NebulaError as error:
+            failed.append(f"{name}: {str(error).splitlines()[0]}")
+            continue
+        done.append(f"{name} ({'enabled' if enabled else 'paused'})")
+    created = f"Created the Pulsars {', '.join(done)}" if done else "Created no Pulsar"
+    if failed:
+        raise NebulaError(f"{created}; could not create {'; '.join(failed)}: fix the Blueprint on GitHub or create them "
+                          "from the Observatory, then run this step again")
+    return created
+
+
+def install_privileged(installation):
+    """Asks for the Proto to become a Privileged Proto, with the reason of its Blueprint and the origin blueprint: the
+    request waits for the owner, in the Observatory with the password (ADR 0030). Never granted here."""
+    proto, config = installation.proto, installation.config
+    blueprint = installed_blueprint(installation)
+    if blueprint is None or blueprint["privileged"] is None:
+        return "Its Blueprint asks for no Privileged Proto" if blueprint is not None else "No Blueprint: nothing asked"
+    reason = blueprint["privileged"]["reason"]
+    state = read_privileged(config)
+    if proto in state["privileged"]:
+        return f"{proto} is a Privileged Proto already: nothing asked"
+    request = state["requests"].get(proto)
+    if request is not None and request.get("reason") == reason:
+        return f"A request to make {proto} a Privileged Proto waits already for the owner, in the Observatory"
+    quietly(privileged_action, "request", proto, reason, BLUEPRINT_ORIGIN, config)
+    return (f"Asked for {proto} to become a Privileged Proto: the request waits for the owner, who approves or refuses "
+            "it in the Observatory, with the password")
+
+
+class InstallStep(typing.NamedTuple):
+    """A step of nebula proto install: named, run in this order once those it requires are done, and safe to run
+    again after it failed."""
+
+    name: str
+    requires: tuple
+    run: typing.Callable
+
+
+# The steps of an installation, in their order. Each writes its result in Activity as install-<name>. What a session
+# reads (the .env, the tokens of its MCP servers, their approval) is written before it starts. The Pulsars and the
+# request of a Privileged Proto wait for env, which reads the Blueprint first: an invalid one fails it alone.
+INSTALL_STEPS = (
+    InstallStep("clone", (), install_clone),
+    InstallStep("folder", ("clone",), install_folder),
+    InstallStep("trust", ("clone",), install_trust),
+    InstallStep("env", ("folder",), install_env),
+    InstallStep("mcp-tokens", ("clone",), install_mcp_tokens),
+    InstallStep("mcp-servers", ("folder",), install_mcp_servers),
+    InstallStep("session", ("folder", "trust", "env", "mcp-tokens", "mcp-servers"), install_session),
+    InstallStep("memory-limit", ("env",), install_memory_limit),
+    InstallStep("compose", ("env", "memory-limit"), install_compose),
+    InstallStep("previews", ("compose",), install_previews),
+    InstallStep("pulsars", ("folder", "env"), install_pulsars),
+    InstallStep("privileged", ("clone", "env"), install_privileged),
+)
+INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
+
+
+def new_install(name, selection, config):
+    """The record of a new installation, once the repository is known to be installable."""
+    org = config["github_org"]
+    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    metadata = repository_metadata(name, token, config)
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    if status != "installable":
+        raise NebulaError(f"cannot install {org}/{name}: {reason}")
+    forget_install(name, config)
+    return {"proto": name, "repository": f"{org}/{name}", "commit": None,
+            "selection": {**default_selection(), **selection},
+            "steps": [{"name": step, "status": "pending", "message": None, "error": None} for step in INSTALL_STEP_NAMES]}
+
+
+def selected_subdomains(selection):
+    """The subdomains the selection gives its Previews, by service: those left to their suggestion are not there."""
+    previews = selection["previews"] if isinstance(selection["previews"], list) else []
+    return {entry["service"]: entry["subdomain"] for entry in previews if entry["subdomain"] is not None}
+
+
+def settings_errors(name, selection, config):
+    """Why nebula would refuse the subdomains and the ceiling of memory the selection gives, as the review shows it
+    before the installation: each subdomain with its error or None, and the error of the ceiling or None."""
+    chosen = selected_subdomains(selection)
+    previews = [{"service": service, "subdomain": subdomain,
+                 "subdomain_error": preview_subdomain_error(name, service, subdomain, chosen, config)}
+                for service, subdomain in chosen.items()]
+    memory = selection["memory_max"]
+    return previews, memory_error(memory, config) if isinstance(memory, str) else None
+
+
+def check_settings(name, selection, config):
+    """Refuses, before any step, a subdomain or a ceiling of memory of the selection that a step would refuse."""
+    previews, memory = settings_errors(name, selection, config)
+    for preview in previews:
+        if preview["subdomain_error"]:
+            raise NebulaError(f"the Preview of {preview['service']}: {preview['subdomain_error']}: give it another "
+                              "subdomain in previews of the selection")
+    if memory:
+        raise NebulaError(f"memory_max of the selection: {memory}")
+
+
+CHECK_JSON_FORMAT = """\
+JSON format of --check --json: the selection read on stdin checked against the state of Nebula, as --accept would
+check it before any step; nothing is changed nor read on GitHub. Fields may be added, never renamed nor removed:
+  {"proto": "shop",
+   "previews": [{"service": "web",        each Preview the selection gives a subdomain
+                 "subdomain": "shop",
+                 "subdomain_error": null}],
+                                          why nebula would refuse it: reserved, invalid, given to another Preview of
+                                          the selection, or taken by another Proto or its Previews; null when free
+   "memory_max_error": null}              why nebula would refuse the ceiling of memory the selection gives; null
+                                          when it gives none, or one nebula takes
+"""
+
+
+def check_install(name, text, as_json, config):
+    """nebula proto install --check: what the review asks while its owner changes a subdomain or a ceiling."""
+    check_label(name)
+    selection = {**default_selection(), **read_selection(text)}
+    previews, memory = settings_errors(name, selection, config)
+    if as_json:
+        print(json.dumps({"proto": name, "previews": previews, "memory_max_error": memory}, indent=2))
+        return
+    for preview in previews:
+        print(f"Preview of {preview['service']} on {preview['subdomain']}: {preview['subdomain_error'] or 'free'}")
+    if isinstance(selection["memory_max"], str):
+        print(f"Ceiling of memory {selection['memory_max']}: {memory or 'accepted'}")
+
+
+def saved_selection(selection):
+    return {key: value for key, value in selection.items() if key not in SECRET_SELECTION_KEYS}
+
+
+def install(name, text, retry, as_json, config):
+    """nebula proto install --accept: runs the steps of the installation, or a failed one again (retry) and those that
+    waited for it. The result is saved once the folder of the Proto exists, and printed step by step."""
+    given = read_selection(text)
+    with install_lock(config):
+        if retry is None:
+            record = new_install(name, given, config)
+            selection = record["selection"]
+            chosen = set(INSTALL_STEP_NAMES)
+        else:
+            record = read_install(name, config)
+            if record is None:
+                raise NebulaError(f"no installation of {name} to take up: install it again, without --retry")
+            steps = {step["name"]: step for step in record["steps"]}
+            # A step added to nebula since: it waits as the others.
+            record["steps"] = [steps.get(step, {"name": step, "status": "pending", "message": None, "error": None})
+                               for step in INSTALL_STEP_NAMES]
+            if next(step for step in record["steps"] if step["name"] == retry)["status"] == "done":
+                raise NebulaError(f"the step {retry} of the installation of {name} is done: nothing to run again")
+            selection = {**default_selection(), **record.get("selection", {}), **given}
+            record["selection"] = selection
+            chosen = {retry} | {step["name"] for step in record["steps"] if step["status"] in ("pending", "skipped")}
+        check_settings(name, selection, config)
+        installation = Installation(name, config["protos_dir"] / name, record["repository"], selection, record, config, {})
+        mask(*selection["env"].values(), *selection["mcp_tokens"].values())
+        if retry is not None:
+            mask_installed_values(installation)
+        statuses = {step["name"]: step for step in record["steps"]}
+        for step in INSTALL_STEPS:
+            entry = statuses[step.name]
+            if step.name not in chosen:
+                continue
+            waiting = [required for required in step.requires if statuses[required]["status"] != "done"]
+            if waiting:
+                entry.update(status="skipped", message=None, error=f"waits for the step {waiting[0]}")
+                continue
+            try:
+                entry.update(status="done", message=masked(step.run(installation)), error=None)
+            except NebulaError as error:
+                entry.update(status="failed", message=None, error=masked(str(error)))
+            record_activity(f"install-{step.name}", name, None, BLUEPRINT_ORIGIN, entry["error"], config)
+            if installation.folder.exists():
+                write_install({**record, "selection": saved_selection(selection)}, config)
+    result = install_result(record)
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Installation of {record['repository']} as the Proto {name}:")
+        print_table([("STEP", "STATUS", "")] + [(step["name"], step["status"], step["message"] or step["error"] or "")
+                                                 for step in result["steps"]])
+    if not result["complete"]:
+        failed = next((step["name"] for step in result["steps"] if step["status"] == "failed"), "<step>")
+        if not installation.folder.exists():
+            raise InstallIncomplete(f"nothing of {name} was installed: install it again once the cause is fixed")
+        raise InstallIncomplete(f"the installation of {name} is incomplete: the Proto is created; once the cause is "
+                                f"fixed, run the step again: nebula proto install {name} --accept --retry {failed}")
+
+
 def line_count(value):
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"invalid number of lines '{value}': use a number from 0")
@@ -6278,6 +8833,89 @@ def parse_arguments():
     limit_parser.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
                               help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
                                    "actions in Activity")
+    env_parser = actions.add_parser(
+        "env", help="list, reveal, set, generate or remove the variables of the .env of a Proto",
+        epilog=ENV_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    env_actions = env_parser.add_subparsers(dest="env_action", required=True)
+    env_show = env_actions.add_parser("show", help="list the names of its variables, never a value")
+    env_show.add_argument("proto")
+    env_show.add_argument("--json", action="store_true", help="print them in JSON, with the SHA-256 of the .env: "
+                                                              "see nebula proto env --help")
+    env_reveal = env_actions.add_parser("reveal", help="print the value of one variable")
+    env_reveal.add_argument("proto")
+    env_reveal.add_argument("name")
+    env_reveal.add_argument("--json", action="store_true", help='print {"name", "value"} in JSON')
+    for action, help_text in (
+        ("set", "set a variable to the value read on stdin (one line), never given as an argument"),
+        ("generate", "set a variable to a random value of letters and digits, never printed"),
+        ("remove", "remove a variable"),
+    ):
+        env_change = env_actions.add_parser(action, help=help_text)
+        env_change.add_argument("proto")
+        env_change.add_argument("name", help="letters, digits and _, not starting with a digit")
+        env_change.add_argument(
+            "--expect", required=True, metavar="SHA256",
+            help="the SHA-256 of the .env as it was read (nebula proto env show --json), or none when there was none: "
+                 "exit status 3 when it changed meanwhile, by the session maybe",
+        )
+        if action == "generate":
+            env_change.add_argument("--length", type=generated_length, default=DEFAULT_GENERATED_LENGTH, metavar="N",
+                                    help=f"how many characters; default: {DEFAULT_GENERATED_LENGTH}")
+        env_change.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                help="who asks, as Activity notes it, with the name of the variable alone: default: "
+                                     "cli; the Observatory writes its own actions in Activity")
+    blueprint_parser = actions.add_parser(
+        "blueprint", help="show, export or declare variables in the Blueprint of a Proto (ADR 0033)",
+        epilog=BLUEPRINT_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    blueprint_actions = blueprint_parser.add_subparsers(dest="blueprint_action", required=True)
+    blueprint_show = blueprint_actions.add_parser(
+        "show", help=f"check the {BLUEPRINT_FILE} of a Proto: its errors with their lines, the keys it ignores",
+    )
+    blueprint_show.add_argument("proto")
+    blueprint_show.add_argument("--json", action="store_true", help="print it in JSON, with its SHA-256: see nebula "
+                                                                    "proto blueprint --help")
+    blueprint_export = blueprint_actions.add_parser(
+        "export", help=f"write its {BLUEPRINT_FILE} from its state: its Previews, its Pulsars, the names of its "
+                       "variables and MCP tokens, its ceiling of memory; never a value, never committed",
+    )
+    blueprint_export.add_argument("proto")
+    blueprint_export.add_argument(
+        "--expect", required=True, metavar="SHA256",
+        help="the SHA-256 of the Blueprint as it was read (nebula proto blueprint show --json), or none when there was "
+             "none: exit status 3 when it changed meanwhile, by the session maybe",
+    )
+    blueprint_export.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                  help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
+                                       "actions in Activity")
+    blueprint_declare = blueprint_actions.add_parser(
+        "declare", help=f"declare a variable in its {BLUEPRINT_FILE} with its mode, or the names of the variables of "
+                        "its .env it does not declare yet; creates it without one; rewritten as nebula writes it, its "
+                        "comments dropped; never committed",
+    )
+    blueprint_declare.add_argument("proto")
+    blueprint_declare.add_argument("name", nargs="?", help="the variable to declare: letters, digits and _, not "
+                                                           "starting with a digit")
+    blueprint_declare.add_argument(
+        "--mode", choices=BLUEPRINT_ENV_MODES, default="provide",
+        help="provide: a value to give at the installation (default); generate: a random one; default: the value read "
+             "on stdin, never given as an argument, written in the Blueprint: with --not-secret alone",
+    )
+    blueprint_declare.add_argument("--not-secret", action="store_true",
+                                   help="mark the value of --mode default as no secret: the Blueprint is committed")
+    blueprint_declare.add_argument("--description", help="what the variable is for, written in the Blueprint")
+    blueprint_declare.add_argument("--from-env", action="store_true",
+                                   help="instead of a name: declare each variable of the .env the Blueprint does not "
+                                        "declare yet, by its name alone, to provide")
+    blueprint_declare.add_argument(
+        "--expect", required=True, metavar="SHA256",
+        help="the SHA-256 of the Blueprint as it was read (nebula proto blueprint show --json), or none when there was "
+             "none: exit status 3 when it changed meanwhile, by the session maybe",
+    )
+    blueprint_declare.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                   help="who asks, as Activity notes it, with the name of the variable alone: default: "
+                                        "cli; the Observatory writes its own actions in Activity")
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -6286,6 +8924,29 @@ def parse_arguments():
         "--volumes", action="store_true",
         help="delete its volumes too, and the data they hold; default: they stay",
     )
+    repositories_parser = actions.add_parser(
+        "repositories", help="list the repositories of the organization of the Protos, and whether each can be "
+                             "installed as a Proto",
+        epilog=REPOSITORIES_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    repositories_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
+    install_parser = actions.add_parser(
+        "install", help="install a repository of the organization of the Protos as a Proto, after its review",
+        epilog=INSTALL_JSON_FORMAT + "\n" + CHECK_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    install_parser.add_argument("name", help="the name of the repository in the organization, that of the Proto")
+    install_mode = install_parser.add_mutually_exclusive_group(required=True)
+    install_mode.add_argument("--plan", action="store_true",
+                              help="change nothing: read the repository and print what installing it would bring")
+    install_mode.add_argument("--accept", action="store_true",
+                              help="install it with the selection read in JSON on stdin: format below")
+    install_mode.add_argument("--check", action="store_true",
+                              help="change nothing: check the subdomains and the ceiling of memory of the selection "
+                                   "read in JSON on stdin against the state of Nebula")
+    install_parser.add_argument("--retry", choices=INSTALL_STEP_NAMES, metavar="STEP",
+                                help=f"with --accept: run a failed step again, then those that waited for it: "
+                                     f"{', '.join(INSTALL_STEP_NAMES)}")
+    install_parser.add_argument("--json", action="store_true", help="print the plan or the result in JSON: format below")
     session = commands.add_parser(
         "session", help="start, stop or restart the Claude session of a Proto, or start the Nursery"
     )
@@ -6771,6 +9432,39 @@ def main():
             delete_volume(arguments.volume, config)
         elif arguments.command == "volume" and arguments.action == "prune":
             prune_volumes(arguments.volumes, config)
+        elif arguments.command == "proto" and arguments.action == "env":
+            if arguments.env_action == "show":
+                show_env(arguments.proto, arguments.json, config)
+            elif arguments.env_action == "reveal":
+                reveal_env(arguments.proto, arguments.name, arguments.json, config)
+            else:
+                value = {"set": lambda: env_input(sys.stdin.read()),
+                         "generate": lambda: generated_value(arguments.length),
+                         "remove": lambda: None}[arguments.env_action]()
+                change_env(arguments.proto, arguments.name, value, arguments.expect, arguments.origin, config,
+                           arguments.env_action)
+        elif arguments.command == "proto" and arguments.action == "repositories":
+            list_repositories(arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.plan:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            plan_install(arguments.name, arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.check:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            check_install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install":
+            install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
+                    config)
+        elif arguments.command == "proto" and arguments.action == "blueprint":
+            if arguments.blueprint_action == "show":
+                show_blueprint(arguments.proto, arguments.json, config)
+            elif arguments.blueprint_action == "declare":
+                default = env_input(sys.stdin.read()) if arguments.mode == "default" else None
+                declare_blueprint(arguments.proto, arguments.name, arguments.mode, default, arguments.description,
+                                  arguments.not_secret, arguments.from_env, arguments.expect, arguments.origin, config)
+            else:
+                export_blueprint(arguments.proto, arguments.expect, arguments.origin, config)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose" and arguments.propose:
@@ -6801,7 +9495,7 @@ def main():
         else:
             list_protos(config)
     except NebulaError as error:
-        print(f"nebula: error: {error}", file=sys.stderr)
+        print(f"nebula: error: {masked(str(error))}", file=sys.stderr)
         return next((status for kind, status in ERROR_STATUSES if isinstance(error, kind)), 1)
     return 0
 

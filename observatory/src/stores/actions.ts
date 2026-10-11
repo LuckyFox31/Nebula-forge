@@ -8,6 +8,7 @@ import {
   DISK_ACTIONS,
   isCodeServerAction,
   isConfigAction,
+  isEnvAction,
   isMcpAction,
   isPluginAction,
   isDeletion,
@@ -22,6 +23,8 @@ import {
 } from "../../shared/activity";
 import { configFile, configPath } from "../../shared/claude-config";
 import { mcpPath } from "../../shared/mcp";
+import { envPath } from "../../shared/env";
+import { blueprintPath } from "../../shared/blueprint";
 import { pluginsPath } from "../../shared/plugins";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
@@ -117,6 +120,24 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   /**
+   * Sets, generates or removes a variable (target.variable) of the .env of a Proto, with the .env as read (expect), and
+   * the value to set: it goes to the API once, never kept here. One at a time, with the other actions on the Proto.
+   * Tells whether it succeeded.
+   */
+  function runOnEnv(target: Omit<ActionTarget, "service">, body: { expect: string; value?: string }): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
+  /**
+   * Declares a variable (target.variable) in the Blueprint of a Proto with its mode, or the names of its .env it lacks
+   * (no variable), over the Blueprint as read (expect); a default marked as no secret goes to the API once, never kept
+   * here. One at a time, with the other actions on the Proto. Tells whether it succeeded.
+   */
+  function runOnBlueprint(target: Omit<ActionTarget, "service">, body: { expect: string } & Record<string, unknown>): Promise<boolean> {
+    return start({ ...target, service: null }, body);
+  }
+
+  /**
    * Adds or removes a marketplace (target.marketplace), or acts on a plugin (target.plugin), of a level;
    * the address and ref of a marketplace to add in the body. One at a time, as the other changes of the
    * configuration. Tells whether it succeeded.
@@ -146,12 +167,18 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnPlugins };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnEnv, runOnBlueprint, runOnPlugins };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace, variable }: ActionTarget): string {
+  if (action === "blueprint-export") return `${blueprintPath(proto!)}/export`;
+  if (action === "blueprint-declare") return `${blueprintPath(proto!)}/declare`;
+  if (isEnvAction(action)) {
+    const path = `${envPath(proto!)}/${encodeURIComponent(variable!)}`;
+    return action === "env-set" ? path : `${path}/${action.slice("env-".length)}`;
+  }
   if (isPluginAction(action)) {
     if (action === "config-marketplace-add") return `${pluginsPath(proto)}/marketplaces`;
     if (action === "config-marketplace-remove") return `${pluginsPath(proto)}/marketplaces/${encodeURIComponent(marketplace!)}/remove`;

@@ -20,6 +20,7 @@ export const router = createRouter({
         { path: "pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
         { path: "volumes", name: "proto-volumes", component: () => import("@/pages/proto/ProtoVolumesTab.vue") },
         { path: "sharing", name: "proto-sharing", component: () => import("@/pages/proto/ProtoSharingTab.vue") },
+        { path: "variables", name: "proto-variables", component: () => import("@/pages/proto/ProtoVariablesTab.vue") },
         {
           path: "configurations",
           component: () => import("@/pages/proto/ProtoConfigurationsTab.vue"),
@@ -32,6 +33,9 @@ export const router = createRouter({
         },
       ],
     },
+    // The repositories of the organization, and the review screen of one: never :name, the parameter of a Proto.
+    { path: "/repositories", name: "repositories", component: () => import("@/pages/RepositoriesPage.vue") },
+    { path: "/repositories/:repository", name: "repositories-review", component: () => import("@/pages/RepositoryReviewPage.vue") },
     { path: "/guests", name: "guests", component: () => import("@/pages/GuestsPage.vue") },
     {
       path: "/configurations",

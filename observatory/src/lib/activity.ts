@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isCodeServerAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isCodeServerAction, isConfigAction, isEnvAction, isInstallAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -37,6 +37,9 @@ type Verb =
   | "grant"
   | "revoke"
   | "set"
+  | "generate"
+  | "export"
+  | "declare"
   | "docker"
   | "nebula";
 
@@ -95,8 +98,25 @@ const VERBS: Record<ActivityAction, Verb> = {
   "privileged-grant": "grant",
   "privileged-revoke": "revoke",
   "memory-limit": "set",
+  "env-set": "set",
+  "env-generate": "generate",
+  "env-remove": "remove",
+  "blueprint-export": "export",
+  "blueprint-declare": "declare",
   docker: "docker",
   nebula: "nebula",
+  "install-clone": "install",
+  "install-folder": "install",
+  "install-trust": "install",
+  "install-env": "install",
+  "install-mcp-tokens": "install",
+  "install-mcp-servers": "install",
+  "install-session": "install",
+  "install-memory-limit": "install",
+  "install-compose": "install",
+  "install-previews": "install",
+  "install-pulsars": "install",
+  "install-privileged": "install",
 };
 
 /** What an action on a Privileged Proto is on: the request, the decision on it, the grant or the Privileged Proto itself. */
@@ -121,10 +141,11 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
  * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
- * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable }: ActionTarget): string {
+  if (isEnvAction(action)) return t("activity.subjects.variable", { variable, proto });
   if (action === "skill-add") {
     const values = { skills: skills.join(", "), source, proto };
     return t(proto === null ? "activity.subjects.globalSkillsFrom" : "activity.subjects.protoSkillsFrom", values, skills.length);
@@ -144,6 +165,9 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
   }
   if (isPrivilegedAction(action)) return t(`activity.subjects.${PRIVILEGED_SUBJECTS[action]}`, { proto });
   if (action === "memory-limit") return t("activity.subjects.memoryLimit", { proto });
+  if (isInstallAction(action)) return t("activity.subjects.installStep", { proto, step: t(`repositories.stepNames.${action.slice("install-".length)}`) });
+  if (action === "blueprint-export") return t("activity.subjects.blueprint", { proto });
+  if (action === "blueprint-declare") return variable === undefined ? t("activity.subjects.blueprintEnv", { proto }) : t("activity.subjects.blueprintVariable", { variable, proto });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });

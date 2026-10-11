@@ -20,9 +20,23 @@
 # route of Traefik on the Observatory nebula proto expose and the warden refuse, then deleted, a test Proto
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
-# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted
-# (twenty-eight more entries in
-# Activity, or a few more,
+# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted,
+# a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted, a test Proto exposed,
+# with a paused test Pulsar and a variable, whose Blueprint the Observatory exports, then declares variables in,
+# then deleted,
+# a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
+# Observatory, one server approved, then deletes with its repository, a test repository with a Blueprint (a variable
+# to generate, one to provide, an MCP token) it installs through the Observatory, the value and the token given on its
+# review, then deletes with its repository, a test repository with a Blueprint (a Preview of its compose file, a
+# ceiling of memory) it installs through the Observatory, the ceiling changed on its review, its compose file started
+# through the warden and its Preview served by Traefik, then deletes with its repository, a test repository whose
+# Blueprint declares a shell Pulsar and a request for a Privileged Proto it installs through the Observatory, the
+# Pulsar created paused and the request waiting, never granted, then deletes with its repository; the commands of the
+# Blueprints (nebula proto env, blueprint, install and repositories) are refused from the enclosure of a Proto, the
+# Nursery, a code-server and a Pulse
+# (a hundred and forty-nine more entries in Activity, two fewer without First Light, or a few more: one per action of
+# the Observatory, per refusal of the warden or of the guard of the compose files, per command the warden runs for an
+# enclosure, per change of a variable or of a Blueprint and per step of an installation; none holds a value; all
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
 # own checks.
@@ -202,6 +216,31 @@
     verify_config_env: NEBULA_VERIFY_CONFIG
     verify_config_proto: nebula-verify-config
     verify_config_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_config_proto }}"
+    # The variables of a Proto (nebula proto env): a Proto made by hand whose .env the Observatory writes, refuses to
+    # write over a stale read, generates, reveals and removes, Activity naming each variable, never its value; then
+    # deleted.
+    verify_env_proto: nebula-verify-env
+    verify_env_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_env_proto }}"
+    verify_env_given: NEBULA_VERIFY_GIVEN
+    verify_env_generated: NEBULA_VERIFY_GENERATED
+    verify_env_value: "verify value 4b1d, never in Activity"
+    # The Blueprint of a Proto (ADR 0033): a Proto made by hand, with one Preview, one paused Pulsar and one variable,
+    # whose Blueprint the Observatory exports from its state, then refuses to export over a stale read; the Blueprint
+    # holds the name of the variable, never its value, and is never committed. Then deleted.
+    verify_blueprint_proto: nebula-verify-blueprint
+    verify_blueprint_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_blueprint_proto }}"
+    verify_blueprint_variable: NEBULA_VERIFY_BLUEPRINT
+    verify_blueprint_value: "blueprint value 7c3e, never exported"
+    verify_blueprint_pulsar: nightly
+    verify_blueprint_schedule: "*-*-01 04:00:00"
+    # Then the Observatory declares in it a variable with a default marked as no secret and a generated one, refuses a
+    # declaration over a stale read, and updates it with the name of a variable of the .env it lacked: never a value of
+    # the .env, never committed.
+    verify_blueprint_undeclared: NEBULA_VERIFY_UNDECLARED
+    verify_blueprint_undeclared_value: "undeclared value 91af, never in the Blueprint"
+    verify_blueprint_default_variable: NEBULA_VERIFY_DATABASE_URL
+    verify_blueprint_default: "postgres://verify@db:5432/verify"
+    verify_blueprint_generated: NEBULA_VERIFY_SECRET
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
     # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
     # restarted, has it in its environment, with the fake token of a global test server; the session of a
@@ -4637,7 +4676,9 @@
           changed_when: false
           failed_when: false
 
-        - name: From the enclosure of A, ask nebula to stop B, to invite a Guest, to delete A and to approve its request
+        # And what the platform alone does with the Blueprints (ADR 0033): a repository never validates its own
+        # installation.
+        - name: From the enclosure of A, ask nebula for what the platform alone does, on B, the Guests, A and the Blueprints
           ansible.builtin.command:
             argv: "{{ ['docker', 'exec', verify_enclosure_a_name, 'nebula'] + item }}"
           loop:
@@ -4645,6 +4686,10 @@
             - [guests, write, --expect, none]
             - [proto, delete, "{{ verify_enclosure_a }}"]
             - [privileged, approve, "{{ verify_enclosure_a }}"]
+            - [proto, env, show, "{{ verify_enclosure_a }}"]
+            - [proto, blueprint, show, "{{ verify_enclosure_a }}"]
+            - [proto, install, "{{ verify_enclosure_b }}", --plan]
+            - [proto, repositories]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_enclosure_commands_refused
@@ -4729,11 +4774,15 @@
               - verify_enclosure_request.rc == 0
               - verify_enclosure_requests | map(attribute='origin') | list == ['session']
               - verify_enclosure_requests | map(attribute='reason') | list == [verify_enclosure_reason]
-              - verify_enclosure_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6]
+              - verify_enclosure_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6, 6, 6, 6, 6]
               - "'acts on ' ~ verify_enclosure_a ~ ' alone' in verify_enclosure_commands_refused.results[0].stderr"
               - "'the Guests are managed from the Observatory' in verify_enclosure_commands_refused.results[1].stderr"
               - "'a Proto is deleted from the Observatory alone' in verify_enclosure_commands_refused.results[2].stderr"
               - "'from the Observatory alone, with the password' in verify_enclosure_commands_refused.results[3].stderr"
+              - "'the variables of a Proto are managed from the Observatory alone' in verify_enclosure_commands_refused.results[4].stderr"
+              - "'the Blueprint of a Proto is exported' in verify_enclosure_commands_refused.results[5].stderr"
+              - "'installed as a Proto from the Observatory alone' in verify_enclosure_commands_refused.results[6].stderr"
+              - "'the repositories of the organization are listed' in verify_enclosure_commands_refused.results[7].stderr"
             fail_msg: >-
               the enclosure of {{ verify_enclosure_a }} runs as {{ verify_enclosure_uid.stdout | trim }} on the server
               (expected {{ docker_userns_uid }}) with {{ verify_enclosure_host | to_json }}; docker compose up from
@@ -4756,7 +4805,8 @@
               {{ verify_enclosure_unexpose.rc }} {{ verify_enclosure_unexpose.stderr }}; the request of a Privileged
               Proto from the session: {{ verify_enclosure_request.rc }} {{ verify_enclosure_request.stderr }}, waiting
               as {{ verify_enclosure_requests }}; Remote Control runs {{ verify_enclosure_cmd }}; nebula proto stop of
-              B, nebula guests write, nebula proto delete and nebula privileged approve of A:
+              B, nebula guests write, nebula proto delete and nebula privileged approve of A, nebula proto env show and
+              blueprint show of A, proto install --plan and proto repositories:
               {{ verify_enclosure_commands_refused.results | map(attribute='rc') | list }}
               {{ verify_enclosure_commands_refused.results | map(attribute='stderr') | list }}
               (site.yml --tags enclosure,claude,nebula_cli,warden)
@@ -4958,7 +5008,7 @@
           register: verify_code_uid
           changed_when: false
 
-        - name: From the code-server of A, try to reach B, its commands and the secrets of the platform
+        - name: From the code-server of A, try to reach B, its commands, the secrets of the platform and the commands of the Blueprints
           ansible.builtin.command:
             argv: [docker, exec, "{{ verify_code_a_name }}", sh, -c, "{{ item }}"]
           loop:
@@ -4968,6 +5018,10 @@
             - nebula proto show {{ verify_code_a }}
             - cat {{ observatory_config }}
             - cat {{ nebula_cli_github_app_key }}
+            - nebula proto env show {{ verify_code_a }}
+            - nebula proto blueprint show {{ verify_code_a }}
+            - nebula proto install {{ verify_code_b }} --plan
+            - nebula proto repositories
           register: verify_code_reach
           changed_when: false
           failed_when: false
@@ -5066,6 +5120,7 @@
               - verify_code_reach.results[2].rc == 6
               - verify_code_reach.results[3].rc == 0
               - verify_code_reach_rc[4:] | select('equalto', 0) | list == []
+              - verify_code_reach_rc[6:] == [6, 6, 6, 6]
               - verify_code_after_stop.rc != 0
               - verify_code_idle_stopped.rc != 0
             fail_msg: >-
@@ -5073,7 +5128,8 @@
               Traefik to a container of the proxy network: {{ verify_code_from_proxy.stdout }} (expected 403);
               runs as {{ verify_code_uid.stdout | trim }} on the server (expected {{ docker_userns_uid }}) with
               {{ verify_code_host | to_json }} on {{ verify_code_networks }}; the Protos it sees, the file of B,
-              nebula proto show of B and A, the settings of the Observatory and the key of the GitHub App:
+              nebula proto show of B and A, the settings of the Observatory, the key of the GitHub App, nebula proto
+              env show and blueprint show of A, proto install --plan and proto repositories:
               {{ verify_code_reach_rc }} {{ verify_code_reach.results | map(attribute='stdout') | list }}
               {{ verify_code_reach.results | map(attribute='stderr') | list }}; still there once stopped by the
               Observatory: {{ verify_code_after_stop.rc == 0 }}; still there after {{ verify_code_idle }} seconds
@@ -5209,7 +5265,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the enclosure of the Nursery, ask nebula for the test Proto, for a token of GitHub and to approve its request
+        - name: From the enclosure of the Nursery, ask nebula for the test Proto, a token, an approval and the Blueprints
           ansible.builtin.command:
             argv: "{{ ['docker', 'exec', verify_nursery_enclosure, 'nebula'] + item }}"
           loop:
@@ -5217,6 +5273,10 @@
             - [proto, start, "{{ verify_nursery_proto }}"]
             - [github, token]
             - [privileged, approve, "{{ verify_nursery_proto }}"]
+            - [proto, env, show, "{{ verify_nursery_proto }}"]
+            - [proto, blueprint, show, "{{ verify_nursery_proto }}"]
+            - [proto, install, "{{ verify_nursery_proto }}-installed", --plan]
+            - [proto, repositories]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_nursery_commands_refused
@@ -5244,9 +5304,11 @@
               - verify_nursery_refused_rc[:4] | select('equalto', 0) | list == []
               - verify_nursery_refused.results[4].rc == 0
               - verify_nursery_refused.results[4].stdout_lines | reject('equalto', 'CLAUDE.md') | list == []
-              - verify_nursery_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6]
+              - verify_nursery_commands_refused.results | map(attribute='rc') | list == [6, 6, 6, 6, 6, 6, 6, 6]
               - "'refused in the Nursery' in verify_nursery_commands_refused.results[0].stderr"
               - "'from the Observatory alone, with the password' in verify_nursery_commands_refused.results[3].stderr"
+              - "'installed as a Proto from the Observatory alone' in verify_nursery_commands_refused.results[6].stderr"
+              - "'the repositories of the organization are listed' in verify_nursery_commands_refused.results[7].stderr"
               - verify_nursery_request.rc == 0
               - verify_nursery_requests | map(attribute='origin') | list == ['nursery']
               - verify_nursery_proto not in verify_nursery_privileged_protos
@@ -5262,8 +5324,8 @@
               {{ verify_nursery_refused.results | map(attribute='stdout') | list }}; the request of a Privileged Proto
               from the Nursery: {{ verify_nursery_request.rc }} {{ verify_nursery_request.stderr }}, waiting as
               {{ verify_nursery_requests }}, Privileged Protos {{ verify_nursery_privileged_protos }}; nebula proto
-              show, start, github token and privileged approve:
-              {{ verify_nursery_commands_refused.results | map(attribute='rc') | list }}
+              show, start, github token, privileged approve, proto env show, blueprint show, install --plan and
+              repositories: {{ verify_nursery_commands_refused.results | map(attribute='rc') | list }}
               {{ verify_nursery_commands_refused.results | map(attribute='stderr') | list }}
               (site.yml --tags claude,nebula_cli,warden)
             quiet: true
@@ -6257,6 +6319,1367 @@
           no_log: true
           when: verify_lifecycle_login.json.csrfToken is defined
 
+    # --- Installing a repository of the organization as a bare Proto (spec #174) ------------------------------
+
+    # A test repository of the organization, with a CLAUDE.md and two MCP servers, installed as a Proto through the
+    # Observatory, as from the phone: listed as installable, reviewed (its plan), installed with one of its servers ticked,
+    # its session active, each step in Activity with the origin blueprint; then deleted with its repository.
+    - name: Note the name of the test repository installed as a Proto
+      ansible.builtin.set_fact:
+        verify_install_proto: "nebula-verify-install-{{ now(fmt='%Y%m%d%H%M%S') }}"
+
+    - name: Note the folder of the test Proto installed from its repository
+      ansible.builtin.set_fact:
+        verify_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install
+      ansible.builtin.stat:
+        path: "{{ verify_install_dir }}"
+      become: true
+      register: verify_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install
+      ansible.builtin.assert:
+        that: not verify_install_existing.stat.exists
+        fail_msg: "{{ verify_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed as a bare Proto through the Observatory
+      vars:
+        verify_install_headers:
+          Cookie: "{{ verify_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_install_login.json.csrfToken }}"
+        verify_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_install_steps:
+          [clone, folder, trust, env, mcp-tokens, mcp-servers, session, memory-limit, compose, previews, pulsars, privileged]
+      block:
+        - name: As dev, create the test repository to install
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a CLAUDE.md and two MCP servers to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            echo '# Test Proto of the verification of Nebula' > CLAUDE.md
+            printf '{"mcpServers": {"verify-on": {"command": "true"}, "verify-off": {"command": "false"}}}\n' > .mcp.json
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, list the repositories of the organization through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_listed
+          until: >-
+            verify_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/plan"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_plan
+          no_log: true
+
+        - name: From the Mac, try to install the test repository with a wrong password
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              password: not the password of the Observatory
+              selection: {}
+            status_code: [403]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+        # The clone, the folder given to the containers and the start of the session take a few seconds.
+        - name: From the Mac, install the test repository through the Observatory, one MCP server ticked
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                mcp_servers: [verify-on]
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_done
+          no_log: true
+
+        - name: As dev, read the Claude session of the installed test Proto
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_install_proto }}.service"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_install_session
+          until: verify_install_session.status.ActiveState | default('') == 'active'
+          retries: 10
+          delay: 3
+          failed_when: false
+
+        - name: Read the approval of the MCP servers of the installed test Proto
+          ansible.builtin.slurp:
+            src: "{{ verify_install_dir }}/.claude/settings.local.json"
+          become: true
+          register: verify_install_approval
+          failed_when: false
+
+        - name: Read the remote of the installed test Proto
+          ansible.builtin.command:
+            argv: [git, -C, "{{ verify_install_dir }}", remote, get-url, origin]
+          become: true
+          register: verify_install_remote
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, list the repositories and read Activity after the installation
+          ansible.builtin.uri:
+            url: "{{ item }}"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          loop:
+            - "{{ verify_install_api }}"
+            - "{{ verify_observatory_url }}/api/activity"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_after
+          no_log: true
+
+        - name: Assert that the Observatory installs the existing repository as a bare Proto, step by step
+          vars:
+            verify_install_listed_entry: >-
+              {{ verify_install_listed.json.repositories | default([])
+                 | selectattr('name', 'equalto', verify_install_proto) | first | default({}) }}
+            verify_install_after_entry: >-
+              {{ verify_install_after.results[0].json.repositories | default([])
+                 | selectattr('name', 'equalto', verify_install_proto) | first | default({}) }}
+            verify_install_result: "{{ verify_install_done.json.result | default({}) }}"
+            verify_install_settings: >-
+              {{ (verify_install_approval.content | default('e30=') | b64decode | from_json)
+                 if verify_install_approval.content is defined else {} }}
+            verify_install_entries: >-
+              {{ verify_install_after.results[1].json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_install_listed_entry.status | default('') == 'installable'
+              - verify_install_plan.status == 200
+              - verify_install_plan.json.plan.installable
+              - verify_install_plan.json.plan.claude_md.path == 'CLAUDE.md'
+              - verify_install_plan.json.plan.mcp_servers | map(attribute='name') | sort == ['verify-off', 'verify-on']
+              - verify_install_plan.json.plan.selection.mcp_servers == []
+              - verify_install_done.status == 200
+              - verify_install_result.complete | default(false)
+              - verify_install_result.steps | map(attribute='name') | list == verify_install_steps
+              - verify_install_session.status.ActiveState | default('') == 'active'
+              - verify_install_settings.enabledMcpjsonServers | default([]) == ['verify-on']
+              - verify_install_settings.disabledMcpjsonServers | default([]) == ['verify-off']
+              - verify_install_remote.stdout is search(nebula_github_org ~ '/' ~ verify_install_proto)
+              - verify_install_after_entry.status | default('') == 'proto'
+              - >-
+                verify_install_entries | map(attribute='action') | sort
+                == verify_install_steps | map('regex_replace', '^', 'install-') | sort
+              - verify_install_entries | map(attribute='origin') | unique | list == ['blueprint']
+              - verify_install_entries | map(attribute='result') | unique | list == ['succeeded']
+            fail_msg: >-
+              installing a repository as a Proto through the Observatory misbehaves (site.yml --tags nebula_cli,observatory):
+              the list gives {{ verify_install_listed_entry }}; the plan
+              {{ verify_install_plan.json | default(verify_install_plan.status) }}; the installation
+              {{ verify_install_done.json | default(verify_install_done.status) }}; its session is
+              {{ verify_install_session.status.ActiveState | default('missing') }}; its approval {{ verify_install_settings }};
+              its remote {{ verify_install_remote.stdout | default('') }}; then the list gives {{ verify_install_after_entry }}
+              and Activity {{ verify_install_entries }}
+            quiet: true
+
+        - name: From the Mac, delete the installed test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        - name: As dev, stop the Claude session of the installed test Proto, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the installed test Proto
+          ansible.builtin.file:
+            path: "{{ verify_install_dir }}"
+            state: absent
+          become: true
+
+        - name: As dev, forget the installation of the test Proto
+          ansible.builtin.file:
+            path: "{{ claude_home }}/.config/nebula/installs/{{ verify_install_proto }}.json"
+            state: absent
+          become: true
+
+        - name: As dev, delete the test repository installed as a Proto
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_install_repository_delete.rc != 0
+            and verify_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_install_login.json.csrfToken is defined
+
+    # --- Installing a repository of the organization with its Blueprint (#179) ----------------------------------
+
+    # A test repository of the organization with a Blueprint (a variable to generate, one to provide, an MCP token) and
+    # an MCP server that references the token, installed through the Observatory as from the phone: its plan reads the
+    # Blueprint, the review gives the value and the token, the .env of the Proto holds both variables, the tokens of the
+    # Proto the token, its enclosure alone gets it; no value in Activity. Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Blueprint, and the values its review gives
+      ansible.builtin.set_fact:
+        verify_blueprint_install_proto: "nebula-verify-blueprint-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_blueprint_install_value: "verify-provided-{{ 1099511627776 | random }}"
+        verify_blueprint_install_token: "verify-token-{{ 1099511627776 | random }}"
+        verify_blueprint_install_token_name: NEBULA_MCP_VERIFY_BLUEPRINT
+      no_log: true
+
+    - name: Note the folder of the test Proto installed with its Blueprint
+      ansible.builtin.set_fact:
+        verify_blueprint_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_blueprint_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Blueprint
+      ansible.builtin.stat:
+        path: "{{ verify_blueprint_install_dir }}"
+      become: true
+      register: verify_blueprint_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Blueprint
+      ansible.builtin.assert:
+        that: not verify_blueprint_install_existing.stat.exists
+        fail_msg: "{{ verify_blueprint_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Blueprint
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_blueprint_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with the variables and the MCP token of its Blueprint
+      vars:
+        verify_blueprint_install_headers:
+          Cookie: "{{ verify_blueprint_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_blueprint_install_login.json.csrfToken }}"
+        verify_blueprint_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_blueprint_install_tokens_file: "{{ nebula_cli_mcp_tokens_dir }}/{{ verify_blueprint_install_proto }}.env"
+      block:
+        - name: As dev, create the test repository to install with its Blueprint
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_blueprint_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a Blueprint and an MCP server that references its token to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_blueprint_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            env:
+              - name: VERIFY_GENERATED
+                generate: true
+              - name: VERIFY_PROVIDED
+                description: Given on the review screen
+            mcp_tokens:
+              - name: {{ verify_blueprint_install_token_name }}
+                description: A fake token of the verification
+            BLUEPRINT
+            cat > .mcp.json <<'MCP'
+            {"mcpServers": {"verify-blueprint": {"command": "true", "env": {"VERIFY": "${NEBULA_MCP_VERIFY_BLUEPRINT}"}}}}
+            MCP
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with a Blueprint in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_listed
+          until: >-
+            verify_blueprint_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_blueprint_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with a Blueprint through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/plan"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_plan
+          no_log: true
+
+        - name: From the Mac, install the test repository with the value and the token of the review through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                mcp_servers: [verify-blueprint]
+                env:
+                  VERIFY_PROVIDED: "{{ verify_blueprint_install_value }}"
+                mcp_tokens:
+                  NEBULA_MCP_VERIFY_BLUEPRINT: "{{ verify_blueprint_install_token }}"
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_done
+          no_log: true
+
+        - name: As dev, read the Claude session of the test Proto installed with its Blueprint
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_blueprint_install_proto }}.service"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_blueprint_install_session
+          until: verify_blueprint_install_session.status.ActiveState | default('') == 'active'
+          retries: 10
+          delay: 3
+          failed_when: false
+
+        # As root: the .env belongs to the root of the containers; the tokens files to dev.
+        - name: Read the .env of the installed test Proto, its exclusions of git, its tokens and the global ones
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop:
+            - "{{ verify_blueprint_install_dir }}/.env"
+            - "{{ verify_blueprint_install_dir }}/.git/info/exclude"
+            - "{{ verify_blueprint_install_tokens_file }}"
+            - "{{ nebula_cli_mcp_tokens_file }}"
+          become: true
+          register: verify_blueprint_install_files
+          failed_when: false
+          no_log: true
+
+        # The session runs in its enclosure (ADR 0027), which gets the tokens of its Proto from nebula session run.
+        - name: Read the environment of the session of the installed test Proto, in its enclosure
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ nebula_cli_enclosure_container | replace('{proto}', verify_blueprint_install_proto) }}", env]
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_environ
+          until: verify_blueprint_install_environ.rc == 0
+          retries: 15
+          delay: 2
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read Activity after the installation with a Blueprint
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_activity
+          no_log: true
+
+        # Read on the Mac, never searched by a command line of the server: a value would show in its arguments.
+        - name: Read the journal of the server since the installation with a Blueprint
+          ansible.builtin.command:
+            argv: [journalctl, --since, "15 min ago", --output, cat, --no-pager]
+          become: true
+          register: verify_blueprint_install_journal
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        # No value in the message: it would be printed.
+        - name: Assert that the variables and the MCP token of the Blueprint are installed, never a value in Activity
+          vars:
+            verify_blueprint_install_plan_json: "{{ verify_blueprint_install_plan.json.plan | default({}) }}"
+            verify_blueprint_install_check: "{{ verify_blueprint_install_plan_json.blueprint.check | default({}) }}"
+            verify_blueprint_install_result: "{{ verify_blueprint_install_done.json.result | default({}) }}"
+            verify_blueprint_install_env: >-
+              {{ (verify_blueprint_install_files.results[0].content | default('') | b64decode).splitlines() }}
+            verify_blueprint_install_exclude: "{{ verify_blueprint_install_files.results[1].content | default('') | b64decode }}"
+            verify_blueprint_install_tokens: >-
+              {{ (verify_blueprint_install_files.results[2].content | default('') | b64decode).splitlines() }}
+            verify_blueprint_install_global: "{{ verify_blueprint_install_files.results[3].content | default('') | b64decode }}"
+            verify_blueprint_install_entries: >-
+              {{ verify_blueprint_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_blueprint_install_proto) | list }}
+            verify_blueprint_install_generated: >-
+              {{ (verify_blueprint_install_env | select('match', '^VERIFY_GENERATED=') | first | default('=none')).split('=', 1)[1] }}
+            verify_blueprint_install_all: "{{ verify_blueprint_install_activity.json.entries | default([]) | to_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_blueprint_install_plan.status == 200
+              - verify_blueprint_install_check.valid | default(false)
+              - >-
+                verify_blueprint_install_check.blueprint.env | map(attribute='mode') | list
+                == ['generate', 'provide']
+              - >-
+                verify_blueprint_install_plan_json.mcp_tokens | map(attribute='name') | list
+                == [verify_blueprint_install_token_name]
+              - verify_blueprint_install_done.status == 200
+              - verify_blueprint_install_result.complete | default(false)
+              - verify_blueprint_install_session.status.ActiveState | default('') == 'active'
+              - ('VERIFY_PROVIDED=' ~ verify_blueprint_install_value) in verify_blueprint_install_env
+              - verify_blueprint_install_env | select('match', '^VERIFY_GENERATED=[A-Za-z0-9]{32}$') | list | length == 1
+              - "'/.env' in verify_blueprint_install_exclude.splitlines()"
+              - >-
+                (verify_blueprint_install_token_name ~ '="' ~ verify_blueprint_install_token ~ '"')
+                in verify_blueprint_install_tokens
+              - verify_blueprint_install_token not in verify_blueprint_install_global
+              - >-
+                (verify_blueprint_install_token_name ~ '=' ~ verify_blueprint_install_token)
+                in verify_blueprint_install_environ.stdout_lines | default([])
+              - >-
+                verify_blueprint_install_entries | selectattr('action', 'in', ['install-env', 'install-mcp-tokens'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded']
+              - verify_blueprint_install_value not in verify_blueprint_install_all
+              - verify_blueprint_install_token not in verify_blueprint_install_all
+              - verify_blueprint_install_generated not in verify_blueprint_install_all
+              - verify_blueprint_install_journal.rc == 0
+              - verify_blueprint_install_value not in verify_blueprint_install_journal.stdout
+              - verify_blueprint_install_token not in verify_blueprint_install_journal.stdout
+              - verify_blueprint_install_generated not in verify_blueprint_install_journal.stdout
+              - verify_blueprint_install_value not in (verify_blueprint_install_result | to_json)
+              - verify_blueprint_install_token not in (verify_blueprint_install_result | to_json)
+            fail_msg: >-
+              installing a repository with its Blueprint through the Observatory misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_blueprint_install_plan.status }} with the check
+              {{ verify_blueprint_install_check.errors | default('none') }}, the installation
+              {{ verify_blueprint_install_done.status }} with the steps
+              {{ verify_blueprint_install_result.steps | default([]) | map(attribute='status') | list }}, its session is
+              {{ verify_blueprint_install_session.status.ActiveState | default('missing') }}; its .env, its tokens, the
+              environment of its enclosure, Activity or the journal of the server lack a value or hold one (not shown)
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Blueprint through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_blueprint_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        - name: As dev, stop the Claude session of the test Proto installed with its Blueprint, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_blueprint_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Blueprint, its installation and its tokens
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_blueprint_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_blueprint_install_proto }}.json"
+            - "{{ nebula_cli_mcp_tokens_dir }}/{{ verify_blueprint_install_proto }}.env"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Blueprint
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_blueprint_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_blueprint_install_repository_delete.rc != 0
+            and verify_blueprint_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Blueprint
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_blueprint_install_login.json.csrfToken is defined
+
+    # --- Installing a repository with its Previews, its compose file and its ceiling of memory (#180) -------------
+
+    # A test repository of the organization with a Blueprint that exposes the web service of its compose file and
+    # suggests a ceiling of memory, installed through the Observatory as from the phone: its plan suggests the name of
+    # the Proto as subdomain and the ceiling, a reserved subdomain is told by the check of the review, the ceiling is
+    # changed on the review; once installed, its compose file runs through the warden and Traefik serves its Preview.
+    # Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Previews, and the page its Preview serves
+      ansible.builtin.set_fact:
+        verify_previews_install_proto: "nebula-verify-previews-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_previews_install_page: "verify-preview-{{ 1099511627776 | random }}"
+
+    - name: Note the folder and the host of the test Proto installed with its Previews
+      ansible.builtin.set_fact:
+        verify_previews_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_previews_install_proto }}"
+        verify_previews_install_host: "{{ verify_previews_install_proto }}.{{ nebula_domain }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Previews
+      ansible.builtin.stat:
+        path: "{{ verify_previews_install_dir }}"
+      become: true
+      register: verify_previews_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Previews
+      ansible.builtin.assert:
+        that: not verify_previews_install_existing.stat.exists
+        fail_msg: "{{ verify_previews_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Previews
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_previews_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with its ceiling, its compose file and its Preview
+      vars:
+        verify_previews_install_headers:
+          Cookie: "{{ verify_previews_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_previews_install_login.json.csrfToken }}"
+        verify_previews_install_api: "{{ verify_observatory_url }}/api/repositories"
+        # The ceiling the review gives instead of the one the Blueprint suggests, in bytes once set.
+        verify_previews_install_memory: 768M
+        verify_previews_install_bytes: 805306368
+      block:
+        - name: As dev, create the test repository to install with its Previews
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_previews_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a compose file, its page and a Blueprint that exposes it to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_previews_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            mkdir site
+            echo '{{ verify_previews_install_page }}' > site/index.html
+            cat > docker-compose.yml <<'COMPOSE'
+            services:
+              web:
+                image: {{ verify_docker_test_image }}
+                volumes:
+                  - ./site:/usr/share/nginx/html:ro
+            COMPOSE
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            previews:
+              - service: web
+                port: 80
+            memory_max: 1G
+            BLUEPRINT
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with its Previews in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_listed
+          until: >-
+            verify_previews_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_previews_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with its Previews through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/plan"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_plan
+          no_log: true
+
+        # As the review screen does when its owner types a subdomain: reserved, it is told before the installation.
+        - name: From the Mac, check a reserved subdomain for the Preview of the test repository through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/check"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              selection:
+                previews: [{service: web, subdomain: nebula}]
+                memory_max: "{{ verify_previews_install_memory }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_check
+          no_log: true
+
+        - name: From the Mac, install the test repository with its Preview and the ceiling of the review through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                previews: [{service: web}]
+                memory_max: "{{ verify_previews_install_memory }}"
+            status_code: [200, 502]
+            timeout: 600
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_done
+          no_log: true
+
+        - name: Through Traefik, wait for the Preview of the installed test Proto to serve its page
+          ansible.builtin.command: >-
+            docker exec {{ traefik_container }}
+            wget --quiet --output-document=- --header='Host: {{ verify_previews_install_host }}' http://127.0.0.1/
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_served
+          until: verify_previews_install_page in verify_previews_install_served.stdout
+          retries: 20
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: Read the ceilings of memory of the Protos
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_limits_file }}"
+          become: true
+          register: verify_previews_install_limits
+          failed_when: false
+
+        - name: From the Mac, read Activity after the installation with its Previews
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_previews_install_activity
+          no_log: true
+
+        - name: Assert that the installation set the ceiling of the review, started the compose file and exposed its Preview
+          vars:
+            verify_previews_install_plan_json: "{{ verify_previews_install_plan.json.plan | default({}) }}"
+            verify_previews_install_result: "{{ verify_previews_install_done.json.result | default({}) }}"
+            verify_previews_install_checked: "{{ verify_previews_install_check.json.check | default({}) }}"
+            verify_previews_install_memory_set: >-
+              {{ ((verify_previews_install_limits.content | default('') | b64decode | default('{}', true)) | from_json).memory
+                 | default({}) }}
+            verify_previews_install_entries: >-
+              {{ verify_previews_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_previews_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_previews_install_plan.status == 200
+              - >-
+                verify_previews_install_plan_json.previews | default([])
+                == [{'service': 'web', 'port': 80, 'subdomain': verify_previews_install_proto, 'subdomain_error': None}]
+              - verify_previews_install_plan_json.memory_max | default('') == '1G'
+              - verify_previews_install_check.status == 200
+              - "'reserved' in (verify_previews_install_checked.previews | default([{}]))[0].subdomain_error | default('')"
+              - verify_previews_install_checked.memory_max_error | default('') is none
+              - verify_previews_install_done.status == 200
+              - verify_previews_install_result.complete | default(false)
+              - verify_previews_install_page in verify_previews_install_served.stdout | default('')
+              - verify_previews_install_memory_set[verify_previews_install_proto] | default(0) == verify_previews_install_bytes
+              - >-
+                verify_previews_install_entries
+                | selectattr('action', 'in', ['install-memory-limit', 'install-compose', 'install-previews'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded', 'succeeded']
+              - >-
+                verify_previews_install_entries | selectattr('action', 'equalto', 'memory-limit')
+                | selectattr('origin', 'equalto', 'blueprint') | list | length == 1
+            fail_msg: >-
+              installing a repository with its Previews through the Observatory misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_previews_install_plan.status }} with the Previews
+              {{ verify_previews_install_plan_json.previews | default('none') }}, the check
+              {{ verify_previews_install_checked | default('none') }}, the installation
+              {{ verify_previews_install_done.status }} with the steps
+              {{ verify_previews_install_result.steps | default([]) | map(attribute='status') | list }}
+              ({{ verify_previews_install_result.steps | default([]) | map(attribute='error') | select | list }}),
+              Traefik served '{{ verify_previews_install_served.stdout | default('') | truncate(120) }}' on
+              {{ verify_previews_install_host }}, its ceiling is
+              {{ verify_previews_install_memory_set[verify_previews_install_proto] | default('the default one') }}
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Previews through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_previews_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_previews_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        # Its containers, its Preview, its ceiling and its installation with it; nothing left when already deleted.
+        - name: As dev, delete the test Proto installed with its Previews, if still there
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_previews_install_proto }}", --volumes]
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_previews_install_cleanup
+          changed_when: verify_previews_install_cleanup.rc == 0
+          failed_when: false
+
+        - name: As dev, stop the Claude session of the test Proto installed with its Previews, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_previews_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Previews and its installation
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_previews_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_previews_install_proto }}.json"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Previews
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_previews_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_previews_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_previews_install_repository_delete.rc != 0
+            and verify_previews_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Previews
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_previews_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_previews_install_login.json.csrfToken is defined
+
+    # --- Installing a repository with the Pulsars and the request of its Blueprint (#181) -----------------------
+
+    # A test repository of the organization whose Blueprint declares a shell Pulsar and a request for a Privileged
+    # Proto, installed through the Observatory as from the phone, the Pulsar left unticked: its plan reads both, the
+    # Pulsar is created with its schedule, paused, its timer stopped, and the request waits with its reason and the
+    # origin blueprint, the Proto never privileged. Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Pulsar and its request
+      ansible.builtin.set_fact:
+        verify_pulsars_install_proto: "nebula-verify-pulsars-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_pulsars_install_reason: "Verifies that the installation only asks for a Privileged Proto"
+        verify_pulsars_install_schedule: "*-*-* 03:17:00"
+
+    - name: Note the folder of the test Proto installed with its Pulsar and its request
+      ansible.builtin.set_fact:
+        verify_pulsars_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsars_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Pulsar and its request
+      ansible.builtin.stat:
+        path: "{{ verify_pulsars_install_dir }}"
+      become: true
+      register: verify_pulsars_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Pulsar and its request
+      ansible.builtin.assert:
+        that: not verify_pulsars_install_existing.stat.exists
+        fail_msg: "{{ verify_pulsars_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Pulsar and its request
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_pulsars_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with the Pulsar of its Blueprint paused and its request waiting
+      vars:
+        verify_pulsars_install_headers:
+          Cookie: "{{ verify_pulsars_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_pulsars_install_login.json.csrfToken }}"
+        verify_pulsars_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_pulsars_install_timer: "{{ nebula_cli_pulse_unit }}@{{ verify_pulsars_install_proto }}.verify-nightly.timer"
+      block:
+        - name: As dev, create the test repository to install with its Pulsar and its request
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_pulsars_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a Blueprint with a shell Pulsar and a request for a Privileged Proto to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_pulsars_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            pulsars:
+              - name: verify-nightly
+                kind: shell
+                schedule: "{{ verify_pulsars_install_schedule }}"
+                command: "echo verified"
+            privileged:
+              reason: "{{ verify_pulsars_install_reason }}"
+            BLUEPRINT
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with a Pulsar in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_listed
+          until: >-
+            verify_pulsars_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_pulsars_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with a Pulsar through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/plan"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_plan
+          no_log: true
+
+        - name: From the Mac, install the test repository through the Observatory, its Pulsar left unticked
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                pulsars: []
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_done
+          no_log: true
+
+        - name: From the Mac, read the Pulsars of the installed test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/pulsars"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_pulsars
+          no_log: true
+
+        - name: As dev, read the timer of the Pulsar of the installed test Proto
+          ansible.builtin.systemd_service:
+            name: "{{ verify_pulsars_install_timer }}"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_pulsars_install_timer_state
+          failed_when: false
+
+        - name: From the Mac, read the Protos through the Observatory, with the request of the installed test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_protos
+          no_log: true
+
+        - name: As dev, read the Privileged Protos and their requests after the installation
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_privileged_file }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_privileged
+          failed_when: false
+
+        - name: From the Mac, read Activity after the installation with a Pulsar and a request
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_activity
+          no_log: true
+
+        - name: Assert that the Pulsar of the Blueprint is created paused and its request waits, never granted
+          vars:
+            verify_pulsars_install_check: "{{ verify_pulsars_install_plan.json.plan.blueprint.check | default({}) }}"
+            verify_pulsars_install_result: "{{ verify_pulsars_install_done.json.result | default({}) }}"
+            verify_pulsars_install_pulsar: >-
+              {{ verify_pulsars_install_pulsars.json.pulsars | default([])
+                 | selectattr('name', 'equalto', 'verify-nightly') | first | default({}) }}
+            verify_pulsars_install_state: >-
+              {{ verify_pulsars_install_privileged.content | default('e30=') | b64decode | from_json }}
+            verify_pulsars_install_entry: >-
+              {{ verify_pulsars_install_protos.json.protos | default([])
+                 | selectattr('name', 'equalto', verify_pulsars_install_proto) | first | default({}) }}
+            verify_pulsars_install_entries: >-
+              {{ verify_pulsars_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_pulsars_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_pulsars_install_plan.status == 200
+              - verify_pulsars_install_check.valid | default(false)
+              - >-
+                verify_pulsars_install_check.blueprint.pulsars | map(attribute='schedule') | list
+                == [verify_pulsars_install_schedule]
+              - verify_pulsars_install_check.blueprint.privileged.reason | default('') == verify_pulsars_install_reason
+              - verify_pulsars_install_plan.json.plan.selection.pulsars | default(['missing']) == []
+              - verify_pulsars_install_done.status == 200
+              - verify_pulsars_install_result.complete | default(false)
+              - verify_pulsars_install_pulsar.kind | default('') == 'shell'
+              - verify_pulsars_install_pulsar.command | default('') == 'echo verified'
+              - verify_pulsars_install_pulsar.schedule | default('') == verify_pulsars_install_schedule
+              - not (verify_pulsars_install_pulsar.enabled | default(true))
+              - verify_pulsars_install_timer_state.status.ActiveState | default('') != 'active'
+              - verify_pulsars_install_timer_state.status.UnitFileState | default('') != 'enabled'
+              - verify_pulsars_install_proto not in (verify_pulsars_install_state.privileged | default({}))
+              - >-
+                (verify_pulsars_install_state.requests | default({}))[verify_pulsars_install_proto].reason | default('')
+                == verify_pulsars_install_reason
+              - >-
+                (verify_pulsars_install_state.requests | default({}))[verify_pulsars_install_proto].origin | default('')
+                == 'blueprint'
+              - not (verify_pulsars_install_entry.privileged | default(true))
+              - verify_pulsars_install_entry.privileged_request.origin | default('') == 'blueprint'
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'in', ['install-pulsars', 'install-privileged'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded']
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'equalto', 'privileged-request')
+                | map(attribute='origin') | list == ['blueprint']
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'in', ['privileged-approve', 'privileged-grant'])
+                | list | length == 0
+            fail_msg: >-
+              installing a repository with the Pulsar and the request of its Blueprint misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_pulsars_install_plan.status }} with the check
+              {{ verify_pulsars_install_check.errors | default('none') }}, the installation
+              {{ verify_pulsars_install_done.status }} with the steps
+              {{ verify_pulsars_install_result.steps | default([]) | map(attribute='status') | list }}; the Pulsar is
+              {{ verify_pulsars_install_pulsar }}, its timer
+              {{ verify_pulsars_install_timer_state.status.ActiveState | default('missing') }}; the Privileged Protos
+              {{ verify_pulsars_install_state }}; Activity {{ verify_pulsars_install_entries | map(attribute='action') | list }}
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Pulsar and its request through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_pulsars_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+        - name: As dev, read the Pulsars and the Privileged Protos once the installed test Proto is deleted
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, list, --json]
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_forgotten
+          changed_when: false
+
+        - name: Assert that deleting the installed test Proto forgot its Pulsar and its request
+          ansible.builtin.assert:
+            that:
+              - verify_pulsars_install_proto not in verify_pulsars_install_forgotten.stdout
+            fail_msg: "the request of {{ verify_pulsars_install_proto }} remains once deleted: {{ verify_pulsars_install_forgotten.stdout }}"
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto installed with its Pulsar and its request, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_pulsars_install_proto }}"]
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          changed_when: true
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Pulsar and its request, and its installation
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_pulsars_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_pulsars_install_proto }}.json"
+            - "{{ nebula_cli_pulsars_dir }}/{{ verify_pulsars_install_proto }}.json"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Pulsar and its request
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_pulsars_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_pulsars_install_repository_delete.rc != 0
+            and verify_pulsars_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Pulsar and its request
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_pulsars_install_login.json.csrfToken is defined
+
     # --- Cleaning Docker and the volumes ----------------------------------------
 
     # A Proto made by hand runs with a volume, next to a volume of no Proto. The Observatory refuses
@@ -6727,13 +8150,18 @@
               - "{{ verify_pulsar_name }}"
               - --shell
               # In its enclosure: its host name, the Docker of the warden, no folder of the Proto, and no token of
-              # its repository (the warden refuses it, exit status 6): the runner alone pushes.
+              # its repository (the warden refuses it, exit status 6): the runner alone pushes. Nor the commands of the
+              # Blueprints (ADR 0033).
               - >-
                 docker compose up --detach --wait && docker compose ps --services --status running &&
                 echo "project=$COMPOSE_PROJECT_NAME" && echo "workdir=$PWD" && cat .env &&
                 echo "host=$(cat /etc/hostname)" && echo "docker=$DOCKER_HOST" &&
                 if test -e {{ verify_pulsar_dir }}; then echo proto=seen; else echo proto=unseen; fi &&
-                if nebula github token > /dev/null 2>&1; then echo token=given; else echo "token=refused:$?"; fi
+                if nebula github token > /dev/null 2>&1; then echo token=given; else echo "token=refused:$?"; fi &&
+                for action in "env show {{ verify_pulsar_proto }}" "blueprint show {{ verify_pulsar_proto }}"
+                "install {{ verify_pulsar_proto }} --plan" repositories; do
+                if nebula proto $action > /dev/null 2>&1; then echo blueprints=given; else echo "blueprints=refused:$?"; fi;
+                done
               - --schedule
               - "{{ verify_pulsar_schedule.stdout }}"
               - --timeout
@@ -6796,6 +8224,9 @@
               - "'docker=unix:///run/nebula-warden/docker.sock' in verify_pulsar_report.output.splitlines()"
               - "'proto=unseen' in verify_pulsar_report.output.splitlines()"
               - "'token=refused:6' in verify_pulsar_report.output.splitlines()"
+              - >-
+                verify_pulsar_report.output.splitlines() | select('match', '^blueprints=') | list
+                == ['blueprints=refused:6'] * 4
             fail_msg: >-
               The Pulse of the test Pulsar ended in {{ verify_pulsar_report.status }}
               ({{ verify_pulsar_report.reason or verify_pulsar_report.exit_code }}); it should succeed in its enclosure
@@ -8493,6 +9924,688 @@
           become: true
           become_user: root
           when: verify_config_proto_created is defined
+
+    # --- Variables of a Proto (nebula proto env) -------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the variables
+      ansible.builtin.stat:
+        path: "{{ verify_env_proto_dir }}"
+      become: true
+      register: verify_env_existing
+
+    - name: Assert that the test Proto of the variables does not exist
+      ansible.builtin.assert:
+        that: not verify_env_existing.stat.exists
+        fail_msg: "{{ verify_env_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check that the Observatory writes, generates, reveals and removes the variables of a Proto, never in Activity
+      block:
+        - name: Create the test Proto of the variables
+          ansible.builtin.file:
+            path: "{{ verify_env_proto_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          register: verify_env_proto_created
+
+        - name: As dev, make the test Proto of the variables a repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_env_proto_dir }}"
+            creates: "{{ verify_env_proto_dir }}/.git"
+          become: true
+          become_user: "{{ claude_user }}"
+
+        - name: From the Mac, log in to the Observatory to change the variables of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_env_login
+          no_log: true
+
+        - name: Change the variables of the test Proto through the Observatory
+          vars:
+            verify_env_headers:
+              Cookie: "{{ verify_env_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_env_login.json.csrfToken }}"
+            verify_env_api: "{{ verify_observatory_url }}/api/protos/{{ verify_env_proto }}/env"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the variables of the test Proto, without a .env yet
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_empty
+
+            - name: From the Mac, write a variable into the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_given }}"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  value: "{{ verify_env_value }}"
+                  expect: "{{ verify_env_empty.json.env.sha256 }}"
+                status_code: [200]
+              register: verify_env_set
+              no_log: true
+
+            # Over the .env as it was before the write: refused, as when the session changed it meanwhile.
+            - name: From the Mac, try to generate a variable over the .env as it was first read
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_empty.json.env.sha256 }}"
+                status_code: [502]
+              register: verify_env_stale
+
+            - name: From the Mac, read the variables of the test Proto after the write
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_written
+
+            - name: From the Mac, generate a variable of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_written.json.env.sha256 }}"
+                status_code: [200]
+              register: verify_env_generate
+
+            - name: From the Mac, reveal both variables of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ item }}/reveal"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_env_given }}", "{{ verify_env_generated }}"]
+              register: verify_env_revealed
+              no_log: true
+
+            - name: From the Mac, read the variables of the test Proto after the generation
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_generated_read
+
+            - name: From the Mac, remove the written variable of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_given }}/remove"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_generated_read.json.env.sha256 }}"
+                status_code: [200]
+
+            - name: From the Mac, read the variables of the test Proto and Activity after the removal
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_env_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_env_after
+              no_log: true
+
+            - name: Assert that the Observatory wrote, refused, generated, revealed and removed the variables, Activity naming them alone
+              vars:
+                verify_env_revealed_values: "{{ verify_env_revealed.results | map(attribute='json.value') | list }}"
+                verify_env_final: "{{ verify_env_after.results[0].json.env }}"
+                # Newest first: the four of this run, apart from those of the runs before.
+                verify_env_entries: >-
+                  {{ (verify_env_after.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_env_proto) | list)[:4] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_env_empty.json.env.sha256 == 'none'
+                  - verify_env_empty.json.env.variables == []
+                  - verify_env_stale.json.changed | default(false)
+                  - >-
+                    verify_env_written.json.env.variables == [{'name': verify_env_given, 'empty': false}]
+                  - verify_env_revealed_values[0] == verify_env_value
+                  - verify_env_revealed_values[1] is match('^[A-Za-z0-9]{32}$')
+                  - >-
+                    verify_env_final.variables == [{'name': verify_env_generated, 'empty': false}]
+                  - >-
+                    verify_env_entries | map(attribute='action') | list
+                    == ['env-remove', 'env-generate', 'env-generate', 'env-set']
+                  - >-
+                    verify_env_entries | map(attribute='variable') | list
+                    == [verify_env_given, verify_env_generated, verify_env_generated, verify_env_given]
+                  - verify_env_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'failed', 'succeeded']
+                  - verify_env_value not in (verify_env_after.results[1].json.entries | to_json)
+                  - verify_env_revealed_values[1] not in (verify_env_after.results[1].json.entries | to_json)
+                  - verify_env_revealed_values[1] not in (verify_env_generate.json | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_env_final | to_json }}, answered
+                  {{ verify_env_stale.json | default({}) | to_json }} to the stale generation, and wrote in Activity
+                  {{ verify_env_entries | map(attribute='action') | list | to_json }} on
+                  {{ verify_env_entries | map(attribute='variable') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after changing the variables of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_env_login.json.csrfToken is defined
+
+        - name: Read the .env of the test Proto and its exclusions of git
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_env_proto_dir }}/.env", "{{ verify_env_proto_dir }}/.git/info/exclude"]
+          become: true
+          register: verify_env_files
+          no_log: true
+
+        - name: Assert that the .env holds the generated variable alone, kept out of git, and the processes never the value
+          vars:
+            verify_env_text: "{{ verify_env_files.results[0].content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - verify_env_text is match('^' ~ verify_env_generated ~ '=[A-Za-z0-9]{32}\n$')
+              - "'/.env' in (verify_env_files.results[1].content | b64decode).splitlines()"
+            fail_msg: "the .env of {{ verify_env_proto }} or its exclusion of git is not as written through the Observatory"
+            quiet: true
+
+      always:
+        - name: Remove the test Proto of the variables, whatever happened
+          ansible.builtin.file:
+            path: "{{ verify_env_proto_dir }}"
+            state: absent
+          become: true
+          when: verify_env_proto_created is defined
+
+    # --- Blueprint of a Proto (ADR 0033) ------------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the Blueprint
+      ansible.builtin.stat:
+        path: "{{ verify_blueprint_proto_dir }}"
+      become: true
+      register: verify_blueprint_existing
+
+    - name: Assert that the test Proto of the Blueprint does not exist
+      ansible.builtin.assert:
+        that: not verify_blueprint_existing.stat.exists
+        fail_msg: "{{ verify_blueprint_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check that the Observatory exports the Blueprint of a Proto from its state, never a value, never committed
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+      block:
+        # Written as root for dev, like the test Proto of nebula proto expose.
+        - name: Create the test Proto of the Blueprint
+          ansible.builtin.file:
+            path: "{{ verify_blueprint_proto_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          become_user: root
+          register: verify_blueprint_proto_created
+
+        - name: Write the compose file of the test Proto of the Blueprint
+          ansible.builtin.copy:
+            content: |
+              services:
+                web:
+                  image: {{ verify_docker_test_image }}
+            dest: "{{ verify_blueprint_proto_dir }}/docker-compose.yml"
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0644"
+          become: true
+          become_user: root
+
+        - name: As dev, make the test Proto of the Blueprint a repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_blueprint_proto_dir }}"
+            creates: "{{ verify_blueprint_proto_dir }}/.git"
+
+        # Its state: one Preview, one Pulsar (paused at once: it never runs here) and one variable, whose value the
+        # Blueprint never holds.
+        - name: As dev, expose the test Proto of the Blueprint
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - proto
+              - expose
+              - "{{ verify_blueprint_proto }}"
+              - web
+              - --subdomain
+              - "{{ verify_blueprint_proto }}"
+              - --port
+              - "80"
+              - --no-input
+          changed_when: true
+
+        - name: As dev, create a shell Pulsar on the test Proto of the Blueprint, then pause it
+          ansible.builtin.command:
+            argv: "{{ [nebula_cli_binary, 'pulsar'] + item }}"
+          loop:
+            - [create, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_pulsar }}", --shell, "true", --schedule, "{{ verify_blueprint_schedule }}"]
+            - [pause, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_pulsar }}"]
+          changed_when: true
+
+        - name: As dev, set a variable of the test Proto of the Blueprint, its value on the input
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, env, set, "{{ verify_blueprint_proto }}", "{{ verify_blueprint_variable }}", --expect, none]
+            stdin: "{{ verify_blueprint_value }}"
+          changed_when: true
+          no_log: true
+
+        - name: From the Mac, log in to the Observatory to export the Blueprint of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_login
+          no_log: true
+
+        - name: Export the Blueprint of the test Proto through the Observatory
+          vars:
+            verify_blueprint_headers:
+              Cookie: "{{ verify_blueprint_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_blueprint_login.json.csrfToken }}"
+            verify_blueprint_api: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/blueprint"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the Blueprint of the test Proto, without one yet
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}"
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [200]
+              register: verify_blueprint_none
+
+            - name: From the Mac, export the Blueprint of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}/export"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_blueprint_none.json.blueprint.sha256 }}"
+                status_code: [200]
+
+            # Over the Blueprint as it was before the export: refused, as when the session wrote it meanwhile.
+            - name: From the Mac, try to export the Blueprint of the test Proto again over the one first read
+              ansible.builtin.uri:
+                url: "{{ verify_blueprint_api }}/export"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_blueprint_none.json.blueprint.sha256 }}"
+                status_code: [502]
+              register: verify_blueprint_stale
+
+            - name: From the Mac, read the Blueprint of the test Proto and Activity after the export
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_blueprint_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_blueprint_after
+              no_log: true
+
+            - name: Assert that the Blueprint holds the Preview, the Pulsar and the name of the variable, valid, and Activity the export
+              vars:
+                verify_blueprint_read: "{{ verify_blueprint_after.results[0].json.blueprint }}"
+                verify_blueprint_declared: "{{ verify_blueprint_read.check.blueprint }}"
+                # Newest first: the two of this run, apart from those of the runs before.
+                verify_blueprint_entries: >-
+                  {{ (verify_blueprint_after.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_blueprint_proto)
+                      | selectattr('action', 'equalto', 'blueprint-export') | list)[:2] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_blueprint_none.json.blueprint.sha256 == 'none'
+                  - verify_blueprint_none.json.blueprint.check is none
+                  - verify_blueprint_stale.json.changed | default(false)
+                  - verify_blueprint_read.sha256 != 'none'
+                  - verify_blueprint_read.check.valid
+                  - verify_blueprint_read.check.errors == []
+                  - verify_blueprint_read.check.ignored == []
+                  - verify_blueprint_declared.version == 1
+                  - >-
+                    verify_blueprint_declared.env
+                    == [{'name': verify_blueprint_variable, 'description': none, 'mode': 'provide', 'default': none}]
+                  - verify_blueprint_declared.mcp_tokens == []
+                  - >-
+                    verify_blueprint_declared.previews
+                    == [{'service': 'web', 'port': 80, 'subdomain': verify_blueprint_proto}]
+                  - >-
+                    verify_blueprint_declared.pulsars
+                    == [{'name': verify_blueprint_pulsar, 'kind': 'shell', 'schedule': verify_blueprint_schedule,
+                         'command': 'true'}]
+                  - verify_blueprint_declared.memory_max is none
+                  - verify_blueprint_declared.privileged is none
+                  - verify_blueprint_entries | map(attribute='result') | list == ['failed', 'succeeded']
+                  - verify_blueprint_entries | map(attribute='origin') | list == ['observatory', 'observatory']
+                  - verify_blueprint_value not in (verify_blueprint_after.results | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_blueprint_read | to_json }}, answered
+                  {{ verify_blueprint_stale.json | default({}) | to_json }} to the stale export, and wrote in Activity
+                  {{ verify_blueprint_entries | map(attribute='result') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after exporting the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_blueprint_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_blueprint_login.json.csrfToken is defined
+
+        - name: Read the Blueprint of the test Proto and its exclusions of git
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_blueprint_proto_dir }}/nebula.blueprint.yml", "{{ verify_blueprint_proto_dir }}/.git/info/exclude"]
+          become: true
+          become_user: root
+          register: verify_blueprint_files
+          no_log: true
+
+        - name: As dev, read what git sees of the test Proto of the Blueprint
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot read a status)
+            cmd: git status --porcelain --untracked-files=all
+            chdir: "{{ verify_blueprint_proto_dir }}"
+          register: verify_blueprint_git
+          changed_when: false
+
+        - name: Assert that the Blueprint holds no value, and stays for its author to commit
+          vars:
+            verify_blueprint_text: "{{ verify_blueprint_files.results[0].content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - "verify_blueprint_text is search('(?m)^version: 1$')"
+              - "verify_blueprint_text is search('(?m)^  - name: ' ~ verify_blueprint_variable ~ '$')"
+              - verify_blueprint_value not in verify_blueprint_text
+              - "'/nebula.blueprint.yml' not in (verify_blueprint_files.results[1].content | b64decode).splitlines()"
+              - "'?? nebula.blueprint.yml' in verify_blueprint_git.stdout_lines"
+            fail_msg: >-
+              the Blueprint of {{ verify_blueprint_proto }} holds a value, is kept out of git or was committed:
+              {{ verify_blueprint_git.stdout }}
+            quiet: true
+
+        # Declaring variables in the Blueprint from the Variables tab (#178): a variable of the .env the Blueprint does
+        # not declare yet, then two variables declared through the Observatory, one with a default marked as no secret,
+        # one generated; a declaration over a stale read refused; then the Blueprint updated with the names of the .env
+        # it lacks. Never a value of the .env in it, nor in Activity; never committed.
+        - name: As dev, read the .env of the test Proto of the Blueprint
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, env, show, "{{ verify_blueprint_proto }}", --json]
+          register: verify_blueprint_env_read
+          changed_when: false
+
+        - name: As dev, set a variable of the test Proto of the Blueprint it does not declare, its value on the input
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - proto
+              - env
+              - set
+              - "{{ verify_blueprint_proto }}"
+              - "{{ verify_blueprint_undeclared }}"
+              - --expect
+              - "{{ (verify_blueprint_env_read.stdout | from_json).sha256 }}"
+            stdin: "{{ verify_blueprint_undeclared_value }}"
+          changed_when: true
+          no_log: true
+
+        - name: From the Mac, log in to the Observatory to declare variables in the Blueprint of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_declare_login
+          no_log: true
+
+        - name: Declare variables in the Blueprint of the test Proto through the Observatory
+          vars:
+            verify_declare_headers:
+              Cookie: "{{ verify_declare_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_declare_login.json.csrfToken }}"
+            verify_declare_api: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/blueprint"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the Blueprint of the test Proto before declaring a variable with a default
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_first
+
+            - name: From the Mac, declare a variable with a default marked as no secret in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_first.json.blueprint.sha256 }}"
+                  variable: "{{ verify_blueprint_default_variable }}"
+                  mode: default
+                  default: "{{ verify_blueprint_default }}"
+                  notSecret: true
+                  description: The address of the test database
+                status_code: [200]
+
+            - name: From the Mac, read the Blueprint of the test Proto before declaring a generated variable
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_second
+
+            - name: From the Mac, declare a generated variable in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_second.json.blueprint.sha256 }}"
+                  variable: "{{ verify_blueprint_generated }}"
+                  mode: generate
+                status_code: [200]
+
+            # Over the Blueprint as it was before the last declaration: refused, as when the session wrote it meanwhile.
+            - name: From the Mac, try to declare a variable over the Blueprint of the test Proto first read
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_second.json.blueprint.sha256 }}"
+                  fromEnv: true
+                status_code: [502]
+              register: verify_declare_stale
+
+            - name: From the Mac, read the Blueprint of the test Proto before updating it with the names of its .env
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_third
+
+            - name: From the Mac, update the Blueprint of the test Proto with the names of the .env it does not declare
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_third.json.blueprint.sha256 }}"
+                  fromEnv: true
+                status_code: [200]
+
+            - name: From the Mac, read the Blueprint and the .env of the test Proto and Activity after the declarations
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              loop:
+                - "{{ verify_declare_api }}"
+                - "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/env"
+                - "{{ verify_observatory_url }}/api/activity"
+              register: verify_declare_after
+              no_log: true
+
+            - name: Assert that the Blueprint declares each variable with its mode, and the .env lacks those declared alone
+              vars:
+                verify_declare_env: "{{ verify_declare_after.results[0].json.blueprint.check.blueprint.env }}"
+                verify_declare_names: "{{ verify_declare_after.results[1].json.env.variables | map(attribute='name') | list }}"
+                # Newest first: the four of this run, apart from those of the runs before.
+                verify_declare_entries: >-
+                  {{ (verify_declare_after.results[2].json.entries
+                      | selectattr('proto', 'equalto', verify_blueprint_proto)
+                      | selectattr('action', 'equalto', 'blueprint-declare') | list)[:4] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_declare_after.results[0].json.blueprint.check.valid
+                  - verify_declare_stale.json.changed | default(false)
+                  - >-
+                    verify_declare_env
+                    == [{'name': verify_blueprint_variable, 'description': none, 'mode': 'provide', 'default': none},
+                        {'name': verify_blueprint_default_variable, 'description': 'The address of the test database',
+                         'mode': 'default', 'default': verify_blueprint_default},
+                        {'name': verify_blueprint_generated, 'description': none, 'mode': 'generate', 'default': none},
+                        {'name': verify_blueprint_undeclared, 'description': none, 'mode': 'provide', 'default': none}]
+                  # Declared, and absent from the .env: the Variables tab tells them, nothing writes them.
+                  - verify_blueprint_default_variable not in verify_declare_names
+                  - verify_blueprint_generated not in verify_declare_names
+                  - verify_declare_names == [verify_blueprint_variable, verify_blueprint_undeclared]
+                  - >-
+                    verify_declare_entries | map(attribute='result') | list
+                    == ['succeeded', 'failed', 'succeeded', 'succeeded']
+                  - >-
+                    verify_declare_entries | map(attribute='variable', default='') | list
+                    == ['', '', verify_blueprint_generated, verify_blueprint_default_variable]
+                  - verify_declare_entries | map(attribute='origin') | unique | list == ['observatory']
+                  - verify_blueprint_default not in (verify_declare_after.results[2].json | to_json)
+                  - verify_blueprint_value not in (verify_declare_after.results | to_json)
+                  - verify_blueprint_undeclared_value not in (verify_declare_after.results | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_declare_env | to_json }} and the .env
+                  {{ verify_declare_names | to_json }}, answered {{ verify_declare_stale.json | default({}) | to_json }}
+                  to the stale declaration, and wrote in Activity
+                  {{ verify_declare_entries | map(attribute='result') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after declaring variables in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_declare_login.json.csrfToken is defined
+
+        - name: Read the Blueprint of the test Proto after the declarations
+          ansible.builtin.slurp:
+            src: "{{ verify_blueprint_proto_dir }}/nebula.blueprint.yml"
+          become: true
+          become_user: root
+          register: verify_declare_file
+          no_log: true
+
+        - name: As dev, read what git sees of the test Proto of the Blueprint after the declarations
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot read a status)
+            cmd: git status --porcelain --untracked-files=all
+            chdir: "{{ verify_blueprint_proto_dir }}"
+          register: verify_declare_git
+          changed_when: false
+
+        - name: Assert that the Blueprint holds the default marked as no secret alone, and is still not committed
+          vars:
+            verify_declare_text: "{{ verify_declare_file.content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - verify_blueprint_default in verify_declare_text
+              - verify_blueprint_value not in verify_declare_text
+              - verify_blueprint_undeclared_value not in verify_declare_text
+              - "'?? nebula.blueprint.yml' in verify_declare_git.stdout_lines"
+            fail_msg: >-
+              the Blueprint of {{ verify_blueprint_proto }} holds a value of its .env, lacks its default or was
+              committed: {{ verify_declare_git.stdout }}
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto of the Blueprint, its Pulsar, its Preview and its containers, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_blueprint_proto }}"]
+          register: verify_blueprint_deleted
+          changed_when: true
+          failed_when: false
+          when: verify_blueprint_proto_created is defined
+
+        - name: Remove the folder of the test Proto of the Blueprint, whatever happened
+          ansible.builtin.file:
+            path: "{{ verify_blueprint_proto_dir }}"
+            state: absent
+          become: true
+          become_user: root
+          when: verify_blueprint_proto_created is defined
 
     # --- MCP servers and their tokens (ADR 0022) -------------------------------
 

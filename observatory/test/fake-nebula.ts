@@ -5,8 +5,11 @@ import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
+import type { ProtoEnv } from "../shared/env.ts";
+import type { ProtoBlueprint } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
+import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type SelectionCheck } from "../shared/repositories.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
@@ -18,7 +21,14 @@ import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 // FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect, that of FAKE_NEBULA_CONFIG for
 // config show; writes its input in FAKE_NEBULA_CONFIG_WRITTEN for config write, whatever it expects; prints the JSON of
 // FAKE_NEBULA_MCP for config mcp show; writes its input in FAKE_NEBULA_MCP_WRITTEN for config mcp set; prints the JSON of
-// FAKE_NEBULA_PLUGINS for config plugin show; a line for any other command.
+// FAKE_NEBULA_PLUGINS for config plugin show; that of FAKE_NEBULA_ENV for proto env show, that of FAKE_NEBULA_ENV_VALUE for
+// proto env reveal; writes its input in FAKE_NEBULA_ENV_WRITTEN for proto env set; prints the JSON of
+// FAKE_NEBULA_REPOSITORIES for proto repositories, that of FAKE_NEBULA_PLAN for proto install --plan; writes its input in
+// FAKE_NEBULA_INSTALL_WRITTEN for proto install --accept, then prints the result of FAKE_NEBULA_INSTALL, and fails with
+// the exit status 7 and the message of FAKE_NEBULA_INSTALL_INCOMPLETE when it is set, as when a step failed; writes its
+// input in FAKE_NEBULA_CHECK_WRITTEN for proto install --check, then prints the JSON of FAKE_NEBULA_CHECK; prints the
+// JSON of FAKE_NEBULA_BLUEPRINT for proto blueprint show; writes its input in FAKE_NEBULA_BLUEPRINT_WRITTEN for proto
+// blueprint declare --mode=default; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -43,6 +53,20 @@ if [ "$1 $2" = "proto logs" ]; then
     exit 0
   fi
   exec tail -s 0.05 -n +1 -f "$FAKE_NEBULA_LOGS"
+elif [ "$1 $2" = "proto repositories" ]; then
+  cat "$FAKE_NEBULA_REPOSITORIES"
+elif [ "$1 $2 $3" = "proto install --plan" ]; then
+  cat "$FAKE_NEBULA_PLAN"
+elif [ "$1 $2 $3" = "proto install --check" ]; then
+  cat > "$FAKE_NEBULA_CHECK_WRITTEN"
+  cat "$FAKE_NEBULA_CHECK"
+elif [ "$1 $2 $3" = "proto install --accept" ]; then
+  cat > "$FAKE_NEBULA_INSTALL_WRITTEN"
+  cat "$FAKE_NEBULA_INSTALL"
+  if [ -s "$FAKE_NEBULA_INSTALL_INCOMPLETE" ]; then
+    echo "nebula: error: $(cat "$FAKE_NEBULA_INSTALL_INCOMPLETE")" >&2
+    exit 7
+  fi
 elif [ "$1 $2" = "proto list" ]; then
   cat "$FAKE_NEBULA_PROTOS"
 elif [ "$1 $2 $3" = "proto expose --propose" ]; then
@@ -61,6 +85,18 @@ elif [ "$1 $2" = "skill list" ]; then
   cat "$FAKE_NEBULA_SKILLS"
 elif [ "$1 $2" = "skill inspect" ]; then
   cat "$FAKE_NEBULA_SKILL_SOURCE"
+elif [ "$1 $2 $3" = "proto env show" ]; then
+  cat "$FAKE_NEBULA_ENV"
+elif [ "$1 $2 $3" = "proto env reveal" ]; then
+  cat "$FAKE_NEBULA_ENV_VALUE"
+elif [ "$1 $2 $3" = "proto env set" ]; then
+  cat > "$FAKE_NEBULA_ENV_WRITTEN"
+  echo "Set"
+elif [ "$1 $2 $3" = "proto blueprint show" ]; then
+  cat "$FAKE_NEBULA_BLUEPRINT"
+elif [ "$1 $2 $3" = "proto blueprint declare" ]; then
+  case "$*" in *--mode=default*) cat > "$FAKE_NEBULA_BLUEPRINT_WRITTEN" ;; esac
+  echo "Declared"
 elif [ "$1 $2 $3" = "config mcp show" ]; then
   cat "$FAKE_NEBULA_MCP"
 elif [ "$1 $2 $3" = "config plugin show" ]; then
@@ -259,6 +295,49 @@ export function pluginConfig(fields: Partial<PluginConfig> = {}): PluginConfig {
   };
 }
 
+/** The .env of a Proto, as nebula proto env show --json gives it: shop by default, two variables, one of them empty. */
+export function protoEnv(fields: Partial<ProtoEnv> = {}): ProtoEnv {
+  return {
+    proto: "shop",
+    path: "/home/dev/protos/shop/.env",
+    sha256: "8c1f0a2b3d4e5f60718293a4b5c6d7e8f9012a3b4c5d6e7f8091a2b3c4d5e6f7",
+    variables: [
+      { name: "DATABASE_URL", empty: false },
+      { name: "DEBUG", empty: true },
+    ],
+    changed: "2026-10-04T08:00:00Z",
+    restart_needed: false,
+    ...fields,
+  };
+}
+
+/** The Blueprint of a Proto as nebula proto blueprint show --json gives it: one variable, one Preview, one Pulsar. */
+export function protoBlueprint(fields: Partial<ProtoBlueprint> = {}): ProtoBlueprint {
+  return {
+    proto: "shop",
+    path: "/home/dev/protos/shop/nebula.blueprint.yml",
+    sha256: "2b7d1e0f9a8c7b6a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa9988",
+    check: {
+      valid: true,
+      version: 1,
+      newer: false,
+      errors: [],
+      ignored: [],
+      blueprint: {
+        version: 1,
+        env: [{ name: "DATABASE_URL", description: null, mode: "provide", default: null }],
+        mcp_tokens: [],
+        previews: [{ service: "web", port: 3000, subdomain: "shop" }],
+        pulsars: [{ name: "nightly", kind: "shell", schedule: "*-*-* 03:00:00", command: "npm test" }],
+        memory_max: null,
+        privileged: null,
+      },
+    },
+    unexported: [],
+    ...fields,
+  };
+}
+
 /** A source as nebula skill inspect --json gives it. */
 export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
   return {
@@ -270,6 +349,93 @@ export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
       { name: "grill", description: "Grill the user about a plan.", path: "skills/grill", error: null },
       { name: "tdd", description: "Test-driven development, red-green-refactor.", path: "skills/tdd", error: null },
     ],
+    ...fields,
+  };
+}
+
+/** A repository of the organization, as nebula proto repositories --json lists it: installable by default. */
+export function repository(fields: Partial<Repository> = {}): Repository {
+  return {
+    name: "notes",
+    url: "https://github.com/my-protos/notes",
+    description: "Notes",
+    private: true,
+    archived: false,
+    default_branch: "main",
+    status: "installable",
+    reason: null,
+    install: null,
+    ...fields,
+  };
+}
+
+/** What nebula proto install --plan --json reads of a repository: a CLAUDE.md, a hook and an MCP server by default. */
+export function installPlan(fields: Partial<InstallPlan> = {}): InstallPlan {
+  return {
+    proto: "notes",
+    repository: "my-protos/notes",
+    url: "https://github.com/my-protos/notes",
+    default_branch: "main",
+    commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
+    status: "installable",
+    reason: null,
+    installable: true,
+    steps: [...INSTALL_STEPS],
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true, pulsars: [] },
+    claude_md: { path: "CLAUDE.md", url: "https://github.com/my-protos/notes/blob/3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49/CLAUDE.md" },
+    hooks: [{ file: ".claude/settings.json", event: "PostToolUse", matcher: "Edit", type: "command", command: "npm run lint" }],
+    plugins: [],
+    marketplaces: [],
+    mcp_servers: [
+      {
+        name: "linear",
+        config: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${NEBULA_MCP_LINEAR}" } },
+        variables: ["NEBULA_MCP_LINEAR"],
+        error: null,
+      },
+    ],
+    skills: [],
+    errors: [],
+    blueprint: {
+      path: "nebula.blueprint.yml",
+      url: "https://github.com/my-protos/notes/blob/3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49/nebula.blueprint.yml",
+      check: {
+        valid: true,
+        version: 1,
+        newer: false,
+        errors: [],
+        ignored: [],
+        blueprint: {
+          version: 1,
+          env: [
+            { name: "DATABASE_URL", description: null, mode: "provide", default: null },
+            { name: "SECRET_KEY", description: null, mode: "generate", default: null },
+          ],
+          mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A key of Linear" }],
+          previews: [],
+          pulsars: [],
+          memory_max: null,
+          privileged: null,
+        },
+      },
+    },
+    mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A key of Linear", servers: ["linear"], global: false }],
+    previews: [],
+    domain: "example.com",
+    memory_max: null,
+    memory_max_error: null,
+    ...fields,
+  };
+}
+
+/** The result of nebula proto install --accept --json: every step done by default. */
+export function installResult(fields: Partial<InstallResult> = {}): InstallResult {
+  return {
+    proto: "notes",
+    repository: "my-protos/notes",
+    commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
+    complete: true,
+    steps: INSTALL_STEPS.map((name) => ({ name, status: "done", message: `${name} done`, error: null })),
     ...fields,
   };
 }
@@ -299,6 +465,18 @@ export function installFakeNebula(directory: string) {
     mcp: join(directory, "mcp.json"),
     mcpWritten: join(directory, "mcp-written"),
     plugins: join(directory, "plugins.json"),
+    env: join(directory, "env.json"),
+    envValue: join(directory, "env-value.json"),
+    envWritten: join(directory, "env-written"),
+    repositories: join(directory, "repositories.json"),
+    plan: join(directory, "plan.json"),
+    install: join(directory, "install.json"),
+    installWritten: join(directory, "install-written"),
+    installIncomplete: join(directory, "install-incomplete"),
+    check: join(directory, "check.json"),
+    checkWritten: join(directory, "check-written"),
+    blueprint: join(directory, "blueprint.json"),
+    blueprintWritten: join(directory, "blueprint-written"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -324,6 +502,18 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_MCP = files.mcp;
   process.env.FAKE_NEBULA_MCP_WRITTEN = files.mcpWritten;
   process.env.FAKE_NEBULA_PLUGINS = files.plugins;
+  process.env.FAKE_NEBULA_ENV = files.env;
+  process.env.FAKE_NEBULA_ENV_VALUE = files.envValue;
+  process.env.FAKE_NEBULA_ENV_WRITTEN = files.envWritten;
+  process.env.FAKE_NEBULA_REPOSITORIES = files.repositories;
+  process.env.FAKE_NEBULA_PLAN = files.plan;
+  process.env.FAKE_NEBULA_INSTALL = files.install;
+  process.env.FAKE_NEBULA_INSTALL_WRITTEN = files.installWritten;
+  process.env.FAKE_NEBULA_INSTALL_INCOMPLETE = files.installIncomplete;
+  process.env.FAKE_NEBULA_CHECK = files.check;
+  process.env.FAKE_NEBULA_CHECK_WRITTEN = files.checkWritten;
+  process.env.FAKE_NEBULA_BLUEPRINT = files.blueprint;
+  process.env.FAKE_NEBULA_BLUEPRINT_WRITTEN = files.blueprintWritten;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -407,6 +597,67 @@ export function installFakeNebula(directory: string) {
         return null;
       }
     },
+    /** What proto env show prints. */
+    setEnv(env: ProtoEnv) {
+      writeFileSync(files.env, JSON.stringify(env));
+    },
+    /** What proto env reveal prints, whatever the variable. */
+    setEnvValue(name: string, value: string) {
+      writeFileSync(files.envValue, JSON.stringify({ name, value }));
+    },
+    /** What the last proto env set read on its input; null before any. */
+    envWritten(): string | null {
+      try {
+        return readFileSync(files.envWritten, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    /** What proto repositories --json prints. */
+    setRepositories(repositories: Repository[]) {
+      writeFileSync(files.repositories, JSON.stringify({ organization: "my-protos", repositories }));
+    },
+    /** What proto install --plan --json prints. */
+    setPlan(plan: InstallPlan) {
+      writeFileSync(files.plan, JSON.stringify(plan));
+    },
+    /** What proto install --accept --json prints, and the message of a step that failed ("" when complete). */
+    setInstall(result: InstallResult, incomplete = "") {
+      writeFileSync(files.install, JSON.stringify(result));
+      writeFileSync(files.installIncomplete, incomplete);
+    },
+    /** What proto install --check --json prints. */
+    setCheck(check: SelectionCheck) {
+      writeFileSync(files.check, JSON.stringify(check));
+    },
+    /** What the last proto install --check read on its input; null before any. */
+    checkWritten(): string | null {
+      try {
+        return readFileSync(files.checkWritten, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    /** What the last proto install --accept read on its input; null before any. */
+    installWritten(): string | null {
+      try {
+        return readFileSync(files.installWritten, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    /** What proto blueprint show prints. */
+    setBlueprint(blueprint: ProtoBlueprint) {
+      writeFileSync(files.blueprint, JSON.stringify(blueprint));
+    },
+    /** What the last proto blueprint declare --mode=default read on its input, its default; null before any. */
+    blueprintWritten(): string | null {
+      try {
+        return readFileSync(files.blueprintWritten, "utf8");
+      } catch {
+        return null;
+      }
+    },
     /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
     setFailure(message: string, status = 1) {
       writeFileSync(files.fails, message);
@@ -451,5 +702,12 @@ export function installFakeNebula(directory: string) {
   fake.setConfig(claudeConfig());
   fake.setMcp(mcpConfig());
   fake.setPlugins(pluginConfig());
+  fake.setEnv(protoEnv());
+  fake.setEnvValue("DATABASE_URL", "postgres://app@db/app");
+  fake.setRepositories([repository()]);
+  fake.setPlan(installPlan());
+  fake.setInstall(installResult());
+  fake.setCheck({ proto: "notes", previews: [], memory_max_error: null });
+  fake.setBlueprint(protoBlueprint());
   return fake;
 }

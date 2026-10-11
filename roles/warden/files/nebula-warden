@@ -217,12 +217,22 @@ PLATFORM_PROTO_ACTIONS = {
     "migrate": "the platform alone migrates the Protos",
     "logs": "docker compose logs prints them, in the folder of the Proto",
     "limit": "the ceiling of memory of a Proto is set from the Observatory alone",
+    "env": "the variables of a Proto are managed from the Observatory alone; the session reads and writes the .env "
+           "of its folder itself",
+    # What a repository brings, its CLAUDE.md included, never approves its own installation (spec #174).
+    "install": "a repository is installed as a Proto from the Observatory alone, after the review of the owner",
+    "repositories": "the repositories of the organization are listed from the Observatory alone",
+    "blueprint": "the Blueprint of a Proto is exported, and its variables declared, from the Observatory alone; the "
+                 "session reads and writes nebula.blueprint.yml of its folder itself, and it is read only at an "
+                 "installation, after a review",
 }
 # What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
 NURSERY_ACTIONS = ("create", "list")
 NURSERY_OFFERED = "proto create, proto list and privileged request"
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
+# What the Nursery is told of an action of the platform: not that it never sees into a Proto, but where it is done.
+NURSERY_PLATFORM_ACTIONS = ("delete", "migrate", "install", "repositories", "env", "blueprint")
 NURSERY_GITHUB_REASON = "the Nursery has no repository: the platform creates that of each new Proto"
 # Each command the warden runs for the session or the code-server of a Proto: who asks, as the CLI notes the refusal of
 # its guard (the warden writes it itself, once).
@@ -1462,7 +1472,8 @@ def nursery_reason(arguments):
     if words[0] != "proto":
         return PLATFORM_COMMANDS.get(words[0], NOTHING_ELSE)
     if len(words) > 1 and words[1] not in NURSERY_ACTIONS:
-        return PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in ("delete", "migrate") else NURSERY_PROTO_REASON
+        return (PLATFORM_PROTO_ACTIONS[words[1]] if words[1] in NURSERY_PLATFORM_ACTIONS
+                else NURSERY_PROTO_REASON)
     return None
 
 

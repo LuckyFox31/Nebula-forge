@@ -18,15 +18,29 @@ try {
   if (args[0] === "proto" && args[1] === "logs") await followLogs(args.slice(args.indexOf("--") + 1));
   else if (args[0] === "guests" && args[1] === "write") await writeGuests(args.find((arg) => arg.startsWith("--expect="))!.slice("--expect=".length));
   else {
-    // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, as on Nebula.
+    // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, nebula proto env set
+    // the value, as on Nebula.
     let input = "";
-    if (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) for await (const chunk of process.stdin) input += chunk;
+    // nebula proto install --accept the selection of the review screen, --check its subdomains and its ceiling, nebula
+    // proto blueprint declare --mode=default the default marked as no secret.
+    const reads =
+      (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) ||
+      (args[0] === "proto" && args[1] === "env" && args[2] === "set") ||
+      (args[0] === "proto" && args[1] === "blueprint" && args[2] === "declare" && args.includes("--mode=default")) ||
+      (args[0] === "proto" && args[1] === "install" && (args.includes("--accept") || args.includes("--check")));
+    if (reads) for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
-      ? runDemoCommand(readDemoState(statePath), args, Date.now())
+      ? runDemoCommand(readDemoState(statePath), args, Date.now(), input)
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
+    // A step of an installation failed: its result is printed all the same, with the exit status 7, as on Nebula.
+    if (args[0] === "proto" && args[1] === "install" && args.includes("--accept") && !(JSON.parse(output) as { complete: boolean }).complete) {
+      const name = args[args.length - 1]!;
+      console.error(`nebula: error: the installation of ${name} is incomplete: the Proto is created; once the cause is fixed, run the step again`);
+      process.exit(7);
+    }
   }
 } catch (error) {
   if (!(error instanceof DemoError)) throw error;

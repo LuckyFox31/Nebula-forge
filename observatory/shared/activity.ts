@@ -1,6 +1,7 @@
 // Shared by the server and the interface: the journal of the actions of the Observatory, Activity.
 
 import type { PrivilegeVerb } from "./protos.ts";
+import type { InstallStepName } from "./repositories.ts";
 
 /** The actions on the containers of a Proto: each one has a route on a whole Proto. */
 export const PROTO_ACTIONS = ["start", "stop", "restart"] as const;
@@ -159,11 +160,54 @@ export function isPrivilegedAction(action: ActivityAction): action is Privileged
 /** The ceiling of memory of a Proto (ADR 0032), its own or the default one again: a route on the Proto. */
 export const RESOURCE_ACTIONS = ["memory-limit"] as const;
 
+/**
+ * The changes of the variables of a Proto, its .env, each on one variable (variable), by its name alone: never its value.
+ * Its containers read it once recreated.
+ */
+export const ENV_ACTIONS = ["env-set", "env-generate", "env-remove"] as const;
+export type EnvAction = (typeof ENV_ACTIONS)[number];
+
+/** Whether the action changes a variable of a Proto. */
+export function isEnvAction(action: ActivityAction): action is EnvAction {
+  return (ENV_ACTIONS as readonly string[]).includes(action);
+}
+
+/**
+ * The changes of the Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml: written from its state, or a variable
+ * declared in it (variable), or the names of its .env it lacked (no variable). Never a value.
+ */
+export const BLUEPRINT_ACTIONS = ["blueprint-export", "blueprint-declare"] as const;
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
 /** A command of nebula the enclosure of a Proto asked for, and the warden refused (ADR 0027): written by the warden alone. */
 export const COMMAND_ACTIONS = ["nebula"] as const;
+
+/**
+ * The steps of the installation of a repository as a Proto (spec #174), each written by the CLI itself with the origin
+ * blueprint: one action per step of INSTALL_STEPS.
+ */
+export const INSTALL_ACTIONS = [
+  "install-clone",
+  "install-folder",
+  "install-trust",
+  "install-env",
+  "install-mcp-tokens",
+  "install-mcp-servers",
+  "install-session",
+  "install-memory-limit",
+  "install-compose",
+  "install-previews",
+  "install-pulsars",
+  "install-privileged",
+] as const satisfies readonly `install-${InstallStepName}`[];
+export type InstallAction = (typeof INSTALL_ACTIONS)[number];
+
+/** Whether the action is a step of the installation of a repository as a Proto. */
+export function isInstallAction(action: ActivityAction): action is InstallAction {
+  return (INSTALL_ACTIONS as readonly string[]).includes(action);
+}
 
 /** What the Observatory does, through the nebula CLI: the actions on the containers, the Previews, the Claude sessions and the code-servers, the birth and the end of a Proto, those on the disk of Docker, on the Pulsars, on the Skills and on the configuration of Claude; the actions on the Guests, in their state file; and what the sync of the Guests writes. */
 export const ACTIVITY_ACTIONS = [
@@ -182,8 +226,11 @@ export const ACTIVITY_ACTIONS = [
   ...CONFIG_ACTIONS,
   ...PRIVILEGED_ACTIONS,
   ...RESOURCE_ACTIONS,
+  ...ENV_ACTIONS,
+  ...BLUEPRINT_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
+  ...INSTALL_ACTIONS,
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -214,6 +261,8 @@ export interface ActionTarget {
   marketplace?: string;
   /** The reason of the request to make the Proto a Privileged Proto, for the actions on one; absent without one. */
   reason?: string;
+  /** The variable of the .env it sets, generates or removes, or declares in the Blueprint, for the actions on one; absent otherwise. Never a value. */
+  variable?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
@@ -264,9 +313,10 @@ export function actionKey(target: ActionTarget): string {
  * (nursery), or a Pulse from its throwaway enclosure (pulse). The CLI
  * writes the refusals of its guard of the compose files, asked from a terminal or the Eyepiece; the warden those of the
  * requests of a Proto to its Docker (ADR 0026), and each command an enclosure asks for, refused or not (ADR 0027,
- * ADR 0029); a Pulse is refused every command (ADR 0018).
+ * ADR 0029); a Pulse is refused every command (ADR 0018). The steps of the installation of a repository as a Proto have the
+ * origin blueprint, whoever asked for it (spec #174).
  */
-export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "code-server", "nursery", "pulse"] as const;
+export const ACTIVITY_ORIGINS = ["observatory", "cli", "eyepiece", "docker", "session", "code-server", "nursery", "pulse", "blueprint"] as const;
 export type ActivityOrigin = (typeof ACTIVITY_ORIGINS)[number];
 
 /** The option the Observatory gives the commands of the CLI that launch a compose file: it writes their refusal in Activity itself, once. */

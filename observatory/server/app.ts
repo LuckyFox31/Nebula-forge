@@ -26,10 +26,13 @@ import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
-import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
+import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
+import { ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
+import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
+import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import type { ActivityStore } from "./activity.ts";
 import {
   checkEmail,
@@ -320,6 +323,221 @@ export function createApp({
       ]);
     });
   }
+
+  // The variables of a Proto, its .env, as the CLI reads them: their names, never a value. Reading is no action.
+  api.get("/protos/:name/env", async (c) => {
+    const proto = c.req.param("name");
+    return c.json({ env: await readJson<ProtoEnv>(["proto", "env", "show", "--json", "--", proto]) });
+  });
+
+  // The value of one variable, asked for by its name alone: never kept, nor written in Activity, nor cached.
+  api.post("/protos/:name/env/:variable/reveal", async (c) => {
+    const { name: proto, variable } = c.req.param();
+    if (!ENV_NAME.test(variable)) return c.json({ error: "Give the name of a variable: letters, digits and _." }, 400);
+    const { value } = await readJson<{ value: string }>(["proto", "env", "reveal", "--json", "--", proto, variable]);
+    c.header("Cache-Control", "no-store");
+    return c.json({ value });
+  });
+
+  // Sets a variable to the value of the body, given to the CLI on its input, never as an argument; generates a random
+  // one, which the CLI never prints; or removes it. Only if the .env is still the one read (expect, its SHA-256): the
+  // CLI refuses it otherwise (changed in the answer), as when the session changed it meanwhile. Activity notes the name
+  // of the variable, never its value. Its containers read it once recreated: the CLI tells it, never restarted here.
+  api.post("/protos/:name/env/:variable", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { value?: unknown; expect?: unknown } | null;
+    if (typeof body?.value !== "string" || !isEnvValue(body.value)) {
+      return c.json({ error: "Give the value of the variable, on one line." }, 400);
+    }
+    return changeEnv(c, "env-set", body, [], body.value);
+  });
+
+  api.post("/protos/:name/env/:variable/generate", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { length?: unknown; expect?: unknown } | null;
+    const length = body?.length ?? GENERATED_LENGTH.default;
+    if (!(typeof length === "number" && Number.isInteger(length) && length >= GENERATED_LENGTH.min && length <= GENERATED_LENGTH.max)) {
+      return c.json({ error: `Give a length between ${GENERATED_LENGTH.min} and ${GENERATED_LENGTH.max} characters.` }, 400);
+    }
+    return changeEnv(c, "env-generate", body, [`--length=${length}`]);
+  });
+
+  api.post("/protos/:name/env/:variable/remove", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
+    return changeEnv(c, "env-remove", body, []);
+  });
+
+  /** Runs nebula proto env set, generate or remove on the variable of the route, once the body is checked. */
+  function changeEnv(c: Context<Env>, action: "env-set" | "env-generate" | "env-remove", body: { expect?: unknown } | null, options: string[], value?: string) {
+    const { name: proto, variable } = c.req.param() as { name: string; variable: string };
+    if (!ENV_NAME.test(variable)) return c.json({ error: "Give the name of a variable: letters, digits and _, not starting with a digit." }, 400);
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the .env it changes." }, 400);
+    }
+    const verb = action.slice("env-".length);
+    const args = ["proto", "env", verb, OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`, ...options, "--", proto, variable];
+    return perform(
+      c,
+      { action, proto, service: null, variable },
+      async () => {
+        await runNebula(cli, args, value);
+        return {};
+      },
+      changedFailure,
+    );
+  }
+
+  // The repositories of the organization of the Protos, and whether each can be installed as a Proto (spec #174): read
+  // on the API of GitHub by the CLI, never what they hold. It only reads: Activity does not list it.
+  api.get("/repositories", async (c) => c.json(await readJson<RepositoryList>(["proto", "repositories", "--json"])));
+
+  // What installing a repository would bring, read by the CLI in a throwaway clone: the review screen shows it.
+  api.get("/repositories/:name/plan", async (c) => {
+    const name = c.req.param("name");
+    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
+  });
+
+  // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
+  // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
+  api.post("/repositories/:name/check", async (c) => {
+    const name = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown } | null;
+    const selection = body?.selection ?? {};
+    if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
+    const checked = Object.fromEntries(Object.entries(selection).filter(([key]) => key === "previews" || key === "memory_max"));
+    const args = ["proto", "install", "--check", "--json", "--", name];
+    const output = await runNebula(cli, args, JSON.stringify(checked));
+    try {
+      return c.json({ check: JSON.parse(output) as SelectionCheck });
+    } catch {
+      throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+    }
+  });
+
+  // Installs a repository as a Proto with the selection of the review screen, or runs a failed step again, then those that
+  // waited for it. Each needs the password typed again, as what the repository brings runs in the enclosure of the new
+  // Proto. The CLI writes each step in Activity itself, with the origin blueprint: the Observatory writes nothing more.
+  api.post("/repositories/:name/install", (c) => installRepository(c, false));
+  api.post("/repositories/:name/install/retry", (c) => installRepository(c, true));
+
+  async function installRepository(c: Context<Env>, retry: boolean) {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const name = c.req.param("name")!;
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown } | null;
+    const selection = body?.selection ?? {};
+    if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
+    const step = body?.step;
+    if (retry && !(typeof step === "string" && (INSTALL_STEPS as readonly string[]).includes(step))) {
+      return c.json({ error: `Give the step to run again: ${INSTALL_STEPS.join(", ")}.` }, 400);
+    }
+    const args = ["proto", "install", "--accept", "--json", ...(retry ? [`--retry=${step as string}`] : []), "--", name];
+    // One action at a time on a Proto, its installation included; not through perform, which would write in Activity
+    // what the CLI writes already, step by step.
+    return exclusively(c, { action: "install-clone", proto: name, service: null }, async () => {
+      try {
+        const output = await runNebula(cli, args, JSON.stringify(selection));
+        try {
+          return c.json({ result: JSON.parse(output) as InstallResult });
+        } catch {
+          throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+        }
+      } catch (error) {
+        // A step failed: the result says which, and the Proto is created; the message tells how to run it again.
+        if (error instanceof NebulaError && error.status === INSTALL_INCOMPLETE_STATUS) {
+          let result: InstallResult | null = null;
+          try {
+            result = JSON.parse(error.output) as InstallResult;
+          } catch {
+            // No result printed: the failure is told as any other.
+          }
+          if (result) return c.json({ result, error: error.message });
+        }
+        throw error;
+      }
+    });
+  }
+
+  // The Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml, as the CLI reads and checks it. Reading is no action.
+  api.get("/protos/:name/blueprint", async (c) => {
+    const proto = c.req.param("name");
+    return c.json({ blueprint: await readJson<ProtoBlueprint>(["proto", "blueprint", "show", "--json", "--", proto]) });
+  });
+
+  // Writes the Blueprint of a Proto from its state: its Previews, its Pulsars, the names of its variables and MCP tokens,
+  // its ceiling of memory; never a value, never committed. Only over the Blueprint as it was read (expect, its SHA-256):
+  // the CLI refuses it otherwise (changed in the answer), as when the session wrote it meanwhile.
+  api.post("/protos/:name/blueprint/export", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Blueprint it replaces, or none." }, 400);
+    }
+    const args = ["proto", "blueprint", "export", OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`, "--", proto];
+    return perform(
+      c,
+      { action: "blueprint-export", proto, service: null },
+      async () => {
+        await runNebula(cli, args);
+        return {};
+      },
+      changedFailure,
+    );
+  });
+
+  // Declares a variable in the Blueprint of a Proto with its mode (to provide, generated, or a default), or, without a
+  // variable (fromEnv), the names of the variables of its .env it does not declare yet; creates it without one. A
+  // default is written only when marked as no secret (notSecret), as the Blueprint is committed by its author; it goes to
+  // the CLI on its input, never as an argument, and never to Activity, which notes the name of the variable alone. Only
+  // over the Blueprint as it was read (expect): the CLI refuses it otherwise (changed in the answer). Never committed.
+  api.post("/protos/:name/blueprint/declare", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Blueprint it changes, or none." }, 400);
+    }
+    const args = ["proto", "blueprint", "declare", OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`];
+    let variable: string | undefined;
+    let input: string | undefined;
+    if (body.fromEnv === true) {
+      if (body.variable !== undefined) return c.json({ error: "Give a variable to declare, or fromEnv, not both." }, 400);
+      args.push("--from-env", "--", proto);
+    } else {
+      if (typeof body.variable !== "string" || !ENV_NAME.test(body.variable)) {
+        return c.json({ error: "Give the name of a variable: letters, digits and _, not starting with a digit." }, 400);
+      }
+      variable = body.variable;
+      const mode = body.mode ?? "provide";
+      if (!(BLUEPRINT_ENV_MODES as readonly unknown[]).includes(mode)) {
+        return c.json({ error: `Give the mode of the variable: ${BLUEPRINT_ENV_MODES.join(", ")}.` }, 400);
+      }
+      args.push(`--mode=${mode as string}`);
+      if (mode === "default") {
+        if (body.notSecret !== true) {
+          return c.json({ error: "A default is written in the Blueprint, which is committed: mark it as no secret first." }, 400);
+        }
+        if (typeof body.default !== "string" || !isEnvValue(body.default)) return c.json({ error: "Give the default, on one line." }, 400);
+        args.push("--not-secret");
+        input = body.default;
+      } else if (body.default !== undefined || body.notSecret !== undefined) {
+        return c.json({ error: "Only the mode default takes a default." }, 400);
+      }
+      if (body.description !== undefined) {
+        if (typeof body.description !== "string" || body.description.includes("\0") || body.description.length > BLUEPRINT_DESCRIPTION_MAX) {
+          return c.json({ error: `Give a description of ${BLUEPRINT_DESCRIPTION_MAX} characters at most.` }, 400);
+        }
+        if (body.description.trim()) args.push(`--description=${body.description}`);
+      }
+      args.push("--", proto, variable);
+    }
+    return perform(
+      c,
+      { action: "blueprint-declare", proto, service: null, ...(variable === undefined ? {} : { variable }) },
+      async () => {
+        await runNebula(cli, args, input);
+        return {};
+      },
+      changedFailure,
+    );
+  });
 
   // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
   // starts from them. It only reads, so it is no action, and Activity does not list it.
@@ -649,8 +867,7 @@ export function createApp({
             store.noteConfigChange(proto, now());
             return {};
           },
-          (error) =>
-            error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null,
+          changedFailure,
         );
       });
     }
@@ -708,7 +925,7 @@ export function createApp({
         store.noteConfigChange(proto, now());
         return {};
       },
-      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === CONFIG_CHANGED_STATUS ? { changed: true } : {} } : null),
+      changedFailure,
     );
   }
 
@@ -891,6 +1108,11 @@ export function createApp({
     );
   }
 
+  /** How the failure of a write over a file read before (--expect) is answered: changed when the file changed since. */
+  function changedFailure(error: unknown) {
+    return error instanceof NebulaError ? { status: 502 as const, body: error.status === FILE_CHANGED_STATUS ? { changed: true } : {} } : null;
+  }
+
   /**
    * The procedure of every action of the Observatory: one at a time on the same Proto, Pulsar, the
    * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
@@ -904,6 +1126,26 @@ export function createApp({
     step: () => Promise<Record<string, unknown>>,
     failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
   ) {
+    return exclusively(c, what, async () => {
+      const at = now();
+      try {
+        const answer = await step();
+        return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
+      } catch (error) {
+        const known = failure(error);
+        if (known === null) throw error;
+        const message = (error as Error).message;
+        const entry = activity.record({ at, ...what, result: "failed", error: message });
+        return c.json({ error: message, ...known.body, entry }, known.status);
+      }
+    });
+  }
+
+  /**
+   * Runs run alone on what it acts on: one action at a time on the same Proto, Pulsar, the disk of Docker (DOCKER_DISK),
+   * all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); 409 while another runs.
+   */
+  async function exclusively(c: Context<Env>, what: ActionTarget, run: () => Promise<Response>) {
     const key = actionKey(what);
     if (busy.has(key)) {
       const on =
@@ -923,16 +1165,8 @@ export function createApp({
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
     busy.add(key);
-    const at = now();
     try {
-      const answer = await step();
-      return c.json({ entry: activity.record({ at, ...what, result: "succeeded", error: null }), ...answer });
-    } catch (error) {
-      const known = failure(error);
-      if (known === null) throw error;
-      const message = (error as Error).message;
-      const entry = activity.record({ at, ...what, result: "failed", error: message });
-      return c.json({ error: message, ...known.body, entry }, known.status);
+      return await run();
     } finally {
       busy.delete(key);
     }
