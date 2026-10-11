@@ -33,7 +33,7 @@ DOMAIN = "example.com"
 
 # gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" clones the bare
 # repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
-# creates the folder, like a clone of an empty repository; with flags of git, as nebula skill clones,
+# creates the folder, like a clone of an empty repository, or fails with FAKE_GH_CLONE_FAILS; with flags of git, as nebula skill clones,
 # a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
 # exist or that the token cannot read; "api --method POST orgs/<org>/repos -f name=<name> ..." creates
 # a repository, and fails when FAKE_GH_CREATE_FAILS is set. "api repos/<owner>/<name>/commits/<ref>" prints
@@ -60,6 +60,10 @@ case "$1 $2" in
     echo "GraphQL: Could not resolve to a Repository with the name '$3'." >&2
     exit 1 ;;
   "repo clone")
+    if [ -n "$FAKE_GH_CLONE_FAILS" ]; then
+      echo "$FAKE_GH_CLONE_FAILS" >&2
+      exit 1
+    fi
     repo="$3" folder="$4"
     shift 4
     [ "$1" = "--" ] && shift
@@ -790,6 +794,9 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         self.tokens = []
         self.missing = set()
         self.installed = True
+        # The repositories of ORG the installation reaches, as GitHub describes them: GET /installation/repositories
+        # gives them by page, GET /repos/ORG/<name> each one.
+        self.repositories = []
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
     @property
@@ -814,8 +821,17 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
+        path, _, query = self.path.partition("?")
+        parameters = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+        named = [repository for repository in self.server.repositories if f"/repos/{ORG}/{repository['name']}" == path]
         if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
             self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}})
+        elif path == "/installation/repositories":
+            size, page = int(parameters.get("per_page", 30)), int(parameters.get("page", 1))
+            self.answer(200, {"total_count": len(self.server.repositories),
+                              "repositories": self.server.repositories[(page - 1) * size:page * size]})
+        elif named:
+            self.answer(200, named[0])
         else:
             self.answer(404, {"message": "Not Found"})
 
