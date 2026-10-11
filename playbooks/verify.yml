@@ -26,8 +26,10 @@
 # a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
 # Observatory, one server approved, then deletes with its repository, a test repository with a Blueprint (a variable
 # to generate, one to provide, an MCP token) it installs through the Observatory, the value and the token given on its
-# review, then deletes with its repository
-# (fifty-one more entries in
+# review, then deletes with its repository, a test repository whose Blueprint declares a shell Pulsar and a request
+# for a Privileged Proto it installs through the Observatory, the Pulsar created paused and the request waiting, never
+# granted, then deletes with its repository
+# (sixty-five more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -6327,7 +6329,7 @@
           Cookie: "{{ verify_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
           X-CSRF-Token: "{{ verify_install_login.json.csrfToken }}"
         verify_install_api: "{{ verify_observatory_url }}/api/repositories"
-        verify_install_steps: [clone, folder, trust, env, mcp-tokens, mcp-servers, session]
+        verify_install_steps: [clone, folder, trust, env, mcp-tokens, mcp-servers, session, pulsars, privileged]
       block:
         - name: As dev, create the test repository to install
           ansible.builtin.shell: >-
@@ -6933,6 +6935,357 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_blueprint_install_login.json.csrfToken is defined
+
+    # --- Installing a repository with the Pulsars and the request of its Blueprint (#181) -----------------------
+
+    # A test repository of the organization whose Blueprint declares a shell Pulsar and a request for a Privileged
+    # Proto, installed through the Observatory as from the phone, the Pulsar left unticked: its plan reads both, the
+    # Pulsar is created with its schedule, paused, its timer stopped, and the request waits with its reason and the
+    # origin blueprint, the Proto never privileged. Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Pulsar and its request
+      ansible.builtin.set_fact:
+        verify_pulsars_install_proto: "nebula-verify-pulsars-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_pulsars_install_reason: "Verifies that the installation only asks for a Privileged Proto"
+        verify_pulsars_install_schedule: "*-*-* 03:17:00"
+
+    - name: Note the folder of the test Proto installed with its Pulsar and its request
+      ansible.builtin.set_fact:
+        verify_pulsars_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsars_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Pulsar and its request
+      ansible.builtin.stat:
+        path: "{{ verify_pulsars_install_dir }}"
+      become: true
+      register: verify_pulsars_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Pulsar and its request
+      ansible.builtin.assert:
+        that: not verify_pulsars_install_existing.stat.exists
+        fail_msg: "{{ verify_pulsars_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Pulsar and its request
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_pulsars_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with the Pulsar of its Blueprint paused and its request waiting
+      vars:
+        verify_pulsars_install_headers:
+          Cookie: "{{ verify_pulsars_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_pulsars_install_login.json.csrfToken }}"
+        verify_pulsars_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_pulsars_install_timer: "{{ nebula_cli_pulse_unit }}@{{ verify_pulsars_install_proto }}.verify-nightly.timer"
+      block:
+        - name: As dev, create the test repository to install with its Pulsar and its request
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_pulsars_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a Blueprint with a shell Pulsar and a request for a Privileged Proto to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_pulsars_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            pulsars:
+              - name: verify-nightly
+                kind: shell
+                schedule: "{{ verify_pulsars_install_schedule }}"
+                command: "echo verified"
+            privileged:
+              reason: "{{ verify_pulsars_install_reason }}"
+            BLUEPRINT
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with a Pulsar in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_listed
+          until: >-
+            verify_pulsars_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_pulsars_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with a Pulsar through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/plan"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_plan
+          no_log: true
+
+        - name: From the Mac, install the test repository through the Observatory, its Pulsar left unticked
+          ansible.builtin.uri:
+            url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                pulsars: []
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_done
+          no_log: true
+
+        - name: From the Mac, read the Pulsars of the installed test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/pulsars"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_pulsars
+          no_log: true
+
+        - name: As dev, read the timer of the Pulsar of the installed test Proto
+          ansible.builtin.systemd_service:
+            name: "{{ verify_pulsars_install_timer }}"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_pulsars_install_timer_state
+          failed_when: false
+
+        - name: From the Mac, read the Protos through the Observatory, with the request of the installed test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_protos
+          no_log: true
+
+        - name: As dev, read the Privileged Protos and their requests after the installation
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_privileged_file }}"
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_privileged
+          failed_when: false
+
+        - name: From the Mac, read Activity after the installation with a Pulsar and a request
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_pulsars_install_activity
+          no_log: true
+
+        - name: Assert that the Pulsar of the Blueprint is created paused and its request waits, never granted
+          vars:
+            verify_pulsars_install_check: "{{ verify_pulsars_install_plan.json.plan.blueprint.check | default({}) }}"
+            verify_pulsars_install_result: "{{ verify_pulsars_install_done.json.result | default({}) }}"
+            verify_pulsars_install_pulsar: >-
+              {{ verify_pulsars_install_pulsars.json.pulsars | default([])
+                 | selectattr('name', 'equalto', 'verify-nightly') | first | default({}) }}
+            verify_pulsars_install_state: >-
+              {{ verify_pulsars_install_privileged.content | default('e30=') | b64decode | from_json }}
+            verify_pulsars_install_entry: >-
+              {{ verify_pulsars_install_protos.json.protos | default([])
+                 | selectattr('name', 'equalto', verify_pulsars_install_proto) | first | default({}) }}
+            verify_pulsars_install_entries: >-
+              {{ verify_pulsars_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_pulsars_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_pulsars_install_plan.status == 200
+              - verify_pulsars_install_check.valid | default(false)
+              - >-
+                verify_pulsars_install_check.blueprint.pulsars | map(attribute='schedule') | list
+                == [verify_pulsars_install_schedule]
+              - verify_pulsars_install_check.blueprint.privileged.reason | default('') == verify_pulsars_install_reason
+              - verify_pulsars_install_plan.json.plan.selection.pulsars | default(['missing']) == []
+              - verify_pulsars_install_done.status == 200
+              - verify_pulsars_install_result.complete | default(false)
+              - verify_pulsars_install_pulsar.kind | default('') == 'shell'
+              - verify_pulsars_install_pulsar.command | default('') == 'echo verified'
+              - verify_pulsars_install_pulsar.schedule | default('') == verify_pulsars_install_schedule
+              - not (verify_pulsars_install_pulsar.enabled | default(true))
+              - verify_pulsars_install_timer_state.status.ActiveState | default('') != 'active'
+              - verify_pulsars_install_timer_state.status.UnitFileState | default('') != 'enabled'
+              - verify_pulsars_install_proto not in (verify_pulsars_install_state.privileged | default({}))
+              - >-
+                (verify_pulsars_install_state.requests | default({}))[verify_pulsars_install_proto].reason | default('')
+                == verify_pulsars_install_reason
+              - >-
+                (verify_pulsars_install_state.requests | default({}))[verify_pulsars_install_proto].origin | default('')
+                == 'blueprint'
+              - not (verify_pulsars_install_entry.privileged | default(true))
+              - verify_pulsars_install_entry.privileged_request.origin | default('') == 'blueprint'
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'in', ['install-pulsars', 'install-privileged'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded']
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'equalto', 'privileged-request')
+                | map(attribute='origin') | list == ['blueprint']
+              - >-
+                verify_pulsars_install_entries | selectattr('action', 'in', ['privileged-approve', 'privileged-grant'])
+                | list | length == 0
+            fail_msg: >-
+              installing a repository with the Pulsar and the request of its Blueprint misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_pulsars_install_plan.status }} with the check
+              {{ verify_pulsars_install_check.errors | default('none') }}, the installation
+              {{ verify_pulsars_install_done.status }} with the steps
+              {{ verify_pulsars_install_result.steps | default([]) | map(attribute='status') | list }}; the Pulsar is
+              {{ verify_pulsars_install_pulsar }}, its timer
+              {{ verify_pulsars_install_timer_state.status.ActiveState | default('missing') }}; the Privileged Protos
+              {{ verify_pulsars_install_state }}; Activity {{ verify_pulsars_install_entries | map(attribute='action') | list }}
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Pulsar and its request through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_pulsars_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+        - name: As dev, read the Pulsars and the Privileged Protos once the installed test Proto is deleted
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", privileged, list, --json]
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_forgotten
+          changed_when: false
+
+        - name: Assert that deleting the installed test Proto forgot its Pulsar and its request
+          ansible.builtin.assert:
+            that:
+              - verify_pulsars_install_proto not in verify_pulsars_install_forgotten.stdout
+            fail_msg: "the request of {{ verify_pulsars_install_proto }} remains once deleted: {{ verify_pulsars_install_forgotten.stdout }}"
+            quiet: true
+
+      always:
+        - name: As dev, delete the test Proto installed with its Pulsar and its request, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_pulsars_install_proto }}"]
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          changed_when: true
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Pulsar and its request, and its installation
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_pulsars_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_pulsars_install_proto }}.json"
+            - "{{ nebula_cli_pulsars_dir }}/{{ verify_pulsars_install_proto }}.json"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Pulsar and its request
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_pulsars_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_pulsars_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_pulsars_install_repository_delete.rc != 0
+            and verify_pulsars_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Pulsar and its request
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_pulsars_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_pulsars_install_login.json.csrfToken is defined
 
     # --- Cleaning Docker and the volumes ----------------------------------------
 
