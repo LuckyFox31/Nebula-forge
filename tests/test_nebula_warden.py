@@ -1565,15 +1565,16 @@ class Commands(CommandsTest):
     def test_refuses_the_blueprint_of_its_proto_with_a_clear_message(self):
         # A Blueprint the session writes cannot validate itself: it is exported from the Observatory alone.
         for arguments in (("proto", "blueprint", "show", "shop", "--json"),
-                          ("proto", "blueprint", "export", "shop", "--expect", "none")):
+                          ("proto", "blueprint", "export", "shop", "--expect", "none"),
+                          ("proto", "blueprint", "declare", "shop", "API_KEY", "--expect", "none")):
             with self.subTest(arguments=arguments):
                 message = self.assertCommandRefused(*arguments, says=[
-                    "the Blueprint of a Proto is exported from the Observatory alone",
+                    "the Blueprint of a Proto is exported, and its variables declared, from the Observatory alone",
                     "the session reads and writes nebula.blueprint.yml of its folder itself",
                     "refused in the enclosure of shop"])
                 self.assertIn("nebula proto blueprint", message)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
-        self.assertEqual(len(self.activity_entries()), 2)
+        self.assertEqual(len(self.activity_entries()), 3)
 
     def test_relays_a_request_for_a_privileged_proto_and_writes_it_in_activity_with_its_reason(self):
         result = self.nebula("privileged", "request", "shop", "--reason", "it runs Docker in Docker")
@@ -1784,7 +1785,7 @@ class CodeServerCommands(CommandsTest):
 
     def test_refuses_the_blueprint_of_its_proto(self):
         self.assertCommandRefused("proto", "blueprint", "export", "shop", "--expect", "none", proto="shop+code-server",
-                                  says=["the Blueprint of a Proto is exported from the Observatory alone"])
+                                  says=["the Blueprint of a Proto is exported, and its variables declared, from the Observatory alone"])
         self.assertEqual([entry[:5] for entry in self.activity_entries()],
                          [("nebula", "shop", None, "code-server", "failed")])
 
@@ -1883,11 +1884,12 @@ class NurseryCommands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
     def test_refuses_the_blueprint_of_a_proto(self):
-        for arguments in (("proto", "blueprint", "show", "shop"), ("proto", "blueprint", "export", "shop", "--expect", "none")):
+        for arguments in (("proto", "blueprint", "show", "shop"), ("proto", "blueprint", "export", "shop", "--expect", "none"),
+                          ("proto", "blueprint", "declare", "shop", "--from-env", "--expect", "none")):
             with self.subTest(arguments=arguments):
                 self.assertNurseryRefused(*arguments, says=["creates and lists the Protos, and never sees into one"])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
-        self.assertEqual(len(self.activity_entries()), 2)
+        self.assertEqual(len(self.activity_entries()), 3)
 
     def test_relays_a_request_for_a_privileged_proto_on_the_proto_it_names(self):
         result = self.nursery("privileged", "request", "blog", "--reason", "the network of the server")
