@@ -36,6 +36,7 @@ const tabs = computed(() => [
   { route: "proto-pulsars", label: t("proto.tabs.pulsars"), icon: ICONS.pulsar, active: ["proto-pulsars", "pulsar"] },
   { route: "proto-volumes", label: t("proto.tabs.volumes"), icon: ICONS.volume, active: ["proto-volumes"] },
   { route: "proto-sharing", label: t("proto.tabs.sharing"), icon: ICONS.sharing, active: ["proto-sharing"] },
+  { route: "proto-variables", label: t("proto.tabs.variables"), icon: ICONS.variables, active: ["proto-variables"] },
   { route: "proto-configurations", label: t("proto.tabs.configurations"), icon: ICONS.configurations, active: ["proto-configurations-skills"] },
 ]);
 // The tab of the route: the logs of a service and a Pulsar are in theirs.

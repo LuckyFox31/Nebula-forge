@@ -7,6 +7,7 @@ import { DemoError } from "./errors.ts";
 import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
+import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
@@ -29,6 +30,8 @@ export function readsOnly(args: string[]): boolean {
   return (
     words.slice(0, 3).join(" ") === "config mcp show" ||
     words.slice(0, 3).join(" ") === "config plugin show" ||
+    words.slice(0, 3).join(" ") === "proto env show" ||
+    words.slice(0, 3).join(" ") === "proto env reveal" ||
     ["proto list", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
@@ -54,8 +57,22 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
     case "proto start":
     case "proto stop":
-    case "proto restart":
-      return lifecycle(state, words[1]!, names[0]!, names[1]);
+    case "proto restart": {
+      const done = lifecycle(state, words[1]!, names[0]!, names[1]);
+      if (names[1] === undefined) envApplied(state, names[0]!);
+      return done;
+    }
+    case "proto env show":
+      findProto(state, names[0]!);
+      return json(showEnv(state, names[0]!));
+    case "proto env reveal":
+      findProto(state, names[0]!);
+      return json(revealEnv(state, names[0]!, names[1]!));
+    case "proto env set":
+    case "proto env generate":
+    case "proto env remove":
+      findProto(state, names[0]!);
+      return changeEnv(state, words[2]!, names[0]!, names[1]!, option("expect")!, now, input, Number(option("length") ?? 32));
     case "proto expose":
       if (flags.includes("--propose")) return json(propose(state, names[0]!, names[1]!));
       return expose(state, names[0]!, names[1]!, option("subdomain")!, Number(option("port")));
@@ -259,6 +276,7 @@ function deleteProto(state: DemoState, name: string, volumes: boolean): string {
   state.skills = state.skills.filter((skill) => skill.proto !== name);
   forgetProtoMcp(state, name);
   forgetProtoPlugins(state, name);
+  forgetProtoEnv(state, name);
   state.pulsars = state.pulsars.filter((pulsar) => pulsar.proto !== name);
   state.pulses = state.pulses.filter((pulse) => pulse.proto !== name);
   state.volumes = volumes

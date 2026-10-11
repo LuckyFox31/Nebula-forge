@@ -8,6 +8,7 @@ import type { InstalledSkill } from "../shared/skills.ts";
 import type { DemoConfigs } from "./claude-config.ts";
 import type { DemoMcp, DemoTokens } from "./mcp.ts";
 import type { DemoPlugins } from "./plugins.ts";
+import type { DemoEnvs } from "./env.ts";
 
 // The state of the demo mode: what the demo nebula CLI reads and changes, kept in one JSON file
 // (NEBULA_DEMO_STATE) since the CLI runs once per call, as the real one does. Never part of a build.
@@ -41,6 +42,8 @@ export interface DemoState {
   tokens: DemoTokens;
   /** The marketplaces and plugins of each level, as nebula config plugin shows them. */
   plugins: DemoPlugins;
+  /** The .env of each Proto that has one, as nebula proto env shows it. */
+  env: DemoEnvs;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */
