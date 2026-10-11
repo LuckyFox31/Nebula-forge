@@ -20,13 +20,21 @@ try {
   else {
     // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, as on Nebula.
     let input = "";
-    if (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) for await (const chunk of process.stdin) input += chunk;
+    // nebula proto install --accept the selection of the review screen.
+    const readsInput = args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"));
+    if (readsInput || (args[0] === "proto" && args[1] === "install" && args.includes("--accept"))) for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
       ? runDemoCommand(readDemoState(statePath), args, Date.now())
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
+    // A step of an installation failed: its result is printed all the same, with the exit status 7, as on Nebula.
+    if (args[0] === "proto" && args[1] === "install" && args.includes("--accept") && !(JSON.parse(output) as { complete: boolean }).complete) {
+      const name = args[args.length - 1]!;
+      console.error(`nebula: error: the installation of ${name} is incomplete: the Proto is created; once the cause is fixed, run the step again`);
+      process.exit(7);
+    }
   }
 } catch (error) {
   if (!(error instanceof DemoError)) throw error;

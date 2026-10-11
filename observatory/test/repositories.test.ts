@@ -1,0 +1,182 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../server/app.ts";
+import { openActivityStore, type ActivityStore } from "../server/activity.ts";
+import { openStore, type Store } from "../server/store.ts";
+import { installFakeNebula, installPlan, installResult, repository } from "./fake-nebula.ts";
+import { noMetrics } from "./no-metrics.ts";
+
+// The repositories of the organization of the Protos, and the installation of one as a Proto (spec #174): listed and
+// planned by the CLI, installed after the review with the password typed again, step by step, each step written in
+// Activity by the CLI itself.
+
+const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
+  password: string;
+  digest: string;
+};
+
+const HOST = "nebula.example.com";
+
+let directory: string;
+let store: Store;
+let activity: ActivityStore;
+let app: ReturnType<typeof createApp>;
+let savedEnv: NodeJS.ProcessEnv;
+let fake: ReturnType<typeof installFakeNebula>;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "observatory-repositories-"));
+  savedEnv = { ...process.env };
+  fake = installFakeNebula(directory);
+  store = openStore(join(directory, "observatory.db"));
+  activity = openActivityStore(join(directory, "activity.db"));
+  app = createApp({
+    store,
+    activity,
+    passwordDigest: vector.digest,
+    remoteAddress: () => "172.18.0.2",
+    codeServerUrl: "https://code.example.com",
+    metrics: noMetrics,
+  });
+});
+
+afterEach(() => {
+  process.env = savedEnv;
+  store.close();
+  activity.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+type Session = { cookie: string; csrf: string };
+
+function request(path: string, init: { method?: string; session?: Session; body?: unknown } = {}) {
+  const headers = new Headers({ Host: HOST });
+  if (init.session) {
+    headers.set("Cookie", init.session.cookie);
+    headers.set("X-CSRF-Token", init.session.csrf);
+  }
+  if (init.body !== undefined) headers.set("Content-Type", "application/json");
+  return app.request(`https://${HOST}${path}`, {
+    method: init.method ?? "GET",
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+}
+
+async function signIn(): Promise<Session> {
+  const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
+  expect(response.status).toBe(200);
+  const { csrfToken } = (await response.json()) as { csrfToken: string };
+  return { cookie: (response.headers.get("Set-Cookie") ?? "").split(";")[0]!, csrf: csrfToken };
+}
+
+function install(session: Session, body: unknown, path = "/api/repositories/notes/install") {
+  return request(path, { method: "POST", session, body });
+}
+
+const installCalls = () => fake.calls().filter((call) => call.startsWith("proto install --accept"));
+
+describe("the repositories of the organization", () => {
+  it("lists them as the CLI does, with their status", async () => {
+    fake.setRepositories([repository(), repository({ name: "Bad_Name", status: "invalid", reason: "rename the repository on GitHub" })]);
+    const session = await signIn();
+    const response = await request("/api/repositories", { session });
+    expect(response.status).toBe(200);
+    const listed = (await response.json()) as { organization: string; repositories: { name: string; status: string }[] };
+    expect(listed.organization).toBe("my-protos");
+    expect(listed.repositories.map(({ name, status }) => [name, status])).toEqual([["notes", "installable"], ["Bad_Name", "invalid"]]);
+    expect(fake.calls()).toContain("proto repositories --json");
+    expect(activity.list(Date.now())).toEqual([]);
+  });
+
+  it("gives the plan of a repository, read by the CLI", async () => {
+    const session = await signIn();
+    const response = await request("/api/repositories/notes/plan", { session });
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { plan: unknown }).plan).toEqual(installPlan());
+    expect(fake.calls()).toContain("proto install --plan --json -- notes");
+  });
+
+  it("gives the refusal of the CLI as is", async () => {
+    fake.setFailure("the GitHub App reaches no repository my-protos/ghost");
+    const session = await signIn();
+    const response = await request("/api/repositories/ghost/plan", { session });
+    expect(response.status).toBe(502);
+    expect(((await response.json()) as { error: string }).error).toBe("the GitHub App reaches no repository my-protos/ghost");
+  });
+});
+
+describe("the installation of a repository", () => {
+  it("runs the CLI with the selection on its input once the password is typed again, and writes nothing in Activity itself", async () => {
+    const session = await signIn();
+    const response = await install(session, { password: vector.password, selection: { mcp_servers: ["linear"] } });
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { result: unknown }).result).toEqual(installResult());
+    expect(installCalls()).toEqual(["proto install --accept --json -- notes"]);
+    expect(JSON.parse(fake.installWritten()!)).toEqual({ mcp_servers: ["linear"] });
+    expect(activity.list(Date.now())).toEqual([]);
+  });
+
+  it("gives the result step by step when a step failed, and its message", async () => {
+    const failed = installResult({
+      complete: false,
+      steps: installResult().steps.map((step) =>
+        step.name === "session" ? { ...step, status: "failed", message: null, error: "could not start the Claude session of notes" } : step,
+      ),
+    });
+    fake.setInstall(failed, "the installation of notes is incomplete: nebula proto install notes --accept --retry session");
+    const session = await signIn();
+    const response = await install(session, { password: vector.password });
+    expect(response.status).toBe(200);
+    const answer = (await response.json()) as { result: unknown; error: string };
+    expect(answer.result).toEqual(failed);
+    expect(answer.error).toContain("--retry session");
+    expect(JSON.parse(fake.installWritten()!)).toEqual({});
+  });
+
+  it("runs a failed step again", async () => {
+    const session = await signIn();
+    const response = await install(session, { password: vector.password, step: "session" }, "/api/repositories/notes/install/retry");
+    expect(response.status).toBe(200);
+    expect(installCalls()).toEqual(["proto install --accept --json --retry=session -- notes"]);
+  });
+
+  it("refuses a step it does not know, and a selection that is no object", async () => {
+    const session = await signIn();
+    for (const step of [undefined, "deploy", 3]) {
+      const response = await install(session, { password: vector.password, step }, "/api/repositories/notes/install/retry");
+      expect(response.status).toBe(400);
+    }
+    expect((await install(session, { password: vector.password, selection: ["linear"] })).status).toBe(400);
+    expect(installCalls()).toEqual([]);
+  });
+
+  it("never runs without the password, or with a wrong one", async () => {
+    const session = await signIn();
+    expect((await install(session, { selection: {} })).status).toBe(400);
+    const wrong = await install(session, { password: "not the password" });
+    expect(wrong.status).toBe(403);
+    expect(((await wrong.json()) as { error: string }).error).toBe("Wrong password.");
+    expect((await install(session, { password: "not it", step: "session" }, "/api/repositories/notes/install/retry")).status).toBe(403);
+    expect(installCalls()).toEqual([]);
+  });
+
+  it("needs a session and its CSRF token", async () => {
+    expect((await request("/api/repositories", {})).status).toBe(401);
+    const response = await request("/api/repositories/notes/install", { method: "POST", body: { password: vector.password } });
+    expect(response.status).toBe(401);
+    const session = await signIn();
+    expect((await install({ ...session, csrf: "forged" }, { password: vector.password })).status).toBe(403);
+    expect(installCalls()).toEqual([]);
+  });
+
+  it("gives the refusal of the CLI as is when nothing was installed", async () => {
+    fake.setFailure("cannot install my-protos/notes: notes is already a Proto");
+    const session = await signIn();
+    const response = await install(session, { password: vector.password });
+    expect(response.status).toBe(502);
+    expect(((await response.json()) as { error: string }).error).toBe("cannot install my-protos/notes: notes is already a Proto");
+  });
+});

@@ -16,6 +16,7 @@ import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
+import type { InstallPlan, InstallResult, RepositoryList } from "../shared/repositories.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The demo mode runs the real server of the Observatory on the demo nebula CLI: what it answers must
@@ -464,5 +465,26 @@ describe("demo nebula CLI", () => {
     const { pulsars, paused } = await json<PulsarsState>("/api/protos/shop/pulsars");
     expect(paused).toBe(true);
     expect(pulsars.every((pulsar) => pulsar.next === null)).toBe(true);
+  });
+
+  it("lists the repositories, reviews one and installs it as a Proto, a failed step run again", async () => {
+    const { repositories } = await json<RepositoryList>("/api/repositories");
+    const status = (name: string) => repositories.find((repository) => repository.name === name)?.status;
+    expect([status("journal"), status("shop"), status("Old_Site"), status("legacy-api")]).toEqual(["installable", "proto", "invalid", "archived"]);
+
+    const { plan } = await json<{ plan: InstallPlan }>("/api/repositories/journal/plan");
+    expect(plan.installable).toBe(true);
+    expect(plan.hooks.length).toBeGreaterThan(0);
+    const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection: { mcp_servers: ["linear"] } } });
+    expect(installed.status).toBe(200);
+    expect(((await installed.json()) as { result: InstallResult }).result.complete).toBe(true);
+
+    const failed = await request("/api/repositories/kanban/install", { method: "POST", body: { password: vector.password } });
+    const { result } = (await failed.json()) as { result: InstallResult };
+    expect(result.steps.find((step) => step.name === "session")?.status).toBe("failed");
+    const retried = await request("/api/repositories/kanban/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
+    expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const after = await json<RepositoryList>("/api/repositories");
+    expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
   });
 });

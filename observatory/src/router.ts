@@ -32,6 +32,9 @@ export const router = createRouter({
         },
       ],
     },
+    // The repositories of the organization, and the review screen of one: never :name, the parameter of a Proto.
+    { path: "/repositories", name: "repositories", component: () => import("@/pages/RepositoriesPage.vue") },
+    { path: "/repositories/:repository", name: "repositories-review", component: () => import("@/pages/RepositoryReviewPage.vue") },
     { path: "/guests", name: "guests", component: () => import("@/pages/GuestsPage.vue") },
     {
       path: "/configurations",

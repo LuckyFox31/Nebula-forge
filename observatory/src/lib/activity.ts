@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isCodeServerAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isCodeServerAction, isInstallAction, isConfigAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -97,6 +97,11 @@ const VERBS: Record<ActivityAction, Verb> = {
   "memory-limit": "set",
   docker: "docker",
   nebula: "nebula",
+  "install-clone": "install",
+  "install-folder": "install",
+  "install-trust": "install",
+  "install-mcp-servers": "install",
+  "install-session": "install",
 };
 
 /** What an action on a Privileged Proto is on: the request, the decision on it, the grant or the Privileged Proto itself. */
@@ -144,6 +149,7 @@ function subject({ action, proto, service, volumes = [], pulsar, guest, protos =
   }
   if (isPrivilegedAction(action)) return t(`activity.subjects.${PRIVILEGED_SUBJECTS[action]}`, { proto });
   if (action === "memory-limit") return t("activity.subjects.memoryLimit", { proto });
+  if (isInstallAction(action)) return t("activity.subjects.installStep", { proto, step: t(`repositories.stepNames.${action.slice("install-".length)}`) });
   if (action === "guest-invite") return t("activity.subjects.guestOn", { guest, protos: protos.join(", ") });
   if (action === "guest-protos") {
     return protos.length ? t("activity.subjects.guestProtos", { guest, protos: protos.join(", ") }) : t("activity.subjects.guestNoProtos", { guest });
