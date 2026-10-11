@@ -18,9 +18,11 @@ try {
   if (args[0] === "proto" && args[1] === "logs") await followLogs(args.slice(args.indexOf("--") + 1));
   else if (args[0] === "guests" && args[1] === "write") await writeGuests(args.find((arg) => arg.startsWith("--expect="))!.slice("--expect=".length));
   else {
-    // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, as on Nebula.
+    // nebula config write reads the file on its input, nebula config mcp set the server and its tokens, nebula proto env set
+    // the value, as on Nebula.
     let input = "";
-    if (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) for await (const chunk of process.stdin) input += chunk;
+    const reads = (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) || (args[0] === "proto" && args[1] === "env" && args[2] === "set");
+    if (reads) for await (const chunk of process.stdin) input += chunk;
     if (!readsOnly(args)) await sleep(Number(process.env.NEBULA_DEMO_DELAY_MS ?? 800));
     const output = readsOnly(args)
       ? runDemoCommand(readDemoState(statePath), args, Date.now())

@@ -20,6 +20,7 @@ export const router = createRouter({
         { path: "pulsars/:pulsar", name: "pulsar", component: () => import("@/pages/proto/ProtoPulsarsTab.vue") },
         { path: "volumes", name: "proto-volumes", component: () => import("@/pages/proto/ProtoVolumesTab.vue") },
         { path: "sharing", name: "proto-sharing", component: () => import("@/pages/proto/ProtoSharingTab.vue") },
+        { path: "variables", name: "proto-variables", component: () => import("@/pages/proto/ProtoVariablesTab.vue") },
         {
           path: "configurations",
           component: () => import("@/pages/proto/ProtoConfigurationsTab.vue"),

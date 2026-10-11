@@ -20,8 +20,9 @@
 # route of Traefik on the Observatory nebula proto expose and the warden refuse, then deleted, a test Proto
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
-# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted
-# (twenty-eight more entries in
+# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted,
+# a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted
+# (thirty-two more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -202,6 +203,14 @@
     verify_config_env: NEBULA_VERIFY_CONFIG
     verify_config_proto: nebula-verify-config
     verify_config_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_config_proto }}"
+    # The variables of a Proto (nebula proto env): a Proto made by hand whose .env the Observatory writes, refuses to
+    # write over a stale read, generates, reveals and removes, Activity naming each variable, never its value; then
+    # deleted.
+    verify_env_proto: nebula-verify-env
+    verify_env_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_env_proto }}"
+    verify_env_given: NEBULA_VERIFY_GIVEN
+    verify_env_generated: NEBULA_VERIFY_GENERATED
+    verify_env_value: "verify value 4b1d, never in Activity"
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
     # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
     # restarted, has it in its environment, with the fake token of a global test server; the session of a
@@ -8493,6 +8502,225 @@
           become: true
           become_user: root
           when: verify_config_proto_created is defined
+
+    # --- Variables of a Proto (nebula proto env) -------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the variables
+      ansible.builtin.stat:
+        path: "{{ verify_env_proto_dir }}"
+      become: true
+      register: verify_env_existing
+
+    - name: Assert that the test Proto of the variables does not exist
+      ansible.builtin.assert:
+        that: not verify_env_existing.stat.exists
+        fail_msg: "{{ verify_env_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check that the Observatory writes, generates, reveals and removes the variables of a Proto, never in Activity
+      block:
+        - name: Create the test Proto of the variables
+          ansible.builtin.file:
+            path: "{{ verify_env_proto_dir }}"
+            state: directory
+            owner: "{{ claude_user }}"
+            group: "{{ claude_user }}"
+            mode: "0755"
+          become: true
+          register: verify_env_proto_created
+
+        - name: As dev, make the test Proto of the variables a repository
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot init)
+            cmd: git init --quiet
+            chdir: "{{ verify_env_proto_dir }}"
+            creates: "{{ verify_env_proto_dir }}/.git"
+          become: true
+          become_user: "{{ claude_user }}"
+
+        - name: From the Mac, log in to the Observatory to change the variables of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_env_login
+          no_log: true
+
+        - name: Change the variables of the test Proto through the Observatory
+          vars:
+            verify_env_headers:
+              Cookie: "{{ verify_env_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_env_login.json.csrfToken }}"
+            verify_env_api: "{{ verify_observatory_url }}/api/protos/{{ verify_env_proto }}/env"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the variables of the test Proto, without a .env yet
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_empty
+
+            - name: From the Mac, write a variable into the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_given }}"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  value: "{{ verify_env_value }}"
+                  expect: "{{ verify_env_empty.json.env.sha256 }}"
+                status_code: [200]
+              register: verify_env_set
+              no_log: true
+
+            # Over the .env as it was before the write: refused, as when the session changed it meanwhile.
+            - name: From the Mac, try to generate a variable over the .env as it was first read
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_empty.json.env.sha256 }}"
+                status_code: [502]
+              register: verify_env_stale
+
+            - name: From the Mac, read the variables of the test Proto after the write
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_written
+
+            - name: From the Mac, generate a variable of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_written.json.env.sha256 }}"
+                status_code: [200]
+              register: verify_env_generate
+
+            - name: From the Mac, reveal both variables of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ item }}/reveal"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_env_given }}", "{{ verify_env_generated }}"]
+              register: verify_env_revealed
+              no_log: true
+
+            - name: From the Mac, read the variables of the test Proto after the generation
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              register: verify_env_generated_read
+
+            - name: From the Mac, remove the written variable of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_env_api }}/{{ verify_env_given }}/remove"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_env_generated_read.json.env.sha256 }}"
+                status_code: [200]
+
+            - name: From the Mac, read the variables of the test Proto and Activity after the removal
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_env_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_env_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_env_after
+              no_log: true
+
+            - name: Assert that the Observatory wrote, refused, generated, revealed and removed the variables, Activity naming them alone
+              vars:
+                verify_env_revealed_values: "{{ verify_env_revealed.results | map(attribute='json.value') | list }}"
+                verify_env_final: "{{ verify_env_after.results[0].json.env }}"
+                # Newest first: the four of this run, apart from those of the runs before.
+                verify_env_entries: >-
+                  {{ (verify_env_after.results[1].json.entries
+                      | selectattr('proto', 'equalto', verify_env_proto) | list)[:4] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_env_empty.json.env.sha256 == 'none'
+                  - verify_env_empty.json.env.variables == []
+                  - verify_env_stale.json.changed | default(false)
+                  - >-
+                    verify_env_written.json.env.variables == [{'name': verify_env_given, 'empty': false}]
+                  - verify_env_revealed_values[0] == verify_env_value
+                  - verify_env_revealed_values[1] is match('^[A-Za-z0-9]{32}$')
+                  - >-
+                    verify_env_final.variables == [{'name': verify_env_generated, 'empty': false}]
+                  - >-
+                    verify_env_entries | map(attribute='action') | list
+                    == ['env-remove', 'env-generate', 'env-generate', 'env-set']
+                  - >-
+                    verify_env_entries | map(attribute='variable') | list
+                    == [verify_env_given, verify_env_generated, verify_env_generated, verify_env_given]
+                  - verify_env_entries | map(attribute='result') | list == ['succeeded', 'succeeded', 'failed', 'succeeded']
+                  - verify_env_value not in (verify_env_after.results[1].json.entries | to_json)
+                  - verify_env_revealed_values[1] not in (verify_env_after.results[1].json.entries | to_json)
+                  - verify_env_revealed_values[1] not in (verify_env_generate.json | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_env_final | to_json }}, answered
+                  {{ verify_env_stale.json | default({}) | to_json }} to the stale generation, and wrote in Activity
+                  {{ verify_env_entries | map(attribute='action') | list | to_json }} on
+                  {{ verify_env_entries | map(attribute='variable') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after changing the variables of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_env_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_env_login.json.csrfToken is defined
+
+        - name: Read the .env of the test Proto and its exclusions of git
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_env_proto_dir }}/.env", "{{ verify_env_proto_dir }}/.git/info/exclude"]
+          become: true
+          register: verify_env_files
+          no_log: true
+
+        - name: Assert that the .env holds the generated variable alone, kept out of git, and the processes never the value
+          vars:
+            verify_env_text: "{{ verify_env_files.results[0].content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - verify_env_text is match('^' ~ verify_env_generated ~ '=[A-Za-z0-9]{32}\n$')
+              - "'/.env' in (verify_env_files.results[1].content | b64decode).splitlines()"
+            fail_msg: "the .env of {{ verify_env_proto }} or its exclusion of git is not as written through the Observatory"
+            quiet: true
+
+      always:
+        - name: Remove the test Proto of the variables, whatever happened
+          ansible.builtin.file:
+            path: "{{ verify_env_proto_dir }}"
+            state: absent
+          become: true
+          when: verify_env_proto_created is defined
 
     # --- MCP servers and their tokens (ADR 0022) -------------------------------
 

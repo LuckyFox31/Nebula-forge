@@ -15,6 +15,7 @@ import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts"
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
+import type { ProtoEnv } from "../shared/env.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import { noMetrics } from "./no-metrics.ts";
 
@@ -293,6 +294,33 @@ describe("demo nebula CLI", () => {
 
     const shop = (await json<{ mcp: McpConfig }>("/api/configurations/protos/shop/mcp")).mcp;
     expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
+  });
+
+  it("gives the variables of a Proto without their values, reveals one, and sets, generates and removes them", async () => {
+    let { env } = await json<{ env: ProtoEnv }>("/api/protos/shop/env");
+    expect(env.variables.map((variable) => variable.name)).toContain("DATABASE_URL");
+    expect(env.variables.find((variable) => variable.name === "DEBUG")?.empty).toBe(true);
+    expect(JSON.stringify(env)).not.toContain("demo-password");
+    const revealed = await request("/api/protos/shop/env/DATABASE_URL/reveal", { method: "POST" });
+    expect(((await revealed.json()) as { value: string }).value).toContain("demo-password");
+    const set = await request("/api/protos/shop/env/API_KEY", { method: "POST", body: { value: "demo-key", expect: env.sha256 } });
+    expect(set.status).toBe(200);
+    expect(await set.text()).not.toContain("demo-key");
+    const stale = await request("/api/protos/shop/env/API_KEY/remove", { method: "POST", body: { expect: env.sha256 } });
+    expect(stale.status).toBe(502);
+    expect(await stale.json()).toMatchObject({ changed: true });
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect(env.restart_needed).toBe(true);
+    expect((await request("/api/protos/shop/env/API_KEY/generate", { method: "POST", body: { expect: env.sha256 } })).status).toBe(200);
+    const generated = ((await (await request("/api/protos/shop/env/API_KEY/reveal", { method: "POST" })).json()) as { value: string }).value;
+    expect(generated).toMatch(/^[A-Za-z0-9]{32}$/);
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect((await request("/api/protos/shop/env/API_KEY/remove", { method: "POST", body: { expect: env.sha256 } })).status).toBe(200);
+    expect((await request("/api/protos/shop/restart", { method: "POST" })).status).toBe(200);
+    env = (await json<{ env: ProtoEnv }>("/api/protos/shop/env")).env;
+    expect(env).toMatchObject({ restart_needed: false });
+    expect(env.variables.some((variable) => variable.name === "API_KEY")).toBe(false);
+    expect((await json<{ env: ProtoEnv }>("/api/protos/blog/env")).env).toMatchObject({ sha256: "none", variables: [] });
   });
 
   it("keeps the tokens of each level apart: a Proto finds the global ones, never those of another Proto", async () => {

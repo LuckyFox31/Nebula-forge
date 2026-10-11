@@ -159,6 +159,18 @@ export function isPrivilegedAction(action: ActivityAction): action is Privileged
 /** The ceiling of memory of a Proto (ADR 0032), its own or the default one again: a route on the Proto. */
 export const RESOURCE_ACTIONS = ["memory-limit"] as const;
 
+/**
+ * The changes of the variables of a Proto, its .env, each on one variable (variable), by its name alone: never its value.
+ * Its containers read it once recreated.
+ */
+export const ENV_ACTIONS = ["env-set", "env-generate", "env-remove"] as const;
+export type EnvAction = (typeof ENV_ACTIONS)[number];
+
+/** Whether the action changes a variable of a Proto. */
+export function isEnvAction(action: ActivityAction): action is EnvAction {
+  return (ENV_ACTIONS as readonly string[]).includes(action);
+}
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -182,6 +194,7 @@ export const ACTIVITY_ACTIONS = [
   ...CONFIG_ACTIONS,
   ...PRIVILEGED_ACTIONS,
   ...RESOURCE_ACTIONS,
+  ...ENV_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
 ] as const;
@@ -214,6 +227,8 @@ export interface ActionTarget {
   marketplace?: string;
   /** The reason of the request to make the Proto a Privileged Proto, for the actions on one; absent without one. */
   reason?: string;
+  /** The variable of the .env it sets, generates or removes, for the actions on one; absent otherwise. Never a value. */
+  variable?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */

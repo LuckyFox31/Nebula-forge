@@ -28,6 +28,7 @@ import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
+import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
@@ -319,6 +320,67 @@ export function createApp({
         proto,
       ]);
     });
+  }
+
+  // The variables of a Proto, its .env, as the CLI reads them: their names, never a value. Reading is no action.
+  api.get("/protos/:name/env", async (c) => {
+    const proto = c.req.param("name");
+    return c.json({ env: await readJson<ProtoEnv>(["proto", "env", "show", "--json", "--", proto]) });
+  });
+
+  // The value of one variable, asked for by its name alone: never kept, nor written in Activity, nor cached.
+  api.post("/protos/:name/env/:variable/reveal", async (c) => {
+    const { name: proto, variable } = c.req.param();
+    if (!ENV_NAME.test(variable)) return c.json({ error: "Give the name of a variable: letters, digits and _." }, 400);
+    const { value } = await readJson<{ value: string }>(["proto", "env", "reveal", "--json", "--", proto, variable]);
+    c.header("Cache-Control", "no-store");
+    return c.json({ value });
+  });
+
+  // Sets a variable to the value of the body, given to the CLI on its input, never as an argument; generates a random
+  // one, which the CLI never prints; or removes it. Only if the .env is still the one read (expect, its SHA-256): the
+  // CLI refuses it otherwise (changed in the answer), as when the session changed it meanwhile. Activity notes the name
+  // of the variable, never its value. Its containers read it once recreated: the CLI tells it, never restarted here.
+  api.post("/protos/:name/env/:variable", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { value?: unknown; expect?: unknown } | null;
+    if (typeof body?.value !== "string" || !isEnvValue(body.value)) {
+      return c.json({ error: "Give the value of the variable, on one line." }, 400);
+    }
+    return changeEnv(c, "env-set", body, [], body.value);
+  });
+
+  api.post("/protos/:name/env/:variable/generate", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { length?: unknown; expect?: unknown } | null;
+    const length = body?.length ?? GENERATED_LENGTH.default;
+    if (!(typeof length === "number" && Number.isInteger(length) && length >= GENERATED_LENGTH.min && length <= GENERATED_LENGTH.max)) {
+      return c.json({ error: `Give a length between ${GENERATED_LENGTH.min} and ${GENERATED_LENGTH.max} characters.` }, 400);
+    }
+    return changeEnv(c, "env-generate", body, [`--length=${length}`]);
+  });
+
+  api.post("/protos/:name/env/:variable/remove", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
+    return changeEnv(c, "env-remove", body, []);
+  });
+
+  /** Runs nebula proto env set, generate or remove on the variable of the route, once the body is checked. */
+  function changeEnv(c: Context<Env>, action: "env-set" | "env-generate" | "env-remove", body: { expect?: unknown } | null, options: string[], value?: string) {
+    const { name: proto, variable } = c.req.param() as { name: string; variable: string };
+    if (!ENV_NAME.test(variable)) return c.json({ error: "Give the name of a variable: letters, digits and _, not starting with a digit." }, 400);
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the .env it changes." }, 400);
+    }
+    const verb = action.slice("env-".length);
+    const args = ["proto", "env", verb, OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`, ...options, "--", proto, variable];
+    return perform(
+      c,
+      { action, proto, service: null, variable },
+      async () => {
+        await runNebula(cli, args, value);
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === ENV_CHANGED_STATUS ? { changed: true } : {} } : null),
+    );
   }
 
   // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
