@@ -1486,13 +1486,33 @@ def record_refusal(proto, action, service, origin, message, config):
     record_activity(action, proto, service, origin, message, config, what="the refusal")
 
 
+# The values nebula writes and never shows, while it runs: those of the variables and the tokens it is given, or
+# generates. A message that holds one (the error of docker compose, of a session...) has it masked, in Activity as in
+# what nebula prints.
+MASKED_VALUES = set()
+MASK = "***"
+
+
+def mask(*values):
+    MASKED_VALUES.update(value for value in values if value)
+
+
+def masked(text):
+    """The text with every value nebula never shows replaced by ***, the longest first."""
+    if not text:
+        return text
+    for value in sorted(MASKED_VALUES, key=len, reverse=True):
+        text = text.replace(value, MASK)
+    return text
+
+
 def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None):
     """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
     Privileged Proto, or the name of the variable of the .env it changes, never its value: the journal of the
     Observatory, which creates it and its columns. A journal that cannot be written changes nothing of the action."""
     path = config["activity_file"]
     columns = {"at": int(time.time() * 1000), "action": action, "proto": proto, "service": service, "origin": origin,
-               "result": "succeeded" if error is None else "failed", "error": error, "reason": reason}
+               "result": "succeeded" if error is None else "failed", "error": masked(error), "reason": masked(reason)}
     # Only when given: a journal of an Observatory older than the column still takes the other actions.
     if variable is not None:
         columns["variable"] = variable
@@ -5953,6 +5973,7 @@ def change_env(proto, name, value, expect, origin, config, action="set"):
     """Sets a variable of the .env of a Proto to value (None removes it), only if the .env is still that of the SHA-256
     expect (none: no .env yet); None changes it whatever it is. Activity notes the name of the variable, never its
     value, unless the Observatory writes it itself (origin)."""
+    mask(value)
     try:
         check_env_name(name)
         if value is not None:
@@ -6769,6 +6790,12 @@ def export_blueprint(proto, expect, origin, config):
           "commit it")
 
 
+def first_error(check):
+    """The first error of an invalid Blueprint, with its line when it has one."""
+    first = check["errors"][0]
+    return (f"line {first['line']}: " if first["line"] else "") + first["message"]
+
+
 def declarable_blueprint(folder, text, digest):
     """The Blueprint of a Proto to declare variables in, as nebula writes it back; a new one when it has none. One that
     nebula would not write back whole is refused: invalid, of a newer version, or with keys nebula does not know."""
@@ -6778,9 +6805,7 @@ def declarable_blueprint(folder, text, digest):
     check = check_blueprint(text)
     path = folder / BLUEPRINT_FILE
     if not check["valid"]:
-        first = check["errors"][0]
-        where = f"line {first['line']}: " if first["line"] else ""
-        raise NebulaError(f"{path} is not a valid Blueprint ({where}{first['message']}): correct it first, see nebula "
+        raise NebulaError(f"{path} is not a valid Blueprint ({first_error(check)}): correct it first, see nebula "
                           f"proto blueprint show {folder.name}")
     if check["newer"]:
         raise NebulaError(f"{path} is of version {check['version']}, newer than nebula reads ({BLUEPRINT_VERSION}): "
@@ -8183,7 +8208,8 @@ def read_selection(text):
 
 
 class Installation(typing.NamedTuple):
-    """What the steps of an installation share: the Proto, its folder, its repository, its selection and its record."""
+    """What the steps of an installation share: the Proto, its folder, its repository, its selection and its record;
+    and what one step reads for those after it in the same run (its Blueprint)."""
 
     proto: str
     folder: pathlib.Path
@@ -8191,6 +8217,7 @@ class Installation(typing.NamedTuple):
     selection: dict
     record: dict
     config: dict
+    read: dict
 
 
 def install_clone(installation):
@@ -8227,53 +8254,76 @@ NEVER_SAVED = "values are never saved with the installation: give them again on 
 
 def invalid_blueprint(proto, check):
     """The failure of a step that reads an invalid Blueprint, and how to install the Proto bare."""
-    first = check["errors"][0]
-    where = f"line {first['line']}: " if first["line"] else ""
-    return NebulaError(f"the Blueprint of {proto} is invalid ({where}{first['message']}): fix it on GitHub and "
+    return NebulaError(f"the Blueprint of {proto} is invalid ({first_error(check)}): fix it on GitHub and "
                        "install the repository again, or install the Proto without its Blueprint: run this step "
                        'again with {"blueprint": false} on stdin')
 
 
+def installed_blueprint(installation):
+    """The Blueprint of the Proto installed, as check_blueprint reads it from its folder; None when installed bare or
+    without one. An invalid one fails each step that reads it, env first. Read once in a run of the steps."""
+    if not installation.selection["blueprint"]:
+        return None
+    if "blueprint" not in installation.read:
+        text, digest = read_proto_file(installation.folder, BLUEPRINT_FILE)
+        installation.read["blueprint"] = None if digest == "none" else check_blueprint(text)
+    check = installation.read["blueprint"]
+    if check is None:
+        return None
+    if not check["valid"]:
+        raise invalid_blueprint(installation.proto, check)
+    return check["blueprint"]
+
+
+def mask_installed_values(installation):
+    """Masks the values of the .env of the Proto its Blueprint asks for or generates, written by a former run of the
+    step env: a step run again may fail with a message that holds one. Masks nothing it cannot read."""
+    try:
+        if not installation.folder.is_dir():
+            return
+        blueprint = installed_blueprint(installation)
+        if blueprint is None:
+            return
+        present = env_variables(read_proto_file(installation.folder, ENV_FILE)[0])
+    except NebulaError:
+        return
+    mask(*(present.get(variable["name"]) for variable in blueprint["env"] if variable["mode"] != "default"))
+
+
 def install_env(installation):
     """Writes the variables the Blueprint of the Proto declares in its .env, through the throwaway container, kept out
-    of git: the value given in the selection, else the one the .env of the repository already has, else its default or
-    a random value. A variable to provide without a value fails the step. Bare, or without a Blueprint, writes nothing.
-    Never a value in its message."""
+    of git: the value given in the selection, else its default, or a random value for one to generate; never the value
+    the .env of the repository has, whose other lines are kept. A variable to provide without a value in the selection
+    fails the step. Bare, or without a Blueprint, writes nothing. Never a value in its message."""
     folder, proto, config = installation.folder, installation.proto, installation.config
     given = installation.selection["env"]
-    if not installation.selection["blueprint"]:
-        return "Installed without its Blueprint: no variable written"
-    text, digest = read_proto_file(folder, BLUEPRINT_FILE)
-    if digest == "none":
+    blueprint = installed_blueprint(installation)
+    if blueprint is None:
+        if not installation.selection["blueprint"]:
+            return "Installed without its Blueprint: no variable written"
         if given:
             raise NebulaError(f"{proto} has no Blueprint: it declares no variable, give none in env of the selection")
         return "No Blueprint: no variable written"
-    check = check_blueprint(text)
-    if not check["valid"]:
-        raise invalid_blueprint(proto, check)
-    declared = {variable["name"]: variable for variable in check["blueprint"]["env"]}
+    declared = {variable["name"]: variable for variable in blueprint["env"]}
     unknown = [name for name in given if name not in declared]
     if unknown:
         raise NebulaError(f"the Blueprint of {proto} declares no variable {unknown[0]}: give only those it declares")
-    env_text, env_digest = read_proto_file(folder, ENV_FILE)
-    present = env_variables(env_text)
-    missing = [name for name, variable in declared.items()
-               if variable["mode"] == "provide" and name not in given and not present.get(name)]
+    missing = [name for name, variable in declared.items() if variable["mode"] == "provide" and name not in given]
     if missing:
         raise NebulaError(f"the Blueprint of {proto} asks for the value of {', '.join(missing)}: give it in env of the "
                           f"selection; {NEVER_SAVED}")
     if not declared:
         return "Its Blueprint declares no variable: none written"
+    env_text, env_digest = read_proto_file(folder, ENV_FILE)
     written = []
     for name, variable in declared.items():
         if name in given:
             value, origin = given[name], "given"
-        elif present.get(name):
-            value, origin = present[name], "kept"
         elif variable["mode"] == "default":
             value, origin = variable["default"], "default"
         else:
             value, origin = generated_value(), "generated"
+            mask(value)
         env_text = with_variable(env_text, name, value)
         written.append(f"{name} ({origin})")
     write_proto_file(folder, ENV_FILE, env_text, env_digest, config, exclude=True)
@@ -8332,20 +8382,6 @@ def install_session(installation):
     if result.returncode != 0:
         raise NebulaError(f"could not start the Claude session of {installation.proto}: {result.stderr.strip()}")
     return f"Started its Claude session: '{installation.proto}' in the Claude app"
-
-
-def installed_blueprint(installation):
-    """The Blueprint of the Proto installed, as check_blueprint reads it from its folder; None when installed bare or
-    without one. An invalid one fails the step, as it fails the step env."""
-    if not installation.selection["blueprint"]:
-        return None
-    text, digest = read_proto_file(installation.folder, BLUEPRINT_FILE)
-    if digest == "none":
-        return None
-    check = check_blueprint(text)
-    if not check["valid"]:
-        raise invalid_blueprint(installation.proto, check)
-    return check["blueprint"]
 
 
 def without_blueprint(installation):
@@ -8611,7 +8647,10 @@ def install(name, text, retry, as_json, config):
             record["selection"] = selection
             chosen = {retry} | {step["name"] for step in record["steps"] if step["status"] in ("pending", "skipped")}
         check_settings(name, selection, config)
-        installation = Installation(name, config["protos_dir"] / name, record["repository"], selection, record, config)
+        installation = Installation(name, config["protos_dir"] / name, record["repository"], selection, record, config, {})
+        mask(*selection["env"].values(), *selection["mcp_tokens"].values())
+        if retry is not None:
+            mask_installed_values(installation)
         statuses = {step["name"]: step for step in record["steps"]}
         for step in INSTALL_STEPS:
             entry = statuses[step.name]
@@ -8622,9 +8661,9 @@ def install(name, text, retry, as_json, config):
                 entry.update(status="skipped", message=None, error=f"waits for the step {waiting[0]}")
                 continue
             try:
-                entry.update(status="done", message=step.run(installation), error=None)
+                entry.update(status="done", message=masked(step.run(installation)), error=None)
             except NebulaError as error:
-                entry.update(status="failed", message=None, error=str(error))
+                entry.update(status="failed", message=None, error=masked(str(error)))
             record_activity(f"install-{step.name}", name, None, BLUEPRINT_ORIGIN, entry["error"], config)
             if installation.folder.exists():
                 write_install({**record, "selection": saved_selection(selection)}, config)
@@ -9421,7 +9460,7 @@ def main():
         else:
             list_protos(config)
     except NebulaError as error:
-        print(f"nebula: error: {error}", file=sys.stderr)
+        print(f"nebula: error: {masked(str(error))}", file=sys.stderr)
         return next((status for kind, status in ERROR_STATUSES if isinstance(error, kind)), 1)
     return 0
 
