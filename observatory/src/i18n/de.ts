@@ -1067,6 +1067,8 @@ const de: Messages = {
     exportDescription: "Nebula schreibt nebula.blueprint.yml in den Ordner von {proto}, aus seinem Zustand: seine Previews, seine Pulsars, die Namen seiner Variablen und MCP-Tokens, seine Speichergrenze. Kein Wert wird geschrieben: Jede Variable ist anzugeben. Nichts wird committet: Lesen Sie ihn, dann committen Sie ihn selbst.",
     exportReplaces: "Er ersetzt den vorhandenen Blueprint und das, was von Hand hineingeschrieben wurde.",
     exportConfirm: "Exportieren",
+    unexported: "Der Blueprint enthält diese Einstellungen seiner Pulsars nicht: daraus installiert, erhalten sie ihren Standardwert. {pulsars}",
+    unexportedSettings: { model: "Modell", max_turns: "maximale Züge", timeout: "maximale Dauer", modify: "darf ändern" },
     changed: "Der Blueprint hat sich seit dem Lesen geändert, durch seine Claude-Sitzung oder von Hand: Nichts wurde geschrieben.",
     update: "Blueprint aktualisieren",
     updateTitle: "Blueprint von {proto} aktualisieren?",

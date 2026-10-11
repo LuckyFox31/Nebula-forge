@@ -8623,7 +8623,7 @@ class NebulaCliTest(unittest.TestCase):
     def test_blueprint_show_without_a_blueprint(self):
         self.add_proto("shop")
         self.assertEqual(self.blueprint_shown(), {"proto": "shop", "path": str(self.protos / "shop/nebula.blueprint.yml"),
-                                                  "sha256": "none", "check": None})
+                                                  "sha256": "none", "check": None, "unexported": []})
         self.assertIn("shop has no Blueprint", self.blueprint("show", "shop").stdout)
         result = self.blueprint("show", "nowhere")
         self.assertEqual(result.returncode, 1)
@@ -8801,6 +8801,25 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse([call for call in self.calls() if call.startswith("git")])
         self.assertEqual([(entry["action"], entry["proto"], entry["origin"], entry["result"]) for entry in self.activity_entries()],
                          [("blueprint-export", "shop", "cli", "succeeded")])
+
+    def test_blueprint_export_names_the_pulsars_whose_settings_it_does_not_carry(self):
+        self.add_compose_proto("shop")
+        self.create_pulsar(name="nightly", command="npm test")
+        result = self.pulsar("create", "shop", "audit", "--claude", "Audit it.", "--schedule", "daily", "--model", "sonnet",
+                             "--max-turns", "10", "--timeout", "60")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.pulsar("create", "shop", "lint", "--shell", "npm run lint", "--schedule", "daily", "--timeout", "5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        unexported = [{"pulsar": "audit", "settings": ["model", "max_turns", "timeout"]},
+                      {"pulsar": "lint", "settings": ["timeout"]}]
+        # Told before the export, by show, and by the export itself.
+        self.assertEqual(self.blueprint_shown()["unexported"], unexported)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("The Blueprint does not carry these settings of its Pulsars, which get their default at an "
+                      "installation: audit (model, max_turns, timeout), lint (timeout)", result.stdout)
+        self.assertNotIn("nightly", result.stdout.split("settings of its Pulsars")[1])
+        self.assertEqual(self.blueprint_shown()["unexported"], unexported)
 
     def test_blueprint_export_of_a_bare_proto(self):
         self.open_activity()

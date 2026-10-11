@@ -3770,7 +3770,7 @@ def pulsar_text(pulsar):
     return pulsar["command"] if pulsar["kind"] == "shell" else pulsar["prompt"]
 
 
-def add_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config, enabled=True):
+def add_pulsar(proto, name, kind, text, schedule, *, timeout, max_turns, model, modify, config, enabled=True):
     """Creates a Pulsar and its timer, started unless paused (enabled False); returns the Pulsar and when its next
     Pulse comes. Prints nothing."""
     folder = existing_proto(proto, config)
@@ -3796,7 +3796,8 @@ def add_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, mod
 
 
 def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
-    pulsar, next_elapse = add_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config)
+    pulsar, next_elapse = add_pulsar(proto, name, kind, text, schedule, timeout=timeout, max_turns=max_turns, model=model,
+                                     modify=modify, config=config)
     print(f"Created the Pulsar {name} of {proto}: {describe_pulsar(pulsar)}, on {schedule}")
     if modify:
         print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
@@ -6038,7 +6039,10 @@ nebula proto blueprint show --json prints one JSON object. Fields may be added, 
   {"proto": "shop",
    "path": "/home/dev/protos/shop/nebula.blueprint.yml",
    "sha256": "3f2a...",                     its SHA-256, for --expect; none without it
-   "check": {...}}                          what nebula reads of it, below; null without it
+   "check": {...},                          what nebula reads of it, below; null without it
+   "unexported": [{"pulsar": "audit",       each Pulsar of the Proto with settings a Blueprint does not carry
+                   "settings": ["model"]}]] (model, max_turns, timeout, modify) other than their default: an
+                                            export leaves them out, and an installation gives them their default
 
 The check of a Blueprint, here and in nebula proto install --plan:
 
@@ -6719,14 +6723,42 @@ def compose_service_names(folder):
         return None
 
 
+# The settings of a Pulsar the Blueprint does not carry (version 1), with the value a Pulsar created from it gets.
+UNEXPORTED_PULSAR_SETTINGS = {"model": DEFAULT_MODEL, "max_turns": DEFAULT_MAX_TURNS, "timeout": DEFAULT_TIMEOUT,
+                              "modify": False}
+
+
+def unexported_settings(proto, config):
+    """The Pulsars of a Proto with settings a Blueprint does not carry other than their default, by name: installed from
+    its Blueprint, each gets them back at their default."""
+    unexported = []
+    for pulsar in sorted(read_pulsars(proto, config), key=lambda pulsar: pulsar["name"]):
+        settings = [setting for setting, default in UNEXPORTED_PULSAR_SETTINGS.items()
+                    if setting in pulsar and pulsar[setting] != default]
+        if settings:
+            unexported.append({"pulsar": pulsar["name"], "settings": settings})
+    return unexported
+
+
+def describe_unexported(unexported):
+    """The line that names the settings of the Pulsars an export leaves out; None when it leaves none out."""
+    if not unexported:
+        return None
+    return ("The Blueprint does not carry these settings of its Pulsars, which get their default at an installation: "
+            + ", ".join(f"{entry['pulsar']} ({', '.join(entry['settings'])})" for entry in unexported))
+
+
 def show_blueprint(proto, as_json, config):
     folder = existing_proto(proto, config)
     text, digest = read_proto_file(folder, BLUEPRINT_FILE)
     check = None if digest == "none" else check_blueprint(text, compose_service_names(folder))
+    unexported = unexported_settings(proto, config)
     if as_json:
-        print(json.dumps({"proto": proto, "path": str(folder / BLUEPRINT_FILE), "sha256": digest, "check": check},
-                         indent=2))
+        print(json.dumps({"proto": proto, "path": str(folder / BLUEPRINT_FILE), "sha256": digest, "check": check,
+                          "unexported": unexported}, indent=2))
         return
+    if describe_unexported(unexported):
+        print(describe_unexported(unexported))
     if check is None:
         print(f"{proto} has no Blueprint: nebula proto blueprint export {proto} writes it from its state")
         return
@@ -6788,6 +6820,9 @@ def export_blueprint(proto, expect, origin, config):
           f"{len(blueprint['previews'])} Previews, {len(blueprint['pulsars'])} Pulsars")
     print("No value is in it: read it, mark the variables to generate or give a default that is no secret, then "
           "commit it")
+    unexported = describe_unexported(unexported_settings(proto, config))
+    if unexported:
+        print(unexported)
 
 
 def first_error(check):
@@ -8489,8 +8524,8 @@ def install_pulsars(installation):
             continue
         enabled = name in chosen
         try:
-            add_pulsar(proto, name, pulsar["kind"], pulsar_text(pulsar), pulsar["schedule"], DEFAULT_TIMEOUT, None,
-                       None, False, config, enabled=enabled)
+            add_pulsar(proto, name, pulsar["kind"], pulsar_text(pulsar), pulsar["schedule"], timeout=DEFAULT_TIMEOUT,
+                       max_turns=None, model=None, modify=False, config=config, enabled=enabled)
         except NebulaError as error:
             failed.append(f"{name}: {str(error).splitlines()[0]}")
             continue

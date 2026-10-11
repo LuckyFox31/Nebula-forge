@@ -80,6 +80,18 @@ export interface ProtoBlueprint {
   sha256: string;
   /** What nebula reads of it; null without it. */
   check: BlueprintCheck | null;
+  /** The Pulsars of the Proto with settings a Blueprint does not carry other than their default: lost by an export. */
+  unexported: UnexportedPulsar[];
+}
+
+/** The settings of a Pulsar the Blueprint (version 1) does not carry: installed from it, a Pulsar gets their default. */
+export const UNEXPORTED_PULSAR_SETTINGS = ["model", "max_turns", "timeout", "modify"] as const;
+export type UnexportedPulsarSetting = (typeof UNEXPORTED_PULSAR_SETTINGS)[number];
+
+/** A Pulsar whose settings an export of the Blueprint leaves out. */
+export interface UnexportedPulsar {
+  pulsar: string;
+  settings: UnexportedPulsarSetting[];
 }
 
 /** The exit status of nebula proto blueprint export when the Blueprint changed since it was read, by the session maybe. */

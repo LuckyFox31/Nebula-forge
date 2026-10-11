@@ -31,6 +31,12 @@ const updating = ref(false);
 const changed = ref(false);
 const declarable = computed(() => check.value === null || (check.value.valid && !check.value.newer && check.value.ignored.length === 0));
 const missing = computed(() => undeclared(check.value?.blueprint ?? null, envs.env(props.proto)));
+// The Pulsars whose model, turns, duration or right to modify an export leaves out: their default at an installation.
+const unexported = computed(() =>
+  (blueprint.value?.unexported ?? [])
+    .map((entry) => `${entry.pulsar} (${entry.settings.map((setting) => t(`blueprint.unexportedSettings.${setting}`)).join(", ")})`)
+    .join(", "),
+);
 
 async function load() {
   changed.value = false;
@@ -100,6 +106,7 @@ async function update() {
           {{ t("blueprint.ignored", { keys: check.ignored.map((ignored) => ignored.key).join(", ") }) }}
         </p>
       </template>
+      <p v-if="unexported" class="wrap-anywhere text-muted-foreground" role="note">{{ t("blueprint.unexported", { pulsars: unexported }) }}</p>
     </CardContent>
 
     <ConfirmDialog
@@ -114,6 +121,7 @@ async function update() {
       <p v-if="check" class="flex items-start gap-2 text-sm text-warning">
         <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{{ t("blueprint.exportReplaces") }}
       </p>
+      <p v-if="unexported" class="text-sm wrap-anywhere text-muted-foreground">{{ t("blueprint.unexported", { pulsars: unexported }) }}</p>
       <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
         <TriangleAlert class="size-4" aria-hidden="true" />
         {{ t("blueprint.changed") }}
