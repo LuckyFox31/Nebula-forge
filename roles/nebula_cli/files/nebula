@@ -70,12 +70,15 @@
     nebula proto install <name> --plan [--json]
                                  read the repository <organization>/<name> and print what installing it would
                                  bring: hooks, plugins and marketplaces of its .claude/settings.json, servers of
-                                 its .mcp.json, Skills, CLAUDE.md; changes nothing: see nebula proto install --help
+                                 its .mcp.json and their tokens, Skills, CLAUDE.md, its Blueprint checked; changes
+                                 nothing: see nebula proto install --help
     nebula proto install <name> --accept [--json]
                                  install it as a Proto: its folder cloned from the existing repository, given to
-                                 the containers, trusted, the MCP servers of the selection approved, its Claude
-                                 session started; reads the selection in JSON on stdin; prints the result step by
-                                 step, each written in Activity with the origin blueprint (spec #174)
+                                 the containers, trusted, the variables of its Blueprint in its .env, the MCP tokens
+                                 of the selection its own, the MCP servers of the selection approved, its Claude
+                                 session started; reads the selection in JSON on stdin, values included, never
+                                 saved; prints the result step by step, each written in Activity with the origin
+                                 blueprint (spec #174)
     nebula proto install <name> --accept --retry <step> [--json]
                                  run a failed step of the installation again, then those that waited for it
     nebula session start <proto>
@@ -7363,10 +7366,20 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "status": "installable",               as nebula proto repositories --json gives it
    "reason": null,
    "installable": true,
-   "steps": ["clone", "folder", "trust", "mcp-servers", "session"],
+   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"],
                                           the steps of --accept, in their order
-   "selection": {"mcp_servers": []},      the selection --accept takes when given nothing: none of the sensitive
+   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}},
+                                          the selection --accept takes when given nothing: none of the sensitive
                                           elements, each to tick
+   "blueprint": {"path": "nebula.blueprint.yml",
+                 "url": "https://github.com/my-protos/shop/blob/0123abcd.../nebula.blueprint.yml",
+                 "check": {...}},         as nebula proto blueprint show --json gives it (nebula proto blueprint
+                                          --help), its Previews checked against the services of its compose file;
+                                          null without a Blueprint. Invalid, the Proto is installed bare or not at all
+   "mcp_tokens": [{"name": "NEBULA_MCP_LINEAR",
+                   "description": "...",  as its Blueprint declares it; null otherwise
+                   "servers": ["linear"], the servers of its .mcp.json that reference it: none, and nothing keeps it
+                   "global": false}],     whether a global token of that name exists: then it needs none of its own
    "claude_md": {"path": "CLAUDE.md",     or null without one
                  "url": "https://github.com/my-protos/shop/blob/0123abcd.../CLAUDE.md"},
    "hooks": [{"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit",
@@ -7381,7 +7394,13 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "errors": []}                          what could not be read: a file that is no JSON, a symbolic link
 
 The selection --accept reads on stdin, as JSON; a key left out takes its value of "selection":
-  {"mcp_servers": ["linear"]}             the servers of the .mcp.json to approve; the others are disabled
+  {"mcp_servers": ["linear"],             the servers of the .mcp.json to approve; the others are disabled
+   "blueprint": true,                     false installs the Proto bare: its Blueprint is not read
+   "env": {"DATABASE_URL": "..."},        the values of the variables of its Blueprint: required for each to provide,
+                                          over its default otherwise; one to generate is random unless given
+   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."}}
+                                          the tokens of the servers of its .mcp.json, the Proto's alone (ADR 0022)
+env and mcp_tokens are never saved, printed nor written in Activity: to run their step again, give them again.
 
 The result --accept --json prints, also that of each Proto in nebula proto repositories --json:
   {"proto": "shop", "repository": "my-protos/shop", "commit": "0123abcd...", "complete": false,
@@ -7687,7 +7706,64 @@ def inspect_repository(clone, url, commit):
         plan["marketplaces"] += settings_marketplaces(settings, path, errors)
     plan["mcp_servers"] = repository_mcp_servers(clone, errors)
     plan["skills"] = repository_skills(clone, errors)
+    plan["blueprint"] = repository_blueprint(clone, url, commit)
     return {**plan, "errors": errors}
+
+
+def repository_services(clone):
+    """The names of the services of the compose file of a clone, to check the Previews of its Blueprint; None when
+    Docker Compose cannot read it. Not interpolated: the clone has no .env yet. Only the names are kept: nothing else
+    Docker Compose prints is shown."""
+    if not any((clone / name).is_file() for name in COMPOSE_FILES):
+        return None
+    result = run("docker", "compose", "config", "--no-interpolate", "--format", "json", cwd=clone)
+    try:
+        services = json.loads(result.stdout).get("services") if result.returncode == 0 else None
+    except (ValueError, AttributeError):
+        return None
+    return list(services) if isinstance(services, dict) else None
+
+
+def invalid_check(message):
+    """The check of a Blueprint nebula cannot read at all."""
+    return {"valid": False, "version": None, "newer": False, "errors": [{"line": None, "key": None, "message": message}],
+            "ignored": [], "blueprint": None}
+
+
+def repository_blueprint(clone, url, commit):
+    """The Blueprint of a repository, checked (ADR 0033), its Previews against the services of its compose file; None
+    without one. A link is never followed: the Blueprint is then invalid, and the Proto can be installed bare."""
+    path = clone / BLUEPRINT_FILE
+    if not path.is_symlink() and not path.exists():
+        return None
+    entry = {"path": BLUEPRINT_FILE, "url": f"{url}/blob/{commit}/{BLUEPRINT_FILE}"}
+    if path.is_symlink() or not path.is_file():
+        return {**entry, "check": invalid_check(f"{BLUEPRINT_FILE} is not a plain file (a symbolic link?): nebula reads "
+                                                "only real files of the repository")}
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as error:
+        return {**entry, "check": invalid_check(f"cannot read {BLUEPRINT_FILE}: {error}")}
+    return {**entry, "check": check_blueprint(text, repository_services(clone))}
+
+
+def plan_tokens(plan, config):
+    """The tokens the servers of the .mcp.json of the repository reference, with what its Blueprint says of each, then
+    those its Blueprint declares that no server references: the review asks for their values, never shown again."""
+    check = (plan["blueprint"] or {}).get("check") or {}
+    declared = {token["name"]: token["description"] for token in ((check.get("blueprint") or {}).get("mcp_tokens") or [])}
+    servers = {}
+    for server in plan["mcp_servers"]:
+        for name in server["variables"]:
+            if MCP_TOKEN_NAME.fullmatch(name):
+                servers.setdefault(name, []).append(server["name"])
+    try:
+        global_tokens = read_tokens(config)
+    except NebulaError:
+        global_tokens = {}
+    names = list(servers) + [name for name in declared if name not in servers]
+    return [{"name": name, "description": declared.get(name), "servers": servers.get(name, []),
+             "global": name in global_tokens} for name in names]
 
 
 def plan_install(name, as_json, config):
@@ -7702,7 +7778,7 @@ def plan_install(name, as_json, config):
             "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
             "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
             "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
-            "mcp_servers": [], "skills": [], "errors": []}
+            "mcp_servers": [], "skills": [], "errors": [], "blueprint": None, "mcp_tokens": []}
     if plan["installable"]:
         with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
             clone = pathlib.Path(temporary) / "repository"
@@ -7713,6 +7789,7 @@ def plan_install(name, as_json, config):
             commit = run("git", "-C", str(clone), "rev-parse", "HEAD")
             plan["commit"] = commit.stdout.strip() if commit.returncode == 0 else None
             plan.update(inspect_repository(clone, url, plan["commit"] or plan["default_branch"] or "HEAD"))
+            plan["mcp_tokens"] = plan_tokens(plan, config)
     if as_json:
         print(json.dumps(plan, indent=2))
         return
@@ -7741,6 +7818,29 @@ def print_plan(plan):
         print(f"Skill {skill['name']}: {skill['error'] or skill['description'] or '-'}")
     for error in plan["errors"]:
         print(f"Unread: {error}")
+    print_plan_blueprint(plan)
+
+
+def print_plan_blueprint(plan):
+    entry = plan["blueprint"]
+    if entry is None:
+        print("Blueprint: none, installed bare")
+    else:
+        check = entry["check"]
+        print(f"Blueprint: {entry['url']}, " + ("valid" if check["valid"] else
+                                                'invalid: install it bare, with {"blueprint": false} on stdin'))
+        for line in describe_check(check):
+            print(f"  {line}")
+        for variable in (check["blueprint"] or {}).get("env", []):
+            mode = {"provide": "to give on stdin", "generate": "generated",
+                    "default": f"default {variable['default']}"}[variable["mode"]]
+            print(f"  Variable {variable['name']}: {mode}"
+                  + (f" ({variable['description'].strip()})" if variable["description"] else ""))
+    for token in plan["mcp_tokens"]:
+        print(f"MCP token {token['name']}: " + (f"for {', '.join(token['servers'])}" if token["servers"]
+                                               else "referenced by no MCP server, never kept")
+              + ("; a global one exists" if token["global"] else "")
+              + (f" ({token['description'].strip()})" if token["description"] else ""))
 
 
 def check_selected_servers(value):
@@ -7749,10 +7849,50 @@ def check_selected_servers(value):
     return list(dict.fromkeys(value))
 
 
+def check_selected_blueprint(value):
+    if not isinstance(value, bool):
+        raise NebulaError("blueprint of the selection must be true (installed with its Blueprint) or false (bare)")
+    return value
+
+
+def check_selected_env(value):
+    """The values of the variables of the selection: never printed, even in an error."""
+    if not isinstance(value, dict):
+        raise NebulaError("env of the selection must be a JSON object: the value of each variable by its name")
+    for name, given in value.items():
+        check_env_name(name)
+        if not isinstance(given, str):
+            raise NebulaError(f"the value of the variable {name} must be a string")
+        if any(character in given for character in "\n\r\0"):
+            raise NebulaError(f"the value of the variable {name} holds a line break: a value of the .env is one line")
+    return dict(value)
+
+
+def check_selected_tokens(value):
+    """The MCP tokens of the selection: never printed, even in an error."""
+    if not isinstance(value, dict):
+        raise NebulaError("mcp_tokens of the selection must be a JSON object: the value of each token by its name")
+    for name, given in value.items():
+        if not MCP_TOKEN_NAME.fullmatch(name):
+            raise NebulaError(f"invalid token name '{name}': a token of Nebula is named {MCP_TOKEN_PREFIX}…, in "
+                              "capitals, digits and _")
+        if not isinstance(given, str) or given == "":
+            raise NebulaError(f"the value of the token {name} must be a string, not empty")
+        if any(character in given for character in "\n\r\0"):
+            raise NebulaError(f"the value of the token {name} holds a new line or a NUL: an environment file cannot "
+                              "hold it")
+    return dict(value)
+
+
 # The keys of the selection nebula proto install --accept reads on stdin, each with its check and its value when left
 # out; the secret ones are never saved with the installation, and are given again to run their step again.
-SELECTION_KEYS = {"mcp_servers": (check_selected_servers, list)}
-SECRET_SELECTION_KEYS = ()
+SELECTION_KEYS = {
+    "mcp_servers": (check_selected_servers, list),
+    "blueprint": (check_selected_blueprint, lambda: True),
+    "env": (check_selected_env, dict),
+    "mcp_tokens": (check_selected_tokens, dict),
+}
+SECRET_SELECTION_KEYS = ("env", "mcp_tokens")
 
 
 def default_selection():
@@ -7794,6 +7934,7 @@ def install_clone(installation):
     forget_privileged(installation.proto, config)
     forget_limit(installation.proto, config)
     forget_oom_kills(installation.proto, config)
+    forget_proto_tokens(installation.proto, config)
     result = run("gh", "repo", "clone", installation.repository, str(folder), env=read_environment(config))
     if result.returncode != 0:
         raise NebulaError(f"could not clone {installation.repository} into {folder}: {result.stderr.strip()}")
@@ -7811,6 +7952,84 @@ def install_folder(installation):
 def install_trust(installation):
     trust_folder(installation.folder)
     return f"Trusted {installation.folder} for Claude (ADR 0012)"
+
+
+# Why the value of a variable or of a token is asked again: nebula never keeps one with the installation.
+NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again"
+
+
+def install_env(installation):
+    """Writes the variables the Blueprint of the Proto declares in its .env, through the throwaway container, kept out
+    of git: the value given in the selection, else the one the .env of the repository already has, else its default or
+    a random value. A variable to provide without a value fails the step. Bare, or without a Blueprint, writes nothing.
+    Never a value in its message."""
+    folder, proto, config = installation.folder, installation.proto, installation.config
+    given = installation.selection["env"]
+    if not installation.selection["blueprint"]:
+        return "Installed without its Blueprint: no variable written"
+    text, digest = read_proto_file(folder, BLUEPRINT_FILE)
+    if digest == "none":
+        if given:
+            raise NebulaError(f"{proto} has no Blueprint: it declares no variable, give none in env of the selection")
+        return "No Blueprint: no variable written"
+    check = check_blueprint(text)
+    if not check["valid"]:
+        first = check["errors"][0]
+        where = f"line {first['line']}: " if first["line"] else ""
+        raise NebulaError(f"the Blueprint of {proto} is invalid ({where}{first['message']}): fix it on GitHub and "
+                          "install the repository again, or install the Proto without its Blueprint: run this step "
+                          'again with {"blueprint": false} on stdin')
+    declared = {variable["name"]: variable for variable in check["blueprint"]["env"]}
+    unknown = [name for name in given if name not in declared]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no variable {unknown[0]}: give only those it declares")
+    env_text, env_digest = read_proto_file(folder, ENV_FILE)
+    present = env_variables(env_text)
+    missing = [name for name, variable in declared.items()
+               if variable["mode"] == "provide" and name not in given and not present.get(name)]
+    if missing:
+        raise NebulaError(f"the Blueprint of {proto} asks for the value of {', '.join(missing)}: give it in env of the "
+                          f"selection; {NEVER_SAVED}")
+    if not declared:
+        return "Its Blueprint declares no variable: none written"
+    written = []
+    for name, variable in declared.items():
+        if name in given:
+            value, origin = given[name], "given"
+        elif present.get(name):
+            value, origin = present[name], "kept"
+        elif variable["mode"] == "default":
+            value, origin = variable["default"], "default"
+        else:
+            value, origin = generated_value(), "generated"
+        env_text = with_variable(env_text, name, value)
+        written.append(f"{name} ({origin})")
+    write_proto_file(folder, ENV_FILE, env_text, env_digest, config, exclude=True)
+    return f"Wrote {len(written)} variables in {folder / ENV_FILE}, kept out of git: {', '.join(written)}"
+
+
+def install_mcp_tokens(installation):
+    """Keeps the MCP tokens of the selection in the tokens of the Proto (ADR 0022): its enclosure, its code-server and
+    its Pulses alone get them. Each must be referenced by a server of its .mcp.json. Never a value in its message."""
+    proto, config = installation.proto, installation.config
+    given = installation.selection["mcp_tokens"]
+    referenced = referenced_tokens(config, proto)
+    if referenced is None:
+        raise NebulaError(f"cannot read the {MCP_PROJECT_FILE} of {proto} (no JSON object, or a symbolic link): fix it "
+                          "on GitHub, then run this step again")
+    unknown = [name for name in given if name not in referenced]
+    if unknown:
+        raise NebulaError(f"no MCP server of the {MCP_PROJECT_FILE} of {proto} references the token {unknown[0]}: "
+                          "give only the tokens its servers reference")
+    if given:
+        with config_lock(config):
+            write_tokens({**read_tokens(config, proto), **given}, config, proto)
+    missing = sorted(referenced - set(proto_tokens(config, proto)))
+    done = f"Kept the MCP tokens {', '.join(sorted(given))} for {proto} alone" if given else "No MCP token given"
+    if missing:
+        return (f"{done}; missing: {', '.join(missing)}, to set in the Configurations of {proto}, where their servers "
+                "show them missing")
+    return done
 
 
 def install_mcp_servers(installation):
@@ -7864,8 +8083,10 @@ INSTALL_STEPS = (
     InstallStep("clone", (), install_clone),
     InstallStep("folder", ("clone",), install_folder),
     InstallStep("trust", ("clone",), install_trust),
+    InstallStep("env", ("folder",), install_env),
+    InstallStep("mcp-tokens", ("clone",), install_mcp_tokens),
     InstallStep("mcp-servers", ("folder",), install_mcp_servers),
-    InstallStep("session", ("folder", "trust", "mcp-servers"), install_session),
+    InstallStep("session", ("folder", "trust", "env", "mcp-tokens", "mcp-servers"), install_session),
 )
 INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
 
