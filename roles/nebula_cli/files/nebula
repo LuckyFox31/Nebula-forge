@@ -76,8 +76,9 @@
                                  install it as a Proto: its folder cloned from the existing repository, given to
                                  the containers, trusted, the variables of its Blueprint in its .env, the MCP tokens
                                  of the selection its own, the MCP servers of the selection approved, its Claude
-                                 session started; reads the selection in JSON on stdin, values included, never
-                                 saved; prints the result step by step, each written in Activity with the origin
+                                 session started, the Pulsars of its Blueprint created, paused unless ticked, and
+                                 a request of a Privileged Proto when it asks for one, never granted; reads the
+                                 selection in JSON on stdin, values included, never saved; prints the result step by step, each written in Activity with the origin
                                  blueprint (spec #174)
     nebula proto install <name> --accept --retry <step> [--json]
                                  run a failed step of the installation again, then those that waited for it
@@ -256,6 +257,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -3688,15 +3690,15 @@ def remove_timer(proto, name):
     systemctl("daemon-reload")
 
 
-def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
-    """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude."""
+def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify, enabled=True):
+    """A Pulsar as its file holds it, once checked: a shell command, or a prompt for claude; paused unless enabled."""
     if kind == "shell":
         if max_turns is not None or model is not None:
             raise NebulaError("--model and --max-turns are only for a claude Pulsar, given --claude <prompt>")
         if not text.strip():
             raise NebulaError("empty command: give the command of the Pulsar with --shell")
         return {"name": name, "kind": "shell", "command": text, "schedule": schedule,
-                "modify": modify, "timeout": timeout, "enabled": True}
+                "modify": modify, "timeout": timeout, "enabled": enabled}
     model = DEFAULT_MODEL if model is None else model
     if model not in MODELS:
         raise NebulaError(f"unknown model '{model}': use {', '.join(MODELS)}")
@@ -3709,7 +3711,7 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify):
         raise NebulaError("empty prompt: give the prompt of the Pulsar with --claude")
     return {"name": name, "kind": "claude", "prompt": text, "schedule": schedule, "modify": modify,
             "timeout": timeout, "max_turns": DEFAULT_MAX_TURNS if max_turns is None else max_turns,
-            "model": model, "enabled": True}
+            "model": model, "enabled": enabled}
 
 
 def check_modify(pulsar, folder, config):
@@ -3725,10 +3727,12 @@ def pulsar_text(pulsar):
     return pulsar["command"] if pulsar["kind"] == "shell" else pulsar["prompt"]
 
 
-def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+def add_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config, enabled=True):
+    """Creates a Pulsar and its timer, started unless paused (enabled False); returns the Pulsar and when its next
+    Pulse comes. Prints nothing."""
     folder = existing_proto(proto, config)
     check_pulsar_name(name)
-    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify)
+    pulsar = new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify, enabled)
     check_modify(pulsar, folder, config)
     next_elapse = check_schedule(schedule)
     with pulsars_lock(config):
@@ -3745,6 +3749,11 @@ def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, 
             shutil.rmtree(schedule_dropin(proto, name).parent, ignore_errors=True)
             run("systemctl", "--user", "daemon-reload")
             raise NebulaError(f"could not start the timer of the Pulsar: {error}\nThe Pulsar was not created") from None
+    return pulsar, next_elapse
+
+
+def create_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config):
+    pulsar, next_elapse = add_pulsar(proto, name, kind, text, schedule, timeout, max_turns, model, modify, config)
     print(f"Created the Pulsar {name} of {proto}: {describe_pulsar(pulsar)}, on {schedule}")
     if modify:
         print(f"Its changes come as a draft pull request from the branch {pulsar_branch(name)}")
@@ -7366,15 +7375,16 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "status": "installable",               as nebula proto repositories --json gives it
    "reason": null,
    "installable": true,
-   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"],
+   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "pulsars", "privileged"],
                                           the steps of --accept, in their order
-   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}},
+   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}, "pulsars": []},
                                           the selection --accept takes when given nothing: none of the sensitive
                                           elements, each to tick
    "blueprint": {"path": "nebula.blueprint.yml",
                  "url": "https://github.com/my-protos/shop/blob/0123abcd.../nebula.blueprint.yml",
                  "check": {...}},         as nebula proto blueprint show --json gives it (nebula proto blueprint
-                                          --help), its Previews checked against the services of its compose file;
+                                          --help), its Previews checked against the services of its compose file,
+                                          the schedule of each Pulsar by systemd, in the time zone of the server;
                                           null without a Blueprint. Invalid, the Proto is installed bare or not at all
    "mcp_tokens": [{"name": "NEBULA_MCP_LINEAR",
                    "description": "...",  as its Blueprint declares it; null otherwise
@@ -7398,8 +7408,11 @@ The selection --accept reads on stdin, as JSON; a key left out takes its value o
    "blueprint": true,                     false installs the Proto bare: its Blueprint is not read
    "env": {"DATABASE_URL": "..."},        the values of the variables of its Blueprint: required for each to provide,
                                           over its default otherwise; one to generate is random unless given
-   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."}}
+   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."},
                                           the tokens of the servers of its .mcp.json, the Proto's alone (ADR 0022)
+   "pulsars": ["nightly"]}                the Pulsars of its Blueprint to enable: the others are created paused
+A privileged key of its Blueprint makes one request of a Privileged Proto, with its reason and the origin blueprint,
+which waits for the owner in the Observatory: an installation never grants it (ADR 0030).
 env and mcp_tokens are never saved, printed nor written in Activity: to run their step again, give them again.
 
 The result --accept --json prints, also that of each Proto in nebula proto repositories --json:
@@ -7744,7 +7757,7 @@ def repository_blueprint(clone, url, commit):
         text = path.read_text(errors="replace")
     except OSError as error:
         return {**entry, "check": invalid_check(f"cannot read {BLUEPRINT_FILE}: {error}")}
-    return {**entry, "check": check_blueprint(text, repository_services(clone))}
+    return {**entry, "check": check_blueprint(text, repository_services(clone), check_schedules=True)}
 
 
 def plan_tokens(plan, config):
@@ -7855,6 +7868,12 @@ def check_selected_blueprint(value):
     return value
 
 
+def check_selected_pulsars(value):
+    if not isinstance(value, list) or not all(isinstance(name, str) and NAME_PATTERN.fullmatch(name) for name in value):
+        raise NebulaError("pulsars of the selection must be a JSON array of names of Pulsars: those to enable")
+    return list(dict.fromkeys(value))
+
+
 def check_selected_env(value):
     """The values of the variables of the selection: never printed, even in an error."""
     if not isinstance(value, dict):
@@ -7891,6 +7910,7 @@ SELECTION_KEYS = {
     "blueprint": (check_selected_blueprint, lambda: True),
     "env": (check_selected_env, dict),
     "mcp_tokens": (check_selected_tokens, dict),
+    "pulsars": (check_selected_pulsars, list),
 }
 SECRET_SELECTION_KEYS = ("env", "mcp_tokens")
 
@@ -8068,6 +8088,79 @@ def install_session(installation):
     return f"Started its Claude session: '{installation.proto}' in the Claude app"
 
 
+def installed_blueprint(installation):
+    """The Blueprint of the Proto installed, as check_blueprint reads it from its folder; None when installed bare or
+    without one. An invalid one fails the step, as it fails the step env."""
+    if not installation.selection["blueprint"]:
+        return None
+    text, digest = read_proto_file(installation.folder, BLUEPRINT_FILE)
+    if digest == "none":
+        return None
+    check = check_blueprint(text)
+    if not check["valid"]:
+        first = check["errors"][0]
+        where = f"line {first['line']}: " if first["line"] else ""
+        raise NebulaError(f"the Blueprint of {installation.proto} is invalid ({where}{first['message']}): fix it on "
+                          "GitHub and install the repository again, or install the Proto without its Blueprint: run "
+                          'this step again with {"blueprint": false} on stdin')
+    return check["blueprint"]
+
+
+def install_pulsars(installation):
+    """Creates the Pulsars of the Blueprint with their schedule, paused unless the selection ticks them: none runs
+    before the owner has read it. A Pulsar of that name already there is kept as it is."""
+    proto, config = installation.proto, installation.config
+    chosen = installation.selection["pulsars"]
+    blueprint = installed_blueprint(installation)
+    declared = [] if blueprint is None else blueprint["pulsars"]
+    names = [pulsar["name"] for pulsar in declared]
+    unknown = [name for name in chosen if name not in names]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no Pulsar {unknown[0]}: tick only those it declares")
+    if not declared:
+        return "No Pulsar in its Blueprint: none created" if blueprint is not None else "No Blueprint: no Pulsar created"
+    existing = {pulsar["name"] for pulsar in read_pulsars(proto, config)}
+    done, failed = [], []
+    for pulsar in declared:
+        name = pulsar["name"]
+        if name in existing:
+            done.append(f"{name} (kept)")
+            continue
+        enabled = name in chosen
+        try:
+            add_pulsar(proto, name, pulsar["kind"], pulsar_text(pulsar), pulsar["schedule"], DEFAULT_TIMEOUT, None,
+                       None, False, config, enabled=enabled)
+        except NebulaError as error:
+            failed.append(f"{name}: {str(error).splitlines()[0]}")
+            continue
+        done.append(f"{name} ({'enabled' if enabled else 'paused'})")
+    created = f"Created the Pulsars {', '.join(done)}" if done else "Created no Pulsar"
+    if failed:
+        raise NebulaError(f"{created}; could not create {'; '.join(failed)}: fix the Blueprint on GitHub or create them "
+                          "from the Observatory, then run this step again")
+    return created
+
+
+def install_privileged(installation):
+    """Asks for the Proto to become a Privileged Proto, with the reason of its Blueprint and the origin blueprint: the
+    request waits for the owner, in the Observatory with the password (ADR 0030). Never granted here."""
+    proto, config = installation.proto, installation.config
+    blueprint = installed_blueprint(installation)
+    if blueprint is None or blueprint["privileged"] is None:
+        return "Its Blueprint asks for no Privileged Proto" if blueprint is not None else "No Blueprint: nothing asked"
+    reason = blueprint["privileged"]["reason"]
+    state = read_privileged(config)
+    if proto in state["privileged"]:
+        return f"{proto} is a Privileged Proto already: nothing asked"
+    request = state["requests"].get(proto)
+    if request is not None and request.get("reason") == reason:
+        return f"A request to make {proto} a Privileged Proto waits already for the owner, in the Observatory"
+    with contextlib.redirect_stdout(io.StringIO()):
+        privileged_action("request", proto, reason, BLUEPRINT_ORIGIN, config)
+    return (f"Asked for {proto} to become a Privileged Proto: the request waits for the owner, who approves or refuses "
+            "it in the Observatory, with the password")
+
+
 class InstallStep(typing.NamedTuple):
     """A step of nebula proto install: named, run in this order once those it requires are done, and safe to run
     again after it failed."""
@@ -8078,7 +8171,8 @@ class InstallStep(typing.NamedTuple):
 
 
 # The steps of an installation, in their order. Each writes its result in Activity as install-<name>. What a session
-# reads (the .env, the tokens of its MCP servers, their approval) is written before it starts.
+# reads (the .env, the tokens of its MCP servers, their approval) is written before it starts. The Pulsars and the
+# request of a Privileged Proto wait for env, which reads the Blueprint first: an invalid one fails it alone.
 INSTALL_STEPS = (
     InstallStep("clone", (), install_clone),
     InstallStep("folder", ("clone",), install_folder),
@@ -8087,6 +8181,8 @@ INSTALL_STEPS = (
     InstallStep("mcp-tokens", ("clone",), install_mcp_tokens),
     InstallStep("mcp-servers", ("folder",), install_mcp_servers),
     InstallStep("session", ("folder", "trust", "env", "mcp-tokens", "mcp-servers"), install_session),
+    InstallStep("pulsars", ("folder", "env"), install_pulsars),
+    InstallStep("privileged", ("clone", "env"), install_privileged),
 )
 INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
 
