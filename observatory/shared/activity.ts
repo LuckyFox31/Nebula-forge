@@ -189,6 +189,8 @@ export const INSTALL_ACTIONS = [
   "install-clone",
   "install-folder",
   "install-trust",
+  "install-env",
+  "install-mcp-tokens",
   "install-mcp-servers",
   "install-session",
 ] as const satisfies readonly `install-${InstallStepName}`[];

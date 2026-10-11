@@ -106,6 +106,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "install-clone": "install",
   "install-folder": "install",
   "install-trust": "install",
+  "install-env": "install",
+  "install-mcp-tokens": "install",
   "install-mcp-servers": "install",
   "install-session": "install",
 };

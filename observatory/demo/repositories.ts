@@ -1,10 +1,16 @@
-import { INSTALL_STEPS, type InstallPlan, type InstallResult, type InstallStepName, type Repository, type RepositoryStatus } from "../shared/repositories.ts";
+import { randomInt } from "node:crypto";
+import type { BlueprintCheck } from "../shared/blueprint.ts";
+import { ENV_NAME, isEnvValue } from "../shared/env.ts";
+import { TOKEN_NAME } from "../shared/mcp.ts";
+import { INSTALL_STEPS, type InstallPlan, type InstallResult, type InstallSelection, type InstallStepName, type PlanToken, type Repository, type RepositoryStatus } from "../shared/repositories.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
 // The repositories of the organization of the Protos in the demo, as nebula proto repositories lists them, and what each
-// brings to its installation, as nebula proto install --plan reads it (spec #174). An installation creates the Proto and
-// runs its steps; the step a repository names fails once, to show a step run again.
+// brings to its installation, as nebula proto install --plan reads it (spec #174): journal has a valid Blueprint, recipes
+// an invalid one, kanban one of a newer version. An installation creates the Proto and runs its steps, writing the .env
+// and the MCP tokens of the selection, never kept with the installation; the step a repository names fails once, to show
+// a step run again.
 
 const ORGANIZATION = "nebula-protos";
 const GITHUB = `https://github.com/${ORGANIZATION}`;
@@ -16,8 +22,27 @@ export interface DemoRepository {
   description: string | null;
   archived: boolean;
   brings: Pick<InstallPlan, "claude_md" | "hooks" | "plugins" | "marketplaces" | "mcp_servers" | "skills" | "errors">;
+  /** The check of its Blueprint; absent without one. */
+  blueprint?: BlueprintCheck;
   /** The step that fails the first time it runs; absent for none. */
   fails?: InstallStepName;
+}
+
+/** A check of a Blueprint, valid unless errors are given. */
+function blueprintCheck(fields: Partial<Omit<BlueprintCheck, "blueprint">> & { blueprint?: Partial<NonNullable<BlueprintCheck["blueprint"]>> }): BlueprintCheck {
+  const errors = fields.errors ?? [];
+  const version = fields.version ?? 1;
+  return {
+    valid: errors.length === 0,
+    version,
+    newer: version > 1,
+    errors,
+    ignored: fields.ignored ?? [],
+    blueprint:
+      errors.length > 0
+        ? null
+        : { version, env: [], mcp_tokens: [], previews: [], pulsars: [], memory_max: null, privileged: null, ...fields.blueprint },
+  };
 }
 
 const NOTHING: DemoRepository["brings"] = { claude_md: null, hooks: [], plugins: [], marketplaces: [], mcp_servers: [], skills: [], errors: [] };
@@ -42,14 +67,49 @@ export function seedRepositories(names: string[]): DemoRepository[] {
           { file: ".claude/settings.json", name: "mattpocock", repository: "mattpocock/skills", ref: null, source: { source: "github", repo: "mattpocock/skills" } },
         ],
         mcp_servers: [
-          { name: "linear", config: { type: "http", url: "https://mcp.linear.app/mcp" }, variables: [], error: null },
+          {
+            name: "linear",
+            config: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${NEBULA_MCP_LINEAR}" } },
+            variables: ["NEBULA_MCP_LINEAR"],
+            error: null,
+          },
           { name: "sqlite", config: { type: "stdio", command: "npx", args: ["-y", "mcp-server-sqlite", "journal.db"] }, variables: [], error: null },
         ],
         skills: [{ name: "write-note", description: "Writes a note in the house style.", path: ".claude/skills/write-note", error: null }],
       },
+      blueprint: blueprintCheck({
+        blueprint: {
+          env: [
+            { name: "SEARCH_API_KEY", description: "A key of the search service, from its dashboard.", mode: "provide", default: null },
+            { name: "SESSION_SECRET", description: null, mode: "generate", default: null },
+            { name: "PORT", description: "The port the server listens on.", mode: "default", default: "4000" },
+          ],
+          mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A personal key of Linear, to read the issues of the journal." }],
+          previews: [{ service: "web", port: 4000, subdomain: "journal" }],
+        },
+      }),
     },
-    { name: "kanban", description: "A kanban board for the family", archived: false, brings: NOTHING, fails: "session" },
-    { name: "recipes", description: null, archived: false, brings: { ...NOTHING, claude_md: { path: "CLAUDE.md", url: `${GITHUB}/recipes/blob/${COMMIT}/CLAUDE.md` } } },
+    {
+      name: "kanban",
+      description: "A kanban board for the family",
+      archived: false,
+      brings: NOTHING,
+      fails: "session",
+      blueprint: blueprintCheck({
+        version: 2,
+        ignored: [{ line: 2, key: "guests" }],
+        blueprint: { env: [{ name: "BOARD_SECRET", description: null, mode: "generate", default: null }] },
+      }),
+    },
+    {
+      name: "recipes",
+      description: null,
+      archived: false,
+      brings: { ...NOTHING, claude_md: { path: "CLAUDE.md", url: `${GITHUB}/recipes/blob/${COMMIT}/CLAUDE.md` } },
+      blueprint: blueprintCheck({
+        errors: [{ line: 7, key: "previews[0].service", message: "previews[0].service: no service api in the compose file of the Proto: it has web" }],
+      }),
+    },
     { name: "Old_Site", description: "The site of 2019", archived: false, brings: NOTHING },
     { name: "legacy-api", description: "Replaced by atlas", archived: true, brings: NOTHING },
   ];
@@ -126,13 +186,31 @@ export function planInstall(state: DemoState, name: string): InstallPlan {
     reason,
     installable,
     steps: [...INSTALL_STEPS],
-    selection: { mcp_servers: [] },
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} },
     ...(installable ? repository.brings : NOTHING),
+    blueprint: installable && repository.blueprint ? { path: "nebula.blueprint.yml", url: `${GITHUB}/${name}/blob/${COMMIT}/nebula.blueprint.yml`, check: repository.blueprint } : null,
+    mcp_tokens: installable ? planTokens(state, repository) : [],
   };
 }
 
-/** The selection read on stdin, checked as the real CLI checks it. */
-function readSelection(input: string): { mcp_servers?: string[] } {
+/** The tokens its MCP servers reference, then those its Blueprint declares alone, as the real CLI lists them. */
+function planTokens(state: DemoState, repository: DemoRepository): PlanToken[] {
+  const declared = repository.blueprint?.blueprint?.mcp_tokens ?? [];
+  const servers = new Map<string, string[]>();
+  for (const server of repository.brings.mcp_servers) {
+    for (const variable of server.variables) if (TOKEN_NAME.test(variable)) servers.set(variable, [...(servers.get(variable) ?? []), server.name]);
+  }
+  const names = [...servers.keys(), ...declared.map((token) => token.name).filter((name) => !servers.has(name))];
+  return names.map((name) => ({
+    name,
+    description: declared.find((token) => token.name === name)?.description ?? null,
+    servers: servers.get(name) ?? [],
+    global: name in (state.tokens[""] ?? {}),
+  }));
+}
+
+/** The selection read on stdin, checked as the real CLI checks it: never a value in a refusal. */
+function readSelection(input: string): Partial<InstallSelection> {
   if (!input.trim()) return {};
   let given: unknown;
   try {
@@ -141,16 +219,33 @@ function readSelection(input: string): { mcp_servers?: string[] } {
     throw new DemoError(`the selection read on stdin is no JSON: ${(error as Error).message}`);
   }
   if (typeof given !== "object" || given === null || Array.isArray(given)) throw new DemoError("the selection read on stdin must be a JSON object: see nebula proto install --help");
-  const unknown = Object.keys(given).find((key) => key !== "mcp_servers");
-  if (unknown) throw new DemoError(`unknown key ${unknown} in the selection: it takes mcp_servers`);
-  const servers = (given as { mcp_servers?: unknown }).mcp_servers;
+  const keys = ["mcp_servers", "blueprint", "env", "mcp_tokens"];
+  const unknown = Object.keys(given).find((key) => !keys.includes(key));
+  if (unknown) throw new DemoError(`unknown key ${unknown} in the selection: it takes ${keys.join(", ")}`);
+  const { mcp_servers: servers, blueprint, env, mcp_tokens: tokens } = given as Record<string, unknown>;
   if (servers !== undefined && !(Array.isArray(servers) && servers.every((server) => typeof server === "string"))) {
     throw new DemoError("mcp_servers of the selection must be a JSON array of names of MCP servers");
   }
-  return servers === undefined ? {} : { mcp_servers: servers as string[] };
+  if (blueprint !== undefined && typeof blueprint !== "boolean") throw new DemoError("blueprint of the selection must be true (installed with its Blueprint) or false (bare)");
+  if (env !== undefined) {
+    if (typeof env !== "object" || env === null || Array.isArray(env)) throw new DemoError("env of the selection must be a JSON object: the value of each variable by its name");
+    for (const [name, value] of Object.entries(env)) {
+      if (!ENV_NAME.test(name)) throw new DemoError(`invalid name of variable '${name}': letters, digits and _, not starting with a digit`);
+      if (typeof value !== "string") throw new DemoError(`the value of the variable ${name} must be a string`);
+      if (!isEnvValue(value)) throw new DemoError(`the value of the variable ${name} holds a line break: a value of the .env is one line`);
+    }
+  }
+  if (tokens !== undefined) {
+    if (typeof tokens !== "object" || tokens === null || Array.isArray(tokens)) throw new DemoError("mcp_tokens of the selection must be a JSON object: the value of each token by its name");
+    for (const [name, value] of Object.entries(tokens)) {
+      if (!TOKEN_NAME.test(name)) throw new DemoError(`invalid token name '${name}': a token of Nebula is named NEBULA_MCP_…, in capitals, digits and _`);
+      if (typeof value !== "string" || value === "") throw new DemoError(`the value of the token ${name} must be a string, not empty`);
+    }
+  }
+  return given as Partial<InstallSelection>;
 }
 
-const MESSAGES: Record<InstallStepName, (name: string) => string> = {
+const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens">, (name: string) => string> = {
   clone: (name) => `Cloned ${ORGANIZATION}/${name} into /home/dev/protos/${name}`,
   folder: (name) => `Gave /home/dev/protos/${name} to the containers`,
   trust: (name) => `Trusted /home/dev/protos/${name} for Claude (ADR 0012)`,
@@ -162,17 +257,71 @@ const REQUIRES: Record<InstallStepName, InstallStepName[]> = {
   clone: [],
   folder: ["clone"],
   trust: ["clone"],
+  env: ["folder"],
+  "mcp-tokens": ["clone"],
   "mcp-servers": ["folder"],
-  session: ["folder", "trust", "mcp-servers"],
+  session: ["folder", "trust", "env", "mcp-tokens", "mcp-servers"],
 };
+
+const NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again";
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** The step env, as the real CLI runs it: the variables of the Blueprint written in the .env of the Proto. */
+function installEnv(state: DemoState, repository: DemoRepository, selection: InstallSelection, now: number): string {
+  const name = repository.name;
+  if (!selection.blueprint) return "Installed without its Blueprint: no variable written";
+  const check = repository.blueprint;
+  if (!check) {
+    if (Object.keys(selection.env).length) throw new DemoError(`${name} has no Blueprint: it declares no variable, give none in env of the selection`);
+    return "No Blueprint: no variable written";
+  }
+  if (!check.valid || !check.blueprint) {
+    const first = check.errors[0]!;
+    throw new DemoError(
+      `the Blueprint of ${name} is invalid (${first.line ? `line ${first.line}: ` : ""}${first.message}): fix it on GitHub and install the repository again, or install the Proto without its Blueprint: run this step again with {"blueprint": false} on stdin`,
+    );
+  }
+  const declared = check.blueprint.env;
+  const unknown = Object.keys(selection.env).find((variable) => !declared.some((each) => each.name === variable));
+  if (unknown) throw new DemoError(`the Blueprint of ${name} declares no variable ${unknown}: give only those it declares`);
+  const missing = declared.filter((variable) => variable.mode === "provide" && !(variable.name in selection.env)).map((variable) => variable.name);
+  if (missing.length) throw new DemoError(`the Blueprint of ${name} asks for the value of ${missing.join(", ")}: give it in env of the selection; ${NEVER_SAVED}`);
+  if (declared.length === 0) return "Its Blueprint declares no variable: none written";
+  const written: string[] = [];
+  const variables: [string, string][] = declared.map((variable) => {
+    const given = selection.env[variable.name];
+    const origin = given !== undefined ? "given" : variable.mode === "default" ? "default" : "generated";
+    written.push(`${variable.name} (${origin})`);
+    const value = given ?? (variable.mode === "default" ? variable.default! : Array.from({ length: 32 }, () => ALPHABET[randomInt(ALPHABET.length)]).join(""));
+    return [variable.name, value];
+  });
+  state.env[name] = { variables, changed: now, restartNeeded: false };
+  if (!state.blueprints) state.blueprints = {};
+  state.blueprints[name] = check.blueprint;
+  return `Wrote ${written.length} variables in /home/dev/protos/${name}/.env, kept out of git: ${written.join(", ")}`;
+}
+
+/** The step mcp-tokens, as the real CLI runs it: the tokens of the selection, the Proto's alone. */
+function installTokens(state: DemoState, repository: DemoRepository, selection: InstallSelection): string {
+  const name = repository.name;
+  const referenced = new Set(repository.brings.mcp_servers.flatMap((server) => server.variables.filter((variable) => TOKEN_NAME.test(variable))));
+  const unknown = Object.keys(selection.mcp_tokens).find((token) => !referenced.has(token));
+  if (unknown) throw new DemoError(`no MCP server of the .mcp.json of ${name} references the token ${unknown}: give only the tokens its servers reference`);
+  const given = Object.keys(selection.mcp_tokens).sort();
+  if (given.length) state.tokens[name] = { ...state.tokens[name], ...selection.mcp_tokens };
+  const kept = { ...state.tokens[""], ...state.tokens[name] };
+  const missing = [...referenced].filter((token) => !(token in kept)).sort();
+  const done = given.length ? `Kept the MCP tokens ${given.join(", ")} for ${name} alone` : "No MCP token given";
+  return missing.length ? `${done}; missing: ${missing.join(", ")}, to set in the Configurations of ${name}, where their servers show them missing` : done;
+}
 
 /**
  * nebula proto install --accept, or --retry of a step: creates the Proto (create), then runs the steps; the one the
  * repository names fails the first time. Gives the result, which the demo CLI prints, with the exit status 7 when a step
  * failed.
  */
-export function install(state: DemoState, name: string, retry: string | undefined, input: string, create: (name: string) => void): InstallResult {
-  const selection = readSelection(input);
+export function install(state: DemoState, name: string, retry: string | undefined, input: string, now: number, create: (name: string) => void): InstallResult {
+  const selection: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, ...readSelection(input) };
   let result: InstallResult;
   let chosen: Set<string>;
   const repository = findRepository(state, name);
@@ -197,6 +346,8 @@ export function install(state: DemoState, name: string, retry: string | undefine
     if (saved.steps.find((step) => step.name === retry)?.status === "done") {
       throw new DemoError(`the step ${retry} of the installation of ${name} is done: nothing to run again`);
     }
+    // A step added since: it waits as the others.
+    saved.steps = INSTALL_STEPS.map((step) => saved.steps.find((each) => each.name === step) ?? { name: step, status: "pending", message: null, error: null });
     result = saved;
     chosen = new Set([retry, ...saved.steps.filter((step) => step.status === "pending" || step.status === "skipped").map((step) => step.name)]);
   }
@@ -209,7 +360,19 @@ export function install(state: DemoState, name: string, retry: string | undefine
     } else if (repository.fails === step.name && retry === undefined) {
       Object.assign(step, { status: "failed", message: null, error: `could not start the Claude session of ${name}: Job for claude-rc@${name}.service failed` });
     } else {
-      Object.assign(step, { status: "done", message: MESSAGES[step.name](name), error: null });
+      try {
+        let message: string;
+        if (step.name === "env") message = installEnv(state, repository, selection, now);
+        else if (step.name === "mcp-tokens") message = installTokens(state, repository, selection);
+        else message = MESSAGES[step.name](name);
+        if (step.name === "clone" && repository.brings.mcp_servers.length) {
+          state.mcp[name] = Object.fromEntries(repository.brings.mcp_servers.map((server) => [server.name, server.config]));
+        }
+        Object.assign(step, { status: "done", message, error: null });
+      } catch (error) {
+        if (!(error instanceof DemoError)) throw error;
+        Object.assign(step, { status: "failed", message: null, error: error.message });
+      }
     }
   }
   result.complete = result.steps.every((step) => step.status === "done");

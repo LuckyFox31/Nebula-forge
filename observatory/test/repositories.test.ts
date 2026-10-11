@@ -119,6 +119,28 @@ describe("the installation of a repository", () => {
     expect(activity.list(Date.now())).toEqual([]);
   });
 
+  it("gives the values of the variables and the MCP tokens on the input of the CLI alone, never in its arguments, the answer or Activity", async () => {
+    const secret = "postgres://notes:s3cr3t@db/notes";
+    const token = "lin_api_s3cr3t";
+    const selection = { mcp_servers: ["linear"], blueprint: true, env: { DATABASE_URL: secret }, mcp_tokens: { NEBULA_MCP_LINEAR: token } };
+    const session = await signIn();
+    const response = await install(session, { password: vector.password, selection });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(fake.installWritten()!)).toEqual(selection);
+    const seen = [JSON.stringify(fake.calls()), await response.text(), JSON.stringify(activity.list(Date.now()))].join("\n");
+    expect(seen).not.toContain(secret);
+    expect(seen).not.toContain(token);
+  });
+
+  it("gives the values asked again to run a step that takes them", async () => {
+    const session = await signIn();
+    const selection = { blueprint: true, env: { DATABASE_URL: "again" } };
+    const response = await install(session, { password: vector.password, step: "env", selection }, "/api/repositories/notes/install/retry");
+    expect(response.status).toBe(200);
+    expect(installCalls()).toEqual(["proto install --accept --json --retry=env -- notes"]);
+    expect(JSON.parse(fake.installWritten()!)).toEqual(selection);
+  });
+
   it("gives the result step by step when a step failed, and its message", async () => {
     const failed = installResult({
       complete: false,
