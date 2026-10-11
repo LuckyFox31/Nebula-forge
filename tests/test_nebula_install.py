@@ -17,7 +17,7 @@ import test_nebula_cli as cli_tests  # noqa: E402
 
 ORG = cli_tests.ORG
 INSTALL_INCOMPLETE_STATUS = 7
-STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"]
+STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "memory-limit", "compose", "previews"]
 
 
 def repository(name, archived=False):
@@ -42,6 +42,12 @@ class NebulaInstallTest(unittest.TestCase):
         """A repository of the organization: known to the API of GitHub, and cloned from a bare repository."""
         self.github.repositories.append(repository(name, archived))
         return self.add_skill_source(f"{ORG}/{name}", files or {"README.md": f"# {name}\n"})
+
+    def add_warden_socket(self, name):
+        """The socket of Docker the warden opens for the Proto once its folder exists: its compose file starts through it."""
+        socket = self.runtime / "nebula-warden" / name / "docker.sock"
+        socket.parent.mkdir(parents=True, exist_ok=True)
+        socket.touch()
 
     def install(self, name, selection=None, *options, **env):
         text = "" if selection is None else json.dumps(selection)
@@ -142,7 +148,7 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(plan["repository"], f"{ORG}/shop")
         self.assertEqual(plan["commit"], commit)
         self.assertEqual(plan["steps"], STEPS)
-        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}, "memory_max": True, "previews": True})
         self.assertEqual(plan["claude_md"], {"path": "CLAUDE.md", "url": f"https://github.com/{ORG}/shop/blob/{commit}/CLAUDE.md"})
         self.assertEqual(plan["hooks"], [
             {"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit|Write", "type": "command",
@@ -273,8 +279,9 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(self.statuses(result), {**{step: "done" for step in STEPS}, "session": "failed"})
         self.assertIn("--retry session", result.stderr)
         self.assertTrue((self.protos / "shop/.git").exists())
-        self.assertEqual(self.activity_entries()[-1]["result"], "failed")
-        self.assertIn("could not start the Claude session", self.activity_entries()[-1]["error"])
+        session = [entry for entry in self.activity_entries() if entry["action"] == "install-session"][-1]
+        self.assertEqual(session["result"], "failed")
+        self.assertIn("could not start the Claude session", session["error"])
 
         # Installed again, it is a Proto already.
         again = self.install("shop", {})
@@ -308,7 +315,7 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
         self.assertIn("systemctl --user enable --now claude-rc@shop.service", self.calls())
         self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"],
-                         {"mcp_servers": ["linear"], "blueprint": True})
+                         {"mcp_servers": ["linear"], "blueprint": True, "memory_max": True, "previews": True})
 
     def test_a_failed_clone_installs_nothing(self):
         self.github.repositories.append(repository("shop"))
@@ -380,6 +387,7 @@ previews:
     TOKEN = "lin_api_secret_token_value"
 
     def add_blueprint_repository(self, name="shop", blueprint=None, **files):
+        self.add_warden_socket(name)
         return self.add_repository(name, {"nebula.blueprint.yml": self.BLUEPRINT if blueprint is None else blueprint,
                                           ".mcp.json": self.MCP, "docker-compose.yml": "services:\n  web: {}\n",
                                           **files})
@@ -403,7 +411,7 @@ previews:
                          [("DATABASE_URL", "provide", None), ("SECRET_KEY", "generate", None), ("PORT", "default", "3000")])
         self.assertEqual(plan["mcp_tokens"], [{"name": "NEBULA_MCP_LINEAR", "description": "A key of Linear",
                                                "servers": ["linear"], "global": False}])
-        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}, "memory_max": True, "previews": True})
         # The services of the compose file read in the throwaway clone, never interpolated: it has no .env.
         self.assertTrue(any(call.startswith("docker compose config --no-interpolate") for call in self.calls()))
         self.no_temporary_left()
@@ -480,7 +488,7 @@ previews:
                             self.install_file("shop").read_text())
         self.assertNotIn(secret_key[0].split("=", 1)[1], result.stdout + "\n".join(self.raw_calls()))
         saved = json.loads(self.install_file("shop").read_text())["selection"]
-        self.assertEqual(saved, {"mcp_servers": ["linear"], "blueprint": True})
+        self.assertEqual(saved, {"mcp_servers": ["linear"], "blueprint": True, "memory_max": True, "previews": True})
         self.assertEqual([entry["action"] for entry in self.activity_entries()], [f"install-{step}" for step in STEPS])
 
     def test_an_invalid_blueprint_is_installed_bare_once_asked(self):
@@ -566,6 +574,223 @@ previews:
         self.assertFalse((self.mcp_proto_tokens / "shop.env").exists())
         message = {step["name"]: step for step in json.loads(result.stdout)["steps"]}["mcp-tokens"]["message"]
         self.assertIn("missing: NEBULA_MCP_LINEAR", message)
+
+    # --- nebula proto install: ceiling, compose and Previews (ticket #180) ----
+
+    RUNNING_BLUEPRINT = """\
+version: 1
+previews:
+  - service: web
+    port: 3000
+  - service: api
+    port: 8000
+memory_max: 2G
+"""
+
+    def add_running_repository(self, name="shop", blueprint=None):
+        """A repository whose Blueprint exposes two services of its compose file and suggests a ceiling of memory."""
+        compose = json.dumps({"name": name, "services": {"web": {"image": "nginx"}, "api": {"image": "api"}}})
+        return self.add_blueprint_repository(name, self.RUNNING_BLUEPRINT if blueprint is None else blueprint,
+                                             **{"fake-compose.json": compose})
+
+    def limits(self):
+        path = self.home / ".config/nebula/limits.json"
+        return json.loads(path.read_text())["memory"] if path.exists() else {}
+
+    def override(self, name="shop"):
+        path = self.protos / name / "compose.override.yml"
+        return path.read_text() if path.exists() else ""
+
+    def check(self, name, selection):
+        result = subprocess.run([sys.executable, cli_tests.CLI, "proto", "install", name, "--check", "--json"],
+                                input=json.dumps(selection), capture_output=True, text=True, cwd=self.root, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_plan_suggests_the_previews_and_the_ceiling_and_signals_a_subdomain_taken(self):
+        self.add_running_repository(blueprint=self.RUNNING_BLUEPRINT.replace(
+            "    port: 8000\n", "    port: 8000\n    subdomain: blog\n"))
+        self.add_proto("blog")
+        plan = self.plan("shop")
+        self.assertEqual(plan["steps"], STEPS)
+        self.assertEqual(plan["previews"], [
+            {"service": "web", "port": 3000, "subdomain": "shop", "subdomain_error": None},
+            {"service": "api", "port": 8000, "subdomain": "blog",
+             "subdomain_error": "'blog' is the name of the Proto blog, kept for its first Preview"},
+        ])
+        self.assertEqual((plan["memory_max"], plan["memory_max_error"]), ("2G", None))
+        text = self.nebula("proto", "install", "shop", "--plan").stdout
+        self.assertIn("Preview of web, port 3000, on the subdomain shop\n", text)
+        self.assertIn("the name of the Proto blog", text)
+        self.assertIn("Ceiling of memory suggested: 2G", text)
+
+        # A ceiling the server cannot give, and a reserved subdomain, the second Preview on <proto>-<service>.
+        self.add_running_repository(blueprint="version: 1\npreviews:\n  - service: web\n    subdomain: admin\n"
+                                              "  - service: api\nmemory_max: 64G\n")
+        plan = self.plan("shop")
+        self.assertIn("reserved", plan["previews"][0]["subdomain_error"])
+        self.assertEqual((plan["previews"][1]["subdomain"], plan["previews"][1]["subdomain_error"]), ("shop-api", None))
+        self.assertIn("more than the memory of the server", plan["memory_max_error"])
+
+    def test_plan_of_a_repository_without_a_valid_blueprint_suggests_nothing(self):
+        self.add_running_repository(blueprint="version: 1\npreviews:\n  - service: nope\n")
+        plan = self.plan("shop")
+        self.assertEqual((plan["previews"], plan["memory_max"], plan["memory_max_error"]), ([], None, None))
+
+    def test_installs_its_ceiling_starts_its_compose_through_the_warden_and_exposes_its_previews(self):
+        self.open_activity()
+        self.add_running_repository()
+        result = self.install("shop", {})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statuses(result), {step: "done" for step in STEPS})
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertIn("2G", steps["memory-limit"]["message"])
+        self.assertIn("https://shop.example.com", steps["previews"]["message"])
+        self.assertIn("https://shop-api.example.com", steps["previews"]["message"])
+
+        self.assertEqual(self.limits(), {"shop": 2 * 2**30})
+        folder = self.protos / "shop"
+        socket = self.runtime / "nebula-warden" / "shop" / "docker.sock"
+        ups = [call for call in self.raw_calls() if call.startswith("docker compose up --detach @")]
+        self.assertEqual(ups, [f"docker compose up --detach @ {os.path.realpath(folder)} via unix://{socket}"])
+        override = self.override()
+        self.assertIn("Host(`shop.example.com`)", override)
+        self.assertIn("Host(`shop-api.example.com`)", override)
+        self.assertIn("traefik.http.services.shop.loadbalancer.server.port=3000", override)
+        self.assertIn("traefik.http.services.shop-api.loadbalancer.server.port=8000", override)
+        self.assertIn("systemctl --user start --no-block nebula-guests-sync.service", self.calls())
+
+        # The ceiling, then the compose file, then the Previews; each in Activity, with the origin blueprint.
+        actions = [(entry["action"], entry["origin"]) for entry in self.activity_entries()]
+        self.assertIn(("memory-limit", "blueprint"), actions)
+        self.assertLess(actions.index(("memory-limit", "blueprint")), actions.index(("install-memory-limit", "blueprint")))
+        self.assertEqual([action for action, _ in actions if action.startswith("install-")],
+                         [f"install-{step}" for step in STEPS])
+
+    def test_the_selection_changes_or_refuses_the_ceiling(self):
+        self.add_running_repository()
+        self.add_running_repository("blog")
+        changed = self.install("shop", {"memory_max": "1G"})
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        refused = self.install("blog", {"memory_max": False})
+        self.assertEqual(refused.returncode, 0, refused.stderr)
+        self.assertEqual(self.limits(), {"shop": 2**30})
+        self.assertIn("default ceiling", {step["name"]: step for step in json.loads(refused.stdout)["steps"]}
+                      ["memory-limit"]["message"])
+
+    def test_exposes_only_the_previews_ticked_on_the_subdomain_given(self):
+        self.add_running_repository()
+        result = self.install("shop", {
+                                       "previews": [{"service": "api", "subdomain": "backend"}]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        override = self.override()
+        self.assertIn("Host(`backend.example.com`)", override)
+        self.assertNotIn("Host(`shop.example.com`)", override)
+
+        self.add_running_repository("blog")
+        none = self.install("blog", {"previews": []})
+        self.assertEqual(none.returncode, 0, none.stderr)
+        self.assertEqual(self.override("blog"), "")
+        self.assertIn("No Preview ticked", {step["name"]: step for step in json.loads(none.stdout)["steps"]}
+                      ["previews"]["message"])
+
+        self.add_running_repository("crm")
+        ghost = self.install("crm", {"previews": [{"service": "db"}]})
+        self.assertEqual(ghost.returncode, INSTALL_INCOMPLETE_STATUS)
+        self.assertIn("declares no Preview of db", {step["name"]: step for step in json.loads(ghost.stdout)["steps"]}
+                      ["previews"]["error"])
+
+    def test_refuses_a_subdomain_or_a_ceiling_nebula_would_refuse_before_anything(self):
+        self.add_running_repository()
+        self.add_proto("blog")
+        for selection, message in (
+                ({"previews": [{"service": "web", "subdomain": "admin"}]}, "reserved"),
+                ({"previews": [{"service": "web", "subdomain": "blog"}]}, "the Proto blog"),
+                ({"previews": [{"service": "web", "subdomain": "Shop!"}]}, "invalid subdomain"),
+                ({"previews": [{"service": "web", "subdomain": "x"}, {"service": "api", "subdomain": "x"}]},
+                 "also the subdomain of the Preview of"),
+                ({"previews": [{"service": "web"}, {"service": "web"}]}, "twice"),
+                ({"previews": "web"}, "previews of the selection must be"),
+                ({"memory_max": "64G"}, "more than the memory of the server"),
+                ({"memory_max": "100M"}, "too little"),
+                ({"memory_max": 4}, "memory_max of the selection must be")):
+            result = self.install("shop", selection)
+            self.assertEqual(result.returncode, 1, selection)
+            self.assertIn(message, result.stderr)
+        self.assertFalse((self.protos / "shop").exists())
+
+    def test_check_tells_which_subdomain_and_ceiling_would_be_refused(self):
+        self.add_proto("blog")
+        checked = self.check("shop", {"previews": [{"service": "web", "subdomain": "blog"}, {"service": "api"},
+                                                   {"service": "worker", "subdomain": "shop-worker"}],
+                                      "memory_max": "64G", "env": {"SECRET": "never-printed"}})
+        self.assertEqual(checked["proto"], "shop")
+        self.assertEqual([(preview["service"], preview["subdomain"]) for preview in checked["previews"]],
+                         [("web", "blog"), ("worker", "shop-worker")])
+        self.assertIn("the Proto blog", checked["previews"][0]["subdomain_error"])
+        self.assertIsNone(checked["previews"][1]["subdomain_error"])
+        self.assertIn("more than the memory", checked["memory_max_error"])
+        self.assertNotIn("never-printed", json.dumps(checked))
+        self.assertEqual(self.check("shop", {})["previews"], [])
+        self.assertIsNone(self.check("shop", {"memory_max": "1G"})["memory_max_error"])
+        # Nothing read on GitHub, nothing written.
+        self.assertEqual(self.github.requests, [])
+        self.assertFalse((self.protos / "shop").exists())
+
+    def test_a_failed_compose_leaves_the_proto_created_and_runs_again(self):
+        self.open_activity()
+        self.add_running_repository()
+        result = self.install("shop", {}, FAKE_COMPOSE_FAILS="failed to build web")
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual((steps["session"]["status"], steps["compose"]["status"], steps["previews"]["status"]),
+                         ("done", "failed", "skipped"))
+        self.assertIn("failed to build web", steps["compose"]["error"])
+        self.assertEqual(steps["previews"]["error"], "waits for the step compose")
+        self.assertIn("--retry compose", result.stderr)
+        self.assertTrue((self.protos / "shop/.git").exists())
+        self.assertEqual(self.override(), "")
+
+        retried = self.install("shop", None, "--retry", "compose")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
+        self.assertIn("Host(`shop.example.com`)", self.override())
+        installs = [entry["action"] for entry in self.activity_entries() if entry["action"].startswith("install-")]
+        self.assertEqual(installs[-2:], ["install-compose", "install-previews"])
+
+    def test_a_failed_exposure_runs_again_on_another_subdomain(self):
+        self.add_running_repository()
+        self.add_proto("blog", override="""\
+            services:
+              app:
+                labels:
+                  - "traefik.http.routers.shop-api.rule=Host(`shop-api.example.com`)"
+            """)
+        result = self.install("shop", {})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual((steps["compose"]["status"], steps["previews"]["status"]), ("done", "failed"))
+        self.assertIn("a Preview of blog", steps["previews"]["error"])
+        self.assertIn("exposed: web on https://shop.example.com", steps["previews"]["error"])
+
+        retried = self.install("shop", {"previews": [{"service": "web"}, {"service": "api", "subdomain": "shop-backend"}]},
+                               "--retry", "previews")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        override = self.override()
+        self.assertIn("Host(`shop.example.com`)", override)
+        self.assertIn("Host(`shop-backend.example.com`)", override)
+        self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"]["previews"],
+                         [{"service": "web", "subdomain": None}, {"service": "api", "subdomain": "shop-backend"}])
+
+    def test_a_bare_installation_leaves_its_compose_stopped_and_exposes_nothing(self):
+        self.add_running_repository()
+        result = self.install("shop", {"blueprint": False})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call.startswith("docker compose up") for call in self.calls()))
+        self.assertEqual((self.override(), self.limits()), ("", {}))
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertIn("left stopped", steps["compose"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

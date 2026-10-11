@@ -76,11 +76,15 @@
                                  install it as a Proto: its folder cloned from the existing repository, given to
                                  the containers, trusted, the variables of its Blueprint in its .env, the MCP tokens
                                  of the selection its own, the MCP servers of the selection approved, its Claude
-                                 session started; reads the selection in JSON on stdin, values included, never
-                                 saved; prints the result step by step, each written in Activity with the origin
-                                 blueprint (spec #174)
+                                 session started, its ceiling of memory set, its compose file started through the
+                                 warden, the Previews of the selection exposed; reads the selection in JSON on
+                                 stdin, values included, never saved; prints the result step by step, each written
+                                 in Activity with the origin blueprint (spec #174)
     nebula proto install <name> --accept --retry <step> [--json]
                                  run a failed step of the installation again, then those that waited for it
+    nebula proto install <name> --check [--json]
+                                 check the subdomains and the ceiling of memory of the selection read in JSON on
+                                 stdin against the state of Nebula, as the review does; changes nothing
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -256,6 +260,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -3052,21 +3057,25 @@ def forget_oom_kills(name, config):
             write_oom_state(state, config)
 
 
+def check_memory(memory, config):
+    """The size in bytes of the ceiling of memory of a Proto, once checked against the memory of the server."""
+    total = memory_total(config)
+    size = None if MEMORY_SHARE.fullmatch(memory.strip()) else parse_memory(memory, total)
+    if size is None:
+        raise NebulaError(f"{memory} is not a size of memory: give one such as 512M, 4G or 4GiB")
+    if size < MIN_PROTO_MEMORY:
+        raise NebulaError(f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
+                          f"{format_bytes(MIN_PROTO_MEMORY)} at least")
+    if total is not None and size > total:
+        raise NebulaError(f"{format_bytes(size)} is more than the memory of the server, {format_bytes(total)}")
+    return size
+
+
 def set_limit(proto, memory, origin, config):
     """Gives a Proto its own ceiling of memory, or the default one back (memory None)."""
     try:
         existing_proto(proto, config)
-        size = None
-        if memory is not None:
-            total = memory_total(config)
-            size = None if MEMORY_SHARE.fullmatch(memory.strip()) else parse_memory(memory, total)
-            if size is None:
-                raise NebulaError(f"{memory} is not a size of memory: give one such as 512M, 4G or 4GiB")
-            if size < MIN_PROTO_MEMORY:
-                raise NebulaError(f"{format_bytes(size)} is too little for a Proto: its enclosure needs "
-                                  f"{format_bytes(MIN_PROTO_MEMORY)} at least")
-            if total is not None and size > total:
-                raise NebulaError(f"{format_bytes(size)} is more than the memory of the server, {format_bytes(total)}")
+        size = None if memory is None else check_memory(memory, config)
         with limits_lock(config):
             limits = read_limits(config)
             if size is None:
@@ -7366,9 +7375,11 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "status": "installable",               as nebula proto repositories --json gives it
    "reason": null,
    "installable": true,
-   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"],
+   "steps": ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "memory-limit", "compose",
+             "previews"],
                                           the steps of --accept, in their order
-   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}},
+   "selection": {"mcp_servers": [], "blueprint": true, "env": {}, "mcp_tokens": {}, "memory_max": true,
+                 "previews": true},
                                           the selection --accept takes when given nothing: none of the sensitive
                                           elements, each to tick
    "blueprint": {"path": "nebula.blueprint.yml",
@@ -7391,6 +7402,15 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "mcp_servers": [{"name": "linear", "config": {...}, "variables": ["NEBULA_MCP_LINEAR"], "error": null}],
                                           the servers of its .mcp.json, approved only when ticked
    "skills": [{"name": "tdd", "description": "...", "path": ".claude/skills/tdd", "error": null}],
+   "previews": [{"service": "web", "port": 3000,
+                 "subdomain": "shop",     the subdomain its Blueprint suggests, else the name of the Proto for the
+                                          first Preview, <proto>-<service> after
+                 "subdomain_error": null}],
+                                          why nebula proto expose would refuse that subdomain: reserved, given to
+                                          another of its Previews, or taken by another Proto or its Previews; null
+                                          when free. Empty without a valid Blueprint
+   "memory_max": "4G",                    the ceiling of memory its Blueprint suggests; null without one
+   "memory_max_error": null,              why nebula proto limit would refuse it on this server; null otherwise
    "errors": []}                          what could not be read: a file that is no JSON, a symbolic link
 
 The selection --accept reads on stdin, as JSON; a key left out takes its value of "selection":
@@ -7398,8 +7418,15 @@ The selection --accept reads on stdin, as JSON; a key left out takes its value o
    "blueprint": true,                     false installs the Proto bare: its Blueprint is not read
    "env": {"DATABASE_URL": "..."},        the values of the variables of its Blueprint: required for each to provide,
                                           over its default otherwise; one to generate is random unless given
-   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."}}
+   "mcp_tokens": {"NEBULA_MCP_LINEAR": "..."},
                                           the tokens of the servers of its .mcp.json, the Proto's alone (ADR 0022)
+   "memory_max": true,                    true: the ceiling of memory its Blueprint suggests; false: refused, the
+                                          default ceiling of Nebula; else a size such as "4G", over it
+   "previews": [{"service": "web", "subdomain": "shop"}]}
+                                          true: every Preview of its Blueprint on its suggested subdomain; else those
+                                          to expose, each on the subdomain given, or its suggested one without
+--accept refuses, before any step, a subdomain or a ceiling of memory nebula would refuse: --check says which.
+Installed bare or without a Blueprint, its compose file is left stopped and no Preview is exposed.
 env and mcp_tokens are never saved, printed nor written in Activity: to run their step again, give them again.
 
 The result --accept --json prints, also that of each Proto in nebula proto repositories --json:
@@ -7766,6 +7793,55 @@ def plan_tokens(plan, config):
              "global": name in global_tokens} for name in names]
 
 
+def suggested_subdomains(proto, previews):
+    """The subdomain each Preview of a Blueprint is suggested on: its own, else the name of the Proto for the first, and
+    <proto>-<service> after, as nebula proto expose proposes."""
+    return {preview["service"]: preview["subdomain"] or (proto if index == 0 else f"{proto}-{preview['service']}")
+            for index, preview in enumerate(previews)}
+
+
+def preview_subdomain_error(proto, service, subdomain, chosen, config):
+    """Why nebula proto expose would refuse the subdomain of a Preview of the Proto installed (reserved, invalid, also
+    that of another of its Previews, or taken by another Proto or its Previews); None when it is free. chosen: the
+    services and subdomains of all the Previews of the installation."""
+    try:
+        check_label(subdomain, "subdomain")
+    except NebulaError as error:
+        return str(error)
+    others = [other for other, taken in chosen.items() if taken == subdomain and other != service]
+    if others:
+        return f"'{subdomain}' is also the subdomain of the Preview of {others[0]} in this installation"
+    if owner := subdomain_owner(subdomain, proto, config):
+        return f"'{subdomain}' is {owner}"
+    return None
+
+
+def memory_error(memory, config):
+    """Why the ceiling of memory would be refused on this server; None when it would not."""
+    try:
+        check_memory(memory, config)
+    except NebulaError as error:
+        return str(error)
+    return None
+
+
+def plan_settings(plan, config):
+    """What a valid Blueprint sets on the platform, checked against this Nebula: each Preview on its suggested
+    subdomain, with why it would be refused, and the ceiling of memory it suggests."""
+    check = (plan["blueprint"] or {}).get("check") or {}
+    blueprint = check.get("blueprint") if check.get("valid") else None
+    if blueprint is None:
+        return {"previews": [], "memory_max": None, "memory_max_error": None}
+    chosen = suggested_subdomains(plan["proto"], blueprint["previews"])
+    previews = [{"service": preview["service"], "port": preview["port"], "subdomain": chosen[preview["service"]],
+                 "subdomain_error": preview_subdomain_error(plan["proto"], preview["service"],
+                                                            chosen[preview["service"]], chosen, config)}
+                for preview in blueprint["previews"]]
+    memory = blueprint["memory_max"]
+    return {"previews": previews, "memory_max": memory,
+            "memory_max_error": memory_error(memory, config) if memory else None}
+
+
 def plan_install(name, as_json, config):
     """nebula proto install --plan: reads the repository in a throwaway clone and tells what installing it would
     bring. Changes nothing."""
@@ -7778,7 +7854,8 @@ def plan_install(name, as_json, config):
             "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
             "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
             "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
-            "mcp_servers": [], "skills": [], "errors": [], "blueprint": None, "mcp_tokens": []}
+            "mcp_servers": [], "skills": [], "errors": [], "blueprint": None, "mcp_tokens": [], "previews": [],
+            "memory_max": None, "memory_max_error": None}
     if plan["installable"]:
         with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
             clone = pathlib.Path(temporary) / "repository"
@@ -7790,6 +7867,7 @@ def plan_install(name, as_json, config):
             plan["commit"] = commit.stdout.strip() if commit.returncode == 0 else None
             plan.update(inspect_repository(clone, url, plan["commit"] or plan["default_branch"] or "HEAD"))
             plan["mcp_tokens"] = plan_tokens(plan, config)
+            plan.update(plan_settings(plan, config))
     if as_json:
         print(json.dumps(plan, indent=2))
         return
@@ -7841,6 +7919,15 @@ def print_plan_blueprint(plan):
                                                else "referenced by no MCP server, never kept")
               + ("; a global one exists" if token["global"] else "")
               + (f" ({token['description'].strip()})" if token["description"] else ""))
+    for preview in plan["previews"]:
+        print(f"Preview of {preview['service']}" + (f", port {preview['port']}" if preview["port"] else "")
+              + f", on the subdomain {preview['subdomain']}"
+              + (f": {preview['subdomain_error']}; choose another in previews of the selection"
+                 if preview["subdomain_error"] else ""))
+    if plan["memory_max"]:
+        print(f"Ceiling of memory suggested: {plan['memory_max']}"
+              + (f": {plan['memory_max_error']}; change it or refuse it in memory_max of the selection"
+                 if plan["memory_max_error"] else ""))
 
 
 def check_selected_servers(value):
@@ -7884,6 +7971,41 @@ def check_selected_tokens(value):
     return dict(value)
 
 
+def check_selected_previews(value):
+    """true: every Preview of the Blueprint, on its suggested subdomain; else those listed, each on the subdomain
+    given, or its suggested one."""
+    if value is True:
+        return True
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise NebulaError("previews of the selection must be true (every Preview of the Blueprint) or a JSON array of "
+                          "the Previews to expose, each with its service and its subdomain")
+    previews, services = [], set()
+    for entry in value:
+        unknown = sorted(set(entry) - {"service", "subdomain"})
+        if unknown:
+            raise NebulaError(f"unknown key {unknown[0]} in a Preview of the selection: it takes service and subdomain")
+        service, subdomain = entry.get("service"), entry.get("subdomain")
+        if not isinstance(service, str) or not SERVICE_NAME.fullmatch(service):
+            raise NebulaError("each Preview of the selection names its service, a service of the compose file")
+        if subdomain is not None and not isinstance(subdomain, str):
+            raise NebulaError(f"the subdomain of the Preview of {service} in the selection must be a string")
+        if service in services:
+            raise NebulaError(f"the Preview of {service} is twice in the selection")
+        services.add(service)
+        previews.append({"service": service, "subdomain": subdomain})
+    return previews
+
+
+def check_selected_memory(value):
+    """true: the ceiling of memory the Blueprint suggests; false: refused, the default ceiling of Nebula; else a size."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    raise NebulaError("memory_max of the selection must be true (the ceiling the Blueprint suggests), false (the default "
+                      "ceiling of Nebula) or a size such as 4G")
+
+
 # The keys of the selection nebula proto install --accept reads on stdin, each with its check and its value when left
 # out; the secret ones are never saved with the installation, and are given again to run their step again.
 SELECTION_KEYS = {
@@ -7891,6 +8013,8 @@ SELECTION_KEYS = {
     "blueprint": (check_selected_blueprint, lambda: True),
     "env": (check_selected_env, dict),
     "mcp_tokens": (check_selected_tokens, dict),
+    "memory_max": (check_selected_memory, lambda: True),
+    "previews": (check_selected_previews, lambda: True),
 }
 SECRET_SELECTION_KEYS = ("env", "mcp_tokens")
 
@@ -7958,6 +8082,15 @@ def install_trust(installation):
 NEVER_SAVED = "values are never saved with the installation: give them again on stdin to run this step again"
 
 
+def invalid_blueprint(proto, check):
+    """The failure of a step that reads an invalid Blueprint, and how to install the Proto bare."""
+    first = check["errors"][0]
+    where = f"line {first['line']}: " if first["line"] else ""
+    return NebulaError(f"the Blueprint of {proto} is invalid ({where}{first['message']}): fix it on GitHub and "
+                       "install the repository again, or install the Proto without its Blueprint: run this step "
+                       'again with {"blueprint": false} on stdin')
+
+
 def install_env(installation):
     """Writes the variables the Blueprint of the Proto declares in its .env, through the throwaway container, kept out
     of git: the value given in the selection, else the one the .env of the repository already has, else its default or
@@ -7974,11 +8107,7 @@ def install_env(installation):
         return "No Blueprint: no variable written"
     check = check_blueprint(text)
     if not check["valid"]:
-        first = check["errors"][0]
-        where = f"line {first['line']}: " if first["line"] else ""
-        raise NebulaError(f"the Blueprint of {proto} is invalid ({where}{first['message']}): fix it on GitHub and "
-                          "install the repository again, or install the Proto without its Blueprint: run this step "
-                          'again with {"blueprint": false} on stdin')
+        raise invalid_blueprint(proto, check)
     declared = {variable["name"]: variable for variable in check["blueprint"]["env"]}
     unknown = [name for name in given if name not in declared]
     if unknown:
@@ -8068,6 +8197,102 @@ def install_session(installation):
     return f"Started its Claude session: '{installation.proto}' in the Claude app"
 
 
+def installed_blueprint(installation):
+    """The Blueprint of the Proto as it was cloned, once checked: None when it is installed bare, or has none."""
+    if not installation.selection["blueprint"]:
+        return None
+    text, digest = read_proto_file(installation.folder, BLUEPRINT_FILE)
+    if digest == "none":
+        return None
+    check = check_blueprint(text)
+    if not check["valid"]:
+        raise invalid_blueprint(installation.proto, check)
+    return check["blueprint"]
+
+
+def without_blueprint(installation):
+    return "Installed without its Blueprint" if not installation.selection["blueprint"] else "No Blueprint"
+
+
+def quietly(action, *arguments):
+    """Runs an action of nebula that prints what it does, its lines kept for the message of the step: the output of
+    --accept --json stays one JSON document."""
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        action(*arguments)
+    return " ".join(line.strip() for line in output.getvalue().splitlines() if line.strip())
+
+
+def install_memory_limit(installation):
+    """Gives the Proto the ceiling of memory its Blueprint suggests, the one the selection gives instead, or leaves it
+    the default ceiling of Nebula when the selection refuses it (ADR 0032), as nebula proto limit does."""
+    proto, config, chosen = installation.proto, installation.config, installation.selection["memory_max"]
+    if chosen is False:
+        return "Refused the ceiling of memory of its Blueprint: the default ceiling of Nebula"
+    if chosen is True:
+        blueprint = installed_blueprint(installation)
+        if blueprint is None:
+            return f"{without_blueprint(installation)}: the default ceiling of memory of Nebula"
+        if blueprint["memory_max"] is None:
+            return "Its Blueprint suggests no ceiling of memory: the default ceiling of Nebula"
+        memory, origin = blueprint["memory_max"], "as its Blueprint suggests"
+    else:
+        memory, origin = chosen, "as the selection gives it"
+    quietly(set_limit, proto, memory, BLUEPRINT_ORIGIN, config)
+    return f"Set its ceiling of memory to {memory}, {origin}"
+
+
+def install_compose(installation):
+    """Starts the compose file of the Proto through the socket of Docker the warden opens for it, as nebula proto start
+    does, its guard included. Installed bare, or without a Blueprint, nebula does not know what it needs: left stopped."""
+    proto, folder = installation.proto, installation.folder
+    if installed_blueprint(installation) is None:
+        return f"{without_blueprint(installation)}: its compose file is left stopped, to start from the Observatory"
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return "No compose file: nothing to start"
+    quietly(start, proto, BLUEPRINT_ORIGIN, installation.config)
+    return f"Started the compose file of {proto} through the warden"
+
+
+def install_previews(installation):
+    """Exposes the Previews of its Blueprint the selection ticks, each on the subdomain it gives or its suggested one,
+    as nebula proto expose does, its guard and the sync of the Guests included. Each is tried: one that fails fails the
+    step, which exposes them all again when it runs again."""
+    proto, config = installation.proto, installation.config
+    blueprint = installed_blueprint(installation)
+    declared = blueprint["previews"] if blueprint else []
+    chosen = installation.selection["previews"]
+    if not declared:
+        if chosen not in (True, []):
+            raise NebulaError(f"{proto} declares no Preview in a Blueprint: give none in previews of the selection")
+        return f"{without_blueprint(installation)}: no Preview exposed" if blueprint is None else (
+            "Its Blueprint declares no Preview: none exposed")
+    suggested = suggested_subdomains(proto, declared)
+    ports = {preview["service"]: preview["port"] for preview in declared}
+    if chosen is True:
+        chosen = [{"service": service, "subdomain": None} for service in suggested]
+    unknown = [entry["service"] for entry in chosen if entry["service"] not in ports]
+    if unknown:
+        raise NebulaError(f"the Blueprint of {proto} declares no Preview of {unknown[0]}: tick only those it declares")
+    if not chosen:
+        return "No Preview ticked: none exposed"
+    exposed, failed = [], []
+    for entry in chosen:
+        service = entry["service"]
+        subdomain = entry["subdomain"] or suggested[service]
+        try:
+            quietly(expose, proto, service, subdomain, ports[service], False, BLUEPRINT_ORIGIN, config)
+            exposed.append(f"{service} on https://{subdomain}.{config['domain']}")
+        except NebulaError as error:
+            failed.append(f"{service} on {subdomain}: {error}")
+    if failed:
+        raise NebulaError("could not expose " + "; ".join(failed)
+                          + (f" (exposed: {', '.join(exposed)})" if exposed else "")
+                          + ": fix the cause, or give another subdomain in previews of the selection, then run this "
+                          "step again")
+    return f"Exposed {', '.join(exposed)}"
+
+
 class InstallStep(typing.NamedTuple):
     """A step of nebula proto install: named, run in this order once those it requires are done, and safe to run
     again after it failed."""
@@ -8087,6 +8312,9 @@ INSTALL_STEPS = (
     InstallStep("mcp-tokens", ("clone",), install_mcp_tokens),
     InstallStep("mcp-servers", ("folder",), install_mcp_servers),
     InstallStep("session", ("folder", "trust", "env", "mcp-tokens", "mcp-servers"), install_session),
+    InstallStep("memory-limit", ("env",), install_memory_limit),
+    InstallStep("compose", ("env", "memory-limit"), install_compose),
+    InstallStep("previews", ("compose",), install_previews),
 )
 INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
 
@@ -8103,6 +8331,62 @@ def new_install(name, selection, config):
     return {"proto": name, "repository": f"{org}/{name}", "commit": None,
             "selection": {**default_selection(), **selection},
             "steps": [{"name": step, "status": "pending", "message": None, "error": None} for step in INSTALL_STEP_NAMES]}
+
+
+def selected_subdomains(selection):
+    """The subdomains the selection gives its Previews, by service: those left to their suggestion are not there."""
+    previews = selection["previews"] if isinstance(selection["previews"], list) else []
+    return {entry["service"]: entry["subdomain"] for entry in previews if entry["subdomain"] is not None}
+
+
+def settings_errors(name, selection, config):
+    """Why nebula would refuse the subdomains and the ceiling of memory the selection gives, as the review shows it
+    before the installation: each subdomain with its error or None, and the error of the ceiling or None."""
+    chosen = selected_subdomains(selection)
+    previews = [{"service": service, "subdomain": subdomain,
+                 "subdomain_error": preview_subdomain_error(name, service, subdomain, chosen, config)}
+                for service, subdomain in chosen.items()]
+    memory = selection["memory_max"]
+    return previews, memory_error(memory, config) if isinstance(memory, str) else None
+
+
+def check_settings(name, selection, config):
+    """Refuses, before any step, a subdomain or a ceiling of memory of the selection that a step would refuse."""
+    previews, memory = settings_errors(name, selection, config)
+    for preview in previews:
+        if preview["subdomain_error"]:
+            raise NebulaError(f"the Preview of {preview['service']}: {preview['subdomain_error']}: give it another "
+                              "subdomain in previews of the selection")
+    if memory:
+        raise NebulaError(f"memory_max of the selection: {memory}")
+
+
+CHECK_JSON_FORMAT = """\
+JSON format of --check --json: the selection read on stdin checked against the state of Nebula, as --accept would
+check it before any step; nothing is changed nor read on GitHub. Fields may be added, never renamed nor removed:
+  {"proto": "shop",
+   "previews": [{"service": "web",        each Preview the selection gives a subdomain
+                 "subdomain": "shop",
+                 "subdomain_error": null}],
+                                          why nebula would refuse it: reserved, invalid, given to another Preview of
+                                          the selection, or taken by another Proto or its Previews; null when free
+   "memory_max_error": null}              why nebula would refuse the ceiling of memory the selection gives; null
+                                          when it gives none, or one nebula takes
+"""
+
+
+def check_install(name, text, as_json, config):
+    """nebula proto install --check: what the review asks while its owner changes a subdomain or a ceiling."""
+    check_label(name)
+    selection = {**default_selection(), **read_selection(text)}
+    previews, memory = settings_errors(name, selection, config)
+    if as_json:
+        print(json.dumps({"proto": name, "previews": previews, "memory_max_error": memory}, indent=2))
+        return
+    for preview in previews:
+        print(f"Preview of {preview['service']} on {preview['subdomain']}: {preview['subdomain_error'] or 'free'}")
+    if isinstance(selection["memory_max"], str):
+        print(f"Ceiling of memory {selection['memory_max']}: {memory or 'accepted'}")
 
 
 def saved_selection(selection):
@@ -8131,6 +8415,7 @@ def install(name, text, retry, as_json, config):
             selection = {**default_selection(), **record.get("selection", {}), **given}
             record["selection"] = selection
             chosen = {retry} | {step["name"] for step in record["steps"] if step["status"] in ("pending", "skipped")}
+        check_settings(name, selection, config)
         installation = Installation(name, config["protos_dir"] / name, record["repository"], selection, record, config)
         statuses = {step["name"]: step for step in record["steps"]}
         for step in INSTALL_STEPS:
@@ -8351,7 +8636,7 @@ def parse_arguments():
     repositories_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
     install_parser = actions.add_parser(
         "install", help="install a repository of the organization of the Protos as a Proto, after its review",
-        epilog=INSTALL_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=INSTALL_JSON_FORMAT + "\n" + CHECK_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     install_parser.add_argument("name", help="the name of the repository in the organization, that of the Proto")
     install_mode = install_parser.add_mutually_exclusive_group(required=True)
@@ -8359,6 +8644,9 @@ def parse_arguments():
                               help="change nothing: read the repository and print what installing it would bring")
     install_mode.add_argument("--accept", action="store_true",
                               help="install it with the selection read in JSON on stdin: format below")
+    install_mode.add_argument("--check", action="store_true",
+                              help="change nothing: check the subdomains and the ceiling of memory of the selection "
+                                   "read in JSON on stdin against the state of Nebula")
     install_parser.add_argument("--retry", choices=INSTALL_STEP_NAMES, metavar="STEP",
                                 help=f"with --accept: run a failed step again, then those that waited for it: "
                                      f"{', '.join(INSTALL_STEP_NAMES)}")
@@ -8865,6 +9153,10 @@ def main():
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
             plan_install(arguments.name, arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.check:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            check_install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install":
             install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
                     config)
