@@ -24,6 +24,7 @@ import {
 import { configFile, configPath } from "../../shared/claude-config";
 import { mcpPath } from "../../shared/mcp";
 import { envPath } from "../../shared/env";
+import { blueprintPath } from "../../shared/blueprint";
 import { pluginsPath } from "../../shared/plugins";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
@@ -163,6 +164,7 @@ export const useActionsStore = defineStore("actions", () => {
 
 /** The route of an action in the API. */
 function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace, variable }: ActionTarget): string {
+  if (action === "blueprint-export") return `${blueprintPath(proto!)}/export`;
   if (isEnvAction(action)) {
     const path = `${envPath(proto!)}/${encodeURIComponent(variable!)}`;
     return action === "env-set" ? path : `${path}/${action.slice("env-".length)}`;

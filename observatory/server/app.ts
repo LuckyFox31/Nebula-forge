@@ -29,6 +29,7 @@ import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shar
 import { type ClaudeConfig, CONFIG_CHANGED_STATUS, CONFIG_FILES, configAction, EXPECTED_DIGEST } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_CHANGED_STATUS, ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
+import { BLUEPRINT_CHANGED_STATUS, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import type { ActivityStore } from "./activity.ts";
@@ -382,6 +383,33 @@ export function createApp({
       (error) => (error instanceof NebulaError ? { status: 502, body: error.status === ENV_CHANGED_STATUS ? { changed: true } : {} } : null),
     );
   }
+
+  // The Blueprint of a Proto (ADR 0033), its nebula.blueprint.yml, as the CLI reads and checks it. Reading is no action.
+  api.get("/protos/:name/blueprint", async (c) => {
+    const proto = c.req.param("name");
+    return c.json({ blueprint: await readJson<ProtoBlueprint>(["proto", "blueprint", "show", "--json", "--", proto]) });
+  });
+
+  // Writes the Blueprint of a Proto from its state: its Previews, its Pulsars, the names of its variables and MCP tokens,
+  // its ceiling of memory; never a value, never committed. Only over the Blueprint as it was read (expect, its SHA-256):
+  // the CLI refuses it otherwise (changed in the answer), as when the session wrote it meanwhile.
+  api.post("/protos/:name/blueprint/export", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
+    if (typeof body?.expect !== "string" || !EXPECTED_DIGEST.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Blueprint it replaces, or none." }, 400);
+    }
+    const args = ["proto", "blueprint", "export", OBSERVATORY_ORIGIN_OPTION, `--expect=${body.expect}`, "--", proto];
+    return perform(
+      c,
+      { action: "blueprint-export", proto, service: null },
+      async () => {
+        await runNebula(cli, args);
+        return {};
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === BLUEPRINT_CHANGED_STATUS ? { changed: true } : {} } : null),
+    );
+  });
 
   // The subdomain and the port nebula proto expose proposes for a service: the form of a Preview
   // starts from them. It only reads, so it is no action, and Activity does not list it.

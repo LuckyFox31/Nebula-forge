@@ -6,6 +6,7 @@ import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts"
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
+import type { ProtoBlueprint } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 
@@ -20,7 +21,8 @@ import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 // config show; writes its input in FAKE_NEBULA_CONFIG_WRITTEN for config write, whatever it expects; prints the JSON of
 // FAKE_NEBULA_MCP for config mcp show; writes its input in FAKE_NEBULA_MCP_WRITTEN for config mcp set; prints the JSON of
 // FAKE_NEBULA_PLUGINS for config plugin show; that of FAKE_NEBULA_ENV for proto env show, that of FAKE_NEBULA_ENV_VALUE for
-// proto env reveal; writes its input in FAKE_NEBULA_ENV_WRITTEN for proto env set; a line for any other command.
+// proto env reveal; writes its input in FAKE_NEBULA_ENV_WRITTEN for proto env set; prints the JSON of FAKE_NEBULA_BLUEPRINT
+// for proto blueprint show; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -70,6 +72,8 @@ elif [ "$1 $2 $3" = "proto env reveal" ]; then
 elif [ "$1 $2 $3" = "proto env set" ]; then
   cat > "$FAKE_NEBULA_ENV_WRITTEN"
   echo "Set"
+elif [ "$1 $2 $3" = "proto blueprint show" ]; then
+  cat "$FAKE_NEBULA_BLUEPRINT"
 elif [ "$1 $2 $3" = "config mcp show" ]; then
   cat "$FAKE_NEBULA_MCP"
 elif [ "$1 $2 $3" = "config plugin show" ]; then
@@ -284,6 +288,32 @@ export function protoEnv(fields: Partial<ProtoEnv> = {}): ProtoEnv {
   };
 }
 
+/** The Blueprint of a Proto as nebula proto blueprint show --json gives it: one variable, one Preview, one Pulsar. */
+export function protoBlueprint(fields: Partial<ProtoBlueprint> = {}): ProtoBlueprint {
+  return {
+    proto: "shop",
+    path: "/home/dev/protos/shop/nebula.blueprint.yml",
+    sha256: "2b7d1e0f9a8c7b6a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa9988",
+    check: {
+      valid: true,
+      version: 1,
+      newer: false,
+      errors: [],
+      ignored: [],
+      blueprint: {
+        version: 1,
+        env: [{ name: "DATABASE_URL", description: null, mode: "provide", default: null }],
+        mcp_tokens: [],
+        previews: [{ service: "web", port: 3000, subdomain: "shop" }],
+        pulsars: [{ name: "nightly", kind: "shell", schedule: "*-*-* 03:00:00", command: "npm test" }],
+        memory_max: null,
+        privileged: null,
+      },
+    },
+    ...fields,
+  };
+}
+
 /** A source as nebula skill inspect --json gives it. */
 export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
   return {
@@ -327,6 +357,7 @@ export function installFakeNebula(directory: string) {
     env: join(directory, "env.json"),
     envValue: join(directory, "env-value.json"),
     envWritten: join(directory, "env-written"),
+    blueprint: join(directory, "blueprint.json"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -355,6 +386,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_ENV = files.env;
   process.env.FAKE_NEBULA_ENV_VALUE = files.envValue;
   process.env.FAKE_NEBULA_ENV_WRITTEN = files.envWritten;
+  process.env.FAKE_NEBULA_BLUEPRINT = files.blueprint;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -454,6 +486,10 @@ export function installFakeNebula(directory: string) {
         return null;
       }
     },
+    /** What proto blueprint show prints. */
+    setBlueprint(blueprint: ProtoBlueprint) {
+      writeFileSync(files.blueprint, JSON.stringify(blueprint));
+    },
     /** The message the CLI fails with from now on, and its exit status; "" to make it answer again. */
     setFailure(message: string, status = 1) {
       writeFileSync(files.fails, message);
@@ -500,5 +536,6 @@ export function installFakeNebula(directory: string) {
   fake.setPlugins(pluginConfig());
   fake.setEnv(protoEnv());
   fake.setEnvValue("DATABASE_URL", "postgres://app@db/app");
+  fake.setBlueprint(protoBlueprint());
   return fake;
 }
