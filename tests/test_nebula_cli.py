@@ -205,7 +205,8 @@ fi
 # "container ls --filter label=nebula.code-server" prints FAKE_CODE_SERVERS, the Protos whose code-server runs;
 # "container inspect" prints the networks of a container, proxy and those it is connected to, or fails
 # like for a missing container when FAKE_NO_TRAEFIK is set. "compose ps --quiet ... <service>" prints the
-# container <proto>-<service>-1 when the service is in FAKE_RUNNING; with FAKE_COMPOSE_UP_JOINS, "compose up"
+# container <proto>-<service>-1 when the service is in FAKE_RUNNING, and "compose ps --quiet --status running" those
+# of every service in it, each started at FAKE_STARTED_AT for "container inspect --format {{.State.StartedAt}}"; with FAKE_COMPOSE_UP_JOINS, "compose up"
 # connects the containers of the services it names to proto-<proto>, as the override of nebula has it.
 # Each call is logged with the folder it runs in.
 FAKE_DOCKER = """\
@@ -238,6 +239,11 @@ if [ "$1" = "create" ]; then
 fi
 if [ "$1 $2 $3" = "network ls --quiet" ]; then
   for network in $FAKE_PROJECT_NETWORKS; do echo "$network"; done
+  exit 0
+fi
+if [ "$1 $2 $3 $4" = "container inspect --format {{.State.StartedAt}}" ]; then
+  shift 4
+  for container; do echo "${FAKE_STARTED_AT:-2020-01-01T00:00:00.123456789Z}"; done
   exit 0
 fi
 if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
@@ -398,6 +404,10 @@ case "$1 $2" in
     fi
     printf '%s\\n' "$FAKE_IMAGE_PORTS" ;;
   "compose ps")
+    if [ "$3 $4 $5" = "--quiet --status running" ]; then
+      for service in $FAKE_RUNNING; do echo "$(basename "$PWD")-$service-1"; done
+      exit 0
+    fi
     if [ "$3" = "--quiet" ]; then
       for service in $FAKE_RUNNING; do
         [ "$service" = "$last" ] && echo "$(basename "$PWD")-$service-1"
@@ -508,7 +518,7 @@ sys.exit(subprocess.run(args[index + 1:], env=environment).returncode)
 """
 
 # chown and stat of the containers: "chown -h <uid>:<gid> <path>..." notes the owners in FAKE_OWNERS, one at a time, and
-# "stat -c %u:%g <path>" prints them, else the real ones.
+# "stat -c %u:%g <path>" prints them, else the real ones; "stat -c %a <path>" prints its real mode.
 FAKE_CONTAINER_CHOWN = """\
 #!PYTHON
 import fcntl, json, os, pathlib, sys
@@ -525,10 +535,13 @@ with open(f"{path}.lock", "w") as lock:
 FAKE_CONTAINER_STAT = """\
 #!PYTHON
 import json, os, pathlib, sys
-assert sys.argv[1:3] == ["-c", "%u:%g"], sys.argv
+assert sys.argv[1:3] in (["-c", "%u:%g"], ["-c", "%a"]), sys.argv
 path = pathlib.Path(os.environ["FAKE_OWNERS"])
 owners = json.loads(path.read_text()) if path.exists() else {}
 real = os.lstat(sys.argv[3])
+if sys.argv[2] == "%a":
+    print(format(real.st_mode & 0o7777, "o"))
+    sys.exit(0)
 print(owners.get(os.path.abspath(sys.argv[3]), f"{real.st_uid}:{real.st_gid}"))
 """
 
@@ -2865,7 +2878,7 @@ class NebulaCliTest(unittest.TestCase):
         db = sqlite3.connect(self.activity)
         db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
                    "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT, "
-                   "reason TEXT)")
+                   "reason TEXT, variable TEXT)")
         db.commit()
         db.close()
 
@@ -8275,6 +8288,219 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing.conf", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    # --- proto env: the variables of a Proto ------------------------------------
+
+    def proto_env(self, *args, input=None):
+        return subprocess.run([sys.executable, CLI, "proto", "env", *args], capture_output=True, text=True, cwd=self.root,
+                              env=self.env, input=input)
+
+    def env_shown(self, proto="shop"):
+        result = self.proto_env("show", proto, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def reveal(self, name, proto="shop"):
+        result = self.proto_env("reveal", proto, name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout[:-1]
+
+    def env_entries(self):
+        db = sqlite3.connect(self.activity)
+        rows = db.execute("SELECT action, proto, origin, result, error, variable FROM activity ORDER BY id").fetchall()
+        db.close()
+        return rows
+
+    ENV_TEXT = textwrap.dedent("""\
+        # The database
+        DATABASE_URL=postgres://app@db:5432/app  # its address
+        export API_KEY='sk $ secret'
+        GREETING="hello \\"world\\" \\$HOME"
+
+        EMPTY=
+        DATABASE_URL=postgres://app@db:5432/other
+    """)
+
+    def test_env_show_lists_the_names_of_the_variables_never_a_value(self):
+        folder = self.add_proto("shop")
+        (folder / ".env").write_text(self.ENV_TEXT)
+        result = self.proto_env("show", "shop", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = json.loads(result.stdout)
+        self.assertEqual(shown["proto"], "shop")
+        self.assertEqual(shown["path"], str(folder / ".env"))
+        self.assertEqual(shown["sha256"], self.sha256(folder / ".env"))
+        self.assertEqual(shown["variables"], [{"name": "DATABASE_URL", "empty": False}, {"name": "API_KEY", "empty": False},
+                                              {"name": "GREETING", "empty": False}, {"name": "EMPTY", "empty": True}])
+        self.assertRegex(shown["changed"], r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+        self.assertFalse(shown["restart_needed"])
+        for value in ("postgres", "secret", "world"):
+            self.assertNotIn(value, result.stdout)
+        # Read through a throwaway container without network, the folder alone mounted.
+        self.assertIn("--network none", " ".join(call for call in self.calls() if call.startswith("docker run")))
+        result = self.proto_env("show", "shop")
+        self.assertEqual(result.stdout, "DATABASE_URL\nAPI_KEY\nGREETING\nEMPTY (empty)\n")
+
+    def test_env_show_without_an_env(self):
+        self.add_proto("shop")
+        self.assertEqual(self.env_shown(), {"proto": "shop", "path": str(self.protos / "shop/.env"), "sha256": "none",
+                                            "variables": [], "changed": None, "restart_needed": False})
+        self.assertEqual(self.proto_env("show", "shop").stdout, f"shop has no variable in {self.protos / 'shop/.env'}\n")
+        result = self.proto_env("show", "nowhere")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+
+    def test_env_reveal_prints_one_value_as_docker_compose_reads_it(self):
+        folder = self.add_proto("shop")
+        (folder / ".env").write_text(self.ENV_TEXT)
+        self.assertEqual(self.reveal("DATABASE_URL"), "postgres://app@db:5432/other")
+        self.assertEqual(self.reveal("API_KEY"), "sk $ secret")
+        self.assertEqual(self.reveal("GREETING"), 'hello "world" $HOME')
+        self.assertEqual(self.reveal("EMPTY"), "")
+        result = self.proto_env("reveal", "shop", "API_KEY", "--json")
+        self.assertEqual(json.loads(result.stdout), {"name": "API_KEY", "value": "sk $ secret"})
+        result = self.proto_env("reveal", "shop", "MISSING")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no variable MISSING", result.stderr)
+
+    def test_env_set_writes_the_value_read_on_stdin_through_a_container_and_keeps_the_other_lines(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", "none", input="first value\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Set SECRET_KEY", result.stdout)
+        self.assertIn("nebula proto restart shop", result.stdout)
+        env = folder / ".env"
+        self.assertEqual(env.read_text(), "SECRET_KEY='first value'\n")
+        # A new .env is readable by the owner of the folder and its group alone; kept out of git.
+        self.assertEqual(env.stat().st_mode & 0o777, 0o660)
+        self.assertEqual((folder / ".git/info/exclude").read_text(), "/.env\n")
+        env.write_text("# keep me\nA=1\nSECRET_KEY=old\nB=2\nSECRET_KEY=older\n")
+        env.chmod(0o640)
+        for value in ("plain-value_1.2", "with space", "it's $HOME \\ \"quoted\"", "", "café #1"):
+            with self.subTest(value=value):
+                result = self.proto_env("set", "shop", "SECRET_KEY", "--expect", self.sha256(env), input=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.reveal("SECRET_KEY"), value)
+                lines = env.read_text().splitlines()
+                self.assertEqual([lines[0], lines[1], lines[3]], ["# keep me", "A=1", "B=2"])
+                self.assertEqual(len(lines), 4)
+        # An existing .env keeps its mode, and is excluded from git once.
+        self.assertEqual(env.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((folder / ".git/info/exclude").read_text(), "/.env\n")
+        # The value never reaches an argument of a process, nor Activity: the name alone.
+        for call in self.raw_calls():
+            self.assertNotIn("first value", call)
+            self.assertNotIn("with space", call)
+        entries = self.env_entries()
+        self.assertEqual(entries[0], ("env-set", "shop", "cli", "succeeded", None, "SECRET_KEY"))
+        self.assertEqual(len(entries), 6)
+        self.assertNotIn("first value", json.dumps(entries))
+
+    def test_env_set_refuses_an_env_changed_since_it_was_read(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\n")
+        read = self.sha256(env)
+        env.write_text("A=2\n")
+        for expect in (read, "none"):
+            with self.subTest(expect=expect):
+                result = self.proto_env("set", "shop", "A", "--expect", expect, input="3")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed since it was read", result.stderr)
+                self.assertEqual(env.read_text(), "A=2\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", "none")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.env_entries()[0][:4], ("env-set", "shop", "cli", "failed"))
+        self.assertEqual(self.env_entries()[0][5], "A")
+
+    def test_env_set_refuses_a_change_of_the_env_made_while_it_writes(self):
+        # The session writes the .env between the read of nebula and its write: the container checks it again.
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\n")
+        fake_run = self.root / "bin/fake-docker-run"
+        real = fake_run.read_text()
+        fake_run.write_text(real.replace("if host:\n", f"if host and any('cat >' in a for a in args):\n"
+                                                        f"    open({str(env)!r}, 'a').write('B=2\\n')\n"
+                                                        "if host:\n", 1))
+        result = self.proto_env("set", "shop", "A", "--expect", self.sha256(env), input="3")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(env.read_text(), "A=1\nB=2\n")
+
+    def test_env_generate_sets_a_random_value_it_never_prints(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        result = self.proto_env("generate", "shop", "DB_PASSWORD", "--expect", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = self.reveal("DB_PASSWORD")
+        self.assertRegex(value, r"^[A-Za-z0-9]{32}$")
+        self.assertNotIn(value, result.stdout + result.stderr)
+        self.assertNotIn(value, "\n".join(self.raw_calls()))
+        env = folder / ".env"
+        result = self.proto_env("generate", "shop", "DB_PASSWORD", "--expect", self.sha256(env), "--length", "20")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        second = self.reveal("DB_PASSWORD")
+        self.assertRegex(second, r"^[A-Za-z0-9]{20}$")
+        self.assertEqual(env.read_text(), f"DB_PASSWORD={second}\n")
+        for length in ("8", "500", "many"):
+            with self.subTest(length=length):
+                self.assertEqual(self.proto_env("generate", "shop", "X", "--expect", "none", "--length", length).returncode, 2)
+        self.assertEqual([entry[:4] + entry[5:] for entry in self.env_entries()],
+                         [("env-generate", "shop", "cli", "succeeded", "DB_PASSWORD")] * 2)
+
+    def test_env_remove_removes_every_line_of_the_variable(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        env = folder / ".env"
+        env.write_text("A=1\nB=2\nA=3\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", self.sha256(env), "--origin", "eyepiece")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(env.read_text(), "B=2\n")
+        result = self.proto_env("remove", "shop", "A", "--expect", self.sha256(env))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no variable A", result.stderr)
+        self.assertEqual([entry[:4] for entry in self.env_entries()],
+                         [("env-remove", "shop", "eyepiece", "succeeded"), ("env-remove", "shop", "cli", "failed")])
+
+    def test_env_leaves_activity_to_the_observatory_when_it_asks(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.proto_env("set", "shop", "A", "--expect", "none", "--origin", "observatory", input="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_entries(), [])
+
+    def test_env_refuses_a_bad_name_a_value_of_several_lines_and_a_link(self):
+        folder = self.add_proto("shop")
+        for name in ("1A", "A-B", "A B", "-A"):
+            with self.subTest(name=name):
+                result = self.proto_env("set", "shop", "--expect", "none", "--", name, input="1") if name.startswith("-") \
+                    else self.proto_env("set", "shop", name, "--expect", "none", input="1")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("invalid name of variable", result.stderr)
+        result = self.proto_env("set", "shop", "A", "--expect", "none", input="one\ntwo\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no line break", result.stderr)
+        self.assertFalse((folder / ".env").exists())
+        (self.root / "elsewhere").write_text("A=1\n")
+        (folder / ".env").symlink_to(self.root / "elsewhere")
+        for result in (self.proto_env("show", "shop"), self.proto_env("set", "shop", "A", "--expect", "any", input="2")):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("symbolic link", result.stderr)
+        self.assertEqual((self.root / "elsewhere").read_text(), "A=1\n")
+
+    def test_env_tells_when_running_containers_started_before_its_last_change(self):
+        folder = self.add_compose_proto("shop")
+        (folder / ".env").write_text("A=1\n")
+        self.env.update(FAKE_RUNNING="web", FAKE_STARTED_AT="2020-01-01T00:00:00.5Z")
+        self.assertTrue(self.env_shown()["restart_needed"])
+        self.assertIn("nebula proto restart shop", self.proto_env("show", "shop").stdout)
+        self.env["FAKE_STARTED_AT"] = "2999-01-01T00:00:00Z"
+        self.assertFalse(self.env_shown()["restart_needed"])
+        self.env["FAKE_RUNNING"] = ""
+        self.env["FAKE_STARTED_AT"] = "2020-01-01T00:00:00Z"
+        self.assertFalse(self.env_shown()["restart_needed"])
 
 
 if __name__ == "__main__":

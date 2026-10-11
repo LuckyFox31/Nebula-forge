@@ -37,6 +37,19 @@
                                  together (512M, 4G...); a container that would go beyond it is killed
     nebula proto limit <proto> --default [--origin O]
                                  give it back the ceiling of every Proto (ADR 0032)
+    nebula proto env show <proto> [--json]
+                                 list the variables of the .env at the root of a Proto, never a value; in JSON with
+                                 its SHA-256: see nebula proto env --help
+    nebula proto env reveal <proto> <name> [--json]
+                                 print the value of one of them
+    nebula proto env set <proto> <name> --expect <sha256|none> [--origin O]
+                                 set a variable to the value read on stdin, never given as an argument, only if the
+                                 .env is still that of the SHA-256 (none: no .env yet; exit status 3 when it changed);
+                                 written through a throwaway container, kept out of git, never committed
+    nebula proto env generate <proto> <name> --expect <sha256|none> [--length N] [--origin O]
+                                 the same with a random value of letters and digits, never printed
+    nebula proto env remove <proto> <name> --expect <sha256> [--origin O]
+                                 remove a variable; Activity notes the name of each variable changed, never its value
     nebula proto delete <proto> [--volumes]
                                  delete a Proto: its Claude session, its code-server, its Pulsars, its containers, its
                                  Previews, its folder and what nebula knows of its Skills; its volumes
@@ -220,6 +233,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -457,9 +471,19 @@ class ComposeRefused(NebulaError):
 # The exit status of a launch of a compose file the guard refuses: the Observatory shows its message as is.
 COMPOSE_REFUSED_STATUS = 5
 
+
+class ProtoFileChanged(NebulaError):
+    """A file of the folder of a Proto (its .env...) changed since it was read, by its session maybe: read it
+    again, then write."""
+
+
+# The exit status of a write in the folder of a Proto when the file changed since it was read, as for the Guests.
+PROTO_FILE_CHANGED_STATUS = 3
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
 ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
-                  (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS))
+                  (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS),
+                  (ProtoFileChanged, PROTO_FILE_CHANGED_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -1405,18 +1429,21 @@ def record_refusal(proto, action, service, origin, message, config):
     record_activity(action, proto, service, origin, message, config, what="the refusal")
 
 
-def record_activity(action, proto, service, origin, error, config, reason=None, what=None):
+def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None):
     """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
-    Privileged Proto: the journal of the Observatory, which creates it and its columns. A journal that cannot be
-    written changes nothing of the action."""
+    Privileged Proto, or the name of the variable of the .env it changes, never its value: the journal of the
+    Observatory, which creates it and its columns. A journal that cannot be written changes nothing of the action."""
     path = config["activity_file"]
+    columns = {"at": int(time.time() * 1000), "action": action, "proto": proto, "service": service, "origin": origin,
+               "result": "succeeded" if error is None else "failed", "error": error, "reason": reason}
+    # Only when given: a journal of an Observatory older than the column still takes the other actions.
+    if variable is not None:
+        columns["variable"] = variable
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO activity (at, action, proto, service, origin, result, error, reason) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (int(time.time() * 1000), action, proto, service, origin, "succeeded" if error is None else "failed",
-                 error, reason),
+                f"INSERT INTO activity ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                tuple(columns.values()),
             )
     except sqlite3.Error as error:
         print(f"nebula: could not write {what or action} in Activity ({path}): {error}", file=sys.stderr)
@@ -5562,6 +5589,319 @@ def write_config(what, proto, expect, text, config):
               "committed and pushed")
 
 
+# The files nebula writes in the folder of a Proto besides its override: its .env (nebula proto env), its Blueprint.
+# The folder belongs to the root of the containers, and its session writes in it meanwhile: each is read and replaced
+# through a throwaway container, only if it is still the file read (its SHA-256), and never through a link.
+
+# Prints the SHA-256 of the file $2 of the folder $1, then the file; none alone without it.
+READ_PROTO_FILE_SCRIPT = """\
+file="$1/$2"
+if [ -L "$file" ]; then echo "$file is a symbolic link: nebula reads only a file of its own there" >&2; exit 2; fi
+if [ ! -e "$file" ]; then echo none; exit 0; fi
+if [ ! -f "$file" ]; then echo "$file is not a file" >&2; exit 2; fi
+sum=$(sha256sum < "$file")
+echo "${sum%% *}"
+cat "$file"
+"""
+# Replaces the file $2 of the folder $1 with what it reads, only if it is still the file of the SHA-256 $3 (none: no
+# file; any: whatever is there), else exits with 3, changing nothing. An existing file keeps its owner and its mode; a
+# new one belongs to the owner of the folder, readable by it and its group alone (and by dev, through the ACLs of the
+# folder). With $4 set to exclude, the file is kept out of git, in the exclusions of the clone, never its .gitignore.
+WRITE_PROTO_FILE_SCRIPT = """\
+file="$1/$2"
+if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+  echo "$file is not a plain file: nebula writes only a file of its own there" >&2
+  exit 2
+fi
+if [ "$3" != any ]; then
+  current=none
+  if [ -e "$file" ]; then current=$(sha256sum < "$file"); current=${current%% *}; fi
+  if [ "$current" != "$3" ]; then exit 3; fi
+fi
+if [ -e "$file" ]; then
+  owner=$(stat -c %u:%g "$file")
+  mode=$(stat -c %a "$file")
+else
+  owner=$(stat -c %u:%g "$1")
+  mode=660
+fi
+rm -f "$1/.$2.nebula"
+cat > "$1/.$2.nebula"
+chown "$owner" "$1/.$2.nebula"
+chmod "$mode" "$1/.$2.nebula"
+mv -f "$1/.$2.nebula" "$file"
+if [ "$4" = exclude ] && [ -d "$1/.git" ] && ! grep -qxF "/$2" "$1/.git/info/exclude" 2>/dev/null; then
+  folder_owner=$(stat -c %u:%g "$1")
+  if [ ! -d "$1/.git/info" ]; then mkdir "$1/.git/info"; chown "$folder_owner" "$1/.git/info"; fi
+  if [ ! -e "$1/.git/info/exclude" ]; then : > "$1/.git/info/exclude"; chown "$folder_owner" "$1/.git/info/exclude"; fi
+  echo "/$2" >> "$1/.git/info/exclude"
+fi
+"""
+PROTO_FILE_CHANGED = 3
+
+
+@contextlib.contextmanager
+def proto_files_lock(config):
+    """One write of a file of the folder of a Proto at a time, by nebula: the Observatory and a terminal may write the
+    same at once. Next to the state file of the Skills."""
+    path = config["skills_file"].parent / "proto-files.lock"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(path, "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the files of the Protos: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_proto_file(folder, name):
+    """The text of the file name at the root of the folder of a Proto, and its SHA-256: ("", "none") without it. Read
+    through a throwaway container: its session may have made it readable by itself alone. A link is refused."""
+    result = in_container(READ_PROTO_FILE_SCRIPT, folder, name, mounts=[folder])
+    if result.returncode != 0:
+        raise NebulaError(f"could not read {folder / name}: {result.stderr.strip()}")
+    digest, _, text = result.stdout.partition("\n")
+    if not re.fullmatch(r"[0-9a-f]{64}|none", digest):
+        raise NebulaError(f"could not read {folder / name}: {result.stdout[:200]}")
+    return text, digest
+
+
+def write_proto_file(folder, name, text, expect, config, exclude=False):
+    """Replaces the file name at the root of the folder of a Proto with text, through a throwaway container without
+    network, in one step: never half written, never through a link. Only if it is still the file of the SHA-256 expect,
+    as read_proto_file gave it ("none": no file yet); None replaces whatever is there. Raises ProtoFileChanged (exit
+    status 3) otherwise. An existing file keeps its owner and its mode, a new one belongs to the owner of the folder,
+    mode 660. With exclude, the file is kept out of git in the exclusions of the clone (.git/info/exclude), never in its
+    .gitignore: for a file of secrets (.env), not for one meant to be committed (a Blueprint). Never commits."""
+    with proto_files_lock(config):
+        result = in_container(WRITE_PROTO_FILE_SCRIPT, folder, name, expect or "any", "exclude" if exclude else "",
+                              mounts=[folder], input=text)
+    if result.returncode == PROTO_FILE_CHANGED:
+        raise ProtoFileChanged(f"{folder / name} changed since it was read, by the session of {folder.name} maybe: "
+                               "read it again")
+    if result.returncode != 0:
+        raise NebulaError(f"could not write {folder / name}: {result.stderr.strip()}")
+
+
+# The variables of a Proto (nebula proto env): its .env at the root of its folder, which Docker Compose reads, that
+# the Pulses copy (ADR 0018) and the backups keep with the folder. Never committed by nebula, kept out of git. A value
+# comes on stdin, never as an argument, and is printed only when asked for by its name; Activity notes the name alone.
+ENV_FILE = ".env"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A line of the .env as Docker Compose reads it: KEY=value, maybe after export; a name alone takes its value from the
+# environment. Blank lines and comments (#) are kept as they are.
+ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*(?:=(.*))?")
+# What a value may hold without quotes: Docker Compose reads it as is.
+ENV_BARE_VALUE = re.compile(r"[A-Za-z0-9_./:@%+,=-]*")
+ENV_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "$": "$"}
+GENERATED_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+DEFAULT_GENERATED_LENGTH = 32
+GENERATED_LENGTHS = (16, 128)
+# The action Activity notes for each change, with the name of the variable alone.
+ENV_ACTIONS = {"set": "env-set", "generate": "env-generate", "remove": "env-remove"}
+ENV_JSON_FORMAT = """\
+nebula proto env show --json prints one JSON object, never a value. Fields may be added, never renamed nor removed:
+
+  {"proto": "shop",
+   "path": "/home/dev/protos/shop/.env",   the .env at the root of the Proto
+   "sha256": "3f2a...",                    its SHA-256, for --expect; none without it
+   "variables": [                          its variables, in the order of the file
+     {"name": "DATABASE_URL",
+      "empty": false}],                    whether its value is empty
+   "changed": "2026-10-04T12:00:01Z",      when the .env last changed, in UTC; null without it
+   "restart_needed": true}                 whether a running container of the Proto started before that
+                                           change: it reads the .env once recreated (nebula proto restart)
+
+nebula proto env reveal --json prints {"name": "DATABASE_URL", "value": "..."}.
+"""
+
+
+def env_value(raw):
+    """The value of a line of the .env as Docker Compose reads it: between single quotes as written, between double
+    quotes with its escapes, else up to a comment ( #), without the spaces around it."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        quote, characters, index = raw[0], [], 1
+        while index < len(raw):
+            character = raw[index]
+            if quote == '"' and character == "\\" and index + 1 < len(raw):
+                following = raw[index + 1]
+                characters.append(ENV_ESCAPES.get(following, "\\" + following))
+                index += 2
+                continue
+            if character == quote:
+                return "".join(characters)
+            characters.append(character)
+            index += 1
+        return raw
+    return re.split(r"\s#", raw, maxsplit=1)[0].strip()
+
+
+def env_variables(text):
+    """The variables of a .env, in the order of the file: {name: value}, the last line of a name winning, as for Docker
+    Compose."""
+    variables = {}
+    for line in text.splitlines():
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        match = ENV_LINE.fullmatch(line)
+        if match:
+            variables[match[1]] = env_value(match[2] or "")
+    return variables
+
+
+def env_line(name, value):
+    """The line of a variable, its value quoted so that Docker Compose reads it back as is."""
+    if ENV_BARE_VALUE.fullmatch(value):
+        return f"{name}={value}"
+    if "'" not in value:
+        return f"{name}='{value}'"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'{name}="{escaped}"'
+
+
+def with_variable(text, name, value):
+    """The .env with the variable set to value, on its first line, its other lines dropped; at the end when new; or
+    without it when value is None. Every other line is kept as it is."""
+    lines, placed = [], False
+    for line in text.splitlines():
+        match = None if line.lstrip().startswith("#") else ENV_LINE.fullmatch(line)
+        if match and match[1] == name:
+            if value is not None and not placed:
+                lines.append(env_line(name, value))
+                placed = True
+            continue
+        lines.append(line)
+    if value is not None and not placed:
+        lines.append(env_line(name, value))
+    return "".join(f"{line}\n" for line in lines)
+
+
+def check_env_name(name):
+    if not ENV_NAME.fullmatch(name):
+        raise NebulaError(f"invalid name of variable '{name}': letters, digits and _, not starting with a digit")
+
+
+def check_env_value(value):
+    if any(character in value for character in "\n\r\0"):
+        raise NebulaError("a value of the .env is one line: it holds no line break")
+
+
+def utc_text(timestamp):
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def docker_time(text):
+    """A time of Docker (2026-10-04T12:00:01.123456789Z) in seconds since the epoch; None when it is none."""
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)", text.strip())
+    if not match:
+        return None
+    moment = datetime.datetime.fromisoformat(match[1] + ("+00:00" if match[3] == "Z" else match[3]))
+    return moment.timestamp() + float(f"0.{match[2] or 0}")
+
+
+def started_before(folder, changed):
+    """Whether a running container of the Proto started before the time changed: it reads the .env once recreated.
+    False when Docker cannot tell."""
+    if not any((folder / name).is_file() for name in COMPOSE_FILES):
+        return False
+    running = run("docker", "compose", "ps", "--quiet", "--status", "running", cwd=folder)
+    containers = running.stdout.split() if running.returncode == 0 else []
+    if not containers:
+        return False
+    started = run("docker", "container", "inspect", "--format", "{{.State.StartedAt}}", *containers)
+    if started.returncode != 0:
+        return False
+    times = [docker_time(line) for line in started.stdout.splitlines()]
+    return any(moment is not None and moment < changed for moment in times)
+
+
+def env_changed(folder):
+    """When the .env of the Proto last changed, in seconds since the epoch; None without it."""
+    try:
+        return os.lstat(folder / ENV_FILE).st_mtime
+    except OSError:
+        return None
+
+
+def show_env(proto, as_json, config):
+    folder = existing_proto(proto, config)
+    text, digest = read_proto_file(folder, ENV_FILE)
+    variables = env_variables(text)
+    changed = env_changed(folder) if digest != "none" else None
+    restart_needed = changed is not None and started_before(folder, changed)
+    if as_json:
+        print(json.dumps({
+            "proto": proto, "path": str(folder / ENV_FILE), "sha256": digest,
+            "variables": [{"name": name, "empty": value == ""} for name, value in variables.items()],
+            "changed": None if changed is None else utc_text(changed), "restart_needed": restart_needed,
+        }, indent=2))
+        return
+    if not variables:
+        print(f"{proto} has no variable in {folder / ENV_FILE}")
+    for name, value in variables.items():
+        print(f"{name} (empty)" if value == "" else name)
+    if restart_needed:
+        print(f"Its running containers started before the last change of the .env: nebula proto restart {proto}")
+
+
+def reveal_env(proto, name, as_json, config):
+    folder = existing_proto(proto, config)
+    variables = env_variables(read_proto_file(folder, ENV_FILE)[0])
+    if name not in variables:
+        raise NebulaError(f"{proto} has no variable {name} in {folder / ENV_FILE}: see nebula proto env show {proto}")
+    print(json.dumps({"name": name, "value": variables[name]}, indent=2) if as_json else variables[name])
+
+
+def generated_value(length=DEFAULT_GENERATED_LENGTH):
+    """A random value: letters and digits, read as is by Docker Compose, a URL or a database."""
+    return "".join(secrets.choice(GENERATED_ALPHABET) for _ in range(length))
+
+
+def change_env(proto, name, value, expect, origin, config, action="set"):
+    """Sets a variable of the .env of a Proto to value (None removes it), only if the .env is still that of the SHA-256
+    expect (none: no .env yet); None changes it whatever it is. Activity notes the name of the variable, never its
+    value, unless the Observatory writes it itself (origin)."""
+    try:
+        check_env_name(name)
+        if value is not None:
+            check_env_value(value)
+        folder = existing_proto(proto, config)
+        text, digest = read_proto_file(folder, ENV_FILE)
+        if expect is not None and digest != expect:
+            raise ProtoFileChanged(f"{folder / ENV_FILE} changed since it was read, by the session of {proto} maybe: "
+                                   "read it again")
+        if value is None and name not in env_variables(text):
+            raise NebulaError(f"{proto} has no variable {name} in {folder / ENV_FILE}")
+        write_proto_file(folder, ENV_FILE, with_variable(text, name, value), digest, config, exclude=True)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(ENV_ACTIONS[action], proto, None, origin, str(error), config, variable=name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(ENV_ACTIONS[action], proto, None, origin, None, config, variable=name)
+    done = {"set": "Set", "generate": f"Generated a value of {len(value or '')} characters for",
+            "remove": "Removed"}[action]
+    print(f"{done} {name} in {folder / ENV_FILE}, not committed: the containers of {proto} read it once recreated "
+          f"(nebula proto restart {proto})")
+
+
+def generated_length(value):
+    try:
+        length = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value} is not a number of characters") from None
+    if not GENERATED_LENGTHS[0] <= length <= GENERATED_LENGTHS[1]:
+        raise argparse.ArgumentTypeError(f"between {GENERATED_LENGTHS[0]} and {GENERATED_LENGTHS[1]} characters")
+    return length
+
+
+def env_input(text):
+    """The value read on stdin: one line, its final line break dropped."""
+    return text[:-1] if text.endswith("\n") else text
+
+
 # The MCP servers of Claude of a level (ADR 0022): global, the servers of the user in ~/.claude.json, for
 # every session of dev, the Nursery and the Pulsars included; or of a Proto, in the .mcp.json of its
 # repository, never committed by nebula. Their tokens are never in them: only ${NEBULA_MCP_...}, whose
@@ -6278,6 +6618,38 @@ def parse_arguments():
     limit_parser.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
                               help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
                                    "actions in Activity")
+    env_parser = actions.add_parser(
+        "env", help="list, reveal, set, generate or remove the variables of the .env of a Proto",
+        epilog=ENV_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    env_actions = env_parser.add_subparsers(dest="env_action", required=True)
+    env_show = env_actions.add_parser("show", help="list the names of its variables, never a value")
+    env_show.add_argument("proto")
+    env_show.add_argument("--json", action="store_true", help="print them in JSON, with the SHA-256 of the .env: "
+                                                              "see nebula proto env --help")
+    env_reveal = env_actions.add_parser("reveal", help="print the value of one variable")
+    env_reveal.add_argument("proto")
+    env_reveal.add_argument("name")
+    env_reveal.add_argument("--json", action="store_true", help='print {"name", "value"} in JSON')
+    for action, help_text in (
+        ("set", "set a variable to the value read on stdin (one line), never given as an argument"),
+        ("generate", "set a variable to a random value of letters and digits, never printed"),
+        ("remove", "remove a variable"),
+    ):
+        env_change = env_actions.add_parser(action, help=help_text)
+        env_change.add_argument("proto")
+        env_change.add_argument("name", help="letters, digits and _, not starting with a digit")
+        env_change.add_argument(
+            "--expect", required=True, metavar="SHA256",
+            help="the SHA-256 of the .env as it was read (nebula proto env show --json), or none when there was none: "
+                 "exit status 3 when it changed meanwhile, by the session maybe",
+        )
+        if action == "generate":
+            env_change.add_argument("--length", type=generated_length, default=DEFAULT_GENERATED_LENGTH, metavar="N",
+                                    help=f"how many characters; default: {DEFAULT_GENERATED_LENGTH}")
+        env_change.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                help="who asks, as Activity notes it, with the name of the variable alone: default: "
+                                     "cli; the Observatory writes its own actions in Activity")
     delete_parser = actions.add_parser(
         "delete", help="delete a Proto: its Claude session, containers, Previews and folder; never its repository",
     )
@@ -6771,6 +7143,17 @@ def main():
             delete_volume(arguments.volume, config)
         elif arguments.command == "volume" and arguments.action == "prune":
             prune_volumes(arguments.volumes, config)
+        elif arguments.command == "proto" and arguments.action == "env":
+            if arguments.env_action == "show":
+                show_env(arguments.proto, arguments.json, config)
+            elif arguments.env_action == "reveal":
+                reveal_env(arguments.proto, arguments.name, arguments.json, config)
+            else:
+                value = {"set": lambda: env_input(sys.stdin.read()),
+                         "generate": lambda: generated_value(arguments.length),
+                         "remove": lambda: None}[arguments.env_action]()
+                change_env(arguments.proto, arguments.name, value, arguments.expect, arguments.origin, config,
+                           arguments.env_action)
         elif arguments.action == "create":
             create_proto(arguments.name, config, arguments.local)
         elif arguments.action == "expose" and arguments.propose:
