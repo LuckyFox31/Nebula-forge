@@ -20,8 +20,10 @@
 # route of Traefik on the Observatory nebula proto expose and the warden refuse, then deleted, a test Proto
 # whose privileged compose file the warden refuses, then lets through once the Observatory approved its request
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
-# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted
-# (twenty-eight more entries in
+# of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted,
+# a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
+# Observatory, one server approved, then deletes with its repository
+# (thirty-four more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -6256,6 +6258,323 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_lifecycle_login.json.csrfToken is defined
+
+    # --- Installing a repository of the organization as a bare Proto (spec #174) ------------------------------
+
+    # A test repository of the organization, with a CLAUDE.md and two MCP servers, installed as a Proto through the
+    # Observatory, as from the phone: listed as installable, reviewed (its plan), installed with one of its servers ticked,
+    # its session active, each step in Activity with the origin blueprint; then deleted with its repository.
+    - name: Note the name of the test repository installed as a Proto
+      ansible.builtin.set_fact:
+        verify_install_proto: "nebula-verify-install-{{ now(fmt='%Y%m%d%H%M%S') }}"
+
+    - name: Note the folder of the test Proto installed from its repository
+      ansible.builtin.set_fact:
+        verify_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install
+      ansible.builtin.stat:
+        path: "{{ verify_install_dir }}"
+      become: true
+      register: verify_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install
+      ansible.builtin.assert:
+        that: not verify_install_existing.stat.exists
+        fail_msg: "{{ verify_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed as a bare Proto through the Observatory
+      vars:
+        verify_install_headers:
+          Cookie: "{{ verify_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_install_login.json.csrfToken }}"
+        verify_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_install_steps: [clone, folder, trust, mcp-servers, session]
+      block:
+        - name: As dev, create the test repository to install
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a CLAUDE.md and two MCP servers to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            echo '# Test Proto of the verification of Nebula' > CLAUDE.md
+            printf '{"mcpServers": {"verify-on": {"command": "true"}, "verify-off": {"command": "false"}}}\n' > .mcp.json
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, list the repositories of the organization through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_listed
+          until: >-
+            verify_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/plan"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_plan
+          no_log: true
+
+        - name: From the Mac, try to install the test repository with a wrong password
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              password: not the password of the Observatory
+              selection: {}
+            status_code: [403]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+        # The clone, the folder given to the containers and the start of the session take a few seconds.
+        - name: From the Mac, install the test repository through the Observatory, one MCP server ticked
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                mcp_servers: [verify-on]
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_done
+          no_log: true
+
+        - name: As dev, read the Claude session of the installed test Proto
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_install_proto }}.service"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_install_session
+          until: verify_install_session.status.ActiveState | default('') == 'active'
+          retries: 10
+          delay: 3
+          failed_when: false
+
+        - name: Read the approval of the MCP servers of the installed test Proto
+          ansible.builtin.slurp:
+            src: "{{ verify_install_dir }}/.claude/settings.local.json"
+          become: true
+          register: verify_install_approval
+          failed_when: false
+
+        - name: Read the remote of the installed test Proto
+          ansible.builtin.command:
+            argv: [git, -C, "{{ verify_install_dir }}", remote, get-url, origin]
+          become: true
+          register: verify_install_remote
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, list the repositories and read Activity after the installation
+          ansible.builtin.uri:
+            url: "{{ item }}"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          loop:
+            - "{{ verify_install_api }}"
+            - "{{ verify_observatory_url }}/api/activity"
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_after
+          no_log: true
+
+        - name: Assert that the Observatory installs the existing repository as a bare Proto, step by step
+          vars:
+            verify_install_listed_entry: >-
+              {{ verify_install_listed.json.repositories | default([])
+                 | selectattr('name', 'equalto', verify_install_proto) | first | default({}) }}
+            verify_install_after_entry: >-
+              {{ verify_install_after.results[0].json.repositories | default([])
+                 | selectattr('name', 'equalto', verify_install_proto) | first | default({}) }}
+            verify_install_result: "{{ verify_install_done.json.result | default({}) }}"
+            verify_install_settings: >-
+              {{ (verify_install_approval.content | default('e30=') | b64decode | from_json)
+                 if verify_install_approval.content is defined else {} }}
+            verify_install_entries: >-
+              {{ verify_install_after.results[1].json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_install_listed_entry.status | default('') == 'installable'
+              - verify_install_plan.status == 200
+              - verify_install_plan.json.plan.installable
+              - verify_install_plan.json.plan.claude_md.path == 'CLAUDE.md'
+              - verify_install_plan.json.plan.mcp_servers | map(attribute='name') | sort == ['verify-off', 'verify-on']
+              - verify_install_plan.json.plan.selection.mcp_servers == []
+              - verify_install_done.status == 200
+              - verify_install_result.complete | default(false)
+              - verify_install_result.steps | map(attribute='name') | list == verify_install_steps
+              - verify_install_session.status.ActiveState | default('') == 'active'
+              - verify_install_settings.enabledMcpjsonServers | default([]) == ['verify-on']
+              - verify_install_settings.disabledMcpjsonServers | default([]) == ['verify-off']
+              - verify_install_remote.stdout is search(nebula_github_org ~ '/' ~ verify_install_proto)
+              - verify_install_after_entry.status | default('') == 'proto'
+              - >-
+                verify_install_entries | map(attribute='action') | sort
+                == verify_install_steps | map('regex_replace', '^', 'install-') | sort
+              - verify_install_entries | map(attribute='origin') | unique | list == ['blueprint']
+              - verify_install_entries | map(attribute='result') | unique | list == ['succeeded']
+            fail_msg: >-
+              installing a repository as a Proto through the Observatory misbehaves (site.yml --tags nebula_cli,observatory):
+              the list gives {{ verify_install_listed_entry }}; the plan
+              {{ verify_install_plan.json | default(verify_install_plan.status) }}; the installation
+              {{ verify_install_done.json | default(verify_install_done.status) }}; its session is
+              {{ verify_install_session.status.ActiveState | default('missing') }}; its approval {{ verify_install_settings }};
+              its remote {{ verify_install_remote.stdout | default('') }}; then the list gives {{ verify_install_after_entry }}
+              and Activity {{ verify_install_entries }}
+            quiet: true
+
+        - name: From the Mac, delete the installed test Proto through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        - name: As dev, stop the Claude session of the installed test Proto, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the installed test Proto
+          ansible.builtin.file:
+            path: "{{ verify_install_dir }}"
+            state: absent
+          become: true
+
+        - name: As dev, forget the installation of the test Proto
+          ansible.builtin.file:
+            path: "{{ claude_home }}/.config/nebula/installs/{{ verify_install_proto }}.json"
+            state: absent
+          become: true
+
+        - name: As dev, delete the test repository installed as a Proto
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_install_repository_delete.rc != 0
+            and verify_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_install_login.json.csrfToken is defined
 
     # --- Cleaning Docker and the volumes ----------------------------------------
 
