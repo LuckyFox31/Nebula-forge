@@ -22,10 +22,11 @@
 # with the password, then refuses again once the Observatory revoked it, then deleted, two test Protos, the code-server
 # of one started then stopped by the Observatory, then started again until it stops itself once idle, then deleted,
 # a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted, a test Proto exposed,
-# with a paused test Pulsar and a variable, whose Blueprint the Observatory exports, then deleted,
+# with a paused test Pulsar and a variable, whose Blueprint the Observatory exports, then declares variables in,
+# then deleted,
 # a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
 # Observatory, one server approved, then deletes with its repository
-# (forty-one more entries in
+# (forty-five more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -223,6 +224,14 @@
     verify_blueprint_value: "blueprint value 7c3e, never exported"
     verify_blueprint_pulsar: nightly
     verify_blueprint_schedule: "*-*-01 04:00:00"
+    # Then the Observatory declares in it a variable with a default marked as no secret and a generated one, refuses a
+    # declaration over a stale read, and updates it with the name of a variable of the .env it lacked: never a value of
+    # the .env, never committed.
+    verify_blueprint_undeclared: NEBULA_VERIFY_UNDECLARED
+    verify_blueprint_undeclared_value: "undeclared value 91af, never in the Blueprint"
+    verify_blueprint_default_variable: NEBULA_VERIFY_DATABASE_URL
+    verify_blueprint_default: "postgres://verify@db:5432/verify"
+    verify_blueprint_generated: NEBULA_VERIFY_SECRET
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
     # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
     # restarted, has it in its environment, with the fake token of a global test server; the session of a
@@ -9279,6 +9288,222 @@
             fail_msg: >-
               the Blueprint of {{ verify_blueprint_proto }} holds a value, is kept out of git or was committed:
               {{ verify_blueprint_git.stdout }}
+            quiet: true
+
+        # Declaring variables in the Blueprint from the Variables tab (#178): a variable of the .env the Blueprint does
+        # not declare yet, then two variables declared through the Observatory, one with a default marked as no secret,
+        # one generated; a declaration over a stale read refused; then the Blueprint updated with the names of the .env
+        # it lacks. Never a value of the .env in it, nor in Activity; never committed.
+        - name: As dev, read the .env of the test Proto of the Blueprint
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, env, show, "{{ verify_blueprint_proto }}", --json]
+          register: verify_blueprint_env_read
+          changed_when: false
+
+        - name: As dev, set a variable of the test Proto of the Blueprint it does not declare, its value on the input
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - proto
+              - env
+              - set
+              - "{{ verify_blueprint_proto }}"
+              - "{{ verify_blueprint_undeclared }}"
+              - --expect
+              - "{{ (verify_blueprint_env_read.stdout | from_json).sha256 }}"
+            stdin: "{{ verify_blueprint_undeclared_value }}"
+          changed_when: true
+          no_log: true
+
+        - name: From the Mac, log in to the Observatory to declare variables in the Blueprint of the test Proto
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_declare_login
+          no_log: true
+
+        - name: Declare variables in the Blueprint of the test Proto through the Observatory
+          vars:
+            verify_declare_headers:
+              Cookie: "{{ verify_declare_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+              X-CSRF-Token: "{{ verify_declare_login.json.csrfToken }}"
+            verify_declare_api: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/blueprint"
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, read the Blueprint of the test Proto before declaring a variable with a default
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_first
+
+            - name: From the Mac, declare a variable with a default marked as no secret in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_first.json.blueprint.sha256 }}"
+                  variable: "{{ verify_blueprint_default_variable }}"
+                  mode: default
+                  default: "{{ verify_blueprint_default }}"
+                  notSecret: true
+                  description: The address of the test database
+                status_code: [200]
+
+            - name: From the Mac, read the Blueprint of the test Proto before declaring a generated variable
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_second
+
+            - name: From the Mac, declare a generated variable in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_second.json.blueprint.sha256 }}"
+                  variable: "{{ verify_blueprint_generated }}"
+                  mode: generate
+                status_code: [200]
+
+            # Over the Blueprint as it was before the last declaration: refused, as when the session wrote it meanwhile.
+            - name: From the Mac, try to declare a variable over the Blueprint of the test Proto first read
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_second.json.blueprint.sha256 }}"
+                  fromEnv: true
+                status_code: [502]
+              register: verify_declare_stale
+
+            - name: From the Mac, read the Blueprint of the test Proto before updating it with the names of its .env
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              register: verify_declare_third
+
+            - name: From the Mac, update the Blueprint of the test Proto with the names of the .env it does not declare
+              ansible.builtin.uri:
+                url: "{{ verify_declare_api }}/declare"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                body_format: json
+                body:
+                  expect: "{{ verify_declare_third.json.blueprint.sha256 }}"
+                  fromEnv: true
+                status_code: [200]
+
+            - name: From the Mac, read the Blueprint and the .env of the test Proto and Activity after the declarations
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_declare_headers }}"
+                status_code: [200]
+              loop:
+                - "{{ verify_declare_api }}"
+                - "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_proto }}/env"
+                - "{{ verify_observatory_url }}/api/activity"
+              register: verify_declare_after
+              no_log: true
+
+            - name: Assert that the Blueprint declares each variable with its mode, and the .env lacks those declared alone
+              vars:
+                verify_declare_env: "{{ verify_declare_after.results[0].json.blueprint.check.blueprint.env }}"
+                verify_declare_names: "{{ verify_declare_after.results[1].json.env.variables | map(attribute='name') | list }}"
+                # Newest first: the four of this run, apart from those of the runs before.
+                verify_declare_entries: >-
+                  {{ (verify_declare_after.results[2].json.entries
+                      | selectattr('proto', 'equalto', verify_blueprint_proto)
+                      | selectattr('action', 'equalto', 'blueprint-declare') | list)[:4] }}
+              ansible.builtin.assert:
+                that:
+                  - verify_declare_after.results[0].json.blueprint.check.valid
+                  - verify_declare_stale.json.changed | default(false)
+                  - >-
+                    verify_declare_env
+                    == [{'name': verify_blueprint_variable, 'description': none, 'mode': 'provide', 'default': none},
+                        {'name': verify_blueprint_default_variable, 'description': 'The address of the test database',
+                         'mode': 'default', 'default': verify_blueprint_default},
+                        {'name': verify_blueprint_generated, 'description': none, 'mode': 'generate', 'default': none},
+                        {'name': verify_blueprint_undeclared, 'description': none, 'mode': 'provide', 'default': none}]
+                  # Declared, and absent from the .env: the Variables tab tells them, nothing writes them.
+                  - verify_blueprint_default_variable not in verify_declare_names
+                  - verify_blueprint_generated not in verify_declare_names
+                  - verify_declare_names == [verify_blueprint_variable, verify_blueprint_undeclared]
+                  - >-
+                    verify_declare_entries | map(attribute='result') | list
+                    == ['succeeded', 'failed', 'succeeded', 'succeeded']
+                  - >-
+                    verify_declare_entries | map(attribute='variable', default=none) | list
+                    == [none, none, verify_blueprint_generated, verify_blueprint_default_variable]
+                  - verify_declare_entries | map(attribute='origin') | unique | list == ['observatory']
+                  - verify_blueprint_default not in (verify_declare_after.results[2].json | to_json)
+                  - verify_blueprint_value not in (verify_declare_after.results | to_json)
+                  - verify_blueprint_undeclared_value not in (verify_declare_after.results | to_json)
+                fail_msg: >-
+                  the Observatory read {{ verify_declare_env | to_json }} and the .env
+                  {{ verify_declare_names | to_json }}, answered {{ verify_declare_stale.json | default({}) | to_json }}
+                  to the stale declaration, and wrote in Activity
+                  {{ verify_declare_entries | map(attribute='result') | list | to_json }}
+                quiet: true
+
+          always:
+            - name: From the Mac, log out of the Observatory after declaring variables in the Blueprint of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_observatory_url }}/api/logout"
+                method: POST
+                headers: "{{ verify_declare_headers }}"
+                status_code: [204]
+              no_log: true
+              when: verify_declare_login.json.csrfToken is defined
+
+        - name: Read the Blueprint of the test Proto after the declarations
+          ansible.builtin.slurp:
+            src: "{{ verify_blueprint_proto_dir }}/nebula.blueprint.yml"
+          become: true
+          become_user: root
+          register: verify_declare_file
+          no_log: true
+
+        - name: As dev, read what git sees of the test Proto of the Blueprint after the declarations
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot read a status)
+            cmd: git status --porcelain --untracked-files=all
+            chdir: "{{ verify_blueprint_proto_dir }}"
+          register: verify_declare_git
+          changed_when: false
+
+        - name: Assert that the Blueprint holds the default marked as no secret alone, and is still not committed
+          vars:
+            verify_declare_text: "{{ verify_declare_file.content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - verify_blueprint_default in verify_declare_text
+              - verify_blueprint_value not in verify_declare_text
+              - verify_blueprint_undeclared_value not in verify_declare_text
+              - "'?? nebula.blueprint.yml' in verify_declare_git.stdout_lines"
+            fail_msg: >-
+              the Blueprint of {{ verify_blueprint_proto }} holds a value of its .env, lacks its default or was
+              committed: {{ verify_declare_git.stdout }}
             quiet: true
 
       always:
