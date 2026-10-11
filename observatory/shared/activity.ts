@@ -193,6 +193,8 @@ export const INSTALL_ACTIONS = [
   "install-mcp-tokens",
   "install-mcp-servers",
   "install-session",
+  "install-pulsars",
+  "install-privileged",
 ] as const satisfies readonly `install-${InstallStepName}`[];
 export type InstallAction = (typeof INSTALL_ACTIONS)[number];
 

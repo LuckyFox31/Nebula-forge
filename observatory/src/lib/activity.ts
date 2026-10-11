@@ -110,6 +110,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "install-mcp-tokens": "install",
   "install-mcp-servers": "install",
   "install-session": "install",
+  "install-pulsars": "install",
+  "install-privileged": "install",
 };
 
 /** What an action on a Privileged Proto is on: the request, the decision on it, the grant or the Privileged Proto itself. */

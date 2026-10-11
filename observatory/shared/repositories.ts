@@ -17,7 +17,7 @@ export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
  * The tickets that follow add theirs (the .env and the MCP tokens before the session; the ceiling of memory, the
  * compose, the Previews, the Pulsars and the request for a Privileged Proto after it), each with its action.
  */
-export const INSTALL_STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"] as const;
+export const INSTALL_STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session", "pulsars", "privileged"] as const;
 export type InstallStepName = (typeof INSTALL_STEPS)[number];
 
 /** pending: not run yet; done; failed; skipped: waits for a step that did not end. */
@@ -78,6 +78,8 @@ export interface InstallSelection {
   env: Record<string, string>;
   /** The values of the MCP tokens by name, the Proto's alone (ADR 0022). */
   mcp_tokens: Record<string, string>;
+  /** The Pulsars of its Blueprint to enable: the others are created paused, none runs before it is read. */
+  pulsars: string[];
 }
 
 /** The steps that take values of the selection the CLI never saves: run again, they need them given again. */

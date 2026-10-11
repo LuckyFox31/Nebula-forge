@@ -158,6 +158,19 @@ describe("the installation of a repository", () => {
     expect(JSON.parse(fake.installWritten()!)).toEqual({});
   });
 
+  it("gives the Pulsars to enable on the input of the CLI, and runs their step again", async () => {
+    const session = await signIn();
+    const response = await install(session, { password: vector.password, selection: { pulsars: ["nightly"] } });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(fake.installWritten()!)).toEqual({ pulsars: ["nightly"] });
+    const retried = await install(session, { password: vector.password, step: "pulsars", selection: { pulsars: [] } }, "/api/repositories/notes/install/retry");
+    expect(retried.status).toBe(200);
+    expect(installCalls()).toContain("proto install --accept --json --retry=pulsars -- notes");
+    const privileged = await install(session, { password: vector.password, step: "privileged" }, "/api/repositories/notes/install/retry");
+    expect(privileged.status).toBe(200);
+    expect(installCalls()).toContain("proto install --accept --json --retry=privileged -- notes");
+  });
+
   it("runs a failed step again", async () => {
     const session = await signIn();
     const response = await install(session, { password: vector.password, step: "session" }, "/api/repositories/notes/install/retry");
