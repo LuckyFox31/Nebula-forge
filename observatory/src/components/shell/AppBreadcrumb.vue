@@ -22,7 +22,7 @@ interface Crumb {
 }
 
 const crumbs = computed<Crumb[]>(() => {
-  const { name, service, pulsar } = route.params as Record<string, string | undefined>;
+  const { name, service, pulsar, repository } = route.params as Record<string, string | undefined>;
   const protos = { label: t("nav.protos"), to: { name: "protos" } };
   const proto = name ? { label: name, to: { name: "proto", params: { name } } } : null;
   switch (route.name) {
@@ -60,6 +60,9 @@ const crumbs = computed<Crumb[]>(() => {
         { label: t("nav.configurations"), to: { name: "configurations" } },
         { label: t(`configurations.tabs.${String(route.name).split("-").pop()}`) },
       ];
+    case "repositories-review":
+      return [{ label: t("nav.repositories"), to: { name: "repositories" } }, { label: repository! }];
+    case "repositories":
     case "guests":
     case "volumes":
     case "clean":
