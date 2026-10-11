@@ -10538,8 +10538,8 @@
                     verify_declare_entries | map(attribute='result') | list
                     == ['succeeded', 'failed', 'succeeded', 'succeeded']
                   - >-
-                    verify_declare_entries | map(attribute='variable', default=none) | list
-                    == [none, none, verify_blueprint_generated, verify_blueprint_default_variable]
+                    verify_declare_entries | map(attribute='variable', default='') | list
+                    == ['', '', verify_blueprint_generated, verify_blueprint_default_variable]
                   - verify_declare_entries | map(attribute='origin') | unique | list == ['observatory']
                   - verify_blueprint_default not in (verify_declare_after.results[2].json | to_json)
                   - verify_blueprint_value not in (verify_declare_after.results | to_json)
