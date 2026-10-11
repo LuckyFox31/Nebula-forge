@@ -24,8 +24,10 @@
 # a test Proto whose .env the Observatory writes, generates, reveals and removes, then deleted, a test Proto exposed,
 # with a paused test Pulsar and a variable, whose Blueprint the Observatory exports, then deleted,
 # a test repository of the organization with a CLAUDE.md and two MCP servers it installs as a bare Proto through the
-# Observatory, one server approved, then deletes with its repository
-# (forty-one more entries in
+# Observatory, one server approved, then deletes with its repository, a test repository with a Blueprint (a variable
+# to generate, one to provide, an MCP token) it installs through the Observatory, the value and the token given on its
+# review, then deletes with its repository
+# (fifty-one more entries in
 # Activity, or a few more,
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
@@ -6325,7 +6327,7 @@
           Cookie: "{{ verify_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
           X-CSRF-Token: "{{ verify_install_login.json.csrfToken }}"
         verify_install_api: "{{ verify_observatory_url }}/api/repositories"
-        verify_install_steps: [clone, folder, trust, mcp-servers, session]
+        verify_install_steps: [clone, folder, trust, env, mcp-tokens, mcp-servers, session]
       block:
         - name: As dev, create the test repository to install
           ansible.builtin.shell: >-
@@ -6594,6 +6596,343 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           no_log: true
           when: verify_install_login.json.csrfToken is defined
+
+    # --- Installing a repository of the organization with its Blueprint (#179) ----------------------------------
+
+    # A test repository of the organization with a Blueprint (a variable to generate, one to provide, an MCP token) and
+    # an MCP server that references the token, installed through the Observatory as from the phone: its plan reads the
+    # Blueprint, the review gives the value and the token, the .env of the Proto holds both variables, the tokens of the
+    # Proto the token, its enclosure alone gets it; no value in Activity. Then deleted with its repository.
+    - name: Note the name of the test repository installed with its Blueprint, and the values its review gives
+      ansible.builtin.set_fact:
+        verify_blueprint_install_proto: "nebula-verify-blueprint-{{ now(fmt='%Y%m%d%H%M%S') }}"
+        verify_blueprint_install_value: "verify-provided-{{ 1099511627776 | random }}"
+        verify_blueprint_install_token: "verify-token-{{ 1099511627776 | random }}"
+        verify_blueprint_install_token_name: NEBULA_MCP_VERIFY_BLUEPRINT
+      no_log: true
+
+    - name: Note the folder of the test Proto installed with its Blueprint
+      ansible.builtin.set_fact:
+        verify_blueprint_install_dir: "{{ nebula_cli_protos_dir }}/{{ verify_blueprint_install_proto }}"
+
+    - name: Read whether a Proto has the name of the test repository to install with its Blueprint
+      ansible.builtin.stat:
+        path: "{{ verify_blueprint_install_dir }}"
+      become: true
+      register: verify_blueprint_install_existing
+
+    - name: Assert that no Proto has the name of the test repository to install with its Blueprint
+      ansible.builtin.assert:
+        that: not verify_blueprint_install_existing.stat.exists
+        fail_msg: "{{ verify_blueprint_install_dir }} exists: rename or remove that Proto before running the verification"
+        quiet: true
+
+    - name: From the Mac, log in to the Observatory to install a repository with its Blueprint
+      ansible.builtin.uri:
+        url: "{{ verify_observatory_url }}/api/login"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ nebula_observatory_password }}"
+        status_code: [200]
+      become: false
+      delegate_to: localhost
+      connection: local
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_blueprint_install_login
+      no_log: true
+
+    - name: Check that a repository of the organization is installed with the variables and the MCP token of its Blueprint
+      vars:
+        verify_blueprint_install_headers:
+          Cookie: "{{ verify_blueprint_install_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_blueprint_install_login.json.csrfToken }}"
+        verify_blueprint_install_api: "{{ verify_observatory_url }}/api/repositories"
+        verify_blueprint_install_tokens_file: "{{ nebula_cli_mcp_tokens_dir }}/{{ verify_blueprint_install_proto }}.env"
+      block:
+        - name: As dev, create the test repository to install with its Blueprint
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_blueprint_install_proto }}
+            -F private=true -f 'description=Created then deleted by the verification of Nebula'
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_repository_create
+          changed_when: true
+
+        - name: As dev, push a Blueprint and an MCP server that references its token to the test repository
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot commit nor push)
+            set -e
+            # A token of the GitHub App on the organization, every permission of the App (ADR 0028), to push: gh reads
+            # it, and git asks gh for it.
+            GH_TOKEN="$(nebula github token --admin)"
+            export GH_TOKEN
+            work=$(mktemp -d)
+            trap 'rm -rf "$work"' EXIT
+            gh repo clone {{ nebula_github_org }}/{{ verify_blueprint_install_proto }} "$work" -- --quiet
+            cd "$work"
+            git symbolic-ref HEAD refs/heads/main
+            cat > nebula.blueprint.yml <<'BLUEPRINT'
+            version: 1
+            env:
+              - name: VERIFY_GENERATED
+                generate: true
+              - name: VERIFY_PROVIDED
+                description: Given on the review screen
+            mcp_tokens:
+              - name: {{ verify_blueprint_install_token_name }}
+                description: A fake token of the verification
+            BLUEPRINT
+            cat > .mcp.json <<'MCP'
+            {"mcpServers": {"verify-blueprint": {"command": "true", "env": {"VERIFY": "${NEBULA_MCP_VERIFY_BLUEPRINT}"}}}}
+            MCP
+            git add --all
+            git -c user.name=Nebula -c user.email=verify@nebula.invalid commit --quiet --message 'Test repository'
+            git push --quiet origin main
+          args:
+            executable: /bin/bash
+          become: true
+          become_user: "{{ claude_user }}"
+          changed_when: true
+
+        # GitHub lists a new repository of an installation within seconds.
+        - name: From the Mac, wait for the test repository with a Blueprint in the list of the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_listed
+          until: >-
+            verify_blueprint_install_listed.json.repositories | default([])
+            | selectattr('name', 'equalto', verify_blueprint_install_proto) | list | length == 1
+          retries: 10
+          delay: 3
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read the plan of the test repository with a Blueprint through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/plan"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_plan
+          no_log: true
+
+        - name: From the Mac, install the test repository with the value and the token of the review through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/install"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+              selection:
+                mcp_servers: [verify-blueprint]
+                env:
+                  VERIFY_PROVIDED: "{{ verify_blueprint_install_value }}"
+                mcp_tokens:
+                  NEBULA_MCP_VERIFY_BLUEPRINT: "{{ verify_blueprint_install_token }}"
+            status_code: [200, 502]
+            timeout: 300
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_done
+          no_log: true
+
+        - name: As dev, read the Claude session of the test Proto installed with its Blueprint
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_blueprint_install_proto }}.service"
+            scope: user
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          register: verify_blueprint_install_session
+          until: verify_blueprint_install_session.status.ActiveState | default('') == 'active'
+          retries: 10
+          delay: 3
+          failed_when: false
+
+        # As root: the .env belongs to the root of the containers; the tokens files to dev.
+        - name: Read the .env of the installed test Proto, its exclusions of git, its tokens and the global ones
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop:
+            - "{{ verify_blueprint_install_dir }}/.env"
+            - "{{ verify_blueprint_install_dir }}/.git/info/exclude"
+            - "{{ verify_blueprint_install_tokens_file }}"
+            - "{{ nebula_cli_mcp_tokens_file }}"
+          become: true
+          register: verify_blueprint_install_files
+          failed_when: false
+          no_log: true
+
+        # The session runs in its enclosure (ADR 0027), which gets the tokens of its Proto from nebula session run.
+        - name: Read the environment of the session of the installed test Proto, in its enclosure
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ nebula_cli_enclosure_container | replace('{proto}', verify_blueprint_install_proto) }}", env]
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_environ
+          until: verify_blueprint_install_environ.rc == 0
+          retries: 15
+          delay: 2
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: From the Mac, read Activity after the installation with a Blueprint
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity"
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [200, 502]
+            timeout: 60
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_blueprint_install_activity
+          no_log: true
+
+        # No value in the message: it would be printed.
+        - name: Assert that the variables and the MCP token of the Blueprint are installed, never a value in Activity
+          vars:
+            verify_blueprint_install_plan_json: "{{ verify_blueprint_install_plan.json.plan | default({}) }}"
+            verify_blueprint_install_check: "{{ verify_blueprint_install_plan_json.blueprint.check | default({}) }}"
+            verify_blueprint_install_result: "{{ verify_blueprint_install_done.json.result | default({}) }}"
+            verify_blueprint_install_env: >-
+              {{ (verify_blueprint_install_files.results[0].content | default('') | b64decode).splitlines() }}
+            verify_blueprint_install_exclude: "{{ verify_blueprint_install_files.results[1].content | default('') | b64decode }}"
+            verify_blueprint_install_tokens: >-
+              {{ (verify_blueprint_install_files.results[2].content | default('') | b64decode).splitlines() }}
+            verify_blueprint_install_global: "{{ verify_blueprint_install_files.results[3].content | default('') | b64decode }}"
+            verify_blueprint_install_entries: >-
+              {{ verify_blueprint_install_activity.json.entries | default([])
+                 | selectattr('proto', 'equalto', verify_blueprint_install_proto) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_blueprint_install_plan.status == 200
+              - verify_blueprint_install_check.valid | default(false)
+              - >-
+                verify_blueprint_install_check.blueprint.env | map(attribute='mode') | list
+                == ['generate', 'provide']
+              - >-
+                verify_blueprint_install_plan_json.mcp_tokens | map(attribute='name') | list
+                == [verify_blueprint_install_token_name]
+              - verify_blueprint_install_done.status == 200
+              - verify_blueprint_install_result.complete | default(false)
+              - verify_blueprint_install_session.status.ActiveState | default('') == 'active'
+              - ('VERIFY_PROVIDED=' ~ verify_blueprint_install_value) in verify_blueprint_install_env
+              - verify_blueprint_install_env | select('match', '^VERIFY_GENERATED=[A-Za-z0-9]{32}$') | list | length == 1
+              - "'/.env' in verify_blueprint_install_exclude.splitlines()"
+              - >-
+                (verify_blueprint_install_token_name ~ '="' ~ verify_blueprint_install_token ~ '"')
+                in verify_blueprint_install_tokens
+              - verify_blueprint_install_token not in verify_blueprint_install_global
+              - >-
+                (verify_blueprint_install_token_name ~ '=' ~ verify_blueprint_install_token)
+                in verify_blueprint_install_environ.stdout_lines | default([])
+              - >-
+                verify_blueprint_install_entries | selectattr('action', 'in', ['install-env', 'install-mcp-tokens'])
+                | map(attribute='result') | list == ['succeeded', 'succeeded']
+              - verify_blueprint_install_value not in (verify_blueprint_install_entries | to_json)
+              - verify_blueprint_install_token not in (verify_blueprint_install_entries | to_json)
+              - verify_blueprint_install_value not in (verify_blueprint_install_result | to_json)
+              - verify_blueprint_install_token not in (verify_blueprint_install_result | to_json)
+            fail_msg: >-
+              installing a repository with its Blueprint through the Observatory misbehaves (site.yml --tags
+              nebula_cli,observatory): the plan answered {{ verify_blueprint_install_plan.status }} with the check
+              {{ verify_blueprint_install_check.errors | default('none') }}, the installation
+              {{ verify_blueprint_install_done.status }} with the steps
+              {{ verify_blueprint_install_result.steps | default([]) | map(attribute='status') | list }}, its session is
+              {{ verify_blueprint_install_session.status.ActiveState | default('missing') }}; its .env, its tokens, the
+              environment of its enclosure or Activity lack a value or hold one (not shown)
+            quiet: true
+
+        - name: From the Mac, delete the test Proto installed with its Blueprint through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_install_proto }}/delete"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            body_format: json
+            body:
+              confirm: "{{ verify_blueprint_install_proto }}"
+              volumes: true
+            status_code: [200]
+            timeout: 120
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+
+      always:
+        - name: As dev, stop the Claude session of the test Proto installed with its Blueprint, for good
+          ansible.builtin.systemd_service:
+            name: "claude-rc@{{ verify_blueprint_install_proto }}.service"
+            scope: user
+            enabled: false
+            state: stopped
+          become: true
+          become_user: "{{ claude_user }}"
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
+          failed_when: false
+
+        # As root: the folder belongs to the root of the containers.
+        - name: Remove the test Proto installed with its Blueprint, its installation and its tokens
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ verify_blueprint_install_dir }}"
+            - "{{ claude_home }}/.config/nebula/installs/{{ verify_blueprint_install_proto }}.json"
+            - "{{ nebula_cli_mcp_tokens_dir }}/{{ verify_blueprint_install_proto }}.env"
+          become: true
+
+        - name: As dev, delete the test repository installed with its Blueprint
+          ansible.builtin.shell: >-
+            token="$(nebula github token --admin)" && GH_TOKEN="$token" exec
+            gh repo delete {{ nebula_github_org }}/{{ verify_blueprint_install_proto }} --yes
+          become: true
+          become_user: "{{ claude_user }}"
+          register: verify_blueprint_install_repository_delete
+          changed_when: true
+          failed_when: >-
+            verify_blueprint_install_repository_delete.rc != 0
+            and verify_blueprint_install_repository_create.rc | default(1) == 0
+
+        - name: From the Mac, log out of the Observatory after installing a repository with its Blueprint
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_blueprint_install_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_blueprint_install_login.json.csrfToken is defined
 
     # --- Cleaning Docker and the volumes ----------------------------------------
 

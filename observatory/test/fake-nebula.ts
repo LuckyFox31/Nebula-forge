@@ -372,14 +372,45 @@ export function installPlan(fields: Partial<InstallPlan> = {}): InstallPlan {
     reason: null,
     installable: true,
     steps: [...INSTALL_STEPS],
-    selection: { mcp_servers: [] },
+    selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} },
     claude_md: { path: "CLAUDE.md", url: "https://github.com/my-protos/notes/blob/3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49/CLAUDE.md" },
     hooks: [{ file: ".claude/settings.json", event: "PostToolUse", matcher: "Edit", type: "command", command: "npm run lint" }],
     plugins: [],
     marketplaces: [],
-    mcp_servers: [{ name: "linear", config: { type: "http", url: "https://mcp.linear.app/mcp" }, variables: [], error: null }],
+    mcp_servers: [
+      {
+        name: "linear",
+        config: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${NEBULA_MCP_LINEAR}" } },
+        variables: ["NEBULA_MCP_LINEAR"],
+        error: null,
+      },
+    ],
     skills: [],
     errors: [],
+    blueprint: {
+      path: "nebula.blueprint.yml",
+      url: "https://github.com/my-protos/notes/blob/3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49/nebula.blueprint.yml",
+      check: {
+        valid: true,
+        version: 1,
+        newer: false,
+        errors: [],
+        ignored: [],
+        blueprint: {
+          version: 1,
+          env: [
+            { name: "DATABASE_URL", description: null, mode: "provide", default: null },
+            { name: "SECRET_KEY", description: null, mode: "generate", default: null },
+          ],
+          mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A key of Linear" }],
+          previews: [],
+          pulsars: [],
+          memory_max: null,
+          privileged: null,
+        },
+      },
+    },
+    mcp_tokens: [{ name: "NEBULA_MCP_LINEAR", description: "A key of Linear", servers: ["linear"], global: false }],
     ...fields,
   };
 }

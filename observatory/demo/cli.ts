@@ -63,7 +63,7 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return json(listRepositories(state));
     case "proto install":
       if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
-      return json(install(state, names[0]!, option("retry"), input, (name) => createProto(state, name)));
+      return json(install(state, names[0]!, option("retry"), input, now, (name) => createProto(state, name)));
     case "proto start":
     case "proto stop":
     case "proto restart": {

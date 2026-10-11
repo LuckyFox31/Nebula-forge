@@ -1,6 +1,7 @@
 // Shared by the server and the interface: the repositories of the organization of the Protos, and the installation of
 // one as a Proto (spec #174), as the nebula CLI gives them (nebula proto repositories --help, nebula proto install --help).
 
+import type { BlueprintCheck } from "./blueprint.ts";
 import type { McpServerConfig } from "./mcp.ts";
 import type { SourceSkill } from "./skills.ts";
 
@@ -16,7 +17,7 @@ export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
  * The tickets that follow add theirs (the .env and the MCP tokens before the session; the ceiling of memory, the
  * compose, the Previews, the Pulsars and the request for a Privileged Proto after it), each with its action.
  */
-export const INSTALL_STEPS = ["clone", "folder", "trust", "mcp-servers", "session"] as const;
+export const INSTALL_STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"] as const;
 export type InstallStepName = (typeof INSTALL_STEPS)[number];
 
 /** pending: not run yet; done; failed; skipped: waits for a step that did not end. */
@@ -64,10 +65,42 @@ export interface RepositoryList {
   repositories: Repository[];
 }
 
-/** What the selection of an installation ticks; a key left out takes its value of the plan. */
+/**
+ * What the selection of an installation ticks; a key left out takes its value of the plan. env and mcp_tokens hold values:
+ * the CLI never saves, prints nor writes them in Activity, and asks for them again to run their step again.
+ */
 export interface InstallSelection {
   /** The servers of the .mcp.json to approve; the others are disabled. */
   mcp_servers: string[];
+  /** false installs the Proto bare: its Blueprint is not read. */
+  blueprint: boolean;
+  /** The values of the variables of its Blueprint by name: required for each to provide, over its default or a random value otherwise. */
+  env: Record<string, string>;
+  /** The values of the MCP tokens by name, the Proto's alone (ADR 0022). */
+  mcp_tokens: Record<string, string>;
+}
+
+/** The steps that take values of the selection the CLI never saves: run again, they need them given again. */
+export const SECRET_STEPS: readonly InstallStepName[] = ["env", "mcp-tokens"];
+
+/** The Blueprint of a repository, as --plan reads it at its commit: its check, its Previews against its compose file. */
+export interface PlanBlueprint {
+  /** nebula.blueprint.yml */
+  path: string;
+  url: string;
+  check: BlueprintCheck;
+}
+
+/** A token the servers of the .mcp.json of a repository reference, or its Blueprint declares. */
+export interface PlanToken {
+  /** NEBULA_MCP_... */
+  name: string;
+  /** As its Blueprint declares it; null otherwise. */
+  description: string | null;
+  /** The servers that reference it: none, and nothing keeps it. */
+  servers: string[];
+  /** Whether a global token of that name exists: then it needs none of its own. */
+  global: boolean;
 }
 
 export interface PlanHook {
@@ -124,4 +157,8 @@ export interface InstallPlan {
   skills: SourceSkill[];
   /** What could not be read: a file that is no JSON, a symbolic link. */
   errors: string[];
+  /** Its Blueprint, checked; null without one, and the Proto is installed bare. */
+  blueprint: PlanBlueprint | null;
+  /** The tokens its MCP servers reference, then those its Blueprint declares alone. */
+  mcp_tokens: PlanToken[];
 }

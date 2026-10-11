@@ -17,7 +17,7 @@ import test_nebula_cli as cli_tests  # noqa: E402
 
 ORG = cli_tests.ORG
 INSTALL_INCOMPLETE_STATUS = 7
-STEPS = ["clone", "folder", "trust", "mcp-servers", "session"]
+STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "session"]
 
 
 def repository(name, archived=False):
@@ -142,7 +142,7 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(plan["repository"], f"{ORG}/shop")
         self.assertEqual(plan["commit"], commit)
         self.assertEqual(plan["steps"], STEPS)
-        self.assertEqual(plan["selection"], {"mcp_servers": []})
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
         self.assertEqual(plan["claude_md"], {"path": "CLAUDE.md", "url": f"https://github.com/{ORG}/shop/blob/{commit}/CLAUDE.md"})
         self.assertEqual(plan["hooks"], [
             {"file": ".claude/settings.json", "event": "PostToolUse", "matcher": "Edit|Write", "type": "command",
@@ -307,7 +307,8 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(retried.returncode, 0, retried.stderr)
         self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
         self.assertIn("systemctl --user enable --now claude-rc@shop.service", self.calls())
-        self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"], {"mcp_servers": ["linear"]})
+        self.assertEqual(json.loads(self.install_file("shop").read_text())["selection"],
+                         {"mcp_servers": ["linear"], "blueprint": True})
 
     def test_a_failed_clone_installs_nothing(self):
         self.github.repositories.append(repository("shop"))
@@ -352,6 +353,219 @@ class NebulaInstallTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("--retry goes with --accept", result.stderr)
 
+
+    # --- nebula proto install with a Blueprint (ticket #179) ------------------
+
+    BLUEPRINT = """\
+version: 1
+env:
+  - name: DATABASE_URL
+    description: Where the database is
+  - name: SECRET_KEY
+    generate: true
+  - name: PORT
+    default: "3000"
+mcp_tokens:
+  - name: NEBULA_MCP_LINEAR
+    description: A key of Linear
+previews:
+  - service: web
+    port: 3000
+"""
+    MCP = json.dumps({"mcpServers": {
+        "linear": {"type": "http", "url": "https://mcp.linear.app/mcp",
+                   "headers": {"Authorization": "Bearer ${NEBULA_MCP_LINEAR}"}},
+    }})
+    SECRET = "s3cr3t-database-url-value"
+    TOKEN = "lin_api_secret_token_value"
+
+    def add_blueprint_repository(self, name="shop", blueprint=None, **files):
+        return self.add_repository(name, {"nebula.blueprint.yml": self.BLUEPRINT if blueprint is None else blueprint,
+                                          ".mcp.json": self.MCP, "docker-compose.yml": "services:\n  web: {}\n",
+                                          **files})
+
+    def assertNoSecret(self, *texts):
+        for text in texts:
+            for secret in (self.SECRET, self.TOKEN):
+                self.assertNotIn(secret, text)
+
+    def test_plan_reads_and_checks_the_blueprint(self):
+        commit = self.add_blueprint_repository()
+        self.mcp_tokens.parent.mkdir(parents=True, exist_ok=True)
+        self.mcp_tokens.write_text('NEBULA_MCP_OTHER="global"\n')
+        plan = self.plan("shop")
+        blueprint = plan["blueprint"]
+        self.assertEqual(blueprint["path"], "nebula.blueprint.yml")
+        self.assertEqual(blueprint["url"], f"https://github.com/{ORG}/shop/blob/{commit}/nebula.blueprint.yml")
+        check = blueprint["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertEqual([(variable["name"], variable["mode"], variable["default"]) for variable in check["blueprint"]["env"]],
+                         [("DATABASE_URL", "provide", None), ("SECRET_KEY", "generate", None), ("PORT", "default", "3000")])
+        self.assertEqual(plan["mcp_tokens"], [{"name": "NEBULA_MCP_LINEAR", "description": "A key of Linear",
+                                               "servers": ["linear"], "global": False}])
+        self.assertEqual(plan["selection"], {"mcp_servers": [], "blueprint": True, "env": {}, "mcp_tokens": {}})
+        # The services of the compose file read in the throwaway clone, never interpolated: it has no .env.
+        self.assertTrue(any(call.startswith("docker compose config --no-interpolate") for call in self.calls()))
+        self.no_temporary_left()
+
+        text = self.nebula("proto", "install", "shop", "--plan")
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("Blueprint:", text.stdout)
+        self.assertIn("Variable DATABASE_URL: to give on stdin", text.stdout)
+        self.assertIn("MCP token NEBULA_MCP_LINEAR: for linear", text.stdout)
+
+    def test_plan_explains_an_invalid_blueprint(self):
+        self.add_blueprint_repository(blueprint="version: 1\npreviews:\n  - service: api\n")
+        check = self.plan("shop")["blueprint"]["check"]
+        self.assertFalse(check["valid"])
+        self.assertIsNone(check["blueprint"])
+        self.assertEqual(check["errors"][0]["key"], "previews[0].service")
+        self.assertIn("api", check["errors"][0]["message"])
+
+        self.add_skill_source(f"{ORG}/shop", {"nebula.blueprint.yml": "version: 1\nenv: [oops\n"})
+        check = self.plan("shop")["blueprint"]["check"]
+        self.assertFalse(check["valid"])
+        self.assertIsNotNone(check["errors"][0]["line"])
+
+    def test_plan_signals_an_unknown_key_and_a_newer_version(self):
+        self.add_blueprint_repository(blueprint="version: 2\nguests:\n  - a@example.com\nenv:\n  - name: SECRET_KEY\n"
+                                                "    generate: true\n")
+        check = self.plan("shop")["blueprint"]["check"]
+        self.assertTrue(check["valid"], check["errors"])
+        self.assertTrue(check["newer"])
+        self.assertEqual([ignored["key"] for ignored in check["ignored"]], ["guests"])
+
+    def test_plan_without_a_blueprint_and_with_a_link_for_one(self):
+        self.add_repository("shop")
+        self.assertIsNone(self.plan("shop")["blueprint"])
+        self.assertEqual(self.plan("shop")["mcp_tokens"], [])
+
+        work = self.root / "sources" / ORG / "shop"
+        os.symlink("/etc/passwd", work / "nebula.blueprint.yml")
+        self.add_skill_source(f"{ORG}/shop", {})
+        check = self.plan("shop")["blueprint"]["check"]
+        self.assertFalse(check["valid"])
+        self.assertIn("symbolic link", check["errors"][0]["message"])
+
+    def test_installs_the_variables_and_the_tokens_of_its_blueprint_never_showing_a_value(self):
+        self.open_activity()
+        self.add_blueprint_repository(**{".env": "# Kept\nEXTRA=1\n"})
+        result = self.install("shop", {"mcp_servers": ["linear"], "env": {"DATABASE_URL": self.SECRET},
+                                       "mcp_tokens": {"NEBULA_MCP_LINEAR": self.TOKEN}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statuses(result), {step: "done" for step in STEPS})
+
+        folder = self.protos / "shop"
+        env = (folder / ".env").read_text()
+        self.assertIn("# Kept\nEXTRA=1\n", env)
+        self.assertIn(f"DATABASE_URL={self.SECRET}\n", env)
+        self.assertIn("PORT=3000\n", env)
+        secret_key = [line for line in env.splitlines() if line.startswith("SECRET_KEY=")]
+        self.assertEqual(len(secret_key), 1)
+        self.assertRegex(secret_key[0], r"^SECRET_KEY=[A-Za-z0-9]{32}$")
+        self.assertIn("/.env", (folder / ".git/info/exclude").read_text())
+
+        # The token is the Proto's alone, never global.
+        self.assertIn(f'NEBULA_MCP_LINEAR="{self.TOKEN}"', (self.mcp_proto_tokens / "shop.env").read_text())
+        self.assertFalse(self.mcp_tokens.exists() and self.TOKEN in self.mcp_tokens.read_text())
+
+        # Written before the session starts.
+        calls = self.calls()
+        steps = [step["name"] for step in json.loads(result.stdout)["steps"]]
+        self.assertLess(steps.index("env"), steps.index("session"))
+        self.assertIn("systemctl --user enable --now claude-rc@shop.service", calls)
+
+        # No value in the arguments of a process, the output, Activity or the saved installation.
+        self.assertNoSecret("\n".join(self.raw_calls()), result.stdout, result.stderr, json.dumps(self.activity_entries()),
+                            self.install_file("shop").read_text())
+        self.assertNotIn(secret_key[0].split("=", 1)[1], result.stdout + "\n".join(self.raw_calls()))
+        saved = json.loads(self.install_file("shop").read_text())["selection"]
+        self.assertEqual(saved, {"mcp_servers": ["linear"], "blueprint": True})
+        self.assertEqual([entry["action"] for entry in self.activity_entries()], [f"install-{step}" for step in STEPS])
+
+    def test_an_invalid_blueprint_is_installed_bare_once_asked(self):
+        self.add_blueprint_repository(blueprint="version: 1\nenv:\n  - description: no name\n")
+        result = self.install("shop")
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual(steps["env"]["status"], "failed")
+        self.assertIn("is invalid", steps["env"]["error"])
+        self.assertIn('{"blueprint": false}', steps["env"]["error"])
+        self.assertEqual(steps["session"]["status"], "skipped")
+
+        retried = self.install("shop", {"blueprint": False}, "--retry", "env")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
+        self.assertFalse((self.protos / "shop/.env").exists())
+
+    def test_a_bare_installation_reads_no_blueprint(self):
+        self.add_blueprint_repository()
+        result = self.install("shop", {"blueprint": False})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.protos / "shop/.env").exists())
+
+    def test_a_blueprint_with_an_unknown_key_installs_the_rest(self):
+        self.add_blueprint_repository(blueprint="version: 2\nguests:\n  - a@example.com\nenv:\n  - name: SECRET_KEY\n"
+                                                "    generate: true\n")
+        result = self.install("shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.protos / "shop/.env").read_text(), r"SECRET_KEY=[A-Za-z0-9]{32}\n")
+
+    def test_a_variable_to_provide_is_asked_again_never_saved(self):
+        self.add_blueprint_repository()
+        result = self.install("shop", {"mcp_tokens": {"NEBULA_MCP_LINEAR": self.TOKEN}})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertEqual(steps["env"]["status"], "failed")
+        self.assertIn("DATABASE_URL", steps["env"]["error"])
+        self.assertEqual(steps["mcp-tokens"]["status"], "done")
+        self.assertEqual(steps["session"]["status"], "skipped")
+        self.assertFalse((self.protos / "shop/.env").exists())
+
+        # Run again without the values: they were never saved, and the step says so.
+        again = self.install("shop", None, "--retry", "env")
+        self.assertEqual(again.returncode, INSTALL_INCOMPLETE_STATUS)
+        self.assertIn("never saved", {step["name"]: step for step in json.loads(again.stdout)["steps"]}["env"]["error"])
+
+        retried = self.install("shop", {"env": {"DATABASE_URL": self.SECRET}}, "--retry", "env")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.statuses(retried), {step: "done" for step in STEPS})
+        self.assertIn(f"DATABASE_URL={self.SECRET}\n", (self.protos / "shop/.env").read_text())
+        self.assertNoSecret(self.install_file("shop").read_text(), "\n".join(self.raw_calls()))
+
+    def test_refuses_a_variable_or_a_token_nothing_declares(self):
+        self.add_blueprint_repository()
+        result = self.install("shop", {"env": {"DATABASE_URL": "x", "GHOST": "y"},
+                                       "mcp_tokens": {"NEBULA_MCP_GHOST": self.TOKEN}})
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS)
+        steps = {step["name"]: step for step in json.loads(result.stdout)["steps"]}
+        self.assertIn("declares no variable GHOST", steps["env"]["error"])
+        self.assertIn("references the token NEBULA_MCP_GHOST", steps["mcp-tokens"]["error"])
+        self.assertFalse((self.mcp_proto_tokens / "shop.env").exists())
+        self.assertNoSecret(result.stdout, result.stderr)
+
+    def test_refuses_a_value_that_cannot_be_kept_before_anything(self):
+        self.add_blueprint_repository()
+        for selection, message in (({"env": {"DATABASE_URL": f"{self.SECRET}\nX=1"}}, "line break"),
+                                   ({"env": {"DATABASE_URL": 3}}, "must be a string"),
+                                   ({"mcp_tokens": {"NEBULA_MCP_LINEAR": ""}}, "not empty"),
+                                   ({"mcp_tokens": {"LINEAR": self.TOKEN}}, "invalid token name"),
+                                   ({"blueprint": "yes"}, "true")):
+            result = self.install("shop", selection)
+            self.assertEqual(result.returncode, 1, selection)
+            self.assertIn(message, result.stderr)
+            self.assertNoSecret(result.stderr, result.stdout)
+        self.assertFalse((self.protos / "shop").exists())
+
+    def test_tokens_left_by_a_proto_of_the_same_name_are_forgotten(self):
+        self.mcp_proto_tokens.mkdir(mode=0o700, parents=True)
+        (self.mcp_proto_tokens / "shop.env").write_text('NEBULA_MCP_LINEAR="old"\n')
+        self.add_blueprint_repository()
+        result = self.install("shop", {"env": {"DATABASE_URL": "x"}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.mcp_proto_tokens / "shop.env").exists())
+        message = {step["name"]: step for step in json.loads(result.stdout)["steps"]}["mcp-tokens"]["message"]
+        self.assertIn("missing: NEBULA_MCP_LINEAR", message)
 
 if __name__ == "__main__":
     unittest.main()

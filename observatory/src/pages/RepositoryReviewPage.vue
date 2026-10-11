@@ -3,7 +3,11 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
 import { ArrowLeft, CircleCheck, CircleX, Clock, Download, ExternalLink, LoaderCircle, RotateCcw, TriangleAlert } from "@lucide/vue";
-import type { InstallPlan, InstallResult, InstallSelection, InstallStepName, Repository } from "../../shared/repositories";
+import type { ProtoBlueprint } from "../../shared/blueprint";
+import { mcpPath, type McpConfig } from "../../shared/mcp";
+import { SECRET_STEPS, type InstallPlan, type InstallResult, type InstallSelection, type InstallStepName, type PlanToken, type Repository } from "../../shared/repositories";
+import BlueprintReviewCard from "@/components/repositories/BlueprintReviewCard.vue";
+import InstallValuesCard from "@/components/repositories/InstallValuesCard.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,11 +18,15 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, errorMessage } from "@/lib/api";
 import { ICONS } from "@/lib/icons";
+import { initialEnv, missingTokens, missingVariables, selectedEnv, selectedTokens } from "@/lib/install";
 
-// The review screen of a repository before it becomes a Proto (spec #174): what it brings, the hooks and plugins of its
-// Claude settings as warnings, a link to its CLAUDE.md, its MCP servers to tick (none by default), its Skills. Installed
-// once the password is typed again, then the result of each step, a failed one run again from here. A Proto whose
-// installation is incomplete opens on its result.
+// The review screen of a repository before it becomes a Proto (spec #174): its Blueprint checked (invalid, it can only be
+// installed bare), the values it asks for (variables, MCP tokens), the hooks and plugins of its Claude settings as
+// warnings, a link to its CLAUDE.md, its MCP servers to tick (none by default), its Skills. Installed once the password is
+// typed again, then the result of each step, a failed one run again from here. A Proto whose installation is incomplete
+// opens on its result. The values are sent once, never kept: a step that takes them, run again, asks for them again, from
+// the plan read here or else from the Blueprint and the MCP servers of the Proto created. The cards of what a Blueprint
+// declares follow its own card, each reading the plan and writing its key of the selection.
 const { t } = useI18n();
 const route = useRoute();
 const name = computed(() => String(route.params.repository));
@@ -28,7 +36,38 @@ const error = ref("");
 const failure = ref("");
 const busy = ref(false);
 const password = ref("");
-const selection = ref<InstallSelection>({ mcp_servers: [] });
+const selection = ref<InstallSelection>({ mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {} });
+/** Installed bare: its Blueprint is not read; always so when it is invalid. */
+const bare = ref(false);
+const env = ref<Record<string, string>>({});
+const tokenValues = ref<Record<string, string>>({});
+/** Whether the plan read here was installed from here: else a step is run again from what the Proto created holds. */
+const installedHere = ref(false);
+/** The Blueprint and the missing tokens of the Proto created, to run a step that takes values again; null until read. */
+const retrySource = ref<{ check: ProtoBlueprint["check"]; path: string; tokens: PlanToken[] } | null>(null);
+
+const planBlueprint = computed(() => plan.value?.blueprint ?? null);
+const planBare = computed(() => bare.value || (planBlueprint.value !== null && !planBlueprint.value.check.valid));
+/** The variables the review asks for: none when installed bare or without a Blueprint. */
+const planVariables = computed(() => (planBare.value ? null : (planBlueprint.value?.check.blueprint?.env ?? null)));
+const planMissing = computed(() => missingVariables(planVariables.value ?? [], env.value));
+
+/** The steps that take values the CLI never kept, still to run. */
+const pendingSecret = computed(() =>
+  result.value && !result.value.complete ? result.value.steps.filter((step) => SECRET_STEPS.includes(step.name) && step.status !== "done").map((step) => step.name) : [],
+);
+const retryCheck = computed(() => (installedHere.value ? (planBlueprint.value?.check ?? null) : (retrySource.value?.check ?? null)));
+const retryBlueprint = computed(() => {
+  if (installedHere.value) return planBlueprint.value;
+  return retrySource.value?.check ? { path: retrySource.value.path, url: null, check: retrySource.value.check } : null;
+});
+const retryBare = computed(() => bare.value || (retryCheck.value !== null && !retryCheck.value.valid));
+const retryVariables = computed(() => (pendingSecret.value.includes("env") && !retryBare.value ? (retryCheck.value?.blueprint?.env ?? null) : null));
+const retryTokens = computed(() => {
+  if (!pendingSecret.value.includes("mcp-tokens")) return null;
+  return installedHere.value ? (plan.value?.mcp_tokens ?? []) : (retrySource.value?.tokens ?? []);
+});
+const retryMissing = computed(() => missingVariables(retryVariables.value ?? [], env.value));
 const warnings = computed(() => (plan.value ? plan.value.hooks.length + plan.value.plugins.length + plan.value.marketplaces.length : 0));
 
 function toggleServer(server: string, on: boolean | "indeterminate") {
@@ -44,18 +83,64 @@ async function load() {
   try {
     const read = (await api<{ plan: InstallPlan }>(`/repositories/${encodeURIComponent(name.value)}/plan`)).plan;
     selection.value = { ...read.selection };
+    installedHere.value = false;
+    retrySource.value = null;
+    bare.value = false;
+    env.value = initialEnv(read.blueprint?.check.blueprint?.env ?? []);
+    tokenValues.value = {};
     // Already a Proto: the result of its installation, while it keeps one.
     if (read.status === "proto") {
       const { repositories } = await api<{ repositories: Repository[] }>("/repositories");
       result.value = repositories.find((repository) => repository.name === name.value)?.install ?? null;
     }
     plan.value = read;
+    await loadRetrySource();
   } catch (caught) {
     error.value = errorMessage(caught);
   }
 }
 
-/** Installs the repository, or runs a failed step again (step); the password goes to the API once, never kept. */
+/**
+ * The Blueprint and the MCP servers of the Proto an installation left incomplete, opened from the list: to ask again for
+ * the values of a step that takes them, never kept.
+ */
+async function loadRetrySource() {
+  if (installedHere.value || pendingSecret.value.length === 0 || retrySource.value || !result.value) return;
+  const proto = result.value.proto;
+  try {
+    const [{ blueprint }, { mcp }] = await Promise.all([
+      api<{ blueprint: ProtoBlueprint }>(`/protos/${encodeURIComponent(proto)}/blueprint`),
+      api<{ mcp: McpConfig }>(mcpPath(proto)),
+    ]);
+    retrySource.value = { check: blueprint.check, path: blueprint.path, tokens: missingTokens(mcp, blueprint.check?.blueprint?.mcp_tokens ?? []) };
+    env.value = initialEnv(blueprint.check?.blueprint?.env ?? [], env.value);
+  } catch (caught) {
+    failure.value = errorMessage(caught);
+  }
+}
+
+/** The selection of the review: the values of the Blueprint unless installed bare, the tokens typed. */
+function reviewedSelection(): InstallSelection {
+  return {
+    ...selection.value,
+    blueprint: !planBare.value,
+    env: planVariables.value ? selectedEnv(planVariables.value, env.value) : {},
+    mcp_tokens: selectedTokens(plan.value?.mcp_tokens ?? [], tokenValues.value),
+  };
+}
+
+/** The selection to run a step again: what was reviewed here, and the values asked again for the steps that take them. */
+function retrySelection(): Partial<InstallSelection> {
+  const given: Partial<InstallSelection> = installedHere.value ? { mcp_servers: selection.value.mcp_servers, blueprint: !planBare.value } : {};
+  if (pendingSecret.value.includes("env")) {
+    given.blueprint = !retryBare.value;
+    given.env = retryVariables.value ? selectedEnv(retryVariables.value, env.value) : {};
+  }
+  if (pendingSecret.value.includes("mcp-tokens")) given.mcp_tokens = selectedTokens(retryTokens.value ?? [], tokenValues.value);
+  return given;
+}
+
+/** Installs the repository, or runs a failed step again (step); the password and the values go to the API once, never kept. */
 async function install(step: InstallStepName | null = null) {
   if (busy.value || !password.value) return;
   const typed = password.value;
@@ -66,10 +151,16 @@ async function install(step: InstallStepName | null = null) {
     const path = `/repositories/${encodeURIComponent(name.value)}/install${step ? "/retry" : ""}`;
     const answer = await api<{ result: InstallResult; error?: string }>(path, {
       method: "POST",
-      body: { password: typed, selection: selection.value, ...(step ? { step } : {}) },
+      body: { password: typed, selection: step ? retrySelection() : reviewedSelection(), ...(step ? { step } : {}) },
     });
+    if (!step) installedHere.value = true;
     result.value = answer.result;
     failure.value = answer.error ?? "";
+    // Once every step is done, the values typed are dropped; until then, those still needed stay in the form.
+    if (answer.result.complete) {
+      env.value = {};
+      tokenValues.value = {};
+    }
   } catch (caught) {
     failure.value = errorMessage(caught);
   }
@@ -117,6 +208,9 @@ onMounted(load);
       </Card>
 
       <template v-if="plan.installable && result === null">
+        <BlueprintReviewCard v-model:bare="bare" :blueprint="planBlueprint" />
+        <InstallValuesCard v-model:env="env" v-model:token-values="tokenValues" :variables="planVariables" :tokens="plan.mcp_tokens" />
+
         <Card class="card-elevated">
           <CardHeader>
             <CardTitle>{{ t("repositories.claudeMd") }}</CardTitle>
@@ -232,7 +326,7 @@ onMounted(load);
                   {{ step.message ?? step.error ?? t(`repositories.stepStatuses.${step.status}`) }}
                 </span>
               </div>
-              <Button v-if="step.status === 'failed'" size="sm" variant="outline" :disabled="busy || !password" @click="install(step.name)">
+              <Button v-if="step.status === 'failed'" size="sm" variant="outline" :disabled="busy || !password || retryMissing.length > 0" @click="install(step.name)">
                 <LoaderCircle v-if="busy" class="animate-spin" />
                 <RotateCcw v-else />
                 {{ t("repositories.retry") }}
@@ -245,19 +339,26 @@ onMounted(load);
         </CardContent>
       </Card>
 
+      <template v-if="pendingSecret.length">
+        <BlueprintReviewCard v-if="pendingSecret.includes('env')" v-model:bare="bare" :blueprint="retryBlueprint" />
+        <InstallValuesCard v-model:env="env" v-model:token-values="tokenValues" :variables="retryVariables" :tokens="retryTokens" again />
+        <p v-if="retryMissing.length" class="text-sm text-destructive" role="alert">{{ t("repositories.valuesMissing", { names: retryMissing.join(", ") }) }}</p>
+      </template>
+
       <p v-if="failure" class="text-sm whitespace-pre-line text-destructive" role="alert">{{ failure }}</p>
 
       <form
         v-if="(plan.installable && result === null) || (result && !result.complete)"
         class="grid gap-3 rounded-xl border p-4"
-        @submit.prevent="result ? undefined : install()"
+        @submit.prevent="result || planMissing.length ? undefined : install()"
       >
         <div class="grid gap-2">
           <Label for="install-password">{{ t("repositories.password") }}</Label>
           <Input id="install-password" v-model="password" type="password" autocomplete="current-password" class="sm:max-w-xs" />
           <p class="text-xs text-muted-foreground">{{ result ? t("repositories.passwordRetryHint") : t("repositories.passwordHint") }}</p>
         </div>
-        <Button v-if="result === null" type="submit" class="w-fit" :disabled="busy || !password">
+        <p v-if="result === null && planMissing.length" class="text-sm text-destructive" role="alert">{{ t("repositories.valuesMissing", { names: planMissing.join(", ") }) }}</p>
+        <Button v-if="result === null" type="submit" class="w-fit" :disabled="busy || !password || planMissing.length > 0">
           <LoaderCircle v-if="busy" class="animate-spin" />
           <Download v-else />
           {{ busy ? t("repositories.installing") : t("repositories.install") }}

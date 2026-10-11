@@ -525,9 +525,25 @@ describe("demo nebula CLI", () => {
     const { plan } = await json<{ plan: InstallPlan }>("/api/repositories/journal/plan");
     expect(plan.installable).toBe(true);
     expect(plan.hooks.length).toBeGreaterThan(0);
-    const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection: { mcp_servers: ["linear"] } } });
+    expect(plan.blueprint?.check.valid).toBe(true);
+    expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
+    const selection = { mcp_servers: ["linear"], env: { SEARCH_API_KEY: "demo-search-key" }, mcp_tokens: { NEBULA_MCP_LINEAR: "lin_demo" } };
+    const installed = await request("/api/repositories/journal/install", { method: "POST", body: { password: vector.password, selection } });
     expect(installed.status).toBe(200);
     expect(((await installed.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const { env } = await json<{ env: { variables: { name: string }[] } }>("/api/protos/journal/env");
+    expect(env.variables.map((variable) => variable.name)).toEqual(["SEARCH_API_KEY", "SESSION_SECRET", "PORT"]);
+    const { mcp } = await json<{ mcp: { servers: { name: string; missing: boolean }[] } }>("/api/configurations/protos/journal/mcp");
+    expect(mcp.servers.find((server) => server.name === "linear")?.missing).toBe(false);
+
+    // An invalid Blueprint: explained, and the Proto installed bare once its step is run again without it.
+    const { plan: recipes } = await json<{ plan: InstallPlan }>("/api/repositories/recipes/plan");
+    expect(recipes.blueprint?.check.valid).toBe(false);
+    const invalid = await request("/api/repositories/recipes/install", { method: "POST", body: { password: vector.password } });
+    const invalidResult = ((await invalid.json()) as { result: InstallResult }).result;
+    expect(invalidResult.steps.find((step) => step.name === "env")?.error).toContain('{"blueprint": false}');
+    const bare = await request("/api/repositories/recipes/install/retry", { method: "POST", body: { password: vector.password, step: "env", selection: { blueprint: false } } });
+    expect(((await bare.json()) as { result: InstallResult }).result.complete).toBe(true);
 
     const failed = await request("/api/repositories/kanban/install", { method: "POST", body: { password: vector.password } });
     const { result } = (await failed.json()) as { result: InstallResult };
