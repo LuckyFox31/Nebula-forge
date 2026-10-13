@@ -5,9 +5,8 @@ import tailwindcss from "@tailwindcss/vite";
 import vue from "@vitejs/plugin-vue";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { EXCALIDRAW_ASSETS } from "./shared/charts.ts";
 
-/** Where the editor of the Charts finds the fonts of Excalidraw: window.EXCALIDRAW_ASSET_PATH, on the Observatory. */
-export const EXCALIDRAW_ASSETS = "/excalidraw/";
 const EXCALIDRAW_FONTS = fileURLToPath(new URL("./node_modules/@excalidraw/excalidraw/dist/prod/fonts", import.meta.url));
 
 /**

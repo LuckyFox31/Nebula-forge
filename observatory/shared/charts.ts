@@ -63,3 +63,9 @@ export function chartsPath(proto: string): string {
 export function chartPath(proto: string, chart: string): string {
   return `${chartsPath(proto)}/${encodeURIComponent(chart)}`;
 }
+
+/**
+ * Where the editor of the Charts finds the fonts of Excalidraw on the Observatory (window.EXCALIDRAW_ASSET_PATH):
+ * vite.config.ts serves them there, never esm.sh.
+ */
+export const EXCALIDRAW_ASSETS = "/excalidraw/";
