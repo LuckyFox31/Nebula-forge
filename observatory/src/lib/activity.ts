@@ -41,6 +41,7 @@ type Verb =
   | "export"
   | "declare"
   | "save"
+  | "rename"
   | "docker"
   | "nebula";
 
@@ -106,6 +107,8 @@ const VERBS: Record<ActivityAction, Verb> = {
   "blueprint-declare": "declare",
   "chart-create": "create",
   "chart-write": "save",
+  "chart-rename": "rename",
+  "chart-remove": "remove",
   docker: "docker",
   nebula: "nebula",
   "install-clone": "install",
@@ -144,10 +147,11 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
  * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
- * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "the Chart architecture of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "the Chart architecture of shop", "the Chart flow of shop to architecture", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed }: ActionTarget): string {
+  if (action === "chart-rename") return t("activity.subjects.chartRenamed", { chart, proto, renamed });
   if (isChartAction(action)) return t("activity.subjects.chart", { chart, proto });
   if (isEnvAction(action)) return t("activity.subjects.variable", { variable, proto });
   if (action === "skill-add") {

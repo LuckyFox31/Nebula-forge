@@ -457,6 +457,51 @@ export function createApp({
     });
   });
 
+  // Renames a Chart, its file, only if it is still the one read (expect): refused when its new name is taken, never
+  // replaced. Written in Activity, with its new name.
+  api.post("/protos/:name/charts/:chart/rename", async (c) => {
+    const { name: proto, chart } = c.req.param();
+    if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown; expect?: unknown } | null;
+    if (typeof body?.name !== "string" || !CHART_NAME.test(body.name)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    if (body.name === chart) return c.json({ error: "Give the Chart another name." }, 400);
+    if (typeof body.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Chart it renames." }, 400);
+    }
+    const renamed = body.name;
+    const expect = body.expect;
+    return perform(
+      c,
+      { action: "chart-rename", proto, service: null, chart, renamed },
+      async () => {
+        await runNebula(cli, ["chart", "rename", OBSERVATORY_ORIGIN_OPTION, `--expect=${expect}`, "--", proto, chart, renamed]);
+        return {};
+      },
+      changedFailure,
+    );
+  });
+
+  // Removes a Chart from the folder of its Proto, only if it is still the one read (expect), without a commit: git keeps
+  // it in its history once committed. Written in Activity.
+  api.post("/protos/:name/charts/:chart/remove", async (c) => {
+    const { name: proto, chart } = c.req.param();
+    if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
+    if (typeof body?.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Chart it removes." }, 400);
+    }
+    const expect = body.expect;
+    return perform(
+      c,
+      { action: "chart-remove", proto, service: null, chart },
+      async () => {
+        await runNebula(cli, ["chart", "remove", OBSERVATORY_ORIGIN_OPTION, `--expect=${expect}`, "--", proto, chart]);
+        return {};
+      },
+      changedFailure,
+    );
+  });
+
   /** The arguments of nebula chart write, its content given on its input, never as an argument. */
   function chartWriteArgs(proto: string, chart: string, expect: string) {
     return ["chart", "write", OBSERVATORY_ORIGIN_OPTION, `--expect=${expect}`, "--", proto, chart];

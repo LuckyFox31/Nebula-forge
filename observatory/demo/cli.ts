@@ -8,7 +8,7 @@ import { nextPulse } from "./schedule.ts";
 import { showConfig, writeConfig } from "./claude-config.ts";
 import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
-import { forgetProtoCharts, listCharts, showChart, writeChart } from "./charts.ts";
+import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
@@ -103,6 +103,12 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "chart write":
       findProto(state, names[0]!);
       return writeChart(state, names[0]!, names[1]!, option("expect")!, input);
+    case "chart rename":
+      findProto(state, names[0]!);
+      return renameChart(state, names[0]!, names[1]!, names[2]!, option("expect")!);
+    case "chart remove":
+      findProto(state, names[0]!);
+      return removeChart(state, names[0]!, names[1]!, option("expect")!);
     case "proto blueprint show":
       findProto(state, names[0]!);
       return json(showBlueprint(state, names[0]!));

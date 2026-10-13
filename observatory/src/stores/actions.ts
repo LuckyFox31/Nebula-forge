@@ -5,6 +5,7 @@ import {
   type ActionTarget,
   type ActivityAction,
   actionKey,
+  type ChartAction,
   DISK_ACTIONS,
   isCodeServerAction,
   isConfigAction,
@@ -26,6 +27,7 @@ import { mcpPath } from "../../shared/mcp";
 import { envPath } from "../../shared/env";
 import { blueprintPath } from "../../shared/blueprint";
 import { pluginsPath } from "../../shared/plugins";
+import { chartPath } from "../../shared/charts";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { actionDone, actionLabel, actionPending } from "@/lib/activity";
 
@@ -146,6 +148,14 @@ export const useActionsStore = defineStore("actions", () => {
     return start({ ...target, service: null }, body);
   }
 
+  /**
+   * Renames (to target.renamed) or removes a Chart (target.chart) of a Proto, over the Chart as read (expect). One at a
+   * time on the same Chart. Tells whether it succeeded.
+   */
+  function runOnChart(target: Omit<ActionTarget, "service"> & { action: Extract<ChartAction, "chart-rename" | "chart-remove"> }, body: { expect: string }): Promise<boolean> {
+    return start({ ...target, service: null }, target.action === "chart-rename" ? { ...body, name: target.renamed } : body);
+  }
+
   async function start(target: ActionTarget, body?: unknown): Promise<boolean> {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
@@ -167,12 +177,13 @@ export const useActionsStore = defineStore("actions", () => {
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 
-  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnEnv, runOnBlueprint, runOnPlugins };
+  return { states, lifecycle, running, run, runOnDisk, runOnPulsar, runOnAllPulsars, runOnGuests, runOnSkills, runOnConfig, runOnMcp, runOnEnv, runOnBlueprint, runOnPlugins, runOnChart };
 });
 
 
 /** The route of an action in the API. */
-function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace, variable }: ActionTarget): string {
+function actionPath({ action, proto, service, volumes = [], pulsar, guest, skills = [], mcp, plugin, marketplace, variable, chart }: ActionTarget): string {
+  if (action === "chart-rename" || action === "chart-remove") return `${chartPath(proto!, chart!)}/${action.slice("chart-".length)}`;
   if (action === "blueprint-export") return `${blueprintPath(proto!)}/export`;
   if (action === "blueprint-declare") return `${blueprintPath(proto!)}/declare`;
   if (isEnvAction(action)) {
