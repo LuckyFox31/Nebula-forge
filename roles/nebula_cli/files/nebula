@@ -6326,6 +6326,9 @@ def write_chart(proto, name, content, expect, origin, config):
     ceiling, its images included: Excalidraw keeps them in the file, and its repository every version of it."""
     creates = expect == "none"
     try:
+        if not creates and not SHA256_PATTERN.fullmatch(expect):
+            raise NebulaError(f"--expect {expect} is no SHA-256 nor none: give that of the Chart as read (nebula chart "
+                              "list --json), or none to create it")
         check_chart_name(name)
         folder = existing_proto(proto, config)
         path = chart_path(folder, name)

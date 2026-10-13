@@ -8678,6 +8678,10 @@ class NebulaCliTest(unittest.TestCase):
                 result = self.chart("show", "shop", name)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("is not a file", result.stderr)
+        result = self.chart("write", "shop", "flow", "--expect", "3f2a", input=self.CHART)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--expect 3f2a is no SHA-256 nor none", result.stderr)
+        self.assertEqual(path.read_text(), self.CHART)
         listed = {chart["name"]: chart for chart in self.charts_listed()["charts"]}
         self.assertEqual(listed["linked"]["status"], "unreadable")
         self.assertIn("symbolic link", listed["linked"]["error"])
