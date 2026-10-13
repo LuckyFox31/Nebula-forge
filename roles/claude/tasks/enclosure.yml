@@ -1,6 +1,6 @@
 ---
-# What the enclosures of the Protos take from the platform (ADR 0027): the managed settings of Claude Code, which
-# they mount read only, and the login of Claude, open to the root of the containers.
+# What the enclosures of the Protos take from the platform (ADR 0027): the managed settings and instructions of Claude
+# Code, which they mount read only, and the login of Claude, open to the root of the containers.
 - name: Create the folder of what the enclosures read from the platform
   ansible.builtin.file:
     path: "{{ claude_managed_settings_file | dirname }}"
@@ -13,6 +13,15 @@
   ansible.builtin.copy:
     content: "{{ claude_managed_settings | to_nice_json(indent=2) }}\n"
     dest: "{{ claude_managed_settings_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the Claude sessions
+
+- name: Write the managed instructions of Claude Code of the enclosures
+  ansible.builtin.template:
+    src: managed-CLAUDE.md.j2
+    dest: "{{ claude_managed_instructions_file }}"
     owner: root
     group: root
     mode: "0644"
