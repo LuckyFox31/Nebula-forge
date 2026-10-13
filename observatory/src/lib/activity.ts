@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isCodeServerAction, isConfigAction, isEnvAction, isInstallAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isChartAction, isCodeServerAction, isConfigAction, isEnvAction, isInstallAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -40,6 +40,8 @@ type Verb =
   | "generate"
   | "export"
   | "declare"
+  | "save"
+  | "rename"
   | "docker"
   | "nebula";
 
@@ -103,6 +105,10 @@ const VERBS: Record<ActivityAction, Verb> = {
   "env-remove": "remove",
   "blueprint-export": "export",
   "blueprint-declare": "declare",
+  "chart-create": "create",
+  "chart-write": "save",
+  "chart-rename": "rename",
+  "chart-remove": "remove",
   docker: "docker",
   nebula: "nebula",
   "install-clone": "install",
@@ -141,10 +147,12 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * "the global Skills from mattpocock/skills", "the Skills of shop from mattpocock/skills", "the global
  * settings of Claude", "the CLAUDE.md of shop", "the global MCP server linear", "the MCP server linear of
  * shop", "the global marketplace mattpocock/skills", "the marketplace mattpocock of shop", "the global plugin
- * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
+ * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "the Chart architecture of shop", "the Chart flow of shop to architecture", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable }: ActionTarget): string {
+function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed }: ActionTarget): string {
+  if (action === "chart-rename") return t("activity.subjects.chartRenamed", { chart, proto, renamed });
+  if (isChartAction(action)) return t("activity.subjects.chart", { chart, proto });
   if (isEnvAction(action)) return t("activity.subjects.variable", { variable, proto });
   if (action === "skill-add") {
     const values = { skills: skills.join(", "), source, proto };

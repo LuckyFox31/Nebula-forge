@@ -255,6 +255,15 @@ describe("API", () => {
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
   });
+
+  it("lets the editor of the Charts reach nothing out of the Observatory (ADR 0034)", async () => {
+    const policy = (await request("/api/session")).headers.get("Content-Security-Policy") ?? "";
+    const directives = Object.fromEntries(policy.split(";").map((part) => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values]));
+    // An image inserted in a Chart is read from a blob: URL; nothing else than the Observatory itself is reached.
+    expect(directives["img-src"]).toEqual(["'self'", "data:", "blob:"]);
+    for (const name of ["default-src", "script-src", "connect-src"]) expect(directives[name]).toEqual(["'self'"]);
+    expect(policy).not.toMatch(/https?:|\*/);
+  });
 });
 
 describe("interface", () => {

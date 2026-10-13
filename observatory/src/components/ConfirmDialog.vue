@@ -27,12 +27,14 @@ const props = defineProps<{
   /** The name to type again before confirming. */
   typed?: string;
   busy?: boolean;
+  /** Whether what the dialog holds is not ready to be confirmed, a field of it invalid. */
+  disabled?: boolean;
 }>();
 const emit = defineEmits<{ confirm: [] }>();
 const { t } = useI18n();
 const typedValue = ref("");
 const id = `confirm-${Math.random().toString(36).slice(2)}`;
-const ready = computed(() => !props.busy && (props.typed === undefined || typedValue.value === props.typed));
+const ready = computed(() => !props.busy && !props.disabled && (props.typed === undefined || typedValue.value === props.typed));
 
 watch(open, (value) => {
   if (value) typedValue.value = "";

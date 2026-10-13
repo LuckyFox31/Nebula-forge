@@ -1,0 +1,64 @@
+<!-- Managed by Ansible (nebula-forge) — do not edit by hand -->
+# Nebula
+
+This session works on a Proto of Nebula, in the folder of the Proto. These instructions come from the
+platform: they are read only.
+
+## Charts
+
+A Chart is a named drawing of the Proto (architecture, mockup, diagram), kept in its repository with its
+code. The owner draws it in the Observatory; you read it, and you draw or change it when asked.
+
+- Each Chart is the file `.nebula/charts/<name>.excalidraw` of the folder of the Proto. Its name follows the
+  rules of the name of a Proto: 1 to 63 lowercase letters, digits and dashes, starting and ending with a
+  letter or a digit. Never write a Chart anywhere else, and create `.nebula/charts/` if it is missing.
+- Before you implement what a Chart describes, read it again: the owner may have changed it since.
+- Nebula never commits a Chart. Commit it, like any other file, only when the user asks for it.
+- A Chart may hold images the owner inserted: keep them as they are when you change it.
+- A Chart the editor cannot read (invalid JSON, git conflict markers) is never opened nor overwritten by the
+  Observatory: when the user asks you to repair one, fix the file itself, keeping its drawing.
+- The Observatory refuses to save a Chart above a ceiling of a few megabytes, its images included: keep
+  Charts light.
+
+### Format
+
+A Chart is the JSON that Excalidraw saves, in UTF-8:
+
+```json
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "nebula",
+  "elements": [],
+  "appState": { "viewBackgroundColor": "#ffffff", "gridSize": null },
+  "files": {}
+}
+```
+
+For a file you write by hand to open in the editor:
+
+- Write valid JSON only: no comments, no trailing commas, no git conflict markers.
+- Give each element an `id` unique in the file (a random string of about 20 letters and digits), and a
+  random integer `seed` and `versionNonce`.
+- Give each element every one of these fields: `id`, `type` (`rectangle`, `ellipse`, `diamond`, `text`,
+  `arrow` or `line`), `x`, `y`, `width`, `height`, `angle` (0), `strokeColor` (`"#1e1e1e"`),
+  `backgroundColor` (`"transparent"` or a color), `fillStyle` (`"solid"`, `"hachure"` or
+  `"cross-hatch"`), `strokeWidth` (1, 2 or 4), `strokeStyle` (`"solid"`, `"dashed"` or `"dotted"`),
+  `roughness` (0, 1 or 2), `opacity` (100), `groupIds` (`[]`), `frameId` (`null`), `roundness` (`null`, or
+  `{ "type": 3 }` for rounded corners), `seed`, `version` (1), `versionNonce`, `isDeleted` (`false`),
+  `boundElements` (`null`, or the list of what is bound to it), `updated` (a time in milliseconds),
+  `link` (`null`) and `locked` (`false`).
+- A `text` element also has `text`, `originalText` (the same text), `fontSize` (20), `fontFamily` (5),
+  `textAlign` (`"left"`, `"center"` or `"right"`), `verticalAlign` (`"top"` or `"middle"`), `lineHeight`
+  (1.25), `autoResize` (`true`) and `containerId` (`null`). Its `width` and `height` must fit the text:
+  about 0.6 × `fontSize` per character, `lineHeight` × `fontSize` per line.
+- To put a text inside a shape, set the `containerId` of the text to the `id` of the shape, and add
+  `{ "id": "<text id>", "type": "text" }` to the `boundElements` of the shape.
+- An `arrow` or a `line` also has `points`, relative to its `x` and `y` and starting at `[0, 0]`
+  (`[[0, 0], [200, 0]]`), with `width` and `height` the size of their box, `startBinding` and
+  `endBinding` (`null`), `startArrowhead` (`null`) and `endArrowhead` (`"arrow"` for an arrow, `null` for
+  a line). Leave both bindings `null`: place the ends on the edges of the shapes instead.
+- Never add an image yourself: no `image` element, and `files` stays `{}` unless the Chart already had
+  images.
+- When you change an element, increase its `version`, and give it a new `versionNonce` and `updated`.
+  To remove one, delete it from `elements`.

@@ -144,6 +144,12 @@ onUnmounted(() => {
               <Code />
               {{ t("protoRow.code") }}
             </Button>
+            <Button as-child variant="ghost" size="sm" :title="t('charts.hint')">
+              <RouterLink :to="{ name: 'proto-charts', params: { name: proto.name } }">
+                <component :is="ICONS.charts" />
+                {{ t("charts.title") }}
+              </RouterLink>
+            </Button>
             <Button v-if="proto.github" as="a" :href="proto.github" target="_blank" rel="noopener noreferrer" variant="ghost" size="sm">
               <GitBranch />
               {{ t("protoRow.github") }}

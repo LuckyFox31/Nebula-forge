@@ -209,6 +209,8 @@ PLATFORM_COMMANDS = {
               "the Proto holds",
     "volume": "the volumes of every Proto are managed from the Observatory alone; docker compose down --volumes "
               "removes those of the Proto",
+    "chart": "the Charts are managed from the Observatory alone; the session reads and writes the files of .nebula/charts "
+             "in its folder itself",
 }
 PLATFORM_PROTO_ACTIONS = {
     "create": "the Protos are created by the Nursery",

@@ -43,11 +43,13 @@ userns_gid = {{ docker_userns_uid }}
 # Where Docker kept its volumes before userns-remap: nebula proto migrate moves them.
 docker_data_root = {{ docker_data_root }}
 # The enclosure of a Proto (ADR 0027): its image, its container ({proto}: the Proto), the folder of the homes of the
-# enclosures, the managed settings of Claude Code and the tools of the platform they mount read only.
+# enclosures, the managed settings and instructions of Claude Code (not in the Nursery) and the tools of the platform
+# they mount read only.
 enclosure_image = {{ nebula_cli_enclosure_image }}
 enclosure_container = {{ nebula_cli_enclosure_container }}
 enclosures_dir = {{ nebula_cli_enclosures_dir }}
 enclosure_managed_settings = {{ nebula_cli_enclosure_managed_settings }}
+enclosure_managed_instructions = {{ nebula_cli_enclosure_managed_instructions }}
 platform_tools_dir = {{ nebula_cli_platform_tools_dir }}
 # The Nursery, in its enclosure (ADR 0029): its name in the Claude app, and its instructions, mounted read only in its
 # work folder.
@@ -68,3 +70,5 @@ slices_parent = {{ nebula_cli_slices_parent }}
 proto_memory_default = {{ nebula_cli_proto_memory_default }}
 limits_file = {{ nebula_cli_limits_file }}
 oom_score_adj = {{ nebula_cli_oom_score_adj }}
+# The ceiling of the size of a Chart, in bytes, its images included: nebula chart write refuses more (ADR 0034).
+chart_max_bytes = {{ ((nebula_cli_chart_max_mb | float) * 1048576) | int }}

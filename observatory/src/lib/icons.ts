@@ -13,6 +13,7 @@ import {
   MemoryStick,
   Network,
   Orbit,
+  PenTool,
   Radio,
   Server,
   ScrollText,
@@ -28,6 +29,7 @@ import {
 // One icon per concept of Nebula, defined here only: the same concept always looks the same.
 export const ICONS = {
   overview: LayoutDashboard,
+  charts: PenTool,
   proto: Box,
   preview: ExternalLink,
   pulsar: Radio,

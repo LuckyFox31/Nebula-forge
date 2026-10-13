@@ -2,6 +2,7 @@ import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
 import { seedConfigs } from "./claude-config.ts";
 import { seedEnv } from "./env.ts";
+import { seedCharts } from "./charts.ts";
 import { seedBlueprints } from "./blueprint.ts";
 import { seedMcp } from "./mcp.ts";
 import { seedPlugins } from "./plugins.ts";
@@ -281,6 +282,7 @@ export function seed(now: number): DemoState {
     repositories: seedRepositories(seeded.filter((proto) => proto.github !== null).map((proto) => proto.name)),
     installs: {},
     blueprints: seedBlueprints(),
+    charts: seedCharts(),
   };
 }
 

@@ -33,10 +33,13 @@
 # Blueprint declares a shell Pulsar and a request for a Privileged Proto it installs through the Observatory, the
 # Pulsar created paused and the request waiting, never granted, then deletes with its repository; the commands of the
 # Blueprints (nebula proto env, blueprint, install and repositories) are refused from the enclosure of a Proto, the
-# Nursery, a code-server and a Pulse
-# (a hundred and forty-nine more entries in Activity, two fewer without First Light, or a few more: one per action of
+# Nursery, a code-server and a Pulse; a local test Proto, with its session in its enclosure, on which the Observatory
+# creates and saves a Chart, never committed, refuses a save over a stale read, two Charts its session left unreadable
+# and a Chart above the ceiling, then renames and removes it, nebula chart refused from its enclosure, then deleted
+# (a hundred and sixty-one more entries in Activity, two fewer without First Light, or a few more: one per action of
 # the Observatory, per refusal of the warden or of the guard of the compose files, per command the warden runs for an
-# enclosure, per change of a variable or of a Blueprint and per step of an installation; none holds a value; all
+# enclosure, per change of a variable or of a Blueprint, per step of an installation and per creation, refused save,
+# renaming or removal of a Chart; none holds a value; all
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
 # of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
 # own checks.
@@ -241,6 +244,42 @@
     verify_blueprint_default_variable: NEBULA_VERIFY_DATABASE_URL
     verify_blueprint_default: "postgres://verify@db:5432/verify"
     verify_blueprint_generated: NEBULA_VERIFY_SECRET
+    # The Charts of a Proto (ADR 0034): a local Proto with its session in its enclosure, on which the Observatory
+    # creates a Chart and saves it, never committed nor kept out of git; its session changes it, so a save over the
+    # stale read is refused; two Charts the session leaves unreadable (invalid JSON, conflict markers of git) are
+    # listed as such and never written; a Chart above the ceiling is refused; then the Observatory renames and removes
+    # the first. nebula chart is refused to the enclosure, whose managed instructions are read only, and absent from
+    # the Nursery. Deleted at the end.
+    verify_chart_proto: nebula-verify-charts
+    verify_chart_proto_dir: "{{ nebula_cli_protos_dir }}/{{ verify_chart_proto }}"
+    verify_chart_enclosure: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_chart_proto) }}"
+    verify_chart_instructions: /etc/claude-code/CLAUDE.md
+    verify_chart_name: flow
+    verify_chart_renamed: flow-renamed
+    verify_chart_broken: broken-json
+    verify_chart_conflict: conflict-markers
+    verify_chart_created: |
+      {"type": "excalidraw", "version": 2, "source": "nebula", "elements": [], "appState": {}, "files": {}}
+    verify_chart_saved: |
+      {"type": "excalidraw", "version": 2, "source": "nebula", "elements": [],
+       "appState": {"viewBackgroundColor": "#ffffff"}, "files": {}}
+    verify_chart_session: |
+      {"type": "excalidraw", "version": 2, "source": "nebula", "elements": [],
+       "appState": {"viewBackgroundColor": "#f5f5f5"}, "files": {}}
+    verify_chart_broken_content: |
+      {
+        "type": "excalidraw",
+        "elements": [
+    # The markers of git from its second line.
+    verify_chart_conflict_content: |
+      {
+      <<<<<<< HEAD
+        "type": "excalidraw", "version": 2,
+      =======
+        "type": "excalidraw", "version": 2, "source": "nebula",
+      >>>>>>> other
+        "elements": [], "appState": {}, "files": {}
+      }
     # The MCP servers and their tokens (ADR 0022): a local test Proto, with its own Claude session, gets
     # through the Observatory a test MCP server whose fake token goes to its tokens file; its session,
     # restarted, has it in its environment, with the fake token of a global test server; the session of a
@@ -10606,6 +10645,448 @@
           become: true
           become_user: root
           when: verify_blueprint_proto_created is defined
+
+    # --- Charts of a Proto (ADR 0034) --------------------------------------------
+
+    - name: Read whether a Proto has the name of the test Proto of the Charts
+      ansible.builtin.stat:
+        path: "{{ verify_chart_proto_dir }}"
+      become: true
+      register: verify_chart_existing
+
+    - name: Assert that the test Proto of the Charts does not exist
+      ansible.builtin.assert:
+        that: not verify_chart_existing.stat.exists
+        fail_msg: "{{ verify_chart_proto_dir }} exists: remove that Proto before running the verification"
+        quiet: true
+
+    - name: Check that the Observatory creates, saves, renames and removes the Charts of a Proto, never committed
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      vars:
+        verify_chart_headers:
+          Cookie: "{{ verify_chart_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
+          X-CSRF-Token: "{{ verify_chart_login.json.csrfToken }}"
+        verify_chart_api: "{{ verify_observatory_url }}/api/protos/{{ verify_chart_proto }}/charts"
+        verify_chart_file: "{{ verify_chart_proto_dir }}/.nebula/charts/{{ verify_chart_name }}.excalidraw"
+      block:
+        - name: As dev, create the test Proto of the Charts, with its Claude session
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ verify_chart_proto }}"]
+          register: verify_chart_proto_created
+          changed_when: true
+
+        - name: Wait for the enclosure of the test Proto of the Charts to run, and read it as Docker runs it
+          ansible.builtin.command:
+            argv: [docker, container, inspect, "{{ verify_chart_enclosure }}"]
+          register: verify_chart_inspect
+          until: >-
+            verify_chart_inspect.rc == 0 and (verify_chart_inspect.stdout | from_json)[0].State.Running
+          retries: 30
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        # The managed instructions tell the session where the Charts are and how to write one (#191): read only.
+        - name: From the enclosure of the test Proto of the Charts, read its managed instructions, then try to change them
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_chart_enclosure }}", sh, -c, "{{ item }}"]
+          loop:
+            - cat {{ verify_chart_instructions }}
+            - echo changed >> {{ verify_chart_instructions }}
+            - rm -f {{ verify_chart_instructions }}
+          register: verify_chart_instructions_read
+          changed_when: false
+          failed_when: false
+
+        - name: From the enclosure of the Nursery, look for the managed instructions of the Protos
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_nursery_enclosure }}", sh, -c,
+                   "test -e {{ verify_chart_instructions }} && echo present || echo absent"]
+          register: verify_chart_nursery
+          changed_when: false
+          failed_when: false
+
+        # The session reads and writes the files of .nebula/charts itself: nebula chart is for the Observatory alone.
+        - name: From the enclosure of the test Proto of the Charts, ask nebula for its Charts
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', verify_chart_enclosure, 'nebula', 'chart'] + item }}"
+          loop:
+            - [list, "{{ verify_chart_proto }}"]
+            - [show, "{{ verify_chart_proto }}", "{{ verify_chart_name }}"]
+            - [write, "{{ verify_chart_proto }}", "{{ verify_chart_name }}", --expect, none]
+            - [rename, "{{ verify_chart_proto }}", "{{ verify_chart_name }}", "{{ verify_chart_renamed }}", --expect, "{{ '0' * 64 }}"]
+            - [remove, "{{ verify_chart_proto }}", "{{ verify_chart_name }}", --expect, "{{ '0' * 64 }}"]
+          loop_control:
+            label: "nebula chart {{ item | join(' ') }}"
+          register: verify_chart_refused
+          changed_when: false
+          failed_when: false
+
+        - name: From the Mac, log in to the Observatory to draw on the test Proto of the Charts
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/login"
+            method: POST
+            body_format: json
+            body:
+              password: "{{ nebula_observatory_password }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_chart_login
+          no_log: true
+
+        - name: Create and save a Chart of the test Proto through the Observatory
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            - name: From the Mac, list the Charts of the test Proto, without one yet
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}"
+                headers: "{{ verify_chart_headers }}"
+                status_code: [200]
+              register: verify_chart_empty
+
+            - name: From the Mac, create a Chart of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  name: "{{ verify_chart_name }}"
+                  content: "{{ verify_chart_created }}"
+                status_code: [200]
+              register: verify_chart_create
+
+            # An ordinary save, as the editor does by itself: no entry of Activity, git keeps its trace.
+            - name: From the Mac, save the Chart of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_name }}"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  content: "{{ verify_chart_saved }}"
+                  expect: "{{ verify_chart_create.json.sha256 }}"
+                status_code: [200]
+              register: verify_chart_save
+
+        - name: Read the saved Chart of the test Proto and its exclusions of git
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop: ["{{ verify_chart_file }}", "{{ verify_chart_proto_dir }}/.git/info/exclude"]
+          become: true
+          become_user: root
+          register: verify_chart_written
+
+        - name: As dev, read what git sees of the test Proto of the Charts
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot read a status)
+            cmd: git status --porcelain --untracked-files=all
+            chdir: "{{ verify_chart_proto_dir }}"
+          register: verify_chart_git
+          changed_when: false
+
+        # As Claude does in its session: it changes the Chart behind the editor, and leaves two Charts no editor opens.
+        - name: From the enclosure of the test Proto of the Charts, change its Chart and write two unreadable ones
+          ansible.builtin.command:
+            argv: [docker, exec, --interactive, "{{ verify_chart_enclosure }}", sh, -c,
+                   'mkdir -p .nebula/charts && cat > ".nebula/charts/$1.excalidraw"', sh, "{{ item.name }}"]
+            stdin: "{{ item.content }}"
+            stdin_add_newline: false
+          loop:
+            - {name: "{{ verify_chart_name }}", content: "{{ verify_chart_session }}"}
+            - {name: "{{ verify_chart_broken }}", content: "{{ verify_chart_broken_content }}"}
+            - {name: "{{ verify_chart_conflict }}", content: "{{ verify_chart_conflict_content }}"}
+          loop_control:
+            label: "{{ item.name }}"
+          register: verify_chart_session_writes
+          changed_when: true
+
+        - name: Read the unreadable Charts of the test Proto before the Observatory tries to write them
+          ansible.builtin.stat:
+            path: "{{ verify_chart_proto_dir }}/.nebula/charts/{{ item }}.excalidraw"
+            checksum_algorithm: sha256
+          loop: ["{{ verify_chart_broken }}", "{{ verify_chart_conflict }}"]
+          become: true
+          become_user: root
+          register: verify_chart_unreadable_before
+
+        - name: Refuse, rename and remove the Charts of the test Proto through the Observatory
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          become: false
+          delegate_to: localhost
+          connection: local
+          block:
+            # Over the Chart as it was before the session changed it: refused, nothing written.
+            - name: From the Mac, try to save the Chart of the test Proto over the stale read
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_name }}"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  content: "{{ verify_chart_saved }}"
+                  expect: "{{ verify_chart_save.json.sha256 }}"
+                status_code: [502]
+              register: verify_chart_stale
+
+            - name: From the Mac, list the Charts of the test Proto, two of them unreadable
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}"
+                headers: "{{ verify_chart_headers }}"
+                status_code: [200]
+              register: verify_chart_listed
+
+            - name: From the Mac, try to open an unreadable Chart of the test Proto
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_broken }}"
+                headers: "{{ verify_chart_headers }}"
+                status_code: [502]
+              register: verify_chart_open_unreadable
+
+            - name: From the Mac, try to write over the unreadable Charts of the test Proto, as read
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ item.name }}"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  content: "{{ verify_chart_created }}"
+                  expect: "{{ item.sha256 }}"
+                status_code: [502]
+              loop: >-
+                {{ verify_chart_listed.json.charts.charts
+                   | selectattr('name', 'in', [verify_chart_broken, verify_chart_conflict]) | list }}
+              loop_control:
+                label: "{{ item.name }}"
+              register: verify_chart_write_unreadable
+
+            # A file of Excalidraw whose image weighs a byte more than the ceiling: refused, nothing written. On the
+            # body of the request, never as an argument; never shown.
+            - name: From the Mac, try to save a Chart of the test Proto above the ceiling of the Charts
+              vars:
+                verify_chart_current: >-
+                  {{ verify_chart_listed.json.charts.charts | selectattr('name', 'equalto', verify_chart_name) | first }}
+                verify_chart_heavy: >-
+                  {{ {'type': 'excalidraw', 'version': 2, 'source': 'nebula', 'elements': [], 'appState': {},
+                      'files': {'heavy': {'id': 'heavy', 'mimeType': 'image/png',
+                                          'dataURL': 'data:image/png;base64,'
+                                                     ~ ('A' * (verify_chart_listed.json.charts.max_size | int + 1))}}}
+                     | to_json }}
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_name }}"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  content: "{{ verify_chart_heavy }}"
+                  expect: "{{ verify_chart_current.sha256 }}"
+                status_code: [502]
+              register: verify_chart_heavy_refused
+              no_log: true
+
+            - name: From the Mac, rename the Chart of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_name }}/rename"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  name: "{{ verify_chart_renamed }}"
+                  expect: >-
+                    {{ (verify_chart_listed.json.charts.charts | selectattr('name', 'equalto', verify_chart_name)
+                        | first).sha256 }}
+                status_code: [200]
+
+            - name: From the Mac, remove the renamed Chart of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_chart_api }}/{{ verify_chart_renamed }}/remove"
+                method: POST
+                headers: "{{ verify_chart_headers }}"
+                body_format: json
+                body:
+                  expect: >-
+                    {{ (verify_chart_listed.json.charts.charts | selectattr('name', 'equalto', verify_chart_name)
+                        | first).sha256 }}
+                status_code: [200]
+
+            - name: From the Mac, list the Charts of the test Proto and read Activity after the removal
+              ansible.builtin.uri:
+                url: "{{ item }}"
+                headers: "{{ verify_chart_headers }}"
+                status_code: [200]
+              loop: ["{{ verify_chart_api }}", "{{ verify_observatory_url }}/api/activity"]
+              register: verify_chart_after
+
+        - name: Read the Charts of the test Proto after the Observatory
+          ansible.builtin.stat:
+            path: "{{ verify_chart_proto_dir }}/.nebula/charts/{{ item }}.excalidraw"
+            checksum_algorithm: sha256
+          loop:
+            - "{{ verify_chart_broken }}"
+            - "{{ verify_chart_conflict }}"
+            - "{{ verify_chart_name }}"
+            - "{{ verify_chart_renamed }}"
+          become: true
+          become_user: root
+          register: verify_chart_files_after
+
+        - name: As dev, read the commits of the test Proto of the Charts
+          ansible.builtin.command:  # noqa: command-instead-of-module (the git module cannot list commits)
+            cmd: git rev-list --all
+            chdir: "{{ verify_chart_proto_dir }}"
+          register: verify_chart_commits
+          changed_when: false
+
+        - name: Assert that the Observatory drew, refused, renamed and removed the Charts, never committed, and the enclosure is kept out
+          vars:
+            verify_chart_mounts: "{{ (verify_chart_inspect.stdout | default('[{}]', true) | from_json)[0].Mounts | default([]) }}"
+            verify_chart_instructions_rw: >-
+              {{ verify_chart_mounts | selectattr('Destination', 'equalto', verify_chart_instructions)
+                 | map(attribute='RW') | list }}
+            verify_chart_list: "{{ verify_chart_listed.json.charts.charts }}"
+            verify_chart_by_name: "{{ verify_chart_list | items2dict(key_name='name', value_name='status') }}"
+            verify_chart_conflict_read: "{{ verify_chart_list | selectattr('name', 'equalto', verify_chart_conflict) | first }}"
+            verify_chart_broken_read: "{{ verify_chart_list | selectattr('name', 'equalto', verify_chart_broken) | first }}"
+            verify_chart_flow_read: "{{ verify_chart_list | selectattr('name', 'equalto', verify_chart_name) | first }}"
+            verify_chart_text: "{{ verify_chart_written.results[0].content | b64decode }}"
+            verify_chart_exclude: "{{ (verify_chart_written.results[1].content | b64decode).splitlines() }}"
+            verify_chart_before: "{{ verify_chart_unreadable_before.results | map(attribute='stat.checksum') | list }}"
+            verify_chart_after_files: "{{ verify_chart_files_after.results | map(attribute='stat') | list }}"
+            # Newest first: the seven of this run, apart from those of the runs before; never an ordinary save.
+            verify_chart_entries: >-
+              {{ (verify_chart_after.results[1].json.entries
+                  | selectattr('proto', 'equalto', verify_chart_proto)
+                  | selectattr('action', 'in', ['chart-create', 'chart-write', 'chart-rename', 'chart-remove'])
+                  | list)[:7] }}
+          ansible.builtin.assert:
+            that:
+              # The managed instructions, in the enclosure of the Proto alone, read only.
+              - verify_chart_instructions_read.results[0].rc == 0
+              - "'.nebula/charts/<name>.excalidraw' in verify_chart_instructions_read.results[0].stdout"
+              - verify_chart_instructions_read.results[1].rc != 0
+              - verify_chart_instructions_read.results[2].rc != 0
+              - verify_chart_instructions_rw == [false]
+              - verify_chart_nursery.stdout == 'absent'
+              # nebula chart, refused to the enclosure.
+              - verify_chart_refused.results | map(attribute='rc') | list == [6, 6, 6, 6, 6]
+              - >-
+                verify_chart_refused.results | map(attribute='stderr')
+                | select('search', 'the Charts are managed from the Observatory alone') | list | length == 5
+              # Created and saved through the Observatory, in .nebula/charts, neither committed nor kept out of git.
+              - verify_chart_empty.json.charts.charts == []
+              - verify_chart_create.json.sha256 is match('^[0-9a-f]{64}$')
+              - verify_chart_save.json.sha256 is match('^[0-9a-f]{64}$')
+              - verify_chart_save.json.sha256 != verify_chart_create.json.sha256
+              - (verify_chart_text | from_json) == (verify_chart_saved | from_json)
+              - verify_chart_exclude | select('search', '\.nebula') | list == []
+              - "'?? .nebula/charts/' ~ verify_chart_name ~ '.excalidraw' in verify_chart_git.stdout_lines"
+              # Changed by the session: the stale save refused.
+              - verify_chart_session_writes.results | map(attribute='rc') | list == [0, 0, 0]
+              - verify_chart_stale.json.changed | default(false)
+              - verify_chart_flow_read.status == 'readable'
+              - verify_chart_flow_read.sha256 not in [verify_chart_save.json.sha256, 'none']
+              # Unreadable: listed with the line, never opened nor written.
+              - verify_chart_list | map(attribute='name') | list == [verify_chart_broken, verify_chart_conflict, verify_chart_name]
+              - verify_chart_by_name[verify_chart_broken] == 'unreadable'
+              - verify_chart_by_name[verify_chart_conflict] == 'unreadable'
+              - verify_chart_broken_read.line is not none
+              - verify_chart_conflict_read.line == 2
+              - verify_chart_open_unreadable.json.unreadable | default(false)
+              - verify_chart_write_unreadable.results | map(attribute='json.unreadable', default=false) | list == [true, true]
+              - verify_chart_before | length == 2
+              - verify_chart_after_files[:2] | map(attribute='checksum', default='') | list == verify_chart_before
+              # Above the ceiling: refused.
+              - verify_chart_heavy_refused.json.tooLarge | default(false)
+              # Renamed, then removed: neither name left, the unreadable ones kept, nothing committed.
+              - >-
+                verify_chart_after.results[0].json.charts.charts | map(attribute='name') | list
+                == [verify_chart_broken, verify_chart_conflict]
+              - not verify_chart_after_files[2].exists
+              - not verify_chart_after_files[3].exists
+              - verify_chart_commits.stdout == ''
+              - >-
+                verify_chart_entries | map(attribute='action') | list
+                == ['chart-remove', 'chart-rename', 'chart-write', 'chart-write', 'chart-write', 'chart-write', 'chart-create']
+              - >-
+                verify_chart_entries | map(attribute='result') | list
+                == ['succeeded', 'succeeded', 'failed', 'failed', 'failed', 'failed', 'succeeded']
+              - >-
+                verify_chart_entries | map(attribute='chart') | list
+                == [verify_chart_renamed, verify_chart_name, verify_chart_name, verify_chart_conflict, verify_chart_broken,
+                    verify_chart_name, verify_chart_name]
+              - verify_chart_entries[1].renamed | default('') == verify_chart_renamed
+              - verify_chart_entries | map(attribute='origin') | unique | list == ['observatory']
+            fail_msg: >-
+              the managed instructions in the enclosure of {{ verify_chart_proto }}, read, appended and removed:
+              {{ verify_chart_instructions_read.results | map(attribute='rc') | list }}, mounted
+              {{ verify_chart_instructions_rw }}, in the Nursery: {{ verify_chart_nursery.stdout }}
+              {{ verify_chart_nursery.stderr }}; nebula chart from the
+              enclosure: {{ verify_chart_refused.results | map(attribute='rc') | list }}
+              {{ verify_chart_refused.results | map(attribute='stderr') | list }}; git sees
+              {{ verify_chart_git.stdout_lines }}, its exclusions {{ verify_chart_exclude }} and its commits
+              {{ verify_chart_commits.stdout_lines }}; the stale save answered {{ verify_chart_stale.json | default({}) | to_json }};
+              the Charts listed {{ verify_chart_list | to_json }}, then
+              {{ verify_chart_after.results[0].json.charts.charts | default([]) | map(attribute='name') | list }};
+              the writes over the unreadable ones answered
+              {{ verify_chart_write_unreadable.results | map(attribute='json') | list | to_json }}, that above the
+              ceiling {{ verify_chart_heavy_refused.json | default({}) | to_json }}; their checksums
+              {{ verify_chart_before }} then {{ verify_chart_after_files | map(attribute='checksum', default='') | list }};
+              Activity {{ verify_chart_entries | map(attribute='action') | list | to_json }}
+              {{ verify_chart_entries | map(attribute='result') | list | to_json }}
+              {{ verify_chart_entries | map(attribute='chart') | list | to_json }}
+            quiet: true
+
+      always:
+        - name: From the Mac, log out of the Observatory after drawing on the test Proto of the Charts
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/logout"
+            method: POST
+            headers: "{{ verify_chart_headers }}"
+            status_code: [204]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          no_log: true
+          when: verify_chart_login.json.csrfToken is defined
+
+        - name: As dev, delete the test Proto of the Charts and its enclosure, whatever happened
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_chart_proto }}", --volumes]
+          register: verify_chart_cleanup
+          changed_when: verify_chart_cleanup.rc == 0
+          failed_when: false
+          when: verify_chart_proto_created is defined
+
+        - name: Read whether the test Proto of the Charts is gone, its home with it
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_chart_proto_dir }}"
+            - "{{ nebula_cli_enclosures_dir }}/{{ verify_chart_proto }}"
+          register: verify_chart_gone
+
+        - name: Assert that the test Proto of the Charts is gone
+          ansible.builtin.assert:
+            that: verify_chart_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_chart_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+              remains after nebula proto delete: {{ verify_chart_cleanup.stderr | default('') }}
+            quiet: true
 
     # --- MCP servers and their tokens (ADR 0022) -------------------------------
 
