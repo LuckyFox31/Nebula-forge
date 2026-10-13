@@ -1,0 +1,125 @@
+// How the editor of a Chart saves it (ADR 0034), without React nor a browser: a machine that takes events (a local
+// change, the end of the delay, the answer of a write) and gives commands (write with the SHA-256 it read, start or
+// cancel the delay, show a state). The editor runs the commands and sends back what happened; the machine alone
+// decides when to write, so that it is tested on its own.
+//
+// Its states are clean (what the editor shows is on the disk), dirty (a change waits for the delay), saving (a write
+// runs), conflict (the file changed since it was read: the owner reloads or overwrites) and unreadable (never written).
+// The editor handles the first three for now; conflict and unreadable are reserved for the periodic read and the
+// refusals that come with it, as new events, without changing those below.
+
+export type SaverState = "clean" | "dirty" | "saving" | "conflict" | "unreadable";
+
+/** How long the editor waits after the last change before it writes: no write while the owner draws. */
+export const SAVE_DELAY_MS = 1500;
+
+export interface SaverModel {
+  state: SaverState;
+  /** The content on the disk as the editor last read or wrote it. */
+  content: string;
+  /** Its SHA-256: what the next write expects. */
+  sha256: string;
+  /** The content the owner changed, not written yet; null when there is none. */
+  pending: string | null;
+  /** The content of the write that runs, in saving; null otherwise. */
+  writing: string | null;
+  /** Why the last write failed, until the next one succeeds; null otherwise. */
+  error: string | null;
+  /** Whether the delay runs: a delay-ended that comes without it (cancelled since) is ignored. */
+  delay: boolean;
+}
+
+export type SaverEvent =
+  /** The owner changed the drawing: content is the Chart as the editor would write it now. */
+  | { type: "changed"; content: string }
+  /** The delay started by the last schedule command ended without being cancelled. */
+  | { type: "delay-ended" }
+  /** Write now what waits, without the delay: the page is about to close. */
+  | { type: "flush" }
+  /** The write of the content of writing succeeded: the file now has this SHA-256. */
+  | { type: "written"; sha256: string }
+  /** The write failed, with its message: nothing was written. */
+  | { type: "write-failed"; message: string };
+
+export type SaverCommand =
+  /** Write the content, only over the file of the SHA-256 expect. */
+  | { type: "write"; content: string; expect: string }
+  /** Start the delay again, from now: send delay-ended when it ends. */
+  | { type: "schedule"; ms: number }
+  /** Cancel the delay: no delay-ended is to come. */
+  | { type: "cancel" }
+  /** Show the state, and the error of the last write, if any. */
+  | { type: "show"; state: SaverState; error: string | null };
+
+export interface SaverStep {
+  model: SaverModel;
+  commands: SaverCommand[];
+}
+
+/** The machine of a Chart just read: clean. */
+export function openSaver(content: string, sha256: string): SaverModel {
+  return { state: "clean", content, sha256, pending: null, writing: null, error: null, delay: false };
+}
+
+/** What the machine does with an event: its next model, and the commands for the editor, in order. */
+export function stepSaver(model: SaverModel, event: SaverEvent): SaverStep {
+  switch (event.type) {
+    case "changed":
+      return changed(model, event.content);
+    case "delay-ended":
+      return model.state === "dirty" && model.delay ? write(model) : stay({ ...model, delay: false });
+    case "flush":
+      return model.state === "dirty" ? write(model, model.delay ? [{ type: "cancel" }] : []) : stay(model);
+    case "written":
+      return written(model, event.sha256);
+    case "write-failed":
+      return writeFailed(model, event.message);
+  }
+}
+
+function stay(model: SaverModel): SaverStep {
+  return { model, commands: [] };
+}
+
+function shown(model: SaverModel, commands: SaverCommand[] = []): SaverStep {
+  return { model, commands: [...commands, { type: "show", state: model.state, error: model.error }] };
+}
+
+function changed(model: SaverModel, content: string): SaverStep {
+  if (model.state === "saving") {
+    // Written once the running write ends: the latest content alone.
+    return stay({ ...model, pending: content === model.writing ? null : content });
+  }
+  if (model.state !== "clean" && model.state !== "dirty") return stay(model);
+  if (content === model.content) {
+    // Back to what the disk holds (an undo, or a change of the view alone): nothing to write.
+    if (model.state === "clean") return stay(model);
+    return shown({ ...model, state: "clean", pending: null, delay: false }, model.delay ? [{ type: "cancel" }] : []);
+  }
+  const next: SaverModel = { ...model, state: "dirty", pending: content, delay: true };
+  const schedule: SaverCommand = { type: "schedule", ms: SAVE_DELAY_MS };
+  return model.state === "dirty" && model.error === null ? { model: next, commands: [schedule] } : shown(next, [schedule]);
+}
+
+function write(model: SaverModel, before: SaverCommand[] = []): SaverStep {
+  const content = model.pending!;
+  return shown({ ...model, state: "saving", pending: null, writing: content, delay: false }, [
+    ...before,
+    { type: "write", content, expect: model.sha256 },
+  ]);
+}
+
+function written(model: SaverModel, sha256: string): SaverStep {
+  if (model.state !== "saving") return stay(model);
+  const saved: SaverModel = { ...model, state: "clean", content: model.writing!, sha256, writing: null, error: null };
+  if (saved.pending === null || saved.pending === saved.content) return shown({ ...saved, pending: null });
+  // Changed while it was written: written again after the delay, over the file just written.
+  return shown({ ...saved, state: "dirty", delay: true }, [{ type: "schedule", ms: SAVE_DELAY_MS }]);
+}
+
+function writeFailed(model: SaverModel, message: string): SaverStep {
+  if (model.state !== "saving") return stay(model);
+  // Nothing written: the change waits, and is written with the next change, never again by itself, so that a refusal
+  // is not asked over and over.
+  return shown({ ...model, state: "dirty", pending: model.pending ?? model.writing, writing: null, error: message });
+}
