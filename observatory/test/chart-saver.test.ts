@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openSaver, SAVE_DELAY_MS, type SaverCommand, type SaverEvent, type SaverModel, stepSaver } from "../src/lib/chart-saver.ts";
+import { openSaver, READ_INTERVAL_MS, SAVE_DELAY_MS, type SaverCommand, type SaverEvent, type SaverModel, stepSaver } from "../src/lib/chart-saver.ts";
 
 // The saving of a Chart in its editor, as a machine of events and commands: what it asks the editor to do is all a
 // test looks at.
@@ -109,6 +109,134 @@ describe("the saving of a Chart", () => {
 
   it("ignores an answer that comes for no write", () => {
     const { model, commands } = run({ type: "written", sha256: "e".repeat(64) }, { type: "write-failed", message: "late" });
+    expect(model).toEqual(openSaver(DISK, DIGEST));
+    expect(commands).toEqual([]);
+  });
+});
+
+describe("a Chart the session of its Proto changes too", () => {
+  const CLAUDE = '{"type":"excalidraw","elements":[{"id":"claude"}]}';
+  const CLAUDE_DIGEST = "c".repeat(64);
+  const poll: SaverEvent = { type: "poll" };
+  const conflict: SaverEvent = { type: "write-conflict", message: "changed since it was read, by the session of shop maybe: read it again" };
+  const readOf = (id: number, content = CLAUDE, sha256 = CLAUDE_DIGEST): SaverEvent => ({ type: "read", id, content, sha256 });
+  const reads = (commands: SaverCommand[]) => commands.filter((command) => command.type === "read");
+  const loads = (commands: SaverCommand[]) => commands.filter((command) => command.type === "load");
+
+  it("reads the file again every few seconds", () => {
+    expect(READ_INTERVAL_MS).toBeGreaterThanOrEqual(1000);
+    expect(READ_INTERVAL_MS).toBeLessThanOrEqual(5000);
+  });
+
+  it("reads it again in clean, and loads it when its SHA-256 changed, the next write over the new one", () => {
+    const { model, commands } = run(poll, readOf(1), changed("mine"), delayEnded);
+    expect(commands.slice(0, 2)).toEqual([
+      { type: "read", id: 1 },
+      { type: "load", content: CLAUDE },
+    ]);
+    expect(writes(commands)).toEqual([{ type: "write", content: "mine", expect: CLAUDE_DIGEST }]);
+    expect(model.content).toBe(CLAUDE);
+  });
+
+  it("loads nothing when the file did not change", () => {
+    const { model, commands } = run(poll, readOf(1, DISK, DIGEST));
+    expect(commands).toEqual([{ type: "read", id: 1 }]);
+    expect(model).toMatchObject({ state: "clean", reading: null });
+  });
+
+  it("asks for one read at a time", () => {
+    expect(reads(run(poll, poll, poll).commands)).toEqual([{ type: "read", id: 1 }]);
+    expect(reads(run(poll, readOf(1, DISK, DIGEST), poll).commands)).toEqual([
+      { type: "read", id: 1 },
+      { type: "read", id: 2 },
+    ]);
+  });
+
+  it("never reads in dirty nor in saving", () => {
+    expect(reads(run(changed("one"), poll).commands)).toEqual([]);
+    expect(reads(run(changed("one"), delayEnded, poll).commands)).toEqual([]);
+  });
+
+  it("never loads a read that answers once the owner changed the drawing, nor one out of date", () => {
+    const dirty = run(poll, changed("one"), readOf(1));
+    expect(loads(dirty.commands)).toEqual([]);
+    expect(dirty.model).toMatchObject({ state: "dirty", pending: "one", sha256: DIGEST });
+    // Back to what the disk holds before the read answers: clean again, and the read of before still ignored.
+    const back = run(poll, changed("one"), changed(DISK), readOf(1));
+    expect(loads(back.commands)).toEqual([]);
+    expect(back.model).toMatchObject({ state: "clean", sha256: DIGEST, reading: null });
+    // Written meanwhile: the read of before would show the file without the change.
+    const written = run(poll, changed("one"), delayEnded, { type: "written", sha256: "b".repeat(64) }, readOf(1));
+    expect(loads(written.commands)).toEqual([]);
+    expect(written.model).toMatchObject({ state: "clean", content: "one" });
+  });
+
+  it("tries again at the next poll a read that failed", () => {
+    const { model, commands } = run(poll, { type: "read-failed", id: 1, message: "unreachable" }, poll);
+    expect(commands).toEqual([
+      { type: "read", id: 1 },
+      { type: "read", id: 2 },
+    ]);
+    expect(model.error).toBeNull();
+  });
+
+  it("is in conflict when the write is refused because the file changed, and writes nothing by itself", () => {
+    const { model, commands } = run(changed("one"), delayEnded, conflict, delayEnded, { type: "flush" }, poll);
+    expect(commands.at(-1)).toEqual({ type: "show", state: "conflict", error: null });
+    expect(writes(commands)).toHaveLength(1);
+    expect(reads(commands)).toEqual([]);
+    expect(model).toMatchObject({ state: "conflict", pending: "one", writing: null, sha256: DIGEST });
+  });
+
+  it("keeps in conflict the latest change, the one made during the refused write or after it", () => {
+    expect(run(changed("one"), delayEnded, changed("one more"), conflict).model.pending).toBe("one more");
+    const after = run(changed("one"), delayEnded, conflict, changed("two"));
+    expect(after.model).toMatchObject({ state: "conflict", pending: "two" });
+    expect(after.commands.at(-1)).toEqual({ type: "show", state: "conflict", error: null });
+  });
+
+  it("reloads the file of the disk on the choice of the owner, losing the changes", () => {
+    const { model, commands } = run(changed("one"), delayEnded, conflict, { type: "reload" }, readOf(1));
+    expect(commands.slice(-3)).toEqual([
+      { type: "read", id: 1 },
+      { type: "load", content: CLAUDE },
+      { type: "show", state: "clean", error: null },
+    ]);
+    expect(model).toMatchObject({ state: "clean", content: CLAUDE, sha256: CLAUDE_DIGEST, pending: null });
+  });
+
+  it("overwrites the file on the choice of the owner, with the SHA-256 the disk holds now", () => {
+    const { model, commands } = run(changed("one"), delayEnded, conflict, changed("two"), { type: "overwrite" }, readOf(1), {
+      type: "written",
+      sha256: "d".repeat(64),
+    });
+    expect(writes(commands)).toEqual([
+      { type: "write", content: "one", expect: DIGEST },
+      { type: "write", content: "two", expect: CLAUDE_DIGEST },
+    ]);
+    expect(loads(commands)).toEqual([]);
+    expect(model).toMatchObject({ state: "clean", content: "two", sha256: "d".repeat(64) });
+  });
+
+  it("is in conflict again when the file changes once more before the overwrite", () => {
+    const { model } = run(changed("one"), delayEnded, conflict, { type: "overwrite" }, readOf(1), conflict);
+    expect(model).toMatchObject({ state: "conflict", pending: "one", sha256: CLAUDE_DIGEST });
+  });
+
+  it("shows why the read of a choice failed, and lets the owner choose again", () => {
+    const failed = run(changed("one"), delayEnded, conflict, { type: "overwrite" }, { type: "read-failed", id: 1, message: "unreachable" });
+    expect(failed.commands.at(-1)).toEqual({ type: "show", state: "conflict", error: "unreachable" });
+    // One choice at a time.
+    expect(reads(run(changed("one"), delayEnded, conflict, { type: "overwrite" }, { type: "reload" }).commands)).toHaveLength(1);
+    const again = run(changed("one"), delayEnded, conflict, { type: "overwrite" }, { type: "read-failed", id: 1, message: "unreachable" }, { type: "reload" });
+    expect(reads(again.commands)).toEqual([
+      { type: "read", id: 1 },
+      { type: "read", id: 2 },
+    ]);
+  });
+
+  it("ignores a choice out of conflict", () => {
+    const { model, commands } = run({ type: "reload" }, { type: "overwrite" });
     expect(model).toEqual(openSaver(DISK, DIGEST));
     expect(commands).toEqual([]);
   });

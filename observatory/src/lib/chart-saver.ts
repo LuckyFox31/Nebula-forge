@@ -5,13 +5,22 @@
 //
 // Its states are clean (what the editor shows is on the disk), dirty (a change waits for the delay), saving (a write
 // runs), conflict (the file changed since it was read: the owner reloads or overwrites) and unreadable (never written).
-// The editor handles the first three for now; conflict and unreadable are reserved for the periodic read and the
-// refusals that come with it, as new events, without changing those below.
+//
+// The session of the Proto writes the same file (ADR 0034): in clean alone, the editor reads it again every few
+// seconds and shows what changed, so that the owner sees Claude draw; never in dirty nor saving, which would lose a
+// change. A write refused because the file changed since it was read leads to conflict: the owner reloads the file,
+// losing the changes, or overwrites it, over what it holds now. Nothing is ever merged.
 
 export type SaverState = "clean" | "dirty" | "saving" | "conflict" | "unreadable";
 
 /** How long the editor waits after the last change before it writes: no write while the owner draws. */
 export const SAVE_DELAY_MS = 1500;
+
+/** How often the editor reads the file again in clean, to show what the session changed. */
+export const READ_INTERVAL_MS = 3000;
+
+/** Why a read runs: the periodic one in clean, or the one a choice of the owner in conflict needs. */
+export type ReadPurpose = "poll" | "reload" | "overwrite";
 
 export interface SaverModel {
   state: SaverState;
@@ -27,6 +36,10 @@ export interface SaverModel {
   error: string | null;
   /** Whether the delay runs: a delay-ended that comes without it (cancelled since) is ignored. */
   delay: boolean;
+  /** The read that runs, and why; null when none does. The answer of any other read is ignored, being out of date. */
+  reading: { id: number; purpose: ReadPurpose } | null;
+  /** How many reads it asked for: the id of the next one follows. */
+  reads: number;
 }
 
 export type SaverEvent =
@@ -39,7 +52,19 @@ export type SaverEvent =
   /** The write of the content of writing succeeded: the file now has this SHA-256. */
   | { type: "written"; sha256: string }
   /** The write failed, with its message: nothing was written. */
-  | { type: "write-failed"; message: string };
+  | { type: "write-failed"; message: string }
+  /** The write was refused because the file changed since it was read (exit status 3 of nebula chart write). */
+  | { type: "write-conflict"; message: string }
+  /** Time to read the file again: sent every READ_INTERVAL_MS, whatever the state. */
+  | { type: "poll" }
+  /** The read of this id gave the file as the disk holds it now. */
+  | { type: "read"; id: number; content: string; sha256: string }
+  /** The read of this id failed, with its message. */
+  | { type: "read-failed"; id: number; message: string }
+  /** In conflict, the owner chose to load the file of the disk, losing the changes. */
+  | { type: "reload" }
+  /** In conflict, the owner chose to write the changes over the file as the disk holds it now. */
+  | { type: "overwrite" };
 
 export type SaverCommand =
   /** Write the content, only over the file of the SHA-256 expect. */
@@ -49,7 +74,11 @@ export type SaverCommand =
   /** Cancel the delay: no delay-ended is to come. */
   | { type: "cancel" }
   /** Show the state, and the error of the last write, if any. */
-  | { type: "show"; state: SaverState; error: string | null };
+  | { type: "show"; state: SaverState; error: string | null }
+  /** Read the file of the disk, and send read or read-failed with this id. */
+  | { type: "read"; id: number }
+  /** Show this content in the editor, in place of the drawing: what the disk holds now. It is no change to write. */
+  | { type: "load"; content: string };
 
 export interface SaverStep {
   model: SaverModel;
@@ -58,7 +87,7 @@ export interface SaverStep {
 
 /** The machine of a Chart just read: clean. */
 export function openSaver(content: string, sha256: string): SaverModel {
-  return { state: "clean", content, sha256, pending: null, writing: null, error: null, delay: false };
+  return { state: "clean", content, sha256, pending: null, writing: null, error: null, delay: false, reading: null, reads: 0 };
 }
 
 /** What the machine does with an event: its next model, and the commands for the editor, in order. */
@@ -74,6 +103,18 @@ export function stepSaver(model: SaverModel, event: SaverEvent): SaverStep {
       return written(model, event.sha256);
     case "write-failed":
       return writeFailed(model, event.message);
+    case "write-conflict":
+      return writeConflict(model);
+    case "poll":
+      return model.state === "clean" && model.reading === null ? read(model, "poll") : stay(model);
+    case "read":
+      return model.reading?.id === event.id ? readDone(model, event.content, event.sha256) : stay(model);
+    case "read-failed":
+      return model.reading?.id === event.id ? readFailed(model, event.message) : stay(model);
+    case "reload":
+      return model.state === "conflict" && model.reading === null ? read(model, "reload") : stay(model);
+    case "overwrite":
+      return model.state === "conflict" && model.reading === null ? read(model, "overwrite") : stay(model);
   }
 }
 
@@ -90,7 +131,13 @@ function changed(model: SaverModel, content: string): SaverStep {
     // Written once the running write ends: the latest content alone.
     return stay({ ...model, pending: content === model.writing ? null : content });
   }
+  if (model.state === "conflict") {
+    // Kept for an overwrite: the latest content alone, the conflict shown until the owner chooses.
+    return stay({ ...model, pending: content });
+  }
   if (model.state !== "clean" && model.state !== "dirty") return stay(model);
+  // A read that runs would show the file without this change: its answer is ignored.
+  model = { ...model, reading: null };
   if (content === model.content) {
     // Back to what the disk holds (an undo, or a change of the view alone): nothing to write.
     if (model.state === "clean") return stay(model);
@@ -122,4 +169,37 @@ function writeFailed(model: SaverModel, message: string): SaverStep {
   // Nothing written: the change waits, and is written with the next change, never again by itself, so that a refusal
   // is not asked over and over.
   return shown({ ...model, state: "dirty", pending: model.pending ?? model.writing, writing: null, error: message });
+}
+
+function writeConflict(model: SaverModel): SaverStep {
+  if (model.state !== "saving") return stay(model);
+  // Nothing written: the latest change waits for the choice of the owner, never written by itself over the file.
+  return shown({ ...model, state: "conflict", pending: model.pending ?? model.writing, writing: null, error: null });
+}
+
+function read(model: SaverModel, purpose: ReadPurpose): SaverStep {
+  const id = model.reads + 1;
+  return { model: { ...model, reads: id, reading: { id, purpose } }, commands: [{ type: "read", id }] };
+}
+
+function readDone(model: SaverModel, content: string, sha256: string): SaverStep {
+  const purpose = model.reading!.purpose;
+  const done: SaverModel = { ...model, reading: null };
+  if (purpose === "poll") {
+    if (done.state !== "clean" || sha256 === done.sha256) return stay(done);
+    return { model: { ...done, content, sha256 }, commands: [{ type: "load", content }] };
+  }
+  if (done.state !== "conflict") return stay(done);
+  if (purpose === "reload") {
+    return shown({ ...done, state: "clean", content, sha256, pending: null, error: null }, [{ type: "load", content }]);
+  }
+  // Written over the file as it is now: refused again if it changes before the write.
+  return write({ ...done, content, sha256, error: null });
+}
+
+function readFailed(model: SaverModel, message: string): SaverStep {
+  const done: SaverModel = { ...model, reading: null };
+  // A periodic read that fails is tried again at the next one; a choice of the owner shows why it failed.
+  if (model.reading!.purpose === "poll" || done.state !== "conflict") return stay(done);
+  return shown({ ...done, error: message });
 }
