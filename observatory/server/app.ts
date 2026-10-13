@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -29,6 +30,7 @@ import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shar
 import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
+import { type Chart, CHART_NAME, CHART_UNREADABLE_STATUS, type ChartList, emptyChart } from "../shared/charts.ts";
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
@@ -64,6 +66,7 @@ import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./stor
 const SESSION_COOKIE = "__Host-observatory_session";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const CHART_NAME_ERROR = "Give the name of a Chart: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit.";
 
 export interface AppOptions {
   store: Store;
@@ -383,6 +386,94 @@ export function createApp({
       },
       changedFailure,
     );
+  }
+
+  // The Charts of a Proto (ADR 0034), as the CLI reads them, never the folder itself. Reading is no action.
+  api.get("/protos/:name/charts", async (c) => {
+    const proto = c.req.param("name");
+    return c.json({ charts: await readJson<ChartList>(["chart", "list", "--json", "--", proto]) });
+  });
+
+  // A Chart and its SHA-256, for expect. An unreadable one is refused (unreadable in the answer, with its line when
+  // known): never opened, nor written.
+  api.get("/protos/:name/charts/:chart", async (c) => {
+    const { name: proto, chart } = c.req.param();
+    if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    try {
+      return c.json({ chart: await readJson<Chart>(["chart", "show", "--json", "--", proto, chart]) });
+    } catch (error) {
+      const known = chartFailure(error);
+      if (known === null) throw error;
+      return c.json({ error: (error as Error).message, ...known.body }, known.status);
+    }
+  });
+
+  // Creates a Chart, empty unless the body gives its content, refused when its name is taken: written in Activity.
+  api.post("/protos/:name/charts", async (c) => {
+    const proto = c.req.param("name");
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown; content?: unknown } | null;
+    if (typeof body?.name !== "string" || !CHART_NAME.test(body.name)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    if (body.content !== undefined && typeof body.content !== "string") return c.json({ error: "Give the content of the Chart as text." }, 400);
+    const chart = body.name;
+    const content = body.content ?? emptyChart();
+    return perform(
+      c,
+      { action: "chart-create", proto, service: null, chart },
+      async () => {
+        await runNebula(cli, chartWriteArgs(proto, chart, "none"), content);
+        return { sha256: digestOf(content) };
+      },
+      chartFailure,
+    );
+  });
+
+  // Saves a Chart, only if it is still the one read (expect, its SHA-256): the CLI refuses it otherwise (changed in the
+  // answer), as when its session changed it meanwhile, and refuses an unreadable one (unreadable). An ordinary save is no
+  // entry of Activity, git keeps its trace: a refused one is. Gives the SHA-256 of what it wrote.
+  api.post("/protos/:name/charts/:chart", async (c) => {
+    const { name: proto, chart } = c.req.param();
+    if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
+    const body = (await c.req.json().catch(() => null)) as { content?: unknown; expect?: unknown } | null;
+    if (typeof body?.content !== "string") return c.json({ error: "Give the content of the Chart as text." }, 400);
+    if (typeof body.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+      return c.json({ error: "Give the SHA-256 of the Chart it replaces." }, 400);
+    }
+    const { content, expect } = body;
+    const what: ActionTarget = { action: "chart-write", proto, service: null, chart };
+    return exclusively(c, what, async () => {
+      const at = now();
+      try {
+        await runNebula(cli, chartWriteArgs(proto, chart, expect), content);
+        return c.json({ sha256: digestOf(content) });
+      } catch (error) {
+        const known = chartFailure(error);
+        if (known === null) throw error;
+        const message = (error as Error).message;
+        const entry = activity.record({ at, ...what, result: "failed", error: message });
+        return c.json({ error: message, ...known.body, entry }, known.status);
+      }
+    });
+  });
+
+  /** The arguments of nebula chart write, its content given on its input, never as an argument. */
+  function chartWriteArgs(proto: string, chart: string, expect: string) {
+    return ["chart", "write", OBSERVATORY_ORIGIN_OPTION, `--expect=${expect}`, "--", proto, chart];
+  }
+
+  /** How a failure of the CLI on a Chart is answered: changed when it changed since read, unreadable with its line. */
+  function chartFailure(error: unknown) {
+    if (!(error instanceof NebulaError)) return null;
+    if (error.status === FILE_CHANGED_STATUS) return { status: 502 as const, body: { changed: true } };
+    if (error.status === CHART_UNREADABLE_STATUS) {
+      let line: number | null = null;
+      try {
+        line = (JSON.parse(error.output) as { line?: number | null }).line ?? null;
+      } catch {
+        // A write prints no JSON: the message tells the line.
+      }
+      return { status: 502 as const, body: { unreadable: true, line } };
+    }
+    return { status: 502 as const, body: {} };
   }
 
   // The repositories of the organization of the Protos, and whether each can be installed as a Proto (spec #174): read
@@ -1161,6 +1252,8 @@ export function createApp({
                 ? "the global configuration of Claude"
                 : what.pulsar !== undefined
                 ? `the Pulsar ${what.pulsar} of ${what.proto}`
+                : what.chart !== undefined
+                ? `the Chart ${what.chart} of ${what.proto}`
                 : key;
       return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
     }
@@ -1238,6 +1331,11 @@ export function createApp({
     app.get("*", ...page);
   }
   return app;
+}
+
+/** The SHA-256 of a text as the CLI writes it, in UTF-8: what --expect takes next. */
+function digestOf(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 /** A list of names, each a string that is not empty. */

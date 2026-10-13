@@ -178,6 +178,18 @@ export function isEnvAction(action: ActivityAction): action is EnvAction {
  */
 export const BLUEPRINT_ACTIONS = ["blueprint-export", "blueprint-declare"] as const;
 
+/**
+ * The Charts of a Proto (ADR 0034), each on one Chart (chart): its creation, and a write refused (the file changed since
+ * it was read, an unreadable Chart...). Never an ordinary write: git keeps their trace.
+ */
+export const CHART_ACTIONS = ["chart-create", "chart-write"] as const;
+export type ChartAction = (typeof CHART_ACTIONS)[number];
+
+/** Whether the action is on a Chart. */
+export function isChartAction(action: ActivityAction): action is ChartAction {
+  return (CHART_ACTIONS as readonly string[]).includes(action);
+}
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -228,6 +240,7 @@ export const ACTIVITY_ACTIONS = [
   ...RESOURCE_ACTIONS,
   ...ENV_ACTIONS,
   ...BLUEPRINT_ACTIONS,
+  ...CHART_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
   ...INSTALL_ACTIONS,
@@ -263,6 +276,8 @@ export interface ActionTarget {
   reason?: string;
   /** The variable of the .env it sets, generates or removes, or declares in the Blueprint, for the actions on one; absent otherwise. Never a value. */
   variable?: string;
+  /** The Chart it creates or writes, for the actions on one; absent otherwise. */
+  chart?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
@@ -292,6 +307,11 @@ export function pulsarKey(proto: string, pulsar: string): string {
   return `${proto}.${pulsar}`;
 }
 
+/** The key of the actions on a Chart, apart from the containers of its Proto: never that of a Proto, which has no colon. */
+export function chartKey(proto: string, chart: string): string {
+  return `${proto}:chart:${chart}`;
+}
+
 /**
  * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
  * of its Proto; the disk of Docker; all the Pulsars; the Guests, the setting of a Proto included,
@@ -302,6 +322,7 @@ export function actionKey(target: ActionTarget): string {
   if (isSkillAction(target.action) && target.proto === null) return GLOBAL_SKILLS;
   if (isConfigAction(target.action) && target.proto === null) return GLOBAL_CONFIG;
   if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);
+  if (target.chart !== undefined) return chartKey(target.proto!, target.chart);
   if (target.proto !== null) return target.proto;
   return isPulsarsSwitch(target.action) ? ALL_PULSARS : DOCKER_DISK;
 }
