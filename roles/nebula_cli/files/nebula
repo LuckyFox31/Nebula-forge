@@ -5815,7 +5815,10 @@ REMOVE_PROTO_FILE_SCRIPT = UNCHANGED_PROTO_FILE_SCRIPT + """\
 rm -f "$file"
 """
 # Renames the file $2 of the folder $1 to $4, in the same folder, only if it is still that of the SHA-256 $3, else
-# exits with 3; exits with 4 when $4 is taken, never replaced: the hard link fails on any file there, a link included.
+# exits with 3; exits with 4 when $4 is taken, never replaced: the hard link that reserves it fails on any file there,
+# a link included. Its session may write $2 meanwhile: the file of $2 is then moved in one step (rename) to a name of
+# nebula, so that its last write follows, then onto $4; exits with 5 when $4 no longer holds the file of $3, renamed
+# all the same, nothing lost.
 RENAME_PROTO_FILE_SCRIPT = UNCHANGED_PROTO_FILE_SCRIPT + """\
 target="$1/$4"
 if [ "${target%/*}" != "$folder" ]; then echo "$4 is not in the folder of $2" >&2; exit 2; fi
@@ -5823,10 +5826,16 @@ if [ -e "$target" ] || [ -L "$target" ] || ! ln "$file" "$target" 2>/dev/null; t
   echo "$target exists already" >&2
   exit 4
 fi
-rm -f "$file"
+moved="$folder/.${file##*/}.nebula-rename"
+rm -f "$moved"
+mv "$file" "$moved"
+if [ "$moved" -ef "$target" ]; then rm -f "$moved"; else mv -f "$moved" "$target"; fi
+current=$(sha256sum < "$target")
+if [ "${current%% *}" != "$3" ]; then exit 5; fi
 """
-# The exit status of RENAME_PROTO_FILE_SCRIPT when the new name is taken.
+# The exit statuses of RENAME_PROTO_FILE_SCRIPT when the new name is taken, and when the file changed as it renamed it.
 PROTO_FILE_TAKEN_STATUS = 4
+PROTO_FILE_RENAMED_CHANGED_STATUS = 5
 
 @contextlib.contextmanager
 def proto_files_lock(config):
@@ -5888,13 +5897,18 @@ def remove_proto_file(folder, name, expect, config):
 def rename_proto_file(folder, name, new_name, expect, config):
     """Renames the file name of the folder of a Proto to new_name, in the same folder, through a throwaway container
     without network, only if it is still the file of the SHA-256 expect: raises ProtoFileChanged (exit status 3)
-    otherwise. A file of the new name is never replaced. Never through a link. Never commits."""
+    otherwise. A file of the new name is never replaced. Written meanwhile, the file is renamed with its last write,
+    then ProtoFileChanged is raised all the same. Never through a link. Never commits."""
     with proto_files_lock(config):
         result = in_container(RENAME_PROTO_FILE_SCRIPT, folder, name, expect, new_name, mounts=[folder])
     if result.returncode == PROTO_FILE_CHANGED_STATUS:
         raise ProtoFileChanged.of(folder / name, folder.name)
     if result.returncode == PROTO_FILE_TAKEN_STATUS:
         raise NebulaError(f"could not rename {folder / name}: {folder / new_name} exists already")
+    if result.returncode == PROTO_FILE_RENAMED_CHANGED_STATUS:
+        raise ProtoFileChanged(f"renamed {folder / name} to {folder / new_name}, but it changed while it was renamed, "
+                               f"by the session of {folder.name} maybe: {folder / new_name} holds its last write, "
+                               "nothing is lost; read it again")
     if result.returncode != 0:
         raise NebulaError(f"could not rename {folder / name}: {result.stderr.strip()}")
 

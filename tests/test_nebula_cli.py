@@ -8912,6 +8912,34 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual({entry[:4] for entry in self.rename_entries()},
                          {("chart-rename", "shop", "cli", "failed"), ("chart-remove", "shop", "cli", "failed")})
 
+    def test_chart_rename_keeps_a_write_of_the_session_made_while_it_renames(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        charts = folder / ".nebula/charts"
+        fake_run = self.root / "bin/fake-docker-run"
+        real = fake_run.read_text()
+        step = 'mv "$file" "$moved"\n'
+        # The session writes the Chart once the new name is reserved, before it moves: in place, or replacing it.
+        writes = {"in place": "printf ' ' >> \"$file\"\n",
+                  "replaced": "cp \"$file\" \"$file.s\"; printf ' ' >> \"$file.s\"; mv \"$file.s\" \"$file\"\n"}
+        for index, (how, write) in enumerate(writes.items()):
+            with self.subTest(how=how):
+                name, new_name = f"flow{index}", f"renamed{index}"
+                self.assertEqual(self.chart("write", "shop", name, "--expect", "none", "--origin", "observatory",
+                                            input=self.CHART).returncode, 0)
+                fake_run.write_text(real.replace("if host:\n", f"args = [a.replace({step!r}, {write + step!r}) "
+                                                                "for a in args]\nif host:\n", 1))
+                result = self.chart("rename", "shop", name, new_name, "--expect",
+                                    self.sha256(charts / f"{name}.excalidraw"))
+                fake_run.write_text(real)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("changed while it was renamed", result.stderr)
+                self.assertIn("nothing is lost", result.stderr)
+                self.assertFalse((charts / f"{name}.excalidraw").exists())
+                self.assertEqual((charts / f"{new_name}.excalidraw").read_text(), self.CHART + " ")
+                self.assertEqual(sorted(path.name for path in charts.iterdir() if name in path.name), [])
+        self.assertEqual({entry[:4] for entry in self.rename_entries()}, {("chart-rename", "shop", "cli", "failed")})
+
     def test_chart_rename_and_remove_an_unreadable_chart_its_content_as_it_is(self):
         self.open_activity()
         folder = self.add_proto("shop")
