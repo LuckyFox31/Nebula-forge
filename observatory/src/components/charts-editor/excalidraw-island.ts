@@ -60,9 +60,16 @@ export interface EditorHandle {
   unmount(): void;
 }
 
-/** What the drawing of a Chart is, apart from the view: a change of it alone is worth writing. */
+/**
+ * What the drawing of a Chart is, apart from the view: a change of it alone is worth writing. Its images by their id
+ * and the length of their data, so that an image replaced by another is a change, even as many as before.
+ */
 function drawingKey(elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles): string {
-  return `${hashElementsVersion(elements)}|${appState.viewBackgroundColor}|${appState.gridSize}|${Object.keys(files).length}`;
+  const images = Object.values(files)
+    .map((image) => `${image.id}:${image.dataURL.length}`)
+    .sort()
+    .join(",");
+  return `${hashElementsVersion(elements)}|${appState.viewBackgroundColor}|${appState.gridSize}|${images}`;
 }
 
 /** Mounts the editor in the element, on the Chart of the content. */
