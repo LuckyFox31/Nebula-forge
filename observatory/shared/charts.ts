@@ -22,6 +22,8 @@ export interface ChartList {
   proto: string;
   /** Its .nebula/charts. */
   folder: string;
+  /** The ceiling of the size of a Chart, in bytes, its images included: a heavier one is refused (CHART_TOO_LARGE_STATUS). */
+  max_size: number;
   charts: ChartSummary[];
 }
 
@@ -32,6 +34,8 @@ export interface Chart {
   path: string;
   sha256: string;
   size: number;
+  /** The ceiling of the size of a Chart, in bytes, its images included. */
+  max_size: number;
   status: "readable";
   content: string;
 }
@@ -41,6 +45,9 @@ export const CHART_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** The exit status of nebula chart show and write on an unreadable Chart. */
 export const CHART_UNREADABLE_STATUS = 8;
+
+/** The exit status of nebula chart write on a Chart above the ceiling of the Charts (max_size): nothing is written. */
+export const CHART_TOO_LARGE_STATUS = 9;
 
 /** The content of a new Chart: an empty drawing, as Excalidraw exports one. */
 export function emptyChart(): string {

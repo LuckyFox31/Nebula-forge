@@ -30,7 +30,7 @@ import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shar
 import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
-import { type Chart, CHART_NAME, CHART_UNREADABLE_STATUS, type ChartList, emptyChart } from "../shared/charts.ts";
+import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS, type ChartList, emptyChart } from "../shared/charts.ts";
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
@@ -428,8 +428,9 @@ export function createApp({
   });
 
   // Saves a Chart, only if it is still the one read (expect, its SHA-256): the CLI refuses it otherwise (changed in the
-  // answer), as when its session changed it meanwhile, and refuses an unreadable one (unreadable). An ordinary save is no
-  // entry of Activity, git keeps its trace: a refused one is. Gives the SHA-256 of what it wrote.
+  // answer), as when its session changed it meanwhile, refuses an unreadable one (unreadable) and one above the ceiling
+  // of the Charts (tooLarge), nothing written: the editor keeps the drawing. An ordinary save is no entry of Activity,
+  // git keeps its trace: a refused one is. Gives the SHA-256 of what it wrote.
   api.post("/protos/:name/charts/:chart", async (c) => {
     const { name: proto, chart } = c.req.param();
     if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
@@ -460,7 +461,10 @@ export function createApp({
     return ["chart", "write", OBSERVATORY_ORIGIN_OPTION, `--expect=${expect}`, "--", proto, chart];
   }
 
-  /** How a failure of the CLI on a Chart is answered: changed when it changed since read, unreadable with its line. */
+  /**
+   * How a failure of the CLI on a Chart is answered: changed when it changed since read, unreadable with its line,
+   * tooLarge when it weighs more than the ceiling of the Charts.
+   */
   function chartFailure(error: unknown) {
     if (!(error instanceof NebulaError)) return null;
     if (error.status === FILE_CHANGED_STATUS) return { status: 502 as const, body: { changed: true } };
@@ -473,6 +477,7 @@ export function createApp({
       }
       return { status: 502 as const, body: { unreadable: true, line } };
     }
+    if (error.status === CHART_TOO_LARGE_STATUS) return { status: 502 as const, body: { tooLarge: true } };
     return { status: 502 as const, body: {} };
   }
 

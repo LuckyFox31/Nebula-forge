@@ -343,13 +343,23 @@ export function chartSummary(fields: Partial<ChartSummary> = {}): ChartSummary {
 
 /** The Charts of shop, as nebula chart list --json gives them. */
 export function chartList(charts: ChartSummary[] = [chartSummary()]): ChartList {
-  return { proto: "shop", folder: "/home/dev/protos/shop/.nebula/charts", charts };
+  return { proto: "shop", folder: "/home/dev/protos/shop/.nebula/charts", max_size: 5 * 2 ** 20, charts };
 }
 
 /** A readable Chart, as nebula chart show --json gives it. */
 export function chart(fields: Partial<Chart> = {}): Chart {
   const { name, sha256, size } = chartSummary();
-  return { proto: "shop", name, path: `/home/dev/protos/shop/.nebula/charts/${name}.excalidraw`, sha256, size, status: "readable", content: CHART_CONTENT, ...fields };
+  return {
+    proto: "shop",
+    name,
+    path: `/home/dev/protos/shop/.nebula/charts/${name}.excalidraw`,
+    sha256,
+    size,
+    max_size: 5 * 2 ** 20,
+    status: "readable",
+    content: CHART_CONTENT,
+    ...fields,
+  };
 }
 
 /** The Blueprint of a Proto as nebula proto blueprint show --json gives it: one variable, one Preview, one Pulsar. */

@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { type Chart, CHART_NAME, CHART_UNREADABLE_STATUS, type ChartList, type ChartSummary } from "../shared/charts.ts";
+import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS, type ChartList, type ChartSummary } from "../shared/charts.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
 // The Charts of the Protos of the demo (ADR 0034), as nebula chart lists, shows and writes them: the content of each
 // file of .nebula/charts, with the same checks and refusals.
+
+/** The ceiling of the size of a Chart in the demo, in bytes, as nebula_chart_max_mb sets it by default. */
+export const DEMO_CHART_MAX_SIZE = 5 * 2 ** 20;
 
 /** The Charts of each Proto that has some: their content by name, as the files hold it. */
 export type DemoCharts = Record<string, Record<string, string>>;
@@ -156,6 +159,7 @@ export function listCharts(state: DemoState, proto: string): ChartList {
   return {
     proto,
     folder: folderOf(proto),
+    max_size: DEMO_CHART_MAX_SIZE,
     charts: Object.keys(charts)
       .sort()
       .map((name) => summary(name, charts[name]!)),
@@ -166,6 +170,7 @@ export function listCharts(state: DemoState, proto: string): ChartList {
 export interface UnreadableChart extends Omit<ChartSummary, "status"> {
   proto: string;
   path: string;
+  max_size: number;
   status: "unreadable";
 }
 
@@ -176,8 +181,8 @@ export function showChart(state: DemoState, proto: string, name: string): Chart 
   if (content === undefined) throw new DemoError(`${proto} has no Chart named '${name}': see nebula chart list ${proto}`);
   const { status, ...fields } = summary(name, content);
   const path = `${folderOf(proto)}/${name}.excalidraw`;
-  if (status === "unreadable") return { proto, path, ...fields, status };
-  return { proto, path, name, sha256: fields.sha256, size: fields.size, status, content };
+  if (status === "unreadable") return { proto, path, ...fields, max_size: DEMO_CHART_MAX_SIZE, status };
+  return { proto, path, name, sha256: fields.sha256, size: fields.size, max_size: DEMO_CHART_MAX_SIZE, status, content };
 }
 
 /** The message nebula chart show fails with on an unreadable Chart. */
@@ -186,12 +191,24 @@ export function unreadableMessage({ path, error, line }: UnreadableChart): strin
   return `${path} is unreadable: ${error}${where}. nebula neither opens nor replaces it: repair it in the folder of the Proto, or ask its session`;
 }
 
+/** A size in mebibytes, as the CLI tells it. */
+function mebibytes(bytes: number): string {
+  return `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+}
+
 /**
  * Writes a Chart as nebula chart write does: none creates it, refused when its name is taken; status 3 when it changed
- * since it was read; never over an unreadable one (status 8).
+ * since it was read; never over an unreadable one (status 8), nor above the ceiling (status 9).
  */
 export function writeChart(state: DemoState, proto: string, name: string, expected: string, content: string): string {
   checkName(name);
+  const size = Buffer.byteLength(content);
+  if (size > DEMO_CHART_MAX_SIZE) {
+    throw new DemoError(
+      `the Chart would weigh ${mebibytes(size)}, above the ceiling of ${mebibytes(DEMO_CHART_MAX_SIZE)} of a Chart, its images included (nebula_chart_max_mb): nothing was written; remove or shrink its images`,
+      CHART_TOO_LARGE_STATUS,
+    );
+  }
   const problem = chartProblem(content);
   if (problem !== null) throw new DemoError(`the content read on stdin is no Chart: ${problem.error}`);
   state.charts ??= {};

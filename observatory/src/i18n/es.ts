@@ -898,6 +898,12 @@ const es: Messages = {
     loading: "Abriendo el editor…",
     loadFailed: "El Chart {name} no se puede abrir",
     saveFailed: "No guardado: {error}",
+    unreadableTitle: "El Chart {name} es ilegible: Nebula no lo abre ni lo sobrescribe",
+    unreadableNow: "Este Chart se ha vuelto ilegible en el disco: ya no se guarda nada, tus últimos cambios solo quedan en esta pantalla",
+    unreadableHint: "Repara el archivo en la carpeta del Proto, o pide a su sesión de Claude que lo repare, y vuelve a abrirlo.",
+    tooLarge: "No guardado: este Chart pesaría {size}, por encima del límite de {max} de un Chart, imágenes incluidas",
+    tooLargeShort: "Demasiado pesado: no guardado",
+    tooLargeHint: "Tu dibujo sigue aquí: quita o reduce sus imágenes, y se guardará con el siguiente cambio.",
     states: {
       clean: "Guardado",
       dirty: "Modificado",

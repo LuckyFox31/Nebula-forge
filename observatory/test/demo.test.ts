@@ -322,6 +322,14 @@ describe("demo nebula CLI", () => {
     const stale = await request("/api/protos/shop/charts/notes", { method: "POST", body: { content, expect: sha256 } });
     expect(await stale.json()).toMatchObject({ changed: true });
     expect((await json<{ chart: Chart }>("/api/protos/shop/charts/notes")).chart.content).toBe(content);
+    // Above the ceiling of the Charts, its images included: refused, nothing written.
+    expect(charts.max_size).toBe(5 * 2 ** 20);
+    const latest = (await json<{ chart: Chart }>("/api/protos/shop/charts/notes")).chart;
+    const heavy = JSON.stringify({ ...(JSON.parse(content) as object), files: { image: { dataURL: "A".repeat(latest.max_size) } } });
+    const refused = await request("/api/protos/shop/charts/notes", { method: "POST", body: { content: heavy, expect: latest.sha256 } });
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).toMatchObject({ tooLarge: true, error: expect.stringContaining("above the ceiling of 5.0 MiB") });
+    expect((await json<{ chart: Chart }>("/api/protos/shop/charts/notes")).chart.content).toBe(content);
     expect((await json<{ charts: ChartList }>("/api/protos/blog/charts")).charts.charts).toEqual([]);
   });
 

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, CircleAlert, LoaderCircle } from "@lucide/vue";
+import { ArrowLeft, CircleAlert, LoaderCircle, TriangleAlert } from "@lucide/vue";
 import { type Chart, chartPath } from "../../shared/charts";
 import type { EditorHandle, EditorSettings } from "@/components/charts-editor/excalidraw-island";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,9 @@ import { useTheme } from "@/lib/theme";
 
 // A Chart of a Proto, full screen (ADR 0034): the editor of Excalidraw, loaded with React only now, in a chunk of its
 // own. The editor tells each change; the machine of lib/chart-saver.ts decides when to write it, through the API, only
-// over the file read. Theme and language follow the Observatory.
+// over the file read. Theme and language follow the Observatory. An unreadable Chart is never opened: its error is shown
+// instead of the editor; one found unreadable while open is never written again. A Chart above the ceiling of the
+// Charts is refused, the drawing kept in the editor until it is lighter.
 const { t, locale } = useI18n();
 const route = useRoute();
 const proto = computed(() => String(route.params.name));
@@ -23,6 +25,12 @@ const host = ref<HTMLElement | null>(null);
 const editor = shallowRef<EditorHandle | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
+/** Why the Chart cannot be opened when it is unreadable on the disk: no editor then. */
+const unreadableError = ref<string | null>(null);
+/** Whether the error of the last write is the refusal of the ceiling: told under the header, until a write succeeds. */
+const tooLarge = ref(false);
+/** The ceiling of the size of a Chart, in bytes, as the CLI gave it with the Chart. */
+let maxSize = 0;
 const state = ref<SaverState>("clean");
 const saveError = ref<string | null>(null);
 let model: SaverModel | null = null;
@@ -54,6 +62,7 @@ function run(command: SaverCommand) {
     case "show":
       state.value = command.state;
       saveError.value = command.error;
+      if (command.error === null) tooLarge.value = false;
       return;
     case "write":
       void write(command.content, command.expect);
@@ -65,8 +74,23 @@ async function write(content: string, expect: string) {
     const { sha256 } = await api<{ sha256: string }>(chartPath(proto.value, chart.value), { method: "POST", body: { content, expect } });
     dispatch({ type: "written", sha256 });
   } catch (caught) {
-    dispatch({ type: "write-failed", message: errorMessage(caught) });
+    if (caught instanceof ApiError && caught.unreadable) {
+      dispatch({ type: "unreadable", message: caught.message });
+    } else if (caught instanceof ApiError && caught.tooLarge) {
+      const size = new TextEncoder().encode(content).length;
+      tooLarge.value = true;
+      dispatch({ type: "write-failed", message: t("charts.tooLarge", { size: mebibytes(size), max: mebibytes(maxSize) }) });
+    } else {
+      tooLarge.value = false;
+      dispatch({ type: "write-failed", message: errorMessage(caught) });
+    }
   }
+}
+
+/** A size in mebibytes, as the ceiling of the Charts is set (nebula_chart_max_mb). */
+function mebibytes(bytes: number): string {
+  const value = new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }).format(bytes / 2 ** 20);
+  return `${value} MiB`;
 }
 
 async function open() {
@@ -76,6 +100,7 @@ async function open() {
       import("@/components/charts-editor/excalidraw-island"),
     ]);
     model = openSaver(read.content, read.sha256);
+    maxSize = read.max_size;
     loading.value = false;
     if (host.value === null) return;
     editor.value = island.mountEditor(host.value, {
@@ -85,7 +110,8 @@ async function open() {
     });
   } catch (caught) {
     loading.value = false;
-    loadError.value = caught instanceof ApiError ? caught.message : errorMessage(caught);
+    if (caught instanceof ApiError && caught.unreadable) unreadableError.value = caught.message;
+    else loadError.value = caught instanceof ApiError ? caught.message : errorMessage(caught);
   }
 }
 
@@ -123,19 +149,34 @@ onBeforeUnmount(() => {
       <p class="ml-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" role="status">
         <LoaderCircle v-if="state === 'saving'" class="size-3.5 animate-spin" aria-hidden="true" />
         <CircleAlert v-else-if="saveError" class="size-3.5 text-destructive" aria-hidden="true" />
-        <span v-if="saveError" class="truncate text-destructive" :title="saveError">{{ t("charts.saveFailed", { error: saveError }) }}</span>
-        <span v-else-if="!loading && !loadError">{{ t(`charts.states.${state}`) }}</span>
+        <span v-if="state === 'unreadable'" class="text-destructive">{{ t("charts.states.unreadable") }}</span>
+        <span v-else-if="saveError" class="truncate text-destructive" :title="saveError">{{ tooLarge ? t("charts.tooLargeShort") : t("charts.saveFailed", { error: saveError }) }}</span>
+        <span v-else-if="!loading && !loadError && !unreadableError">{{ t(`charts.states.${state}`) }}</span>
       </p>
     </header>
+    <div v-if="state === 'unreadable'" class="grid shrink-0 gap-1 border-b border-destructive/40 bg-destructive/5 px-3 py-2 text-sm sm:px-4" role="alert">
+      <p class="flex items-center gap-2 font-medium"><TriangleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />{{ t("charts.unreadableNow") }}</p>
+      <p class="break-words font-mono text-xs text-destructive">{{ saveError }}</p>
+      <p class="text-xs text-muted-foreground">{{ t("charts.unreadableHint") }}</p>
+    </div>
+    <div v-else-if="tooLarge && saveError" class="grid shrink-0 gap-1 border-b border-destructive/40 bg-destructive/5 px-3 py-2 text-sm sm:px-4" role="alert">
+      <p class="flex items-center gap-2 font-medium"><CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />{{ saveError }}</p>
+      <p class="text-xs text-muted-foreground">{{ t("charts.tooLargeHint") }}</p>
+    </div>
     <div class="relative min-h-0 flex-1">
       <div v-if="loading" class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t("charts.loading") }}
+      </div>
+      <div v-else-if="unreadableError" class="mx-auto mt-10 grid max-w-xl gap-2 px-4 text-sm" role="alert">
+        <p class="flex items-center gap-2 font-medium"><TriangleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />{{ t("charts.unreadableTitle", { name: chart }) }}</p>
+        <p class="break-words font-mono text-xs text-destructive">{{ unreadableError }}</p>
+        <p class="text-muted-foreground">{{ t("charts.unreadableHint") }}</p>
       </div>
       <div v-else-if="loadError" class="mx-auto mt-10 grid max-w-xl gap-2 px-4 text-sm" role="alert">
         <p class="font-medium">{{ t("charts.loadFailed", { name: chart }) }}</p>
         <p class="break-words font-mono text-xs text-destructive">{{ loadError }}</p>
       </div>
-      <div ref="host" class="nebula-chart-editor absolute inset-0" :class="{ invisible: loading || loadError }" />
+      <div ref="host" class="nebula-chart-editor absolute inset-0" :class="{ invisible: loading || loadError || unreadableError }" />
     </div>
   </div>
 </template>

@@ -898,6 +898,12 @@ const de: Messages = {
     loading: "Editor wird geöffnet…",
     loadFailed: "Der Chart {name} kann nicht geöffnet werden",
     saveFailed: "Nicht gespeichert: {error}",
+    unreadableTitle: "Der Chart {name} ist unlesbar: Nebula öffnet und überschreibt ihn nicht",
+    unreadableNow: "Dieser Chart ist auf der Festplatte unlesbar geworden: Es wird nichts mehr gespeichert, deine letzten Änderungen bleiben nur auf diesem Bildschirm",
+    unreadableHint: "Repariere die Datei im Ordner des Protos oder bitte seine Claude-Sitzung, sie zu reparieren, und öffne sie dann erneut.",
+    tooLarge: "Nicht gespeichert: Dieser Chart wäre {size} groß, über der Obergrenze von {max} für einen Chart, Bilder eingeschlossen",
+    tooLargeShort: "Zu groß: nicht gespeichert",
+    tooLargeHint: "Deine Zeichnung bleibt hier: Entferne oder verkleinere ihre Bilder, dann wird sie mit der nächsten Änderung gespeichert.",
     states: {
       clean: "Gespeichert",
       dirty: "Geändert",

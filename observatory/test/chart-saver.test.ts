@@ -107,6 +107,38 @@ describe("the saving of a Chart", () => {
     expect(again.model).toMatchObject({ state: "clean", error: null });
   });
 
+  it("keeps the drawing a write refused as too heavy, and writes it again once lightened, or forgets the refusal when undone", () => {
+    const refusal = "the Chart would weigh 6.2 MiB, above the ceiling of 5.0 MiB";
+    const refused = run(changed("with-image"), delayEnded, { type: "write-failed", message: refusal });
+    expect(refused.model).toMatchObject({ state: "dirty", pending: "with-image", content: DISK, error: refusal });
+    const lightened = run(changed("with-image"), delayEnded, { type: "write-failed", message: refusal }, changed("smaller"), delayEnded);
+    expect(writes(lightened.commands).at(-1)).toEqual({ type: "write", content: "smaller", expect: DIGEST });
+    const undone = run(changed("with-image"), delayEnded, { type: "write-failed", message: refusal }, changed(DISK));
+    expect(undone.model).toMatchObject({ state: "clean", pending: null, error: null });
+    expect(undone.commands.at(-1)).toEqual({ type: "show", state: "clean", error: null });
+  });
+
+  it("never writes again a Chart found unreadable on the disk, and keeps what the owner drew", () => {
+    const message = "…/flow.excalidraw is unreadable: it holds conflict markers of git (line 4)";
+    const { model, commands } = run(
+      changed("one"),
+      delayEnded,
+      { type: "unreadable", message },
+      changed("two"),
+      delayEnded,
+      { type: "flush" },
+      { type: "written", sha256: "f".repeat(64) },
+      { type: "write-failed", message: "late" },
+    );
+    expect(writes(commands)).toHaveLength(1);
+    expect(model).toMatchObject({ state: "unreadable", pending: "one", writing: null, sha256: DIGEST, error: message, delay: false });
+    expect(commands.at(-1)).toEqual({ type: "show", state: "unreadable", error: message });
+    // While a delay runs, it is cancelled: no write is to come.
+    const waiting = run(changed("one"), { type: "unreadable", message });
+    expect(waiting.commands.slice(-2)).toEqual([{ type: "cancel" }, { type: "show", state: "unreadable", error: message }]);
+    expect(writes(waiting.commands)).toEqual([]);
+  });
+
   it("ignores an answer that comes for no write", () => {
     const { model, commands } = run({ type: "written", sha256: "e".repeat(64) }, { type: "write-failed", message: "late" });
     expect(model).toEqual(openSaver(DISK, DIGEST));

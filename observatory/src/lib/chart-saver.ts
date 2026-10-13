@@ -5,8 +5,9 @@
 //
 // Its states are clean (what the editor shows is on the disk), dirty (a change waits for the delay), saving (a write
 // runs), conflict (the file changed since it was read: the owner reloads or overwrites) and unreadable (never written).
-// The editor handles the first three for now; conflict and unreadable are reserved for the periodic read and the
-// refusals that come with it, as new events, without changing those below.
+// A Chart found unreadable on the disk (invalid JSON, conflict markers of git) is never written again: its owner, or
+// its session, repairs the file itself. conflict is reserved for the periodic read and the refusals that come with it,
+// as new events, without changing those below.
 
 export type SaverState = "clean" | "dirty" | "saving" | "conflict" | "unreadable";
 
@@ -39,7 +40,9 @@ export type SaverEvent =
   /** The write of the content of writing succeeded: the file now has this SHA-256. */
   | { type: "written"; sha256: string }
   /** The write failed, with its message: nothing was written. */
-  | { type: "write-failed"; message: string };
+  | { type: "write-failed"; message: string }
+  /** The Chart on the disk is unreadable, with why (a write refused with it): nothing is ever written again. */
+  | { type: "unreadable"; message: string };
 
 export type SaverCommand =
   /** Write the content, only over the file of the SHA-256 expect. */
@@ -74,6 +77,8 @@ export function stepSaver(model: SaverModel, event: SaverEvent): SaverStep {
       return written(model, event.sha256);
     case "write-failed":
       return writeFailed(model, event.message);
+    case "unreadable":
+      return unreadable(model, event.message);
   }
 }
 
@@ -92,9 +97,9 @@ function changed(model: SaverModel, content: string): SaverStep {
   }
   if (model.state !== "clean" && model.state !== "dirty") return stay(model);
   if (content === model.content) {
-    // Back to what the disk holds (an undo, or a change of the view alone): nothing to write.
+    // Back to what the disk holds (an undo, or a change of the view alone): nothing to write, nor any refusal to tell.
     if (model.state === "clean") return stay(model);
-    return shown({ ...model, state: "clean", pending: null, delay: false }, model.delay ? [{ type: "cancel" }] : []);
+    return shown({ ...model, state: "clean", pending: null, error: null, delay: false }, model.delay ? [{ type: "cancel" }] : []);
   }
   const next: SaverModel = { ...model, state: "dirty", pending: content, delay: true };
   const schedule: SaverCommand = { type: "schedule", ms: SAVE_DELAY_MS };
@@ -122,4 +127,13 @@ function writeFailed(model: SaverModel, message: string): SaverStep {
   // Nothing written: the change waits, and is written with the next change, never again by itself, so that a refusal
   // is not asked over and over.
   return shown({ ...model, state: "dirty", pending: model.pending ?? model.writing, writing: null, error: message });
+}
+
+function unreadable(model: SaverModel, message: string): SaverStep {
+  if (model.state === "unreadable") return stay(model);
+  // What the owner changed stays in the editor, never written: no write is to come, nor any delay.
+  return shown(
+    { ...model, state: "unreadable", pending: model.pending ?? model.writing, writing: null, error: message, delay: false },
+    model.delay ? [{ type: "cancel" }] : [],
+  );
 }
