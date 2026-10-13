@@ -70,3 +70,5 @@ slices_parent = {{ nebula_cli_slices_parent }}
 proto_memory_default = {{ nebula_cli_proto_memory_default }}
 limits_file = {{ nebula_cli_limits_file }}
 oom_score_adj = {{ nebula_cli_oom_score_adj }}
+# The ceiling of the size of a Chart, in bytes, its images included: nebula chart write refuses more (ADR 0034).
+chart_max_bytes = {{ ((nebula_cli_chart_max_mb | float) * 1048576) | int }}

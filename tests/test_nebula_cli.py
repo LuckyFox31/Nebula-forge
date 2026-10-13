@@ -8563,7 +8563,8 @@ class NebulaCliTest(unittest.TestCase):
         self.open_activity()
         folder = self.add_proto("shop")
         subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
-        self.assertEqual(self.charts_listed(), {"proto": "shop", "folder": str(folder / ".nebula/charts"), "charts": []})
+        self.assertEqual(self.charts_listed(), {"proto": "shop", "folder": str(folder / ".nebula/charts"),
+                                                "max_size": 5 * 2**20, "charts": []})
         self.assertEqual(self.chart("list", "shop").stdout, f"shop has no Chart in {folder / '.nebula/charts'}\n")
         result = self.chart("write", "shop", "architecture", "--expect", "none", input=self.CHART)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -8595,7 +8596,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertEqual(json.loads(shown.stdout), {
             "proto": "shop", "name": "architecture", "path": str(path), "sha256": self.sha256(path),
-            "size": len(self.CHART.encode()), "status": "readable", "content": self.CHART})
+            "size": len(self.CHART.encode()), "max_size": 5 * 2**20, "status": "readable", "content": self.CHART})
         self.assertEqual(self.chart("show", "shop", "architecture").stdout, self.CHART)
         self.assertEqual(len(self.calls()), before)
         # Replaced when unchanged since read: Activity notes the creation alone, never an ordinary write.
@@ -8737,6 +8738,50 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 8, result.stderr)
         self.assertEqual((charts / "merged.excalidraw").read_text(), conflicted)
         self.assertEqual(self.chart_entries()[0][:4], ("chart-write", "shop", "cli", "failed"))
+
+    def test_chart_write_refuses_a_chart_above_the_ceiling_and_tells_it(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        with open(self.env["NEBULA_CONFIG"], "a") as config:
+            config.write(f"chart_max_bytes = {len(self.CHART.encode()) + 10}\n")
+        self.assertEqual(self.charts_listed()["max_size"], len(self.CHART.encode()) + 10)
+        self.assertEqual(self.chart("write", "shop", "flow", "--expect", "none", input=self.CHART).returncode, 0)
+        path = folder / ".nebula/charts/flow.excalidraw"
+        shown = json.loads(self.chart("show", "shop", "flow", "--json").stdout)
+        self.assertEqual(shown["max_size"], len(self.CHART.encode()) + 10)
+        # An image makes it heavier than the ceiling: refused, with the ceiling, and the file stays as it was.
+        heavy = json.loads(self.CHART)
+        heavy["files"] = {"image": {"id": "image", "mimeType": "image/png", "dataURL": "data:image/png;base64,"
+                                    + "A" * 64}}
+        heavy = json.dumps(heavy)
+        for expect, name in ((self.sha256(path), "flow"), ("none", "other")):
+            with self.subTest(name=name):
+                result = self.chart("write", "shop", name, "--expect", expect, input=heavy)
+                self.assertEqual(result.returncode, 9, result.stderr)
+                self.assertIn(f"above the ceiling of {len(self.CHART.encode()) + 10} B", result.stderr)
+                self.assertIn("nebula_chart_max_mb", result.stderr)
+        self.assertEqual(path.read_text(), self.CHART)
+        self.assertFalse((folder / ".nebula/charts/other.excalidraw").exists())
+        self.assertEqual([entry[:4] + entry[5:] for entry in self.chart_entries()],
+                         [("chart-create", "shop", "cli", "succeeded", "flow"),
+                          ("chart-write", "shop", "cli", "failed", "flow"),
+                          ("chart-create", "shop", "cli", "failed", "other")])
+        # Its size counts in bytes of UTF-8, not in characters.
+        accented = json.loads(self.CHART)
+        accented["elements"][0]["id"] = "é" * 10
+        accented = json.dumps(accented, ensure_ascii=False, indent=2) + "\n"
+        self.assertLessEqual(len(accented), len(self.CHART) + 10)
+        self.assertGreater(len(accented.encode()), len(self.CHART.encode()) + 10)
+        self.assertEqual(self.chart("write", "shop", "flow", "--expect", self.sha256(path), input=accented).returncode, 9)
+
+    def test_chart_ceiling_defaults_to_five_megabytes(self):
+        folder = self.add_proto("shop")
+        heavy = json.loads(self.CHART)
+        heavy["files"] = {"image": {"id": "image", "mimeType": "image/png", "dataURL": "A" * (5 * 2**20)}}
+        result = self.chart("write", "shop", "flow", "--expect", "none", input=json.dumps(heavy))
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertIn("above the ceiling of 5.0 MiB", result.stderr)
+        self.assertFalse((folder / ".nebula/charts/flow.excalidraw").exists())
 
     def test_chart_leaves_activity_to_the_observatory_when_it_asks(self):
         self.open_activity()
