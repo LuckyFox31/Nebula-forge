@@ -607,6 +607,7 @@ def load_config():
             "code_server_wait": float(section.get("code_server_wait", "60")),
             "enclosures_dir": pathlib.Path(section["enclosures_dir"]),
             "enclosure_managed_settings": pathlib.Path(section["enclosure_managed_settings"]),
+            "enclosure_managed_instructions": pathlib.Path(section["enclosure_managed_instructions"]),
             "platform_tools_dir": pathlib.Path(section["platform_tools_dir"]),
             "warden_wait": float(section.get("warden_wait", "30")),
             "nursery_name": section["nursery_name"],
@@ -2278,6 +2279,9 @@ WARDEN_COMMANDS_SOCKET = "commands.sock"
 ENCLOSURE_WARDEN_DIR = "/run/nebula-warden"
 # Claude Code reads its managed settings there, above every other setting.
 ENCLOSURE_MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json"
+# And its managed instructions there, above every CLAUDE.md: what the platform tells the sessions of the Protos, the
+# Charts among them (ADR 0034). Never in the Nursery, which has no Proto.
+ENCLOSURE_MANAGED_INSTRUCTIONS = "/etc/claude-code/CLAUDE.md"
 # The global configuration of Claude, in the home of dev: mounted read only into each enclosure when it exists.
 # Skills, plugins and Mods live there with their paths in the home of dev, which the enclosure keeps.
 GLOBAL_CLAUDE_FILES = (".claude/settings.json", ".claude/CLAUDE.md", ".claude/skills", ".claude/plugins",
@@ -2531,10 +2535,12 @@ def enclosure_options(name, folder, socket_dir, mounts, tokens, config, home=Non
     if container is None:
         # Remote Control redraws its screen on its output every second: never kept by Docker.
         options += ["--log-driver", "none"]
-    for mount in [mount_option(source, home),
-                  mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
-                  mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True),
-                  mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
+    platform = [mount_option(config["platform_tools_dir"], config["platform_tools_dir"], read_only=True),
+                mount_option(config["enclosure_managed_settings"], ENCLOSURE_MANAGED_SETTINGS, read_only=True)]
+    if is_proto:
+        platform.append(mount_option(config["enclosure_managed_instructions"], ENCLOSURE_MANAGED_INSTRUCTIONS,
+                                     read_only=True))
+    for mount in [mount_option(source, home), *platform, mount_option(socket_dir, ENCLOSURE_WARDEN_DIR), *mounts]:
         options += ["--mount", mount]
     options += ["--env", f"HOME={home}"]
     if is_proto:

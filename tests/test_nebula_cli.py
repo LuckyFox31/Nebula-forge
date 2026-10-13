@@ -884,6 +884,8 @@ NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{e
 
 # The image of the enclosures, as Ansible builds it (enclosure role).
 ENCLOSURE_IMAGE = "nebula-enclosure:0123456789ab"
+# Where Claude Code reads its managed instructions, mounted read only in each enclosure of a Proto (ADR 0034).
+MANAGED_INSTRUCTIONS = "/etc/claude-code/CLAUDE.md"
 
 # The user unit of dev that syncs the Guests with Cloudflare Access (observatory role).
 GUESTS_SYNC_UNIT = "nebula-guests-sync.service"
@@ -939,6 +941,7 @@ class NebulaCliTest(unittest.TestCase):
         self.owners = self.root / "owners.json"
         self.enclosures = self.home / ".local/share/nebula/enclosures"
         self.managed_settings = self.root / "etc/managed-settings.json"
+        self.managed_instructions = self.root / "etc/enclosure/CLAUDE.md"
         self.tools = self.root / "opt/nebula-tools"
         self.runtime = self.root / "run"
         self.nursery_instructions = self.root / "etc/nursery/CLAUDE.md"
@@ -965,6 +968,7 @@ class NebulaCliTest(unittest.TestCase):
             f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
             f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
+            f"enclosure_managed_instructions = {self.managed_instructions}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
             f"nursery_name = Nursery\nnursery_instructions = {self.nursery_instructions}\n"
             f"code_server_container = nebula-code-{{proto}}\ncode_server_host = code.{DOMAIN}\n"
@@ -3376,6 +3380,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(mounts[str(self.home)], (str(self.home_of("shop")), False))
         self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
         self.assertEqual(mounts["/etc/claude-code/managed-settings.json"], (str(self.managed_settings), True))
+        self.assertEqual(mounts[MANAGED_INSTRUCTIONS], (str(self.managed_instructions), True))
         self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop"), False))
         # No other Proto, nor the folder of the Protos.
         self.assertNotIn(str(self.protos), mounts)
@@ -3606,6 +3611,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(mounts[str(self.home)], (str(self.home_of("shop")), False))
         self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
         self.assertEqual(mounts["/etc/nebula-code-server/config.yaml"], (str(self.code_server_config), True))
+        self.assertEqual(mounts[MANAGED_INSTRUCTIONS], (str(self.managed_instructions), True))
         # The sockets of the warden for its code-server, never those of its session.
         self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop+code-server"), False))
         self.assertNotIn(str(self.protos), mounts)
@@ -3763,6 +3769,8 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "nursery"), False))
         self.assertEqual(mounts[str(self.tools)], (str(self.tools), True))
         self.assertEqual(mounts["/etc/claude-code/managed-settings.json"], (str(self.managed_settings), True))
+        # The managed instructions of the platform tell of the Charts of a Proto: the Nursery has none.
+        self.assertNotIn(MANAGED_INSTRUCTIONS, mounts)
         # Neither a Proto, nor the folder of the Protos, nor Docker, nor git of GitHub.
         for target, (source, _) in mounts.items():
             self.assertFalse(pathlib.Path(source).is_relative_to(self.protos), (target, source))
@@ -4707,6 +4715,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(mounts[clone], (clone, False))
         self.assertEqual(mounts[str(self.home)], (str(self.pulse_home()), False))
         self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop.nightly"), False))
+        self.assertEqual(mounts[MANAGED_INSTRUCTIONS], (str(self.managed_instructions), True))
         self.assertNotIn(str(folder), [source for source, _ in mounts.values()])
         self.assertNotIn(str(self.home_of("shop")), [source for source, _ in mounts.values()])
         self.assertEqual(self.report()["output"], "hello\n")

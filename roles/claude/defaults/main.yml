@@ -60,6 +60,11 @@ claude_managed_settings:
     disableBypassPermissionsMode: disable
   env: "{{ claude_settings.env }}"
 
+# The managed instructions of Claude Code in the enclosure of the session, of the code-server and of the Pulses of
+# each Proto, read only, next to the managed settings (ADR 0034): where the Charts of the Proto are and how to write
+# one that opens. Not a Skill, which belongs to the user (ADR 0021); never in the Nursery, which has no Proto.
+claude_managed_instructions_file: /etc/nebula/enclosure/CLAUDE.md
+
 # The login of Claude, shared by the sessions of dev and the enclosures: Claude rewrites it for dev alone when it
 # renews its token. A path unit of dev opens it again to the root of the containers each time, which the
 # enclosures run as (userns-remap, docker role).
