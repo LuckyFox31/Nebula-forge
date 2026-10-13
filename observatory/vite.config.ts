@@ -41,10 +41,28 @@ function excalidrawFonts(): Plugin {
   };
 }
 
+/** Where Excalidraw falls back to for its fonts, esm.sh: written over, in the build and in the demo mode. */
+const ESM_FALLBACK = /(["']ASSETS_FALLBACK_URL["'],\s*)`https:\/\/esm\.sh\/[\s\S]*?\/dist\/prod\/`/;
+
+/**
+ * Takes esm.sh out of Excalidraw (ADR 0034): a font it cannot fetch from the Observatory, it would fetch from there,
+ * and name there in an exported SVG. Its fallback is the Observatory again; the build fails if Excalidraw changed it.
+ */
+const excalidrawFallback = {
+  name: "nebula-excalidraw-fallback",
+  transform(code: string, id: string) {
+    if (!id.includes("@excalidraw/excalidraw") || !code.includes("ASSETS_FALLBACK_URL")) return null;
+    if (!ESM_FALLBACK.test(code)) throw new Error(`the fallback of the fonts of Excalidraw is not found in ${id}`);
+    return { code: code.replace(ESM_FALLBACK, `$1window.location.origin+${JSON.stringify(EXCALIDRAW_ASSETS)}`), map: null };
+  },
+};
+
 // The interface is built into dist/public, which the server serves; the server itself is bundled
 // by esbuild into dist/server.mjs (package.json). The tests are those of the server's API.
 export default defineConfig({
-  plugins: [vue(), tailwindcss(), excalidrawFonts()],
+  plugins: [vue(), tailwindcss(), excalidrawFonts(), excalidrawFallback],
+  // The demo mode serves Excalidraw prebundled: without its fallback there too.
+  optimizeDeps: { rolldownOptions: { plugins: [excalidrawFallback] } },
   // vue-i18n in the Composition API only, without its devtools.
   define: {
     __VUE_I18N_FULL_INSTALL__: true,

@@ -1,5 +1,7 @@
 /* The online libraries of Excalidraw are out of the Observatory (ADR 0034): a library is imported from a file of the
-   Device alone. */
-.nebula-chart-editor .library-menu-browse-button {
+   Device alone, and never published to libraries.excalidraw.com (its item in the menu of the library, whose test id
+   Excalidraw names "remove"). */
+.nebula-chart-editor .library-menu-browse-button,
+.nebula-chart-editor [data-testid="lib-dropdown--remove"] {
   display: none !important;
 }
