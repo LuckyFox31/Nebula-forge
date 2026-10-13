@@ -38,8 +38,8 @@ export function openActivityStore(path: string): ActivityStore {
   // JSON array, the Skills of an action on them, as a JSON array, the source they came from, the MCP
   // server of an action on one, the plugin or the marketplace of an action on one, who asked for it
   // (ActivityOrigin), the reason of a request for a Privileged Proto, the variable of the .env of an action on one,
-  // never its value, and the Chart of an action on one, with its new name when renamed: the nebula CLI and the warden write in this journal too, these columns only, once the Observatory
-  // created them.
+  // never its value, and the Chart of an action on one, with its new name when renamed: the nebula CLI and the
+  // warden write in this journal too, these columns only, once the Observatory created them.
   const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
   for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source", "mcp", "plugin", "marketplace", "origin", "reason", "variable", "chart", "renamed"]) {
     if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE activity ADD COLUMN ${column} TEXT`);
