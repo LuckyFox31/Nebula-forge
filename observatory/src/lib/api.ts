@@ -14,6 +14,8 @@ export class ApiError extends Error {
     readonly modified = false,
     /** Whether the refusal is of a file changed since it was read: the editor offers to read it again. */
     readonly changed = false,
+    /** Whether the refusal is of an unreadable Chart: never opened, nor written. */
+    readonly unreadable = false,
   ) {
     super(message);
   }
@@ -42,7 +44,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     throw new ApiError(0, i18n.global.t("errors.noAnswer"));
   }
   if (response.status === 204) return undefined as T;
-  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null; modified?: boolean; changed?: boolean };
+  const data = (await response.json().catch(() => ({}))) as { error?: string; field?: string | null; modified?: boolean; changed?: boolean; unreadable?: boolean };
   if (!response.ok) {
     throw new ApiError(
       response.status,
@@ -50,6 +52,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
       data.field ?? null,
       data.modified === true,
       data.changed === true,
+      data.unreadable === true,
     );
   }
   return data as T;

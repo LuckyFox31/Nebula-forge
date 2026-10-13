@@ -8,7 +8,7 @@ import { useSessionStore } from "@/stores/session";
 const session = useSessionStore();
 const route = useRoute();
 const router = useRouter();
-const framed = computed(() => session.loggedIn === true && !route.meta.public);
+const framed = computed(() => session.loggedIn === true && !route.meta.public && !route.meta.fullscreen);
 
 // Logged out while a page is open, from another Device for instance: back to the login page.
 watch(

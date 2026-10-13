@@ -1,0 +1,5 @@
+/* The online libraries of Excalidraw are out of the Observatory (ADR 0034): a library is imported from a file of the
+   Device alone. */
+.nebula-chart-editor .library-menu-browse-button {
+  display: none !important;
+}

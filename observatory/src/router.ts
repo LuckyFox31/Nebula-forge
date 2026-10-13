@@ -21,6 +21,7 @@ export const router = createRouter({
         { path: "volumes", name: "proto-volumes", component: () => import("@/pages/proto/ProtoVolumesTab.vue") },
         { path: "sharing", name: "proto-sharing", component: () => import("@/pages/proto/ProtoSharingTab.vue") },
         { path: "variables", name: "proto-variables", component: () => import("@/pages/proto/ProtoVariablesTab.vue") },
+        { path: "charts", name: "proto-charts", component: () => import("@/pages/proto/ProtoChartsTab.vue") },
         {
           path: "configurations",
           component: () => import("@/pages/proto/ProtoConfigurationsTab.vue"),
@@ -33,6 +34,8 @@ export const router = createRouter({
         },
       ],
     },
+    // A Chart, full screen, out of the frame of the Observatory: its editor, React and Excalidraw, loads with it (ADR 0034).
+    { path: "/protos/:name/charts/:chart", name: "chart", component: () => import("@/pages/ChartPage.vue"), meta: { fullscreen: true } },
     // The repositories of the organization, and the review screen of one: never :name, the parameter of a Proto.
     { path: "/repositories", name: "repositories", component: () => import("@/pages/RepositoriesPage.vue") },
     { path: "/repositories/:repository", name: "repositories-review", component: () => import("@/pages/RepositoryReviewPage.vue") },
