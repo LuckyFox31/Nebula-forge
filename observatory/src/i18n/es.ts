@@ -898,6 +898,11 @@ const es: Messages = {
     loading: "Abriendo el editor…",
     loadFailed: "El Chart {name} no se puede abrir",
     saveFailed: "No guardado: {error}",
+    conflict: {
+      text: "La sesión de Claude del Proto modificó este Chart desde que se leyó: tus cambios no están guardados. No se fusiona nada.",
+      reload: "Recargar (perder mis cambios)",
+      overwrite: "Sobrescribir",
+    },
     states: {
       clean: "Guardado",
       dirty: "Modificado",

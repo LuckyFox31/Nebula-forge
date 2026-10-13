@@ -1,6 +1,6 @@
 import "./excalidraw-globals";
-import { Excalidraw, hashElementsVersion, serializeAsJSON } from "@excalidraw/excalidraw";
-import type { AppState, BinaryFiles, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
+import { CaptureUpdateAction, Excalidraw, hashElementsVersion, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
+import type { AppState, BinaryFiles, ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import "@excalidraw/excalidraw/index.css";
 import "./excalidraw-island.css";
@@ -30,6 +30,8 @@ export interface EditorOptions extends EditorSettings {
 export interface EditorHandle {
   /** Follows the theme and the language of the Observatory. */
   update(settings: EditorSettings): void;
+  /** Shows the Chart of the content in place of the drawing, as the file now holds it: told as no change. */
+  load(content: string): void;
   unmount(): void;
 }
 
@@ -41,6 +43,12 @@ function drawingKey(elements: readonly OrderedExcalidrawElement[], appState: App
 /** Mounts the editor in the element, on the Chart of the content. */
 export function mountEditor(element: HTMLElement, options: EditorOptions): EditorHandle {
   const document = JSON.parse(options.content) as ExcalidrawInitialDataState;
+  // The content of the file the drawing shows: told back as is while the drawing is that of the file.
+  let file = options.content;
+  let api: ExcalidrawImperativeAPI | null = null;
+  // Whether a loaded drawing settles: the editor may tell it in more than one change (its files, then its elements),
+  // each the drawing of the file, never one of the owner.
+  let settling = false;
   const initialData: ExcalidrawInitialDataState = {
     elements: document.elements ?? [],
     appState: document.appState ?? {},
@@ -52,12 +60,16 @@ export function mountEditor(element: HTMLElement, options: EditorOptions): Edito
   let last: string | null = null;
   const onChange = (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
     const key = drawingKey(elements, appState, files);
+    if (settling) {
+      opened = last = key;
+      return;
+    }
     if (opened === null) opened = key;
     if (key === last) return;
     const first = last === null;
     last = key;
     if (first) return;
-    options.onChange(key === opened ? options.content : `${serializeAsJSON(elements, appState, files, "local")}\n`);
+    options.onChange(key === opened ? file : `${serializeAsJSON(elements, appState, files, "local")}\n`);
   };
   const root = createRoot(element);
   const render = ({ theme, langCode }: EditorSettings) =>
@@ -65,6 +77,9 @@ export function mountEditor(element: HTMLElement, options: EditorOptions): Edito
       createElement(Excalidraw, {
         initialData,
         onChange,
+        excalidrawAPI: (handle: ExcalidrawImperativeAPI) => {
+          api = handle;
+        },
         theme,
         langCode,
         aiEnabled: false,
@@ -77,6 +92,32 @@ export function mountEditor(element: HTMLElement, options: EditorOptions): Edito
   render(options);
   return {
     update: render,
+    load: (content) => {
+      if (api === null) return;
+      const loaded = JSON.parse(content) as ExcalidrawInitialDataState;
+      // The drawing is that of the file once it settles, as on opening: never told as a change, so never written back.
+      file = content;
+      settling = true;
+      api.addFiles(Object.values(loaded.files ?? {}));
+      api.updateScene({
+        elements: restoreElements(loaded.elements ?? [], null),
+        // What the drawing is apart from its elements, the defaults of Excalidraw when the file has none.
+        appState: {
+          viewBackgroundColor: loaded.appState?.viewBackgroundColor ?? "#ffffff",
+          gridSize: loaded.appState?.gridSize ?? 20,
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      // Undoing would bring back the drawing of before: what the file no longer holds.
+      api.history.clear();
+      const loading = api;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          settling = false;
+          opened = last = drawingKey(loading.getSceneElementsIncludingDeleted(), loading.getAppState(), loading.getFiles());
+        }),
+      );
+    },
     unmount: () => root.unmount(),
   };
 }

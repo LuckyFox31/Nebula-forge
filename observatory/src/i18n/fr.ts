@@ -898,6 +898,11 @@ const fr: Messages = {
     loading: "Ouverture de l'éditeur…",
     loadFailed: "Le Chart {name} ne peut pas être ouvert",
     saveFailed: "Non enregistré : {error}",
+    conflict: {
+      text: "La session Claude du Proto a modifié ce Chart depuis sa lecture : vos modifications ne sont pas enregistrées. Rien n'est fusionné.",
+      reload: "Recharger (perdre mes modifications)",
+      overwrite: "Écraser",
+    },
     states: {
       clean: "Enregistré",
       dirty: "Modifié",

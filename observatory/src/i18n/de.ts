@@ -898,6 +898,11 @@ const de: Messages = {
     loading: "Editor wird geöffnet…",
     loadFailed: "Der Chart {name} kann nicht geöffnet werden",
     saveFailed: "Nicht gespeichert: {error}",
+    conflict: {
+      text: "Die Claude-Sitzung des Protos hat dieses Chart seit dem Lesen geändert: deine Änderungen sind nicht gespeichert. Nichts wird zusammengeführt.",
+      reload: "Neu laden (meine Änderungen verwerfen)",
+      overwrite: "Überschreiben",
+    },
     states: {
       clean: "Gespeichert",
       dirty: "Geändert",

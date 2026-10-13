@@ -900,6 +900,11 @@ const en = {
     loading: "Opening the editor…",
     loadFailed: "The Chart {name} cannot be opened",
     saveFailed: "Not saved: {error}",
+    conflict: {
+      text: "The Claude session of the Proto changed this Chart since it was read: your changes are not saved. Nothing is merged.",
+      reload: "Reload (lose my changes)",
+      overwrite: "Overwrite",
+    },
     states: {
       clean: "Saved",
       dirty: "Modified",

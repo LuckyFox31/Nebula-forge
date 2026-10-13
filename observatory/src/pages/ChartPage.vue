@@ -2,17 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, CircleAlert, LoaderCircle } from "@lucide/vue";
+import { ArrowLeft, CircleAlert, LoaderCircle, TriangleAlert } from "@lucide/vue";
 import { type Chart, chartPath } from "../../shared/charts";
 import type { EditorHandle, EditorSettings } from "@/components/charts-editor/excalidraw-island";
 import { Button } from "@/components/ui/button";
 import { ApiError, api, errorMessage } from "@/lib/api";
-import { openSaver, type SaverCommand, type SaverEvent, type SaverModel, type SaverState, stepSaver } from "@/lib/chart-saver";
+import { openSaver, READ_INTERVAL_MS, type SaverCommand, type SaverEvent, type SaverModel, type SaverState, stepSaver } from "@/lib/chart-saver";
 import { useTheme } from "@/lib/theme";
 
 // A Chart of a Proto, full screen (ADR 0034): the editor of Excalidraw, loaded with React only now, in a chunk of its
 // own. The editor tells each change; the machine of lib/chart-saver.ts decides when to write it, through the API, only
-// over the file read. Theme and language follow the Observatory.
+// over the file read, and when to read the file again, to show what the Claude session draws meanwhile. Theme and
+// language follow the Observatory.
 const { t, locale } = useI18n();
 const route = useRoute();
 const proto = computed(() => String(route.params.name));
@@ -27,6 +28,7 @@ const state = ref<SaverState>("clean");
 const saveError = ref<string | null>(null);
 let model: SaverModel | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let poller: ReturnType<typeof setInterval> | undefined;
 
 /** The languages of Excalidraw for those of the Observatory. */
 const LANGUAGES: Record<string, string> = { en: "en", fr: "fr-FR", es: "es-ES", de: "de-DE" };
@@ -57,7 +59,27 @@ function run(command: SaverCommand) {
       return;
     case "write":
       void write(command.content, command.expect);
+      return;
+    case "read":
+      void read(command.id);
+      return;
+    case "load":
+      editor.value?.load(command.content);
   }
+}
+
+async function read(id: number) {
+  try {
+    const { chart: current } = await api<{ chart: Chart }>(chartPath(proto.value, chart.value));
+    dispatch({ type: "read", id, content: current.content, sha256: current.sha256 });
+  } catch (caught) {
+    dispatch({ type: "read-failed", id, message: errorMessage(caught) });
+  }
+}
+
+/** Asks the machine to read the file again, unless the page is hidden: nobody would see what changed. */
+function poll() {
+  if (!document.hidden) dispatch({ type: "poll" });
 }
 
 async function write(content: string, expect: string) {
@@ -65,7 +87,8 @@ async function write(content: string, expect: string) {
     const { sha256 } = await api<{ sha256: string }>(chartPath(proto.value, chart.value), { method: "POST", body: { content, expect } });
     dispatch({ type: "written", sha256 });
   } catch (caught) {
-    dispatch({ type: "write-failed", message: errorMessage(caught) });
+    const message = errorMessage(caught);
+    dispatch(caught instanceof ApiError && caught.changed ? { type: "write-conflict", message } : { type: "write-failed", message });
   }
 }
 
@@ -83,6 +106,7 @@ async function open() {
       content: read.content,
       onChange: (content) => dispatch({ type: "changed", content }),
     });
+    poller = setInterval(poll, READ_INTERVAL_MS);
   } catch (caught) {
     loading.value = false;
     loadError.value = caught instanceof ApiError ? caught.message : errorMessage(caught);
@@ -106,6 +130,7 @@ onBeforeRouteLeave(() => dispatch({ type: "flush" }));
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", beforeUnload);
   clearTimeout(timer);
+  clearInterval(poller);
   editor.value?.unmount();
 });
 </script>
@@ -127,6 +152,18 @@ onBeforeUnmount(() => {
         <span v-else-if="!loading && !loadError">{{ t(`charts.states.${state}`) }}</span>
       </p>
     </header>
+    <div
+      v-if="state === 'conflict'"
+      class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-sm sm:px-4"
+      role="alert"
+    >
+      <TriangleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+      <p class="min-w-0 flex-1 basis-60">{{ t("charts.conflict.text") }}</p>
+      <div class="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" @click="dispatch({ type: 'reload' })">{{ t("charts.conflict.reload") }}</Button>
+        <Button size="sm" variant="destructive" @click="dispatch({ type: 'overwrite' })">{{ t("charts.conflict.overwrite") }}</Button>
+      </div>
+    </div>
     <div class="relative min-h-0 flex-1">
       <div v-if="loading" class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t("charts.loading") }}
