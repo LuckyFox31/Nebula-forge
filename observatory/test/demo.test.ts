@@ -325,6 +325,22 @@ describe("demo nebula CLI", () => {
     expect((await json<{ charts: ChartList }>("/api/protos/blog/charts")).charts.charts).toEqual([]);
   });
 
+  it("renames and removes the Charts of a Proto, refusing a name taken and a Chart changed since read", async () => {
+    const { charts } = await json<{ charts: ChartList }>("/api/protos/shop/charts");
+    const [architecture, checkout, legacy] = charts.charts;
+    const taken = await request("/api/protos/shop/charts/architecture/rename", { method: "POST", body: { name: "checkout", expect: architecture!.sha256 } });
+    expect(taken.status).toBe(502);
+    expect(await taken.json()).toMatchObject({ error: expect.stringContaining("has a Chart named 'checkout' already") });
+    const renamed = await request("/api/protos/shop/charts/architecture/rename", { method: "POST", body: { name: "overview", expect: architecture!.sha256 } });
+    expect(renamed.status).toBe(200);
+    const stale = await request("/api/protos/shop/charts/checkout/remove", { method: "POST", body: { expect: architecture!.sha256 } });
+    expect(await stale.json()).toMatchObject({ changed: true });
+    expect((await request("/api/protos/shop/charts/checkout/remove", { method: "POST", body: { expect: checkout!.sha256 } })).status).toBe(200);
+    expect((await request("/api/protos/shop/charts/legacy-flow/remove", { method: "POST", body: { expect: legacy!.sha256 } })).status).toBe(200);
+    const after = (await json<{ charts: ChartList }>("/api/protos/shop/charts")).charts.charts;
+    expect(after.map((chart) => [chart.name, chart.sha256])).toEqual([["overview", architecture!.sha256]]);
+  });
+
   it("gives the variables of a Proto without their values, reveals one, and sets, generates and removes them", async () => {
     let { env } = await json<{ env: ProtoEnv }>("/api/protos/shop/env");
     expect(env.variables.map((variable) => variable.name)).toContain("DATABASE_URL");

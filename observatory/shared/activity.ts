@@ -179,10 +179,11 @@ export function isEnvAction(action: ActivityAction): action is EnvAction {
 export const BLUEPRINT_ACTIONS = ["blueprint-export", "blueprint-declare"] as const;
 
 /**
- * The Charts of a Proto (ADR 0034), each on one Chart (chart): its creation, and a write refused (the file changed since
- * it was read, an unreadable Chart...). Never an ordinary write: git keeps their trace.
+ * The Charts of a Proto (ADR 0034), each on one Chart (chart): its creation, a write refused (the file changed since it
+ * was read, an unreadable Chart...), its renaming (to renamed) and its removal. Never an ordinary write: git keeps their
+ * trace.
  */
-export const CHART_ACTIONS = ["chart-create", "chart-write"] as const;
+export const CHART_ACTIONS = ["chart-create", "chart-write", "chart-rename", "chart-remove"] as const;
 export type ChartAction = (typeof CHART_ACTIONS)[number];
 
 /** Whether the action is on a Chart. */
@@ -276,8 +277,10 @@ export interface ActionTarget {
   reason?: string;
   /** The variable of the .env it sets, generates or removes, or declares in the Blueprint, for the actions on one; absent otherwise. Never a value. */
   variable?: string;
-  /** The Chart it creates or writes, for the actions on one; absent otherwise. */
+  /** The Chart it creates, writes, renames or removes, for the actions on one; absent otherwise. */
   chart?: string;
+  /** The new name of the Chart it renames, for chart-rename; absent otherwise. */
+  renamed?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */

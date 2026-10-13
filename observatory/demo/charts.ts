@@ -209,6 +209,40 @@ export function writeChart(state: DemoState, proto: string, name: string, expect
   return `${expected === "none" ? "Created" : "Wrote"} ${path}, not committed\n`;
 }
 
+/** The content of an existing Chart, refused as the CLI does when it has none, or when it changed since it was read. */
+function existingChart(state: DemoState, proto: string, name: string, expected: string): string {
+  checkName(name);
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new DemoError(`--expect ${expected} is no SHA-256: give that of the Chart as read (nebula chart list --json)`);
+  const current = state.charts?.[proto]?.[name];
+  if (current === undefined) throw new DemoError(`${proto} has no Chart named '${name}': see nebula chart list ${proto}`);
+  if (digest(current) !== expected) {
+    throw new DemoError(`${folderOf(proto)}/${name}.excalidraw changed since it was read, by the session of ${proto} maybe: read it again`, 3);
+  }
+  return current;
+}
+
+/**
+ * Renames a Chart as nebula chart rename does: refused when the new name is taken, never replaced; status 3 when it
+ * changed since it was read. An unreadable one is renamed as it is.
+ */
+export function renameChart(state: DemoState, proto: string, name: string, newName: string, expected: string): string {
+  checkName(newName);
+  if (newName === name) throw new DemoError(`the Chart '${name}' is named so already: give it another name`);
+  const content = existingChart(state, proto, name, expected);
+  const charts = state.charts![proto]!;
+  if (charts[newName] !== undefined) throw new DemoError(`${proto} has a Chart named '${newName}' already: choose another name`);
+  charts[newName] = content;
+  delete charts[name];
+  return `Renamed ${folderOf(proto)}/${name}.excalidraw to ${folderOf(proto)}/${newName}.excalidraw, not committed\n`;
+}
+
+/** Removes a Chart as nebula chart remove does: status 3 when it changed since it was read. */
+export function removeChart(state: DemoState, proto: string, name: string, expected: string): string {
+  existingChart(state, proto, name, expected);
+  delete state.charts![proto]![name];
+  return `Removed ${folderOf(proto)}/${name}.excalidraw, not committed: git keeps it in its history if it was committed\n`;
+}
+
 /** Forgets the Charts of a deleted Proto: they were files of its folder. */
 export function forgetProtoCharts(state: DemoState, proto: string) {
   delete state.charts?.[proto];
