@@ -52,6 +52,10 @@ _À éviter_ : projet en prod, release
 Un conteneur d'un Proto que l'utilisateur a choisi d'exposer sur un sous-domaine du domaine de Nebula, servi en direct (hot reload inclus). Un Proto a zéro, une ou plusieurs Previews.
 _À éviter_ : démo, staging, URL du projet
 
+**Chart** (carte du ciel) :
+Un dessin nommé d'un Proto (architecture, maquette, schéma), versionné dans son dépôt avec son code, que le propriétaire dessine depuis un Device et que la session Claude du Proto lit et modifie. Un Proto a zéro, un ou plusieurs Charts. Nebula les enregistre sans jamais les commiter ; git en est l'historique. Jamais ouvert par un Guest. Nom de la plateforme, gardé en anglais, quel que soit l'outil de dessin.
+_À éviter_ : tableau blanc, tableau, board, whiteboard, maquette, Quickdraw
+
 **Pulsar** :
 Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans surveillance : un prompt Claude ou une commande shell. Elle ne touche jamais le dossier du Proto ; ce qu'elle produit sort au plus sous forme de PR brouillon.
 _À éviter_ : tâche de nuit, cron, job, routine
