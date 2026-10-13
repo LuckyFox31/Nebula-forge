@@ -2894,7 +2894,7 @@ class NebulaCliTest(unittest.TestCase):
         db = sqlite3.connect(self.activity)
         db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
                    "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT, "
-                   "reason TEXT, variable TEXT)")
+                   "reason TEXT, variable TEXT, chart TEXT)")
         db.commit()
         db.close()
 
@@ -8528,6 +8528,215 @@ class NebulaCliTest(unittest.TestCase):
         self.env["FAKE_STARTED_AT"] = "2020-01-01T00:00:00Z"
         self.assertFalse(self.env_shown()["restart_needed"])
 
+
+    # --- chart: the Charts of a Proto (ADR 0034) -----------------------------------
+
+    CHART = json.dumps({"type": "excalidraw", "version": 2, "source": "nebula", "elements": [
+        {"id": "box", "type": "rectangle", "x": 10, "y": 20, "width": 100, "height": 50}],
+        "appState": {"viewBackgroundColor": "#ffffff"}, "files": {}}, indent=2) + "\n"
+
+    def chart(self, *args, input=None, **env):
+        return subprocess.run([sys.executable, CLI, "chart", *args], capture_output=True, text=True, cwd=self.root,
+                              env={**self.env, **env}, input=input)
+
+    def charts_listed(self, proto="shop"):
+        result = self.chart("list", proto, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def chart_entries(self):
+        db = sqlite3.connect(self.activity)
+        rows = db.execute("SELECT action, proto, origin, result, error, chart FROM activity ORDER BY id").fetchall()
+        db.close()
+        return rows
+
+    def test_chart_write_creates_a_chart_through_a_container_then_lists_and_shows_it(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+        self.assertEqual(self.charts_listed(), {"proto": "shop", "folder": str(folder / ".nebula/charts"), "charts": []})
+        self.assertEqual(self.chart("list", "shop").stdout, f"shop has no Chart in {folder / '.nebula/charts'}\n")
+        result = self.chart("write", "shop", "architecture", "--expect", "none", input=self.CHART)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        path = folder / ".nebula/charts/architecture.excalidraw"
+        self.assertEqual(path.read_text(), self.CHART)
+        # Written through a throwaway container without network, the folder alone mounted, its folders made.
+        writes = [call for call in self.calls() if call.startswith("docker run")]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("--network none", writes[0])
+        self.assertIn(f"--volume {folder}:{folder}", writes[0])
+        self.assertTrue((folder / ".nebula").is_dir())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o660)
+        # Never kept out of git, never committed.
+        self.assertFalse((folder / ".git/info/exclude").exists() and
+                         "charts" in (folder / ".git/info/exclude").read_text())
+        log = subprocess.run(["git", "-C", str(folder), "log"], capture_output=True, text=True)
+        self.assertNotEqual(log.returncode, 0)
+        status = subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, text=True, check=True)
+        self.assertIn("?? .nebula/charts/architecture.excalidraw", status.stdout)
+        # Listed and shown, read without a container.
+        before = len(self.calls())
+        self.assertEqual(self.charts_listed()["charts"], [
+            {"name": "architecture", "sha256": self.sha256(path), "size": len(self.CHART.encode()),
+             "status": "readable", "error": None, "line": None}])
+        self.assertEqual(self.chart("list", "shop").stdout, f"architecture ({len(self.CHART.encode())} bytes)\n")
+        shown = self.chart("show", "shop", "architecture", "--json")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(json.loads(shown.stdout), {
+            "proto": "shop", "name": "architecture", "path": str(path), "sha256": self.sha256(path),
+            "size": len(self.CHART.encode()), "status": "readable", "content": self.CHART})
+        self.assertEqual(self.chart("show", "shop", "architecture").stdout, self.CHART)
+        self.assertEqual(len(self.calls()), before)
+        # Replaced when unchanged since read: Activity notes the creation alone, never an ordinary write.
+        changed = self.CHART.replace("100", "200")
+        result = self.chart("write", "shop", "architecture", "--expect", self.sha256(path), input=changed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_text(), changed)
+        self.assertEqual(self.chart_entries(), [("chart-create", "shop", "cli", "succeeded", None, "architecture")])
+        # Its content never reaches an argument of a process.
+        self.assertNotIn("rectangle", "\n".join(self.raw_calls()))
+
+    def test_chart_write_refuses_a_chart_changed_since_it_was_read_or_while_it_writes(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        self.assertEqual(self.chart("write", "shop", "flow", "--expect", "none", input=self.CHART).returncode, 0)
+        path = folder / ".nebula/charts/flow.excalidraw"
+        read = self.sha256(path)
+        session = self.CHART.replace("box", "drawn-by-the-session")
+        path.write_text(session)
+        result = self.chart("write", "shop", "flow", "--expect", read, input=self.CHART)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("changed since it was read", result.stderr)
+        self.assertEqual(path.read_text(), session)
+        # The session writes it between the read of nebula and its write: the container checks it again.
+        fake_run = self.root / "bin/fake-docker-run"
+        real = fake_run.read_text()
+        fake_run.write_text(real.replace("if host:\n", f"if host and any('cat >' in a for a in args):\n"
+                                                        f"    open({str(path)!r}, 'a').write(' ')\n"
+                                                        "if host:\n", 1))
+        result = self.chart("write", "shop", "flow", "--expect", self.sha256(path), input=self.CHART)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(path.read_text(), session + " ")
+        self.assertEqual([entry[:4] + entry[5:] for entry in self.chart_entries()],
+                         [("chart-create", "shop", "cli", "succeeded", "flow"),
+                          ("chart-write", "shop", "cli", "failed", "flow"),
+                          ("chart-write", "shop", "cli", "failed", "flow")])
+
+    def test_chart_write_refuses_a_taken_name_a_bad_name_bad_content_and_a_link(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        self.assertEqual(self.chart("write", "shop", "flow", "--expect", "none", input=self.CHART).returncode, 0)
+        path = folder / ".nebula/charts/flow.excalidraw"
+        result = self.chart("write", "shop", "flow", "--expect", "none", input=self.CHART)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("shop has a Chart named 'flow' already: choose another name", result.stderr)
+        self.assertEqual(path.read_text(), self.CHART)
+        for name in ("Flow", "a_b", "-flow", "flow-", "x" * 64, "a.b"):
+            with self.subTest(name=name):
+                result = self.chart("write", "shop", "--expect", "none", "--", name, input=self.CHART)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"invalid name of Chart '{name}'", result.stderr)
+                result = self.chart("show", "shop", "--", name)
+                self.assertIn("invalid name of Chart", result.stderr)
+        for content, says in (("not json", "invalid JSON"), ('{"type": "other"}', '"type": "excalidraw"'),
+                              ('{"type": "excalidraw", "elements": {}}', "elements")):
+            with self.subTest(content=content):
+                result = self.chart("write", "shop", "other", "--expect", "none", input=content)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("is no Chart", result.stderr)
+                self.assertIn(says, result.stderr)
+        self.assertFalse((folder / ".nebula/charts/other.excalidraw").exists())
+        result = self.chart("write", "nowhere", "flow", "--expect", "none", input=self.CHART)
+        self.assertIn("no Proto named 'nowhere'", result.stderr)
+        result = self.chart("show", "shop", "missing")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shop has no Chart named 'missing'", result.stderr)
+        # A link, the Chart or one of its folders, is refused: its target stays as it is.
+        (self.root / "elsewhere.excalidraw").write_text(self.CHART)
+        (folder / ".nebula/charts/linked.excalidraw").symlink_to(self.root / "elsewhere.excalidraw")
+        for result in (self.chart("show", "shop", "linked"),
+                       self.chart("write", "shop", "linked", "--expect", self.sha256(path), input="{}")):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("symbolic link", result.stderr)
+        listed = {chart["name"]: chart for chart in self.charts_listed()["charts"]}
+        self.assertEqual(listed["linked"]["status"], "unreadable")
+        self.assertIn("symbolic link", listed["linked"]["error"])
+        self.assertEqual((self.root / "elsewhere.excalidraw").read_text(), self.CHART)
+        other = self.add_proto("blog")
+        (self.root / "charts-elsewhere").mkdir()
+        (other / ".nebula").mkdir()
+        (other / ".nebula/charts").symlink_to(self.root / "charts-elsewhere")
+        for result in (self.chart("list", "blog"),
+                       self.chart("write", "blog", "flow", "--expect", "none", input=self.CHART)):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("is not a plain folder", result.stderr)
+        self.assertEqual(list((self.root / "charts-elsewhere").iterdir()), [])
+        # The container refuses a link made between the checks of nebula and its write too.
+        third = self.add_proto("shop2")
+        (third / ".nebula").symlink_to(self.root / "charts-elsewhere")
+        result = subprocess.run(["sh", "-ec", self.cli_script("WRITE_PROTO_FILE_SCRIPT"), "sh", str(third),
+                                 ".nebula/charts/flow.excalidraw", "any", ""], input=self.CHART, capture_output=True,
+                                text=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("is not a plain folder", result.stderr)
+        self.assertEqual(list((self.root / "charts-elsewhere").iterdir()), [])
+
+    def cli_script(self, name):
+        """A script of the CLI, run on the host as the throwaway container would."""
+        namespace = {}
+        source = pathlib.Path(CLI).read_text()
+        start = source.index("PROTO_FILE_FOLDER_SCRIPT = ")
+        end = source.index("@contextlib.contextmanager\ndef proto_files_lock")
+        exec(source[start:end], namespace)
+        return namespace[name]
+
+    def test_chart_unreadable_is_listed_with_its_reason_never_shown_nor_replaced(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        charts = folder / ".nebula/charts"
+        charts.mkdir(parents=True)
+        conflicted = "{\n<<<<<<< HEAD\n  \"type\": \"excalidraw\"\n=======\n  \"type\": \"other\"\n>>>>>>> theirs\n}\n"
+        (charts / "merged.excalidraw").write_text(conflicted)
+        (charts / "broken.excalidraw").write_text('{\n  "type": "excalidraw",\n  "elements": [\n}\n')
+        (charts / "fine.excalidraw").write_text(self.CHART)
+        (charts / "Not-A-Name.excalidraw").write_text(self.CHART)
+        (charts / "notes.txt").write_text("ignored")
+        listed = self.charts_listed()["charts"]
+        self.assertEqual([chart["name"] for chart in listed], ["broken", "fine", "merged"])
+        broken, fine, merged = listed
+        self.assertEqual((broken["status"], broken["line"]), ("unreadable", 4))
+        self.assertIn("invalid JSON", broken["error"])
+        self.assertEqual((merged["status"], merged["line"]), ("unreadable", 2))
+        self.assertIn("conflict markers", merged["error"])
+        self.assertEqual(fine["status"], "readable")
+        self.assertIn("merged (", self.chart("list", "shop").stdout)
+        self.assertIn("unreadable: it holds conflict markers of git", self.chart("list", "shop").stdout)
+        result = self.chart("show", "shop", "merged", "--json")
+        self.assertEqual(result.returncode, 8, result.stderr)
+        self.assertIn("line 2", result.stderr)
+        self.assertIn("repair it", result.stderr)
+        shown = json.loads(result.stdout)
+        self.assertEqual((shown["status"], shown["line"], shown["sha256"]),
+                         ("unreadable", 2, self.sha256(charts / "merged.excalidraw")))
+        self.assertNotIn("content", shown)
+        self.assertEqual(self.chart("show", "shop", "broken").returncode, 8)
+        # Never replaced, even with its SHA-256.
+        result = self.chart("write", "shop", "merged", "--expect", self.sha256(charts / "merged.excalidraw"),
+                            input=self.CHART)
+        self.assertEqual(result.returncode, 8, result.stderr)
+        self.assertEqual((charts / "merged.excalidraw").read_text(), conflicted)
+        self.assertEqual(self.chart_entries()[0][:4], ("chart-write", "shop", "cli", "failed"))
+
+    def test_chart_leaves_activity_to_the_observatory_when_it_asks(self):
+        self.open_activity()
+        self.add_proto("shop")
+        result = self.chart("write", "shop", "flow", "--expect", "none", "--origin", "observatory", input=self.CHART)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.chart("write", "shop", "flow", "--expect", "none", "--origin", "observatory", input=self.CHART)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.chart_entries(), [])
 
     # --- proto blueprint: the Blueprint of a Proto (ADR 0033) -------------------
 
