@@ -168,7 +168,11 @@ describe("creating and saving a Chart", () => {
     fake.setFailure("/home/dev/protos/shop/.nebula/charts/architecture.excalidraw changed since it was read, by the session of shop maybe: read it again", 3);
     const changed = await post("/protos/shop/charts/architecture", session, { content: CHART_CONTENT, expect: DIGEST });
     expect(changed.status).toBe(502);
-    expect(await changed.json()).toMatchObject({ changed: true, error: expect.stringContaining("changed since it was read") });
+    const refusal = (await changed.json()) as { entry?: unknown };
+    expect(refusal).toMatchObject({ changed: true, error: expect.stringContaining("changed since it was read") });
+    // The refused save is in Activity at once, with why: the editor shows it in conflict.
+    expect(refusal.entry).toMatchObject({ action: "chart-write", proto: "shop", chart: "architecture", result: "failed", error: expect.stringContaining("changed since it was read") });
+    expect(refusal).not.toHaveProperty("unreadable");
     fake.setFailure("/home/dev/protos/shop/.nebula/charts/architecture.excalidraw is unreadable: invalid JSON (line 3)", 8);
     const unreadable = await post("/protos/shop/charts/architecture", session, { content: CHART_CONTENT, expect: DIGEST });
     expect(unreadable.status).toBe(502);
