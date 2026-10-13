@@ -267,6 +267,7 @@ import base64
 import configparser
 import contextlib
 import datetime
+import errno
 import fcntl
 import hashlib
 import io
@@ -278,6 +279,7 @@ import secrets
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6229,15 +6231,26 @@ def chart_path(folder, name):
 
 
 def read_chart(path):
-    """The Chart of this path as read, without a container; b"" and none without the file."""
+    """The Chart of this path as read, without a container; b"" and none without the file. Opened without following a
+    link, in one step: a link put there meanwhile is refused all the same, as is anything but a plain file."""
     try:
-        data = path.read_bytes()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return ChartFile(b"", "none")
-    except IsADirectoryError:
-        raise NebulaError(f"{path} is not a file") from None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise NebulaError(f"{path} is a symbolic link: nebula reads and writes only a Chart of its own there") \
+                from None
+        raise NebulaError(f"cannot read {path}: {error}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise NebulaError(f"{path} is not a file")
+        with open(descriptor, "rb", closefd=False) as file:
+            data = file.read()
     except OSError as error:
         raise NebulaError(f"cannot read {path}: {error}") from None
+    finally:
+        os.close(descriptor)
     return ChartFile(data, hashlib.sha256(data).hexdigest(), *chart_problem(data))
 
 

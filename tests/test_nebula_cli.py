@@ -8670,6 +8670,14 @@ class NebulaCliTest(unittest.TestCase):
                        self.chart("write", "shop", "linked", "--expect", self.sha256(path), input="{}")):
             self.assertEqual(result.returncode, 1)
             self.assertIn("symbolic link", result.stderr)
+        # Neither a pipe nor a folder is read, without waiting on a writer: opened, then checked, in one step.
+        os.mkfifo(folder / ".nebula/charts/piped.excalidraw")
+        (folder / ".nebula/charts/folder.excalidraw").mkdir()
+        for name in ("piped", "folder"):
+            with self.subTest(name=name):
+                result = self.chart("show", "shop", name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("is not a file", result.stderr)
         listed = {chart["name"]: chart for chart in self.charts_listed()["charts"]}
         self.assertEqual(listed["linked"]["status"], "unreadable")
         self.assertIn("symbolic link", listed["linked"]["error"])
