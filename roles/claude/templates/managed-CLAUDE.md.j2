@@ -15,6 +15,10 @@ code. The owner draws it in the Observatory; you read it, and you draw or change
 - Before you implement what a Chart describes, read it again: the owner may have changed it since.
 - Nebula never commits a Chart. Commit it, like any other file, only when the user asks for it.
 - A Chart may hold images the owner inserted: keep them as they are when you change it.
+- A Chart the editor cannot read (invalid JSON, git conflict markers) is never opened nor overwritten by the
+  Observatory: when the user asks you to repair one, fix the file itself, keeping its drawing.
+- The Observatory refuses to save a Chart above a ceiling of a few megabytes, its images included: keep
+  Charts light.
 
 ### Format
 

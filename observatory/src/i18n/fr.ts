@@ -903,6 +903,12 @@ const fr: Messages = {
       reload: "Recharger (perdre mes modifications)",
       overwrite: "Écraser",
     },
+    unreadableTitle: "Le Chart {name} est illisible : Nebula ne l'ouvre ni ne l'écrase",
+    unreadableNow: "Ce Chart est devenu illisible sur le disque : plus rien n'est enregistré, vos dernières modifications ne restent que sur cet écran",
+    unreadableHint: "Réparez le fichier dans le dossier du Proto, ou demandez à sa session Claude de le réparer, puis rouvrez-le.",
+    tooLarge: "Non enregistré : ce Chart pèserait {size}, au-delà du plafond de {max} d'un Chart, images comprises",
+    tooLargeShort: "Trop lourd : non enregistré",
+    tooLargeHint: "Votre dessin reste ici : retirez ou réduisez ses images, et il sera enregistré à la modification suivante.",
     states: {
       clean: "Enregistré",
       dirty: "Modifié",

@@ -10,6 +10,9 @@
 // seconds and shows what changed, so that the owner sees Claude draw; never in dirty nor saving, which would lose a
 // change. A write refused because the file changed since it was read leads to conflict: the owner reloads the file,
 // losing the changes, or overwrites it, over what it holds now. Nothing is ever merged.
+//
+// A Chart found unreadable on the disk (invalid JSON, conflict markers of git) is never written again: its owner, or
+// its session, repairs the file itself.
 
 export type SaverState = "clean" | "dirty" | "saving" | "conflict" | "unreadable";
 
@@ -64,7 +67,9 @@ export type SaverEvent =
   /** In conflict, the owner chose to load the file of the disk, losing the changes. */
   | { type: "reload" }
   /** In conflict, the owner chose to write the changes over the file as the disk holds it now. */
-  | { type: "overwrite" };
+  | { type: "overwrite" }
+  /** The Chart on the disk is unreadable, with why (a write refused with it): nothing is ever written again. */
+  | { type: "unreadable"; message: string };
 
 export type SaverCommand =
   /** Write the content, only over the file of the SHA-256 expect. */
@@ -115,6 +120,8 @@ export function stepSaver(model: SaverModel, event: SaverEvent): SaverStep {
       return model.state === "conflict" && model.reading === null ? read(model, "reload") : stay(model);
     case "overwrite":
       return model.state === "conflict" && model.reading === null ? read(model, "overwrite") : stay(model);
+    case "unreadable":
+      return unreadable(model, event.message);
   }
 }
 
@@ -139,9 +146,9 @@ function changed(model: SaverModel, content: string): SaverStep {
   // A read that runs would show the file without this change: its answer is ignored.
   model = { ...model, reading: null };
   if (content === model.content) {
-    // Back to what the disk holds (an undo, or a change of the view alone): nothing to write.
+    // Back to what the disk holds (an undo, or a change of the view alone): nothing to write, nor any refusal to tell.
     if (model.state === "clean") return stay(model);
-    return shown({ ...model, state: "clean", pending: null, delay: false }, model.delay ? [{ type: "cancel" }] : []);
+    return shown({ ...model, state: "clean", pending: null, error: null, delay: false }, model.delay ? [{ type: "cancel" }] : []);
   }
   const next: SaverModel = { ...model, state: "dirty", pending: content, delay: true };
   const schedule: SaverCommand = { type: "schedule", ms: SAVE_DELAY_MS };
@@ -202,4 +209,13 @@ function readFailed(model: SaverModel, message: string): SaverStep {
   // A periodic read that fails is tried again at the next one; a choice of the owner shows why it failed.
   if (model.reading!.purpose === "poll" || done.state !== "conflict") return stay(done);
   return shown({ ...done, error: message });
+}
+
+function unreadable(model: SaverModel, message: string): SaverStep {
+  if (model.state === "unreadable") return stay(model);
+  // What the owner changed stays in the editor, never written: no write is to come, nor any delay.
+  return shown(
+    { ...model, state: "unreadable", pending: model.pending ?? model.writing, writing: null, error: message, delay: false },
+    model.delay ? [{ type: "cancel" }] : [],
+  );
 }

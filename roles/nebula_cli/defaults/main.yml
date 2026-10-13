@@ -62,6 +62,10 @@ nebula_cli_slices_parent: "{{ resources_slices_parent }}"
 nebula_cli_proto_memory_default: "{{ resources_proto_memory_max }}"
 nebula_cli_oom_score_adj: "{{ resources_proto_oom_score_adj }}"
 
+# The Charts of a Proto (ADR 0034): nebula chart write refuses a Chart heavier than this, in megabytes, its images
+# included; a modest default, since each version of a Chart stays in the repository of its Proto.
+nebula_cli_chart_max_mb: "{{ nebula_chart_max_mb | default(5) }}"
+
 # The configuration of Claude (ADR 0021): nebula config writes the CLAUDE.md and the settings.json of
 # dev, global or of a Proto, for the Observatory. It never changes what the claude role enforces in
 # ~/.claude/settings.json (claude_settings), and merges it into each write.

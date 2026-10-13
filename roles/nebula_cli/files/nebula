@@ -406,6 +406,8 @@ DEFAULT_PROTO_MEMORY = "50%"
 # A container of a Proto has at least this score for the killer of the kernel: when the server lacks memory, it goes
 # before the platform.
 OOM_SCORE_ADJ = 500
+# The ceiling of the size of a Chart, in bytes, its images included, when nebula.conf sets none (nebula_chart_max_mb).
+DEFAULT_CHART_MAX_BYTES = 5 * 2**20
 # The smallest ceiling a Proto may have: below it, its enclosure alone could not run Claude.
 MIN_PROTO_MEMORY = 512 * 2**20
 # The processes the kernel killed in a slice count as recent for this long: the counter of systemd lives as long as the
@@ -546,11 +548,19 @@ class ChartUnreadable(NebulaError):
 # The exit status of nebula chart show and write on an unreadable Chart.
 CHART_UNREADABLE_STATUS = 8
 
+
+class ChartTooLarge(NebulaError):
+    """A Chart to write weighs more than the ceiling of the Charts (chart_max_bytes): nothing is written."""
+
+
+# The exit status of nebula chart write on a Chart above the ceiling: the Observatory tells it with the ceiling.
+CHART_TOO_LARGE_STATUS = 9
+
 # The exit statuses of the refusals a caller tells apart; 1 for any other.
 ERROR_STATUSES = ((GuestsChanged, GUESTS_CHANGED_STATUS), (SkillModified, SKILL_MODIFIED_STATUS),
                   (ConfigChanged, CONFIG_CHANGED_STATUS), (ComposeRefused, COMPOSE_REFUSED_STATUS),
                   (ProtoFileChanged, PROTO_FILE_CHANGED_STATUS), (InstallIncomplete, INSTALL_INCOMPLETE_STATUS),
-                  (ChartUnreadable, CHART_UNREADABLE_STATUS))
+                  (ChartUnreadable, CHART_UNREADABLE_STATUS), (ChartTooLarge, CHART_TOO_LARGE_STATUS))
 
 
 class CloneBase(typing.NamedTuple):
@@ -623,6 +633,7 @@ def load_config():
             "meminfo_file": pathlib.Path(section.get("meminfo_file", "/proc/meminfo")),
             "oom_file": pathlib.Path(section.get("oom_file", str(pathlib.Path.home() / ".local/state/nebula/oom-kills.json"))),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
+            "chart_max_bytes": int(section.get("chart_max_bytes", str(DEFAULT_CHART_MAX_BYTES))),
         }
     except KeyError as missing:
         raise NebulaError(f"{path} lacks {missing} in its [nebula] section") from None
@@ -6064,6 +6075,7 @@ nebula chart list --json prints one JSON object. Fields may be added, never rena
 
   {"proto": "shop",
    "folder": "/home/dev/protos/shop/.nebula/charts",   where its Charts are
+   "max_size": 5242880,                                the ceiling of a Chart, in bytes: write refuses more (exit 9)
    "charts": [                                         its Charts, by name; a file of another name is ignored
      {"name": "architecture",
       "sha256": "3f2a...",                             its SHA-256, for --expect
@@ -6072,9 +6084,12 @@ nebula chart list --json prints one JSON object. Fields may be added, never rena
       "error": null,                                   why it is unreadable; null when readable
       "line": null}]}                                  the line of that error when known, else null
 
-nebula chart show --json prints {"proto", "name", "path", "sha256", "size", "status": "readable", "content"}, the
-content as the file holds it; an unreadable Chart prints {"proto", "name", "path", "sha256", "size", "status":
-"unreadable", "error", "line"} without content, and exits with 8.
+nebula chart show --json prints {"proto", "name", "path", "sha256", "size", "max_size", "status": "readable",
+"content"}, the content as the file holds it; an unreadable Chart prints {"proto", "name", "path", "sha256", "size",
+"max_size", "status": "unreadable", "error", "line"} without content, and exits with 8.
+
+nebula chart write refuses a content that is no file of Excalidraw (exit status 1), a Chart changed since it was read
+(3), an unreadable Chart (8) and a content above max_size, its images included (9).
 """
 
 
@@ -6184,7 +6199,8 @@ def list_charts(proto, as_json, config):
                 chart = ChartFile(b"", "none", str(error))
         charts.append(chart_fields(name, chart))
     if as_json:
-        print(json.dumps({"proto": proto, "folder": str(charts_dir), "charts": charts}, indent=2))
+        print(json.dumps({"proto": proto, "folder": str(charts_dir), "max_size": config["chart_max_bytes"],
+                          "charts": charts}, indent=2))
         return
     if not charts:
         print(f"{proto} has no Chart in {charts_dir}")
@@ -6201,7 +6217,8 @@ def show_chart(proto, name, as_json, config):
     chart = read_chart(path)
     if chart.sha256 == "none":
         raise NebulaError(f"{proto} has no Chart named '{name}': see nebula chart list {proto}")
-    fields = {"proto": proto, "name": name, "path": str(path), "sha256": chart.sha256, "size": len(chart.data)}
+    fields = {"proto": proto, "name": name, "path": str(path), "sha256": chart.sha256, "size": len(chart.data),
+              "max_size": config["chart_max_bytes"]}
     if chart.error is not None:
         if as_json:
             print(json.dumps({**fields, "status": "unreadable", "error": chart.error, "line": chart.line}, indent=2))
@@ -6216,13 +6233,19 @@ def show_chart(proto, name, as_json, config):
 def write_chart(proto, name, content, expect, origin, config):
     """Replaces the Chart with the content, a JSON of Excalidraw, only if it is still that of the SHA-256 expect; none
     creates it, refused when the name is taken. Never replaces an unreadable Chart. Activity notes a creation and a
-    refused write, never an ordinary one, unless the Observatory writes it itself (origin)."""
+    refused write, never an ordinary one, unless the Observatory writes it itself (origin). Refuses a Chart above the
+    ceiling, its images included: Excalidraw keeps them in the file, and its repository every version of it."""
     creates = expect == "none"
     try:
         check_chart_name(name)
         folder = existing_proto(proto, config)
         path = chart_path(folder, name)
-        error, line = chart_problem(content.encode("utf-8"))
+        data = content.encode("utf-8")
+        if len(data) > config["chart_max_bytes"]:
+            raise ChartTooLarge(f"the Chart would weigh {format_bytes(len(data))}, above the ceiling of "
+                                f"{format_bytes(config['chart_max_bytes'])} of a Chart, its images included "
+                                "(nebula_chart_max_mb): nothing was written; remove or shrink its images")
+        error, line = chart_problem(data)
         if error is not None:
             where = f" (line {line})" if line is not None else ""
             raise NebulaError(f"the content read on stdin is no Chart: {error}{where}")

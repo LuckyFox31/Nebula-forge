@@ -125,6 +125,7 @@ watch(name, () => {
               <span v-if="chart.status === 'unreadable'" class="text-xs text-destructive wrap-anywhere">
                 {{ chart.line === null ? chart.error : t("charts.errorAt", { error: chart.error, line: chart.line }) }}
               </span>
+              <span v-if="chart.status === 'unreadable'" class="text-xs text-muted-foreground">{{ t("charts.unreadableHint") }}</span>
             </div>
             <Button v-if="chart.status === 'readable'" as-child variant="outline" size="sm">
               <RouterLink :to="{ name: 'chart', params: { name, chart: chart.name } }" :aria-label="t('charts.open', { name: chart.name })">

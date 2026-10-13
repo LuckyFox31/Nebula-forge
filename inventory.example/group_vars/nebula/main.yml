@@ -58,6 +58,11 @@ nebula_initial_user: ubuntu
 # 1024 at least.
 # nebula_platform_memory_reserve_mb: 1024
 
+# Optional: the ceiling of the size of a Chart, in megabytes, its images included: Excalidraw keeps
+# them in the file, and the repository of the Proto every version of it. The Observatory refuses to
+# save a heavier Chart, and tells why, without losing the drawing (ADR 0034). Defaults to 5.
+# nebula_chart_max_mb: 5
+
 # --- WireGuard -------------------------------------------------------------
 
 # Optional: UDP port of WireGuard, the only port open on the public IP.

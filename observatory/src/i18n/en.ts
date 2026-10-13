@@ -905,6 +905,12 @@ const en = {
       reload: "Reload (lose my changes)",
       overwrite: "Overwrite",
     },
+    unreadableTitle: "The Chart {name} is unreadable: Nebula neither opens nor overwrites it",
+    unreadableNow: "This Chart became unreadable on the disk: nothing is saved any more, your last changes stay on this screen only",
+    unreadableHint: "Repair the file in the folder of the Proto, or ask its Claude session to repair it, then open it again.",
+    tooLarge: "Not saved: this Chart would weigh {size}, above the ceiling of {max} of a Chart, its images included",
+    tooLargeShort: "Too heavy: not saved",
+    tooLargeHint: "Your drawing stays here: remove or shrink its images, and it is saved with the next change.",
     states: {
       clean: "Saved",
       dirty: "Modified",

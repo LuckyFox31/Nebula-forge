@@ -183,6 +183,22 @@ describe("creating and saving a Chart", () => {
     ]);
   });
 
+  it("explains a Chart above the ceiling, created or saved, and notes the refusal", async () => {
+    const session = await signIn();
+    const message = "the Chart would weigh 6.2 MiB, above the ceiling of 5.0 MiB of a Chart, its images included (nebula_chart_max_mb): nothing was written; remove or shrink its images";
+    fake.setFailure(message, 9);
+    const saved = await post("/protos/shop/charts/architecture", session, { content: CHART_CONTENT, expect: DIGEST });
+    expect(saved.status).toBe(502);
+    expect(await saved.json()).toMatchObject({ tooLarge: true, error: message });
+    const created = await post("/protos/shop/charts", session, { name: "heavy", content: CHART_CONTENT });
+    expect(created.status).toBe(502);
+    expect(await created.json()).toMatchObject({ tooLarge: true, error: message });
+    expect(entries().map((entry) => [entry.action, entry.chart, entry.result, entry.error])).toEqual([
+      ["chart-create", "heavy", "failed", message],
+      ["chart-write", "architecture", "failed", message],
+    ]);
+  });
+
   it("refuses a bad name, no content or no SHA-256, without calling the CLI", async () => {
     const session = await signIn();
     for (const [path, body] of [
