@@ -212,6 +212,21 @@ describe("a Chart the session of its Proto changes too", () => {
     expect(model.error).toBeNull();
   });
 
+  it("never writes again a Chart a read finds unreadable, periodic or for a choice of the owner", () => {
+    const message = "…/flow.excalidraw is unreadable: it holds conflict markers of git (line 4)";
+    const unreadableRead: SaverEvent = { type: "read-failed", id: 1, message, unreadable: true };
+    const polled = run(poll, unreadableRead, poll, changed("one"), delayEnded, { type: "flush" });
+    expect(polled.commands).toEqual([
+      { type: "read", id: 1 },
+      { type: "show", state: "unreadable", error: message },
+    ]);
+    expect(polled.model).toMatchObject({ state: "unreadable", reading: null, error: message });
+    const chosen = run(changed("one"), delayEnded, conflict, { type: "overwrite" }, unreadableRead, { type: "reload" });
+    expect(writes(chosen.commands)).toHaveLength(1);
+    expect(chosen.commands.at(-1)).toEqual({ type: "show", state: "unreadable", error: message });
+    expect(chosen.model).toMatchObject({ state: "unreadable", pending: "one", reading: null });
+  });
+
   it("is in conflict when the write is refused because the file changed, and writes nothing by itself", () => {
     const { model, commands } = run(changed("one"), delayEnded, conflict, delayEnded, { type: "flush" }, poll);
     expect(commands.at(-1)).toEqual({ type: "show", state: "conflict", error: null });

@@ -82,7 +82,7 @@ async function read(id: number) {
     const { chart: current } = await api<{ chart: Chart }>(chartPath(proto.value, chart.value));
     dispatch({ type: "read", id, content: current.content, sha256: current.sha256 });
   } catch (caught) {
-    dispatch({ type: "read-failed", id, message: errorMessage(caught) });
+    dispatch({ type: "read-failed", id, message: errorMessage(caught), unreadable: caught instanceof ApiError && caught.unreadable });
   }
 }
 

@@ -62,8 +62,8 @@ export type SaverEvent =
   | { type: "poll" }
   /** The read of this id gave the file as the disk holds it now. */
   | { type: "read"; id: number; content: string; sha256: string }
-  /** The read of this id failed, with its message. */
-  | { type: "read-failed"; id: number; message: string }
+  /** The read of this id failed, with its message; unreadable when the Chart on the disk is unreadable. */
+  | { type: "read-failed"; id: number; message: string; unreadable?: boolean }
   /** In conflict, the owner chose to load the file of the disk, losing the changes. */
   | { type: "reload" }
   /** In conflict, the owner chose to write the changes over the file as the disk holds it now. */
@@ -115,7 +115,7 @@ export function stepSaver(model: SaverModel, event: SaverEvent): SaverStep {
     case "read":
       return model.reading?.id === event.id ? readDone(model, event.content, event.sha256) : stay(model);
     case "read-failed":
-      return model.reading?.id === event.id ? readFailed(model, event.message) : stay(model);
+      return model.reading?.id === event.id ? readFailed(model, event.message, event.unreadable === true) : stay(model);
     case "reload":
       return model.state === "conflict" && model.reading === null ? read(model, "reload") : stay(model);
     case "overwrite":
@@ -204,8 +204,10 @@ function readDone(model: SaverModel, content: string, sha256: string): SaverStep
   return write({ ...done, content, sha256, error: null });
 }
 
-function readFailed(model: SaverModel, message: string): SaverStep {
+function readFailed(model: SaverModel, message: string, unreadableFile: boolean): SaverStep {
   const done: SaverModel = { ...model, reading: null };
+  // Unreadable on the disk, whatever the read was for: never written again.
+  if (unreadableFile) return unreadable(done, message);
   // A periodic read that fails is tried again at the next one; a choice of the owner shows why it failed.
   if (model.reading!.purpose === "poll" || done.state !== "conflict") return stay(done);
   return shown({ ...done, error: message });
