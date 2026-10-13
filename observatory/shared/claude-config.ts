@@ -60,8 +60,11 @@ export function configPath(proto: string | null): string {
  */
 export const FILE_CHANGED_STATUS = 3;
 
+/** A SHA-256 as the CLI prints it: --expect of a file that must be there (a Chart replaced, renamed, removed). */
+export const SHA256_DIGEST = /^[0-9a-f]{64}$/;
+
 /** What --expect of nebula config write takes: a SHA-256, or none when there was no file. */
-export const EXPECTED_DIGEST = /^(?:[0-9a-f]{64}|none)$/;
+export const EXPECTED_DIGEST = new RegExp(`^(?:${SHA256_DIGEST.source.slice(1, -1)}|none)$`);
 
 /** The models the form offers, as aliases of Claude Code; another value of the file is kept as is. */
 export const MODELS = ["opus", "sonnet", "haiku"] as const;

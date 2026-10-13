@@ -27,7 +27,7 @@ import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
-import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS } from "../shared/claude-config.ts";
+import { type ClaudeConfig, CONFIG_FILES, configAction, EXPECTED_DIGEST, FILE_CHANGED_STATUS, SHA256_DIGEST } from "../shared/claude-config.ts";
 import { MCP_NAME, type McpConfig } from "../shared/mcp.ts";
 import { ENV_NAME, GENERATED_LENGTH, isEnvValue, type ProtoEnv } from "../shared/env.ts";
 import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS, type ChartList, emptyChart } from "../shared/charts.ts";
@@ -437,7 +437,7 @@ export function createApp({
     if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
     const body = (await c.req.json().catch(() => null)) as { content?: unknown; expect?: unknown } | null;
     if (typeof body?.content !== "string") return c.json({ error: "Give the content of the Chart as text." }, 400);
-    if (typeof body.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+    if (typeof body.expect !== "string" || !SHA256_DIGEST.test(body.expect)) {
       return c.json({ error: "Give the SHA-256 of the Chart it replaces." }, 400);
     }
     const { content, expect } = body;
@@ -465,7 +465,7 @@ export function createApp({
     const body = (await c.req.json().catch(() => null)) as { name?: unknown; expect?: unknown } | null;
     if (typeof body?.name !== "string" || !CHART_NAME.test(body.name)) return c.json({ error: CHART_NAME_ERROR }, 400);
     if (body.name === chart) return c.json({ error: "Give the Chart another name." }, 400);
-    if (typeof body.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+    if (typeof body.expect !== "string" || !SHA256_DIGEST.test(body.expect)) {
       return c.json({ error: "Give the SHA-256 of the Chart it renames." }, 400);
     }
     const renamed = body.name;
@@ -487,7 +487,7 @@ export function createApp({
     const { name: proto, chart } = c.req.param();
     if (!CHART_NAME.test(chart)) return c.json({ error: CHART_NAME_ERROR }, 400);
     const body = (await c.req.json().catch(() => null)) as { expect?: unknown } | null;
-    if (typeof body?.expect !== "string" || !/^[0-9a-f]{64}$/.test(body.expect)) {
+    if (typeof body?.expect !== "string" || !SHA256_DIGEST.test(body.expect)) {
       return c.json({ error: "Give the SHA-256 of the Chart it removes." }, 400);
     }
     const expect = body.expect;
