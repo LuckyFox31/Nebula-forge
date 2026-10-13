@@ -1517,11 +1517,12 @@ def masked(text):
     return text
 
 
-def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None, chart=None):
+def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None, chart=None,
+                    renamed=None):
     """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
-    Privileged Proto, the name of the variable of the .env it changes, never its value, or the name of the Chart: the
-    journal of the Observatory, which creates it and its columns. A journal that cannot be written changes nothing of
-    the action."""
+    Privileged Proto, the name of the variable of the .env it changes, never its value, or the name of the Chart, and
+    its new name when renamed: the journal of the Observatory, which creates it and its columns. A journal that cannot
+    be written changes nothing of the action."""
     path = config["activity_file"]
     columns = {"at": int(time.time() * 1000), "action": action, "proto": proto, "service": service, "origin": origin,
                "result": "succeeded" if error is None else "failed", "error": masked(error), "reason": masked(reason)}
@@ -1530,6 +1531,8 @@ def record_activity(action, proto, service, origin, error, config, reason=None, 
         columns["variable"] = variable
     if chart is not None:
         columns["chart"] = chart
+    if renamed is not None:
+        columns["renamed"] = renamed
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
@@ -5785,6 +5788,35 @@ fi
 """
 
 
+# Checks the file $2 of the folder $1 is still that of the SHA-256 $3, else exits with 3, changing nothing: none when
+# it is gone. Neither the file nor its folder may be a link.
+UNCHANGED_PROTO_FILE_SCRIPT = PROTO_FILE_FOLDER_SCRIPT + """\
+if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+  echo "$file is not a plain file: nebula moves or removes only a file of its own there" >&2
+  exit 2
+fi
+current=none
+if [ -e "$file" ]; then current=$(sha256sum < "$file"); current=${current%% *}; fi
+if [ "$current" != "$3" ]; then exit 3; fi
+"""
+# Removes the file $2 of the folder $1, only if it is still that of the SHA-256 $3, else exits with 3.
+REMOVE_PROTO_FILE_SCRIPT = UNCHANGED_PROTO_FILE_SCRIPT + """\
+rm -f "$file"
+"""
+# Renames the file $2 of the folder $1 to $4, in the same folder, only if it is still that of the SHA-256 $3, else
+# exits with 3; exits with 4 when $4 is taken, never replaced: the hard link fails on any file there, a link included.
+RENAME_PROTO_FILE_SCRIPT = UNCHANGED_PROTO_FILE_SCRIPT + """\
+target="$1/$4"
+if [ "${target%/*}" != "$folder" ]; then echo "$4 is not in the folder of $2" >&2; exit 2; fi
+if [ -e "$target" ] || [ -L "$target" ] || ! ln "$file" "$target" 2>/dev/null; then
+  echo "$target exists already" >&2
+  exit 4
+fi
+rm -f "$file"
+"""
+# The exit status of RENAME_PROTO_FILE_SCRIPT when the new name is taken.
+PROTO_FILE_TAKEN_STATUS = 4
+
 @contextlib.contextmanager
 def proto_files_lock(config):
     """One write of a file of the folder of a Proto at a time, by nebula: the Observatory and a terminal may write the
@@ -5828,6 +5860,32 @@ def write_proto_file(folder, name, text, expect, config, exclude=False):
         raise ProtoFileChanged.of(folder / name, folder.name)
     if result.returncode != 0:
         raise NebulaError(f"could not write {folder / name}: {result.stderr.strip()}")
+
+
+def remove_proto_file(folder, name, expect, config):
+    """Removes the file name of the folder of a Proto, through a throwaway container without network, only if it is
+    still the file of the SHA-256 expect: raises ProtoFileChanged (exit status 3) otherwise, a file gone included.
+    Never through a link. Never commits."""
+    with proto_files_lock(config):
+        result = in_container(REMOVE_PROTO_FILE_SCRIPT, folder, name, expect, mounts=[folder])
+    if result.returncode == PROTO_FILE_CHANGED_STATUS:
+        raise ProtoFileChanged.of(folder / name, folder.name)
+    if result.returncode != 0:
+        raise NebulaError(f"could not remove {folder / name}: {result.stderr.strip()}")
+
+
+def rename_proto_file(folder, name, new_name, expect, config):
+    """Renames the file name of the folder of a Proto to new_name, in the same folder, through a throwaway container
+    without network, only if it is still the file of the SHA-256 expect: raises ProtoFileChanged (exit status 3)
+    otherwise. A file of the new name is never replaced. Never through a link. Never commits."""
+    with proto_files_lock(config):
+        result = in_container(RENAME_PROTO_FILE_SCRIPT, folder, name, expect, new_name, mounts=[folder])
+    if result.returncode == PROTO_FILE_CHANGED_STATUS:
+        raise ProtoFileChanged.of(folder / name, folder.name)
+    if result.returncode == PROTO_FILE_TAKEN_STATUS:
+        raise NebulaError(f"could not rename {folder / name}: {folder / new_name} exists already")
+    if result.returncode != 0:
+        raise NebulaError(f"could not rename {folder / name}: {result.stderr.strip()}")
 
 
 # The variables of a Proto (nebula proto env): its .env at the root of its folder, which Docker Compose reads, that
@@ -6054,9 +6112,13 @@ def env_input(text):
 # container, only if unchanged since read (--expect). Their session reads and writes them itself, in its folder.
 CHARTS_FOLDER = ".nebula/charts"
 CHART_SUFFIX = ".excalidraw"
-# The actions Activity notes, with the name of the Chart: its creation, and a write refused; never an ordinary write.
+# The actions Activity notes, with the name of the Chart: its creation, a write refused, never an ordinary write, its
+# renaming, with its new name, and its removal.
 CHART_CREATE_ACTION = "chart-create"
 CHART_WRITE_ACTION = "chart-write"
+CHART_RENAME_ACTION = "chart-rename"
+CHART_REMOVE_ACTION = "chart-remove"
+SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 # The lines git writes around the two sides of a conflict.
 CONFLICT_MARKER = re.compile(r"(?:<{7}|={7}|>{7})(?:\s|$)")
 CHART_JSON_FORMAT = """\
@@ -6242,6 +6304,61 @@ def write_chart(proto, name, content, expect, origin, config):
     if creates and origin not in SELF_RECORDING_ORIGINS:
         record_activity(CHART_CREATE_ACTION, proto, None, origin, None, config, chart=name)
     print(f"{'Created' if creates else 'Wrote'} {path}, not committed")
+
+
+def existing_chart(folder, proto, name, expect):
+    """The path of the Chart name of the folder of a Proto, refused when it has none, or when it changed since it was
+    read (expect, its SHA-256). An unreadable Chart may be renamed or removed: its content stays as it is."""
+    if not SHA256_PATTERN.fullmatch(expect):
+        raise NebulaError(f"--expect {expect} is no SHA-256: give that of the Chart as read (nebula chart list --json)")
+    path = chart_path(folder, name)
+    current = read_chart(path)
+    if current.sha256 == "none":
+        raise NebulaError(f"{proto} has no Chart named '{name}': see nebula chart list {proto}")
+    if current.sha256 != expect:
+        raise ProtoFileChanged.of(path, proto)
+    return path
+
+
+def rename_chart(proto, name, new_name, expect, origin, config):
+    """Renames the Chart name to new_name, only if it is still that of the SHA-256 expect; refused when the new name is
+    taken, never replaced. Its content stays as it is. Activity notes it, unless the Observatory does it itself."""
+    try:
+        check_chart_name(name)
+        check_chart_name(new_name)
+        if new_name == name:
+            raise NebulaError(f"the Chart '{name}' is named so already: give it another name")
+        folder = existing_proto(proto, config)
+        path = existing_chart(folder, proto, name, expect)
+        target = chart_path(folder, new_name)
+        if target.exists():
+            raise NebulaError(f"{proto} has a Chart named '{new_name}' already: choose another name")
+        rename_proto_file(folder, f"{CHARTS_FOLDER}/{name}{CHART_SUFFIX}", f"{CHARTS_FOLDER}/{new_name}{CHART_SUFFIX}",
+                          expect, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(CHART_RENAME_ACTION, proto, None, origin, str(error), config, chart=name, renamed=new_name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(CHART_RENAME_ACTION, proto, None, origin, None, config, chart=name, renamed=new_name)
+    print(f"Renamed {path} to {target}, not committed")
+
+
+def remove_chart(proto, name, expect, origin, config):
+    """Removes the Chart name from the folder of the Proto, only if it is still that of the SHA-256 expect; git keeps
+    it in its history once committed. Activity notes it, unless the Observatory does it itself."""
+    try:
+        check_chart_name(name)
+        folder = existing_proto(proto, config)
+        path = existing_chart(folder, proto, name, expect)
+        remove_proto_file(folder, f"{CHARTS_FOLDER}/{name}{CHART_SUFFIX}", expect, config)
+    except NebulaError as error:
+        if origin not in SELF_RECORDING_ORIGINS:
+            record_activity(CHART_REMOVE_ACTION, proto, None, origin, str(error), config, chart=name)
+        raise
+    if origin not in SELF_RECORDING_ORIGINS:
+        record_activity(CHART_REMOVE_ACTION, proto, None, origin, None, config, chart=name)
+    print(f"Removed {path}, not committed: git keeps it in its history if it was committed")
 
 
 # The Blueprint of a Proto (ADR 0033): nebula.blueprint.yml at the root of its repository, what another Nebula needs to
@@ -9387,7 +9504,8 @@ def parse_arguments():
     pulse_show_parser.add_argument("id", help="as nebula pulse list gives it")
     pulse_show_parser.add_argument("--json", action="store_true", help="print it in JSON: format below")
     chart = commands.add_parser(
-        "chart", help="list, show and write the Charts of a Proto, its drawings of Excalidraw (ADR 0034)",
+        "chart", help="list, show, write, rename and remove the Charts of a Proto, its drawings of Excalidraw "
+                      "(ADR 0034)",
         epilog=CHART_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     chart_actions = chart.add_subparsers(dest="action", required=True)
@@ -9413,6 +9531,27 @@ def parse_arguments():
     chart_write.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
                              help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
                                   "actions in Activity")
+    chart_rename = chart_actions.add_parser(
+        "rename", help="rename a Chart, its file, in the same folder; never committed",
+    )
+    chart_rename.add_argument("proto")
+    chart_rename.add_argument("name")
+    chart_rename.add_argument("new_name", metavar="new-name", help="1 to 63 lowercase letters, digits and dashes, as "
+                                                                   "the name of a Proto; never a name taken")
+    chart_remove = chart_actions.add_parser(
+        "remove", help="remove a Chart from the folder of its Proto; never committed",
+    )
+    chart_remove.add_argument("proto")
+    chart_remove.add_argument("name")
+    for chart_change in (chart_rename, chart_remove):
+        chart_change.add_argument(
+            "--expect", required=True, metavar="SHA256",
+            help="the SHA-256 of the Chart as it was read (nebula chart list --json): exit status 3 when it changed "
+                 "meanwhile, by the session maybe",
+        )
+        chart_change.add_argument("--origin", choices=ORIGINS, default=DEFAULT_ORIGIN,
+                                  help="who asks, as Activity notes it: default: cli; the Observatory writes its own "
+                                       "actions in Activity")
     guests = commands.add_parser("guests", help="write the state file of the Guests, for the Observatory")
     guests_actions = guests.add_subparsers(dest="action", required=True)
     guests_write_parser = guests_actions.add_parser(
@@ -9640,6 +9779,10 @@ def main():
             list_charts(arguments.proto, arguments.json, config)
         elif arguments.command == "chart" and arguments.action == "show":
             show_chart(arguments.proto, arguments.name, arguments.json, config)
+        elif arguments.command == "chart" and arguments.action == "rename":
+            rename_chart(arguments.proto, arguments.name, arguments.new_name, arguments.expect, arguments.origin, config)
+        elif arguments.command == "chart" and arguments.action == "remove":
+            remove_chart(arguments.proto, arguments.name, arguments.expect, arguments.origin, config)
         elif arguments.command == "chart":
             write_chart(arguments.proto, arguments.name, sys.stdin.read(), arguments.expect, arguments.origin, config)
         elif arguments.command == "guests":

@@ -2898,7 +2898,7 @@ class NebulaCliTest(unittest.TestCase):
         db = sqlite3.connect(self.activity)
         db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
                    "action TEXT NOT NULL, proto TEXT, service TEXT, result TEXT NOT NULL, error TEXT, origin TEXT, "
-                   "reason TEXT, variable TEXT, chart TEXT)")
+                   "reason TEXT, variable TEXT, chart TEXT, renamed TEXT)")
         db.commit()
         db.close()
 
@@ -8746,6 +8746,143 @@ class NebulaCliTest(unittest.TestCase):
         result = self.chart("write", "shop", "flow", "--expect", "none", "--origin", "observatory", input=self.CHART)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.chart_entries(), [])
+
+    def rename_entries(self):
+        db = sqlite3.connect(self.activity)
+        rows = db.execute("SELECT action, proto, origin, result, chart, renamed FROM activity ORDER BY id").fetchall()
+        db.close()
+        return rows
+
+    def test_chart_rename_and_remove_go_through_a_container_with_expect_and_are_in_activity(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+        self.assertEqual(self.chart("write", "shop", "flow", "--expect", "none", "--origin", "observatory",
+                                    input=self.CHART).returncode, 0)
+        charts = folder / ".nebula/charts"
+        path = charts / "flow.excalidraw"
+        path.chmod(0o640)
+        read = self.sha256(path)
+        before = len([call for call in self.calls() if call.startswith("docker run")])
+        result = self.chart("rename", "shop", "flow", "architecture", "--expect", read)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        self.assertFalse(path.exists())
+        renamed = charts / "architecture.excalidraw"
+        self.assertEqual(renamed.read_text(), self.CHART)
+        self.assertEqual(renamed.stat().st_mode & 0o777, 0o640)
+        writes = [call for call in self.calls() if call.startswith("docker run")][before:]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("--network none", writes[0])
+        self.assertIn(f"--volume {folder}:{folder}", writes[0])
+        self.assertEqual([chart["name"] for chart in self.charts_listed()["charts"]], ["architecture"])
+        result = self.chart("remove", "shop", "architecture", "--expect", read)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not committed", result.stdout)
+        self.assertFalse(renamed.exists())
+        self.assertEqual(self.charts_listed()["charts"], [])
+        # Never kept out of git, never committed.
+        self.assertFalse((folder / ".git/info/exclude").exists() and
+                         "charts" in (folder / ".git/info/exclude").read_text())
+        self.assertNotEqual(subprocess.run(["git", "-C", str(folder), "log"], capture_output=True).returncode, 0)
+        self.assertEqual(self.rename_entries(), [("chart-rename", "shop", "cli", "succeeded", "flow", "architecture"),
+                                                 ("chart-remove", "shop", "cli", "succeeded", "architecture", None)])
+
+    def test_chart_rename_and_remove_refuse_a_changed_chart_a_taken_name_a_bad_name_and_a_link(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        for name in ("flow", "taken"):
+            self.assertEqual(self.chart("write", "shop", name, "--expect", "none", "--origin", "observatory",
+                                        input=self.CHART).returncode, 0)
+        charts = folder / ".nebula/charts"
+        path = charts / "flow.excalidraw"
+        read = self.sha256(path)
+        # Changed since read, by the session maybe: exit status 3, nothing renamed nor removed.
+        session = self.CHART.replace("box", "drawn-by-the-session")
+        path.write_text(session)
+        for result in (self.chart("rename", "shop", "flow", "other", "--expect", read),
+                       self.chart("remove", "shop", "flow", "--expect", read)):
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("changed since it was read", result.stderr)
+        self.assertEqual(path.read_text(), session)
+        self.assertFalse((charts / "other.excalidraw").exists())
+        # Changed between the read of nebula and the container: the container checks it again.
+        fake_run = self.root / "bin/fake-docker-run"
+        real = fake_run.read_text()
+        fake_run.write_text(real.replace("if host:\n", f"if host:\n    open({str(path)!r}, 'a').write(' ')\n", 1))
+        for args in (("rename", "shop", "flow", "other"), ("remove", "shop", "flow")):
+            result = self.chart(*args, "--expect", self.sha256(path))
+            self.assertEqual(result.returncode, 3, result.stderr)
+        fake_run.write_text(real)
+        self.assertEqual(path.read_text(), session + "  ")
+        self.assertFalse((charts / "other.excalidraw").exists())
+        read = self.sha256(path)
+        # A name taken is never replaced, even when it appears after the checks of nebula.
+        result = self.chart("rename", "shop", "flow", "taken", "--expect", read)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("shop has a Chart named 'taken' already", result.stderr)
+        result = subprocess.run(["sh", "-ec", self.cli_script("RENAME_PROTO_FILE_SCRIPT"), "sh", str(folder),
+                                 ".nebula/charts/flow.excalidraw", read, ".nebula/charts/taken.excalidraw"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual((charts / "taken.excalidraw").read_text(), self.CHART)
+        self.assertEqual(path.read_text(), session + "  ")
+        result = self.chart("rename", "shop", "flow", "flow", "--expect", read)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("named so already", result.stderr)
+        for name in ("Flow", "a_b", "-x", "x" * 64):
+            with self.subTest(name=name):
+                result = self.chart("rename", "shop", "--expect", read, "--", "flow", name)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"invalid name of Chart '{name}'", result.stderr)
+                result = self.chart("remove", "shop", "--expect", read, "--", name)
+                self.assertIn(f"invalid name of Chart '{name}'", result.stderr)
+        for result in (self.chart("remove", "shop", "missing", "--expect", read),
+                       self.chart("rename", "shop", "missing", "other", "--expect", read)):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("shop has no Chart named 'missing'", result.stderr)
+        result = self.chart("remove", "shop", "flow", "--expect", "none")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is no SHA-256", result.stderr)
+        # A link, the Chart, the new name or a folder of theirs, is refused: its target stays as it is.
+        (self.root / "elsewhere.excalidraw").write_text(self.CHART)
+        (charts / "linked.excalidraw").symlink_to(self.root / "elsewhere.excalidraw")
+        elsewhere = self.sha256(self.root / "elsewhere.excalidraw")
+        for result in (self.chart("remove", "shop", "linked", "--expect", elsewhere),
+                       self.chart("rename", "shop", "linked", "other", "--expect", elsewhere),
+                       self.chart("rename", "shop", "flow", "linked", "--expect", read)):
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("symbolic link", result.stderr)
+        self.assertTrue((charts / "linked.excalidraw").is_symlink())
+        self.assertEqual((self.root / "elsewhere.excalidraw").read_text(), self.CHART)
+        for script in ("REMOVE_PROTO_FILE_SCRIPT", "RENAME_PROTO_FILE_SCRIPT"):
+            with self.subTest(script=script):
+                result = subprocess.run(["sh", "-ec", self.cli_script(script), "sh", str(folder),
+                                         ".nebula/charts/linked.excalidraw", elsewhere,
+                                         ".nebula/charts/other.excalidraw"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("not a plain file", result.stderr)
+        self.assertTrue((charts / "linked.excalidraw").is_symlink())
+        self.assertEqual(path.read_text(), session + "  ")
+        self.assertEqual({entry[:4] for entry in self.rename_entries()},
+                         {("chart-rename", "shop", "cli", "failed"), ("chart-remove", "shop", "cli", "failed")})
+
+    def test_chart_rename_and_remove_an_unreadable_chart_its_content_as_it_is(self):
+        self.open_activity()
+        folder = self.add_proto("shop")
+        charts = folder / ".nebula/charts"
+        charts.mkdir(parents=True)
+        conflicted = "{\n<<<<<<< HEAD\n}\n"
+        (charts / "merged.excalidraw").write_text(conflicted)
+        read = self.sha256(charts / "merged.excalidraw")
+        result = self.chart("rename", "shop", "merged", "broken", "--expect", read, "--origin", "observatory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((charts / "broken.excalidraw").read_text(), conflicted)
+        result = self.chart("remove", "shop", "broken", "--expect", read, "--origin", "observatory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(charts.iterdir()), [])
+        # The Observatory writes its own actions in Activity.
+        self.assertEqual(self.rename_entries(), [])
 
     # --- proto blueprint: the Blueprint of a Proto (ADR 0033) -------------------
 

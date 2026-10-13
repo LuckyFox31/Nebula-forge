@@ -1544,6 +1544,8 @@ class Commands(CommandsTest):
             (("volume", "delete", "blog_data"), "docker compose down"),
             (("chart", "list", "shop", "--json"), "the Charts are managed from the Observatory alone"),
             (("chart", "write", "shop", "flow", "--expect", "none"), "reads and writes the files of .nebula/charts"),
+            (("chart", "rename", "shop", "flow", "other", "--expect", "0" * 64), "the Charts are managed"),
+            (("chart", "remove", "shop", "flow", "--expect", "0" * 64), "the Charts are managed"),
             (("activity", "record", "--action", "start"), "nebula offers nothing else here"),
             (("proto", "rename", "shop", "evil"), "nebula offers nothing else here"),
         ):
@@ -1552,7 +1554,7 @@ class Commands(CommandsTest):
                                                                       "proto show, start, stop, restart, expose, unexpose, "
                                                                       "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 22)
+        self.assertEqual(len(self.activity_entries()), 24)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
@@ -1776,6 +1778,8 @@ class CodeServerCommands(CommandsTest):
                                   proto="shop+code-server", says=["the variables of a Proto"])
         self.assertCommandRefused("chart", "show", "shop", "flow", proto="shop+code-server",
                                   says=["the Charts are managed from the Observatory alone"])
+        self.assertCommandRefused("chart", "remove", "shop", "flow", "--expect", "0" * 64, proto="shop+code-server",
+                                  says=["the Charts are managed from the Observatory alone"])
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "code-server", "failed")})
 
@@ -1873,12 +1877,14 @@ class NurseryCommands(CommandsTest):
             (("docker", "clean"), "the Observatory"),
             (("volume", "list"), "the Observatory"),
             (("chart", "list", "shop"), "the Charts are managed from the Observatory alone"),
+            (("chart", "rename", "shop", "flow", "other", "--expect", "0" * 64), "the Charts are managed"),
+            (("chart", "remove", "shop", "flow", "--expect", "0" * 64), "the Charts are managed"),
             (("activity", "record"), "nebula offers nothing else here"),
         ):
             with self.subTest(arguments=arguments):
                 message = self.assertNurseryRefused(*arguments, says=[says])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 18)
+        self.assertEqual(len(self.activity_entries()), 20)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
@@ -1957,12 +1963,14 @@ class PulseCommands(CommandsTest):
         for arguments in (("github", "token"), ("proto", "show", "shop"), ("proto", "expose", "shop", "web"),
                           ("privileged", "request", "shop", "--reason", "Docker in Docker"), ("pulsar", "list"),
                           ("proto", "create", "notes"), ("proto", "env", "show", "shop"),
-                          ("chart", "write", "shop", "flow", "--expect", "none")):
+                          ("chart", "write", "shop", "flow", "--expect", "none"),
+                          ("chart", "rename", "shop", "flow", "other", "--expect", "0" * 64),
+                          ("chart", "remove", "shop", "flow", "--expect", "0" * 64)):
             with self.subTest(arguments=arguments):
                 self.assertCommandRefused(*arguments, proto="shop.nightly",
                                           says=["refused in the Pulse shop.nightly", "runner of Nebula alone"])
         entries = self.activity_entries()
-        self.assertEqual(len(entries), 8)
+        self.assertEqual(len(entries), 10)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
