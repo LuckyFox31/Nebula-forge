@@ -16,6 +16,7 @@ import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
+import type { Chart, ChartList } from "../shared/charts.ts";
 import { declaredButUnset, type ProtoBlueprint, undeclared } from "../shared/blueprint.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstallPlan, InstallResult, RepositoryList, SelectionCheck } from "../shared/repositories.ts";
@@ -296,6 +297,32 @@ describe("demo nebula CLI", () => {
 
     const shop = (await json<{ mcp: McpConfig }>("/api/configurations/protos/shop/mcp")).mcp;
     expect(shop).toMatchObject({ level: "proto", proto: "shop", committed: false });
+  });
+
+  it("lists the Charts of a Proto, opens a readable one, refuses an unreadable one, and creates and saves them", async () => {
+    const { charts } = await json<{ charts: ChartList }>("/api/protos/shop/charts");
+    expect(charts.charts.map((chart) => [chart.name, chart.status])).toEqual([
+      ["architecture", "readable"],
+      ["checkout", "readable"],
+      ["legacy-flow", "unreadable"],
+    ]);
+    const { chart } = await json<{ chart: Chart }>("/api/protos/shop/charts/architecture");
+    expect((JSON.parse(chart.content) as { elements: unknown[] }).elements.length).toBeGreaterThan(3);
+    expect(chart.sha256).toBe(charts.charts[0]!.sha256);
+    const unreadable = await request("/api/protos/shop/charts/legacy-flow");
+    expect(unreadable.status).toBe(502);
+    expect(await unreadable.json()).toMatchObject({ unreadable: true, line: 3 });
+    const created = await request("/api/protos/shop/charts", { method: "POST", body: { name: "notes" } });
+    expect(created.status).toBe(200);
+    const { sha256 } = (await created.json()) as { sha256: string };
+    expect((await request("/api/protos/shop/charts", { method: "POST", body: { name: "notes" } })).status).toBe(502);
+    const content = chart.content.replace("Browser", "Phone");
+    const saved = await request("/api/protos/shop/charts/notes", { method: "POST", body: { content, expect: sha256 } });
+    expect(saved.status).toBe(200);
+    const stale = await request("/api/protos/shop/charts/notes", { method: "POST", body: { content, expect: sha256 } });
+    expect(await stale.json()).toMatchObject({ changed: true });
+    expect((await json<{ chart: Chart }>("/api/protos/shop/charts/notes")).chart.content).toBe(content);
+    expect((await json<{ charts: ChartList }>("/api/protos/blog/charts")).charts.charts).toEqual([]);
   });
 
   it("gives the variables of a Proto without their values, reveals one, and sets, generates and removes them", async () => {

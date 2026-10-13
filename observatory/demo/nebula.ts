@@ -4,6 +4,7 @@
 // with the same JSON and refusals as the real CLI (demo/cli.ts), and its actions take a moment
 // (NEBULA_DEMO_DELAY_MS, 800 ms by default), to show them running.
 import { setTimeout as sleep } from "node:timers/promises";
+import { type UnreadableChart, unreadableMessage } from "./charts.ts";
 import { DemoError, readsOnly, runDemoCommand } from "./cli.ts";
 import { readDemoState, unshareDemoProto, updateDemoState, writeDemoGuests } from "./state.ts";
 
@@ -26,6 +27,7 @@ try {
     const reads =
       (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) ||
       (args[0] === "proto" && args[1] === "env" && args[2] === "set") ||
+      (args[0] === "chart" && args[1] === "write") ||
       (args[0] === "proto" && args[1] === "blueprint" && args[2] === "declare" && args.includes("--mode=default")) ||
       (args[0] === "proto" && args[1] === "install" && (args.includes("--accept") || args.includes("--check")));
     if (reads) for await (const chunk of process.stdin) input += chunk;
@@ -35,6 +37,11 @@ try {
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
+    // An unreadable Chart is printed all the same, then refused with the exit status 8, as on Nebula.
+    if (args[0] === "chart" && args[1] === "show" && (JSON.parse(output) as { status: string }).status === "unreadable") {
+      console.error(`nebula: error: ${unreadableMessage(JSON.parse(output) as UnreadableChart)}`);
+      process.exit(8);
+    }
     // A step of an installation failed: its result is printed all the same, with the exit status 7, as on Nebula.
     if (args[0] === "proto" && args[1] === "install" && args.includes("--accept") && !(JSON.parse(output) as { complete: boolean }).complete) {
       const name = args[args.length - 1]!;

@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { type Chart, CHART_NAME, CHART_UNREADABLE_STATUS, type ChartList, type ChartSummary } from "../shared/charts.ts";
+import { DemoError } from "./errors.ts";
+import type { DemoState } from "./state.ts";
+
+// The Charts of the Protos of the demo (ADR 0034), as nebula chart lists, shows and writes them: the content of each
+// file of .nebula/charts, with the same checks and refusals.
+
+/** The Charts of each Proto that has some: their content by name, as the files hold it. */
+export type DemoCharts = Record<string, Record<string, string>>;
+
+/** An element of Excalidraw, with the fields it writes for each. */
+function element(id: string, type: string, x: number, y: number, width: number, height: number, fields: Record<string, unknown> = {}) {
+  return {
+    id,
+    type,
+    x,
+    y,
+    width,
+    height,
+    angle: 0,
+    strokeColor: "#1e1e1e",
+    backgroundColor: "transparent",
+    fillStyle: "solid",
+    strokeWidth: 2,
+    strokeStyle: "solid",
+    roughness: 1,
+    opacity: 100,
+    groupIds: [],
+    frameId: null,
+    roundness: type === "rectangle" ? { type: 3 } : null,
+    seed: id.length * 7919,
+    version: 1,
+    versionNonce: id.length * 104729,
+    isDeleted: false,
+    boundElements: null,
+    updated: 1,
+    link: null,
+    locked: false,
+    ...fields,
+  };
+}
+
+/** A box with its label in it. */
+function box(id: string, x: number, y: number, label: string, backgroundColor: string) {
+  return [
+    element(id, "rectangle", x, y, 180, 80, { backgroundColor, boundElements: [{ type: "text", id: `${id}-label` }] }),
+    element(`${id}-label`, "text", x + 10, y + 27, 160, 25, {
+      text: label,
+      originalText: label,
+      fontSize: 20,
+      fontFamily: 5,
+      textAlign: "center",
+      verticalAlign: "middle",
+      containerId: id,
+      lineHeight: 1.25,
+      autoResize: true,
+    }),
+  ];
+}
+
+/** An arrow from one point to another. */
+function arrow(id: string, x: number, y: number, dx: number, dy: number) {
+  return element(id, "arrow", x, y, Math.abs(dx), Math.abs(dy), {
+    points: [
+      [0, 0],
+      [dx, dy],
+    ],
+    startArrowhead: null,
+    endArrowhead: "arrow",
+    lastCommittedPoint: null,
+    startBinding: null,
+    endBinding: null,
+    elbowed: false,
+  });
+}
+
+/** A file of Excalidraw holding these elements. */
+function excalidraw(elements: unknown[]): string {
+  return `${JSON.stringify({ type: "excalidraw", version: 2, source: "https://excalidraw.com", elements, appState: { gridSize: 20, viewBackgroundColor: "#ffffff" }, files: {} }, null, 2)}\n`;
+}
+
+/** The Charts the demo starts with: the architecture of shop, its checkout flow, and one left unreadable by a merge. */
+export function seedCharts(): DemoCharts {
+  return {
+    shop: {
+      architecture: excalidraw([
+        ...box("browser", 40, 40, "Browser", "#a5d8ff"),
+        ...box("web", 320, 40, "web (Next.js)", "#b2f2bb"),
+        ...box("api", 320, 200, "api (Node)", "#ffec99"),
+        ...box("db", 600, 200, "db (Postgres)", "#eebefa"),
+        arrow("browser-web", 220, 80, 100, 0),
+        arrow("web-api", 410, 120, 0, 80),
+        arrow("api-db", 500, 240, 100, 0),
+      ]),
+      checkout: excalidraw([
+        ...box("cart", 40, 40, "Cart", "#ffd8a8"),
+        ...box("payment", 300, 40, "Payment", "#ffc9c9"),
+        ...box("receipt", 560, 40, "Receipt", "#c3fae8"),
+        arrow("cart-payment", 220, 80, 80, 0),
+        arrow("payment-receipt", 480, 80, 80, 0),
+      ]),
+      "legacy-flow": '{\n  "type": "excalidraw",\n<<<<<<< HEAD\n  "elements": [],\n=======\n  "elements": [{"id": "old"}],\n>>>>>>> origin/main\n  "appState": {}\n}\n',
+    },
+  };
+}
+
+function digest(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+function folderOf(proto: string): string {
+  return `/home/dev/protos/${proto}/.nebula/charts`;
+}
+
+/** Why a content is no file of Excalidraw, with its line when known, as the CLI tells it; null when it is one. */
+function chartProblem(content: string): { error: string; line: number | null } | null {
+  const lines = content.split("\n");
+  const marker = lines.findIndex((line) => /^(?:<{7}|={7}|>{7})(?:\s|$)/.test(line));
+  if (marker >= 0) return { error: "it holds conflict markers of git: merge its two sides, or keep one", line: marker + 1 };
+  let document: unknown;
+  try {
+    document = JSON.parse(content);
+  } catch (error) {
+    return { error: `invalid JSON: ${(error as Error).message}`, line: null };
+  }
+  if (typeof document !== "object" || document === null || (document as { type?: unknown }).type !== "excalidraw") {
+    return { error: 'it is no file of Excalidraw: its JSON has no "type": "excalidraw"', line: null };
+  }
+  const elements = (document as { elements?: unknown }).elements;
+  if (elements !== undefined && !Array.isArray(elements)) return { error: 'its "elements" are not a list', line: null };
+  return null;
+}
+
+function summary(name: string, content: string): ChartSummary {
+  const problem = chartProblem(content);
+  return {
+    name,
+    sha256: digest(content),
+    size: Buffer.byteLength(content),
+    status: problem === null ? "readable" : "unreadable",
+    error: problem?.error ?? null,
+    line: problem?.line ?? null,
+  };
+}
+
+function checkName(name: string) {
+  if (!CHART_NAME.test(name)) {
+    throw new DemoError(`invalid name of Chart '${name}': use 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit`);
+  }
+}
+
+/** The Charts of a Proto, as nebula chart list --json prints them, by name. */
+export function listCharts(state: DemoState, proto: string): ChartList {
+  const charts = state.charts?.[proto] ?? {};
+  return {
+    proto,
+    folder: folderOf(proto),
+    charts: Object.keys(charts)
+      .sort()
+      .map((name) => summary(name, charts[name]!)),
+  };
+}
+
+/** An unreadable Chart, as nebula chart show --json prints it before it fails with the exit status 8. */
+export interface UnreadableChart extends Omit<ChartSummary, "status"> {
+  proto: string;
+  path: string;
+  status: "unreadable";
+}
+
+/** A Chart, as nebula chart show --json prints it; for an unreadable one, the demo CLI fails after it (unreadableMessage). */
+export function showChart(state: DemoState, proto: string, name: string): Chart | UnreadableChart {
+  checkName(name);
+  const content = state.charts?.[proto]?.[name];
+  if (content === undefined) throw new DemoError(`${proto} has no Chart named '${name}': see nebula chart list ${proto}`);
+  const { status, ...fields } = summary(name, content);
+  const path = `${folderOf(proto)}/${name}.excalidraw`;
+  if (status === "unreadable") return { proto, path, ...fields, status };
+  return { proto, path, name, sha256: fields.sha256, size: fields.size, status, content };
+}
+
+/** The message nebula chart show fails with on an unreadable Chart. */
+export function unreadableMessage({ path, error, line }: UnreadableChart): string {
+  const where = line === null ? "" : ` (line ${line})`;
+  return `${path} is unreadable: ${error}${where}. nebula neither opens nor replaces it: repair it in the folder of the Proto, or ask its session`;
+}
+
+/**
+ * Writes a Chart as nebula chart write does: none creates it, refused when its name is taken; status 3 when it changed
+ * since it was read; never over an unreadable one (status 8).
+ */
+export function writeChart(state: DemoState, proto: string, name: string, expected: string, content: string): string {
+  checkName(name);
+  const problem = chartProblem(content);
+  if (problem !== null) throw new DemoError(`the content read on stdin is no Chart: ${problem.error}`);
+  state.charts ??= {};
+  const charts = (state.charts[proto] ??= {});
+  const current = charts[name];
+  const path = `${folderOf(proto)}/${name}.excalidraw`;
+  if (expected === "none" && current !== undefined) throw new DemoError(`${proto} has a Chart named '${name}' already: choose another name`);
+  if ((current === undefined ? "none" : digest(current)) !== expected) {
+    throw new DemoError(`${path} changed since it was read, by the session of ${proto} maybe: read it again`, 3);
+  }
+  if (current !== undefined && chartProblem(current) !== null) {
+    throw new DemoError(`${path} is unreadable: nebula neither opens nor replaces it`, CHART_UNREADABLE_STATUS);
+  }
+  charts[name] = content;
+  return `${expected === "none" ? "Created" : "Wrote"} ${path}, not committed\n`;
+}
+
+/** Forgets the Charts of a deleted Proto: they were files of its folder. */
+export function forgetProtoCharts(state: DemoState, proto: string) {
+  delete state.charts?.[proto];
+}
