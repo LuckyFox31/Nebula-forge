@@ -1,0 +1,135 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { I18nT, useI18n } from "vue-i18n";
+import { RouterLink } from "vue-router";
+import { ArrowRight, MemoryStick, ShieldQuestion, TriangleAlert, UserX } from "@lucide/vue";
+import type { PulseSummary } from "../../../shared/pulsars";
+import type { Guest } from "../../../shared/guests";
+import { CellGauge, ListRow } from "@/components/equinox";
+import { Button } from "@/components/ui/button";
+import { formatBytes, formatClock, formatList, formatMoment, formatRelative } from "@/lib/format";
+import type { InboxItem } from "@/lib/sky";
+
+// One item of the Inbox as a row of Equinox: its icon in the tone of its kind, what waits in one line
+// with its subject in bold, the facts under it, its age, and the one action that answers it. Review
+// and Raise ceiling lead to the page of the Proto, where the request is decided and the ceiling set;
+// See report and Extend open their panel in place (InboxList holds them).
+const props = defineProps<{ item: InboxItem; now: number }>();
+const emit = defineEmits<{ report: [pulse: PulseSummary]; extend: [guest: Guest] }>();
+const { t } = useI18n();
+
+/** The icon and its tone, by kind: bad for what broke, warn for what is about to, the accent for a request. */
+const LOOK = {
+  "memory-killed": { icon: MemoryStick, tone: "bad" },
+  "privilege-request": { icon: ShieldQuestion, tone: "highlight" },
+  "memory-near": { icon: MemoryStick, tone: "warn" },
+  "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
+  "guest-lost": { icon: UserX, tone: "mute" },
+} as const;
+const look = computed(() => LOOK[props.item.kind]);
+
+/** Why the last Pulse of a failing Pulsar failed, in a few words. */
+const why = computed(() => {
+  if (props.item.kind !== "pulsar-failing") return "";
+  const { last, proto } = props.item;
+  if (last.status === "timeout") return t("inbox.pulsarFailing.timeout", { proto });
+  if (last.exit_code !== null) return t("inbox.pulsarFailing.exit", { proto, code: last.exit_code });
+  return t("inbox.pulsarFailing.failed", { proto });
+});
+
+/** Its age: how long it waits; the hour of the last failure of a Pulsar; now, or the last 24 hours, without a start. */
+const age = computed(() => {
+  const item = props.item;
+  if (item.kind === "memory-killed") return t("inbox.last24h");
+  if (item.since === null) return t("inbox.now");
+  if (item.kind === "pulsar-failing") return formatClock(item.since);
+  return formatRelative(item.since, props.now);
+});
+</script>
+
+<template>
+  <ListRow :tone="look.tone">
+    <template #icon><component :is="look.icon" stroke-width="1.75" /></template>
+
+    <template v-if="item.kind === 'privilege-request'">
+      <I18nT keypath="inbox.privilege.title" scope="global">
+        <template #proto><b>{{ item.proto }}</b></template>
+      </I18nT>
+    </template>
+    <template v-else-if="item.kind === 'memory-near'">
+      <I18nT keypath="inbox.memoryNear.title" scope="global">
+        <template #proto><b>{{ item.proto }}</b></template>
+        <template #used>{{ formatBytes(item.used) }}</template>
+        <template #limit>{{ formatBytes(item.limit) }}</template>
+      </I18nT>
+    </template>
+    <template v-else-if="item.kind === 'memory-killed'">
+      <I18nT keypath="inbox.memoryKilled.title" scope="global" :plural="item.kills">
+        <template #proto><b>{{ item.proto }}</b></template>
+        <template #count>{{ item.kills }}</template>
+      </I18nT>
+    </template>
+    <template v-else-if="item.kind === 'pulsar-failing'">
+      <I18nT keypath="inbox.pulsarFailing.title" scope="global" :plural="item.failures">
+        <template #pulsar><b>{{ item.pulsar }}</b></template>
+        <template #count>{{ item.failures }}</template>
+      </I18nT>
+    </template>
+    <template v-else>
+      <I18nT keypath="inbox.guestLost.title" scope="global">
+        <template #email><b class="wrap-anywhere">{{ item.guest.email }}</b></template>
+      </I18nT>
+    </template>
+
+    <template #description>
+      <template v-if="item.kind === 'privilege-request'">
+        <span class="wrap-anywhere">{{ t("inbox.privilege.reason", { reason: item.request.reason }) }}</span>
+        · {{ t(`activity.origins.${item.request.origin}`) }}
+      </template>
+      <span v-else-if="item.kind === 'memory-near'" class="mt-1 flex">
+        <CellGauge :value="item.used" :max="item.limit" :label="t('inbox.memoryNear.gauge', { used: formatBytes(item.used), limit: formatBytes(item.limit) })" />
+      </span>
+      <template v-else-if="item.kind === 'memory-killed'">
+        {{
+          item.used !== null && item.limit !== null
+            ? t("inbox.memoryKilled.using", { used: formatBytes(item.used), limit: formatBytes(item.limit) })
+            : t("inbox.memoryKilled.description")
+        }}
+      </template>
+      <template v-else-if="item.kind === 'pulsar-failing'">{{ why }}</template>
+      <template v-else>{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
+    </template>
+
+    <template #meta>
+      <time v-if="item.since !== null" :datetime="new Date(item.since).toISOString()" :title="formatMoment(item.since)">{{ age }}</time>
+      <span v-else>{{ age }}</span>
+    </template>
+
+    <template #actions>
+      <Button v-if="item.kind === 'privilege-request'" as-child size="sm" class="max-md:h-11">
+        <RouterLink :to="{ name: 'proto', params: { name: item.proto } }" :aria-label="t('inbox.privilege.reviewOne', { proto: item.proto })">
+          {{ t("inbox.privilege.review") }}
+          <ArrowRight aria-hidden="true" />
+        </RouterLink>
+      </Button>
+      <Button v-else-if="item.kind === 'memory-near' || item.kind === 'memory-killed'" as-child variant="outline" size="sm" class="max-md:h-11">
+        <RouterLink :to="{ name: 'proto', params: { name: item.proto } }" :aria-label="t('inbox.raiseOne', { proto: item.proto })">
+          {{ t("inbox.raise") }}
+        </RouterLink>
+      </Button>
+      <Button
+        v-else-if="item.kind === 'pulsar-failing'"
+        variant="outline"
+        size="sm"
+        class="max-md:h-11"
+        :aria-label="t('inbox.pulsarFailing.reportOne', { pulsar: item.pulsar, proto: item.proto })"
+        @click="emit('report', item.last)"
+      >
+        {{ t("inbox.pulsarFailing.report") }}
+      </Button>
+      <Button v-else variant="outline" size="sm" class="max-md:h-11" :aria-label="t('inbox.guestLost.extendOne', { email: item.guest.email })" @click="emit('extend', item.guest)">
+        {{ t("inbox.guestLost.extend") }}
+      </Button>
+    </template>
+  </ListRow>
+</template>

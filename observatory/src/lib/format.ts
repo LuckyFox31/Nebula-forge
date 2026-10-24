@@ -30,6 +30,11 @@ export function formatPercent(share: number): string {
   return new Intl.NumberFormat(currentLocale(), { style: "percent", maximumFractionDigits: share < 0.1 ? 1 : 0 }).format(share);
 }
 
+/** Names in a sentence: "shop and blog", "shop et blog". */
+export function formatList(names: string[]): string {
+  return new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(names);
+}
+
 /** A whole number: 1,234 or 1 234. */
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat(currentLocale()).format(value);
@@ -65,6 +70,26 @@ export function formatRelative(at: number, now = Date.now()): string {
     value = Math.round(value / size);
   }
   return format.format(value, "year");
+}
+
+/**
+ * A span of time in seconds, in its largest whole unit: "12 days", "5 hours", "3 minutes" (long, in a
+ * sentence: how long the server has been running), or "12 d", "5 hr", "3 min" (short, a figure).
+ */
+export function formatSpan(seconds: number, display: "long" | "short" = "long"): string {
+  const steps: [string, number][] = [
+    ["day", 86_400],
+    ["hour", 3600],
+    ["minute", 60],
+  ];
+  for (const [name, size] of steps) {
+    if (seconds >= size) {
+      return new Intl.NumberFormat(currentLocale(), { style: "unit", unit: name, unitDisplay: display, maximumFractionDigits: 0 }).format(
+        Math.floor(seconds / size),
+      );
+    }
+  }
+  return new Intl.NumberFormat(currentLocale(), { style: "unit", unit: "minute", unitDisplay: display }).format(Math.max(0, Math.ceil(seconds / 60)));
 }
 
 /** A duration in seconds: "42 s", "3 min 12 s". */

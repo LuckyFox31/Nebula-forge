@@ -31,6 +31,8 @@ export interface DemoState {
   nursery: { session: string; session_started: string | null };
   volumes: Volume[];
   clean: CleanEstimate;
+  /** The bytes the cleans of the demo freed since it started: taken off its disk; absent from a state of before. */
+  freed?: number;
   pulsars: DemoPulsar[];
   /** Whether all the Pulsars are paused. */
   paused: boolean;
@@ -52,6 +54,12 @@ export interface DemoState {
   repositories: DemoRepository[];
   /** The result of the installation of each Proto installed from its repository, while it keeps one. */
   installs: Record<string, InstallResult>;
+  /**
+   * When the last installation of each Proto ran, and its steps before it (null for a new one): nebula proto install
+   * --progress of the demo shows its steps end one after the other from then on (ticket #208); absent from a state of
+   * before.
+   */
+  installing?: Record<string, { at: number; before: InstallResult["steps"] | null }>;
   /** The Blueprint of each Proto that has one, as nebula proto blueprint shows it; absent from a state of before. */
   blueprints?: DemoBlueprints;
   /** The Charts of each Proto that has some, as nebula chart shows them; absent from a state of before. */

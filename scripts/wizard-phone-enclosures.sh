@@ -683,7 +683,7 @@ pause "Press Enter to continue"
 # ── code-server ──────────────────────────────────────────────────────────
 stage "Open code-server on $A"
 say "On your phone, WireGuard on, in the Observatory, on the page of $A:"
-step "open its ${BOLD}code-server${RESET}: the Observatory starts it in a container of $A;"
+step "tap ${BOLD}Open code${RESET}: the Observatory starts its code-server in a container of $A;"
 step "it opens on ${BOLD}https://code.$DOMAIN/$A/${RESET}: type the password of code-server;"
 step "in its terminal, run ${BOLD}ls $PROTOS_DIR${RESET}: it lists ${BOLD}$A${RESET} alone."
 note "It stops by itself once no Device is on it for a while; the Observatory stops it too."
@@ -700,7 +700,7 @@ pause "Press Enter to continue"
 
 # ── A claude Pulsar ──────────────────────────────────────────────────────
 stage "A claude Pulsar opens its draft pull request"
-say "On your phone, in the Observatory, on the page of $A, in its Pulsars, create a Pulsar:"
+say "On your phone, in the Observatory, on the page of $A, tab ${BOLD}Pulsars${RESET}, ${BOLD}New Pulsar${RESET}:"
 step "name: ${BOLD}$CLAUDE_PULSAR${RESET}, kind: ${BOLD}claude${RESET};"
 step "prompt: ${BOLD}$CLAUDE_PROMPT${RESET}"
 step "schedule: ${BOLD}yearly${RESET}; model: ${BOLD}sonnet${RESET}; ${BOLD}may modify${RESET}: on;"
@@ -837,8 +837,8 @@ until shown "$A" 'd["privileged_request"]["origin"] == "nursery"' >/dev/null; do
 done
 say ""
 say "On your phone, in the Observatory:"
-step "the request of $A shows, with its reason and its origin, the $NURSERY;"
-step "${BOLD}approve${RESET} it, and type the password of the Observatory;"
+step "the tab ${BOLD}Inbox${RESET} lists the request of $A, with its reason and its origin, the $NURSERY;"
+step "tap ${BOLD}Review${RESET}, then ${BOLD}approve${RESET} it, and type the password of the Observatory;"
 step "$A now bears the badge of a Privileged Proto."
 say ""
 pause "Press Enter once approved"

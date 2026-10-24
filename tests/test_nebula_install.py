@@ -395,10 +395,30 @@ class NebulaInstallTest(unittest.TestCase):
         # Its repository stays: installed again.
         self.assertEqual(self.install("shop").returncode, 0)
 
+    def test_progress_tells_the_installation_as_saved_after_each_step(self):
+        # None before an installation, nor for a name that is no Proto: and GitHub is never asked.
+        result = self.nebula("proto", "install", "shop", "--progress", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(json.loads(result.stdout))
+        self.assertIn("No installation of shop", self.nebula("proto", "install", "shop", "--progress").stdout)
+
+        self.add_repository("shop")
+        failed = self.install("shop", {}, FAKE_SYSTEMCTL_FAILS="Unit claude-rc@shop.service failed")
+        self.assertEqual(failed.returncode, INSTALL_INCOMPLETE_STATUS, failed.stderr)
+        calls = len(self.calls())
+        progress = self.nebula("proto", "install", "shop", "--progress", "--json")
+        self.assertEqual(progress.returncode, 0, progress.stderr)
+        self.assertEqual(json.loads(progress.stdout), json.loads(failed.stdout))
+        self.assertEqual(len(self.calls()), calls)
+        table = self.nebula("proto", "install", "shop", "--progress")
+        self.assertIn("session", table.stdout)
+        self.assertIn("failed", table.stdout)
+
     def test_retry_needs_accept(self):
-        result = self.nebula("proto", "install", "shop", "--plan", "--retry", "session")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("--retry goes with --accept", result.stderr)
+        for mode in ("--plan", "--progress"):
+            result = self.nebula("proto", "install", "shop", mode, "--retry", "session")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("--retry goes with --accept", result.stderr)
 
 
     # --- nebula proto install with a Blueprint (ticket #179) ------------------

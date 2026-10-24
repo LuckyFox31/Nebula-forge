@@ -577,6 +577,7 @@ export function install(state: DemoState, name: string, retry: string | undefine
   if (errors.memory_max_error) throw new DemoError(`memory_max of the selection: ${errors.memory_max_error}`);
   let result: InstallResult;
   let chosen: Set<string>;
+  let before: InstallResult["steps"] | null = null;
   const repository = findRepository(state, name);
   if (retry === undefined) {
     const [status, reason] = installability(state, name, repository.archived);
@@ -601,6 +602,7 @@ export function install(state: DemoState, name: string, retry: string | undefine
     }
     // A step added since: it waits as the others.
     saved.steps = INSTALL_STEPS.map((step) => saved.steps.find((each) => each.name === step) ?? { name: step, status: "pending", message: null, error: null });
+    before = structuredClone(saved.steps);
     result = saved;
     chosen = new Set([retry, ...saved.steps.filter((step) => step.status === "pending" || step.status === "skipped").map((step) => step.name)]);
   }
@@ -637,5 +639,50 @@ export function install(state: DemoState, name: string, retry: string | undefine
   const proto = state.protos.find((candidate) => candidate.name === name);
   if (proto) proto.session = status("session") === "done" ? "active" : "inactive";
   state.installs[name] = result;
+  state.installing = { ...state.installing, [name]: { at: now, before } };
   return result;
+}
+
+/**
+ * How long each step of an installation of the demo seems to take: the demo CLI waits as long for each step its
+ * installation ran before it prints the result, and --progress shows them end one after the other meanwhile. None when
+ * the actions of the demo take no time (NEBULA_DEMO_DELAY_MS=0, the tests), unless NEBULA_DEMO_STEP_MS says otherwise.
+ */
+export function demoStepMs(): number {
+  if (process.env.NEBULA_DEMO_STEP_MS !== undefined) return Number(process.env.NEBULA_DEMO_STEP_MS);
+  return process.env.NEBULA_DEMO_DELAY_MS === "0" ? 0 : 450;
+}
+
+/** The indexes of the steps the last installation of a Proto changed, in their order: those it ran. */
+function ranSteps(result: InstallResult, before: InstallResult["steps"] | null): number[] {
+  return result.steps.flatMap((step, index) => {
+    const was = before?.[index];
+    return !was || was.status !== step.status || was.message !== step.message || was.error !== step.error ? [index] : [];
+  });
+}
+
+/** How long the demo CLI waits after an installation of that Proto, so that --progress shows its steps end one by one. */
+export function installDuration(state: DemoState, name: string, stepMs: number): number {
+  const result = state.installs[name];
+  const running = state.installing?.[name];
+  return result && running ? ranSteps(result, running.before).length * stepMs : 0;
+}
+
+/**
+ * nebula proto install --progress --json of the demo: the installation as saved, its steps ending one after the other
+ * from the moment it ran, each stepMs; those not reached yet as they were before it (pending for a new one).
+ */
+export function installProgress(state: DemoState, name: string, now: number, stepMs: number): InstallResult | null {
+  const result = state.installs[name];
+  if (!result || !state.protos.some((proto) => proto.name === name)) return null;
+  const running = state.installing?.[name];
+  if (!running || stepMs <= 0) return result;
+  const ran = ranSteps(result, running.before);
+  const reached = Math.floor((now - running.at) / stepMs);
+  if (reached >= ran.length) return result;
+  const hidden = new Set(ran.slice(Math.max(reached, 0)));
+  const steps = result.steps.map((step, index) =>
+    hidden.has(index) ? (running.before?.[index] ?? { name: step.name, status: "pending" as const, message: null, error: null }) : step,
+  );
+  return { ...result, complete: false, steps };
 }

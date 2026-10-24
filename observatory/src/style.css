@@ -2,8 +2,14 @@
 @import "tw-animate-css";
 @import "vue-sonner/style.css";
 
-/* Geist, served by the Observatory itself (no CDN, CSP unchanged): the Latin alphabets only, enough
-   for English, French, Spanish and German. */
+/* The three typefaces of Equinox, served by the Observatory itself (no CDN, CSP unchanged): Outfit
+   for the titles and the figures, Geist for the text, Geist Mono for the labels and the values. The
+   Latin alphabets only, enough for English, French, Spanish and German, and only the weights the
+   mockup uses. */
+@import "@fontsource/outfit/latin-500.css";
+@import "@fontsource/outfit/latin-ext-500.css";
+@import "@fontsource/outfit/latin-600.css";
+@import "@fontsource/outfit/latin-ext-600.css";
 @import "@fontsource/geist/latin-400.css";
 @import "@fontsource/geist/latin-ext-400.css";
 @import "@fontsource/geist/latin-500.css";
@@ -12,112 +18,225 @@
 @import "@fontsource/geist/latin-ext-600.css";
 @import "@fontsource/geist-mono/latin-400.css";
 @import "@fontsource/geist-mono/latin-ext-400.css";
+@import "@fontsource/geist-mono/latin-500.css";
+@import "@fontsource/geist-mono/latin-ext-500.css";
 
 /* Dark when the html element has the class dark: set by the theme (auto follows the Device). */
 @custom-variant dark (&:is(.dark *));
 
 /*
- * The identity of Nebula (chosen at the checkpoint of #91): indigo, violet and cyan, in the style of
- * the tokens of shadcn-vue, redefined for the dark theme. A deep space sidebar in both themes, a
- * violet primary, and nebula gradients kept for the logo, the accents and the charts.
+ * The tokens of Equinox (style E of the mockup, spec #195), light here and dark under .dark. They are
+ * the only colours a page should name: the Tailwind utilities of the @theme block below are built on
+ * them (bg-bg, text-ink, text-mute, text-faint, border-line, bg-raise, bg-raise-2, bg-strong and
+ * text-on-strong, text-ok, text-warn, text-bad, text-highlight, text-link, bg-sky-1 to bg-sky-4,
+ * bg-sky-empty…).
+ *
+ * Every text colour reaches 4.5:1 on the page, the side bar and both raised surfaces, in both themes,
+ * and so does the text on the strong, warn and bad fills (test/contrast.test.ts reads this file to
+ * prove it). Where the mockup fell short in light (ok, warn and the highlight), the colour is
+ * darkened a little, its hue kept.
+ *
+ * The tokens of shadcn-vue (--background, --primary, --muted-foreground…) follow, mapped onto those of
+ * Equinox, so that every component and every page takes the identity without being rewritten.
  */
 :root {
-  --radius: 0.75rem;
+  /* Surfaces. */
+  --bg: #f6f4fb; /* the page */
+  --side: #efecf8; /* the side bar */
+  --raise: #ffffff; /* a raised surface: card, dialog, menu */
+  --raise-2: #f1eefa; /* raised once more: field, soft button, hover inside a card */
+  --nav-on: #e2ddf3; /* the selected entry of a navigation */
+  --nav-hover: #e9e5f8; /* an entry of a navigation under the pointer */
+  --select: #ffffff; /* the selected cell of a band (the sky of the overview) */
+  --scrim: rgb(20 17 46 / 0.35); /* behind a dialog or a sheet */
+
+  /* Text and lines. */
+  --ink: #14112e; /* the text */
+  --mute: #4e4970; /* text that steps back: descriptions, labels */
+  --faint: #5a5580; /* discreet text: ages, units, counters */
+  --line: #d9d4ec; /* every rule, border and outline */
+  --link: #4a3db8;
+
+  /* The strong surface (filled button, selected segment) and the text on it. */
+  --strong: #14112e;
+  --on-strong: #ffffff;
+
+  /* States: text, outlines and fills, the text on the fill, and -soft for the background of a note. */
+  --ok: #117953;
+  --warn: #9b5c00;
+  --on-warn: #ffffff;
+  --warn-soft: #fff4e0;
+  --bad: #b0213c;
+  --on-bad: #ffffff;
+  --bad-soft: #fce9ec;
+  --highlight: #6555df; /* the accent: a selected tab, the focus, a pending request */
+  --highlight-soft: #eeebfc;
+
+  /* The sky: four levels from low to high (bars, dots, gauges), and the empty cell. */
+  --sky-1: #d3ccf6;
+  --sky-2: #a99bf5;
+  --sky-3: #6a5ae0;
+  --sky-4: #2f2785;
+  --sky-empty: #e6e2f5;
+
+  /* The mark of Nebula: its gradient, the colours of the maintainer's logos (night to indigo). */
+  --logo-from: #121030;
+  --logo-to: #383296;
+
+  /* The card of the Nursery in the side bar. */
+  --nursery: radial-gradient(120% 90% at 0% 0%, #dcd5fb 0%, #ffffff 75%);
+
+  /* The three typefaces. */
+  --nebula-font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
   --nebula-font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --nebula-font-mono: "Geist Mono", ui-monospace, monospace;
 
-  --background: oklch(0.985 0.004 285);
-  --foreground: oklch(0.19 0.03 285);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.19 0.03 285);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.19 0.03 285);
-  --primary: oklch(0.52 0.22 288);
-  --primary-foreground: oklch(0.985 0.01 288);
-  --secondary: oklch(0.955 0.015 285);
-  --secondary-foreground: oklch(0.27 0.05 285);
-  --muted: oklch(0.955 0.012 285);
-  --muted-foreground: oklch(0.48 0.03 285);
-  --accent: oklch(0.94 0.03 288);
-  --accent-foreground: oklch(0.3 0.1 288);
-  --destructive: oklch(0.55 0.22 25);
-  --success: oklch(0.56 0.15 158);
-  --warning: oklch(0.66 0.16 65);
-  --border: oklch(0.91 0.012 285);
-  --input: oklch(0.89 0.015 285);
-  --ring: oklch(0.6 0.18 288);
-  --chart-1: oklch(0.56 0.22 290);
-  --chart-2: oklch(0.66 0.13 210);
-  --chart-3: oklch(0.5 0.19 265);
-  --chart-4: oklch(0.65 0.2 340);
-  --chart-5: oklch(0.6 0.14 180);
+  /* 12 px: buttons and fields (rounded-lg); cards and dialogs have their own (rounded-card, -dialog). */
+  --radius: 0.75rem;
 
-  --sidebar: oklch(0.2 0.06 280);
-  --sidebar-foreground: oklch(0.93 0.02 285);
-  --sidebar-primary: oklch(0.72 0.17 292);
-  --sidebar-primary-foreground: oklch(0.16 0.05 285);
-  --sidebar-accent: oklch(0.28 0.07 285);
-  --sidebar-accent-foreground: oklch(0.98 0.01 285);
-  --sidebar-border: oklch(0.3 0.06 285);
-  --sidebar-ring: oklch(0.7 0.17 292);
-  --sidebar-muted: oklch(0.72 0.04 285);
-
-  /* The nebula: logo, accents and charts only, with restraint. */
-  --nebula-from: oklch(0.55 0.24 290);
-  --nebula-via: oklch(0.58 0.2 265);
-  --nebula-to: oklch(0.72 0.14 205);
-  --glow: oklch(0.6 0.22 290 / 0.18);
-  --card-shadow: 0 1px 2px oklch(0.2 0.05 285 / 0.06), 0 4px 16px -8px oklch(0.3 0.1 285 / 0.12);
-  --stars: oklch(1 0 0 / 0.7);
+  --menu-shadow: 0 20px 50px rgb(10 8 30 / 0.18);
+  --dialog-shadow: 0 30px 80px rgb(10 8 30 / 0.25);
+  --stars: rgb(255 255 255 / 0.7);
 }
 
 .dark {
-  --background: oklch(0.155 0.025 282);
-  --foreground: oklch(0.95 0.012 285);
-  --card: oklch(0.195 0.03 282);
-  --card-foreground: oklch(0.95 0.012 285);
-  --popover: oklch(0.21 0.035 282);
-  --popover-foreground: oklch(0.95 0.012 285);
-  --primary: oklch(0.72 0.17 292);
-  --primary-foreground: oklch(0.17 0.05 285);
-  --secondary: oklch(0.26 0.035 282);
-  --secondary-foreground: oklch(0.95 0.012 285);
-  --muted: oklch(0.25 0.03 282);
-  --muted-foreground: oklch(0.72 0.03 285);
-  --accent: oklch(0.29 0.06 288);
-  --accent-foreground: oklch(0.96 0.02 288);
-  --destructive: oklch(0.68 0.19 22);
-  --success: oklch(0.72 0.15 158);
-  --warning: oklch(0.8 0.14 75);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 13%);
-  --ring: oklch(0.68 0.17 292);
-  --chart-1: oklch(0.7 0.19 292);
-  --chart-2: oklch(0.78 0.12 205);
-  --chart-3: oklch(0.64 0.18 265);
-  --chart-4: oklch(0.72 0.18 340);
-  --chart-5: oklch(0.74 0.12 175);
+  --bg: #0e0c22;
+  --side: #0e0c22;
+  --raise: #17143a;
+  --raise-2: #1d1944;
+  --nav-on: #1f1b4a;
+  --nav-hover: #1a1740;
+  --select: #1a1742;
+  --scrim: rgb(5 4 16 / 0.6);
 
-  --sidebar: oklch(0.13 0.03 282);
-  --sidebar-foreground: oklch(0.93 0.015 285);
-  --sidebar-accent: oklch(0.23 0.05 285);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-muted: oklch(0.68 0.03 285);
+  --ink: #f3f1ff;
+  --mute: #a8a3c7;
+  --faint: #9590bc;
+  --line: rgb(255 255 255 / 0.09);
+  --link: #c9c1ff;
 
-  --nebula-from: oklch(0.66 0.22 292);
-  --nebula-via: oklch(0.64 0.18 265);
-  --nebula-to: oklch(0.8 0.12 205);
-  --glow: oklch(0.7 0.2 292 / 0.22);
-  --card-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -12px oklch(0 0 0 / 0.5);
+  --strong: #f3f1ff;
+  --on-strong: #14112e;
+
+  --ok: #4fd1a5;
+  --warn: #f5b94a;
+  --on-warn: #1e1500;
+  --warn-soft: rgb(245 185 74 / 0.1);
+  --bad: #ff7a93;
+  --on-bad: #14112e;
+  --bad-soft: rgb(255 122 147 / 0.08);
+  --highlight: #8c7df5;
+  --highlight-soft: rgb(140 125 245 / 0.1);
+
+  --sky-1: #3b3487;
+  --sky-2: #5b4dd0;
+  --sky-3: #8e80f2;
+  --sky-4: #d6d0ff;
+  --sky-empty: #231f4b;
+
+  /* White to lavender, as on the maintainer's logos for a dark background. */
+  --logo-from: #ffffff;
+  --logo-to: #afacd6;
+
+  --nursery: radial-gradient(120% 90% at 0% 0%, #2b2466 0%, #17143a 70%);
+
+  --menu-shadow: 0 20px 50px rgb(0 0 0 / 0.45);
+  --dialog-shadow: 0 30px 80px rgb(0 0 0 / 0.5);
+}
+
+/*
+ * The tokens of shadcn-vue, onto those of Equinox: one mapping for both themes, since the Equinox
+ * tokens change with the theme.
+ */
+:root {
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--raise);
+  --card-foreground: var(--ink);
+  --popover: var(--raise);
+  --popover-foreground: var(--ink);
+  --primary: var(--strong);
+  --primary-foreground: var(--on-strong);
+  --secondary: var(--raise-2);
+  --secondary-foreground: var(--ink);
+  --muted: var(--raise-2);
+  --muted-foreground: var(--mute);
+  --accent: var(--raise-2);
+  --accent-foreground: var(--ink);
+  --destructive: var(--bad);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --border: var(--line);
+  --input: var(--line);
+  --ring: var(--highlight);
+  --chart-1: var(--highlight);
+  --chart-2: var(--link);
+  --chart-3: var(--sky-2);
+  --chart-4: var(--warn);
+  --chart-5: var(--ok);
+
+  --sidebar: var(--side);
+  --sidebar-foreground: var(--ink);
+  --sidebar-primary: var(--strong);
+  --sidebar-primary-foreground: var(--on-strong);
+  --sidebar-accent: var(--nav-on);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: var(--line);
+  --sidebar-ring: var(--highlight);
+  --sidebar-muted: var(--mute);
+
+  /* Kept for the few gradients of phase 9: the colours of the logo now. */
+  --nebula-from: var(--logo-from);
+  --nebula-via: var(--highlight);
+  --nebula-to: var(--logo-to);
+  /* Equinox is flat: no glow at the top of the pages, no shadow under the cards. */
+  --glow: transparent;
+  --card-shadow: none;
 }
 
 @theme inline {
+  --font-display: var(--nebula-font-display);
   --font-sans: var(--nebula-font-sans);
   --font-mono: var(--nebula-font-mono);
-  --radius-sm: calc(var(--radius) - 4px);
+  --radius-sm: calc(var(--radius) - 6px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 2px);
+  --radius-card: 20px;
+  --radius-dialog: 22px;
+
+  /* Equinox. */
+  --color-bg: var(--bg);
+  --color-side: var(--side);
+  --color-raise: var(--raise);
+  --color-raise-2: var(--raise-2);
+  --color-nav-on: var(--nav-on);
+  --color-nav-hover: var(--nav-hover);
+  --color-select: var(--select);
+  --color-scrim: var(--scrim);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-link: var(--link);
+  --color-strong: var(--strong);
+  --color-on-strong: var(--on-strong);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-on-warn: var(--on-warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-on-bad: var(--on-bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-highlight: var(--highlight);
+  --color-highlight-soft: var(--highlight-soft);
+  --color-sky-1: var(--sky-1);
+  --color-sky-2: var(--sky-2);
+  --color-sky-3: var(--sky-3);
+  --color-sky-4: var(--sky-4);
+  --color-sky-empty: var(--sky-empty);
+
+  /* shadcn-vue. */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -170,6 +289,13 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
   }
+  /* The titles are in Outfit, tight, as in the mockup; a utility class (eq-label…) still wins. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--nebula-font-display);
+    letter-spacing: -0.02em;
+  }
   /* Whatever can be clicked shows the hand, as links do: Tailwind leaves buttons with the arrow. */
   a[href],
   button:not(:disabled),
@@ -186,14 +312,42 @@
   }
 }
 
+/*
+ * The label of Equinox: Geist Mono, 11 px, in capitals, spaced, muted. Column heads, the number of a
+ * section, the captions of the sky, the facts of the overview. The component MonoLabel renders it.
+ */
+@utility eq-label {
+  font-family: var(--nebula-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+/* A value in Geist Mono, 13 px: sizes, counts, hosts, versions. */
+@utility eq-mono {
+  font-family: var(--nebula-font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+/* A period without data in the sky and its matrix (#202): diagonal stripes of the empty cell, as in the mockup. */
+@utility sky-hatch {
+  background-image: repeating-linear-gradient(135deg, var(--sky-empty) 0 3px, transparent 3px 6px);
+}
+
+/* The name of Nebula beside its mark: the gradient of the logo on the letters. */
 @utility nebula-text {
-  background-image: linear-gradient(110deg, var(--nebula-from), var(--nebula-via) 50%, var(--nebula-to));
+  background-image: linear-gradient(90deg, var(--logo-from), var(--logo-to));
   background-clip: text;
   color: transparent;
 }
 
 @utility nebula-gradient {
-  background-image: linear-gradient(120deg, var(--nebula-from), var(--nebula-via) 55%, var(--nebula-to));
+  background-image: linear-gradient(135deg, var(--sky-3), var(--sky-4));
 }
 
 @utility card-elevated {
@@ -201,7 +355,7 @@
 }
 
 /*
- * A discreet field of stars, drawn by gradients: the login page and the head of the sidebar only.
+ * A discreet field of stars, drawn by gradients: the login page only.
  * Its colour is that of --stars, white on a dark background.
  */
 @utility starfield {
@@ -219,10 +373,6 @@
   background-size: 220px 140px;
 }
 
-/* A soft glow of the nebula at the top of each page. */
-.nebula-glow {
-  background: radial-gradient(60% 100% at 30% 0%, var(--glow), transparent 70%);
-}
 /* The live dot: it pulses on what runs. */
 @keyframes live-pulse {
   0% {

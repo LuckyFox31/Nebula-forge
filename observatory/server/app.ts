@@ -7,6 +7,11 @@ import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import {
   ALL_GUESTS,
+  ACTIVITY_ACTIONS,
+  ACTIVITY_MAX_PAGE,
+  ACTIVITY_ORDERS,
+  ACTIVITY_ORIGINS,
+  ACTIVITY_RESULTS,
   ALL_PULSARS,
   type ActionTarget,
   actionKey,
@@ -21,9 +26,10 @@ import {
   SESSION_ACTIONS,
   skillUpdateAction,
 } from "../shared/activity.ts";
+import type { Account } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
-import type { CleanEstimate, Volume } from "../shared/docker.ts";
-import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
+import { type CleanEstimate, type CleanResult, type CleanView, type DiskUse, LAST_CLEANS, type Volume } from "../shared/docker.ts";
+import { readHistoryQuery } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
@@ -35,7 +41,7 @@ import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } f
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
-import type { ActivityStore } from "./activity.ts";
+import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
 import {
   checkEmail,
   checkProtos,
@@ -55,11 +61,11 @@ import {
 } from "./guests.ts";
 import { isRecord } from "./guests-state.ts";
 import { followLogs } from "./logs.ts";
-import type { Metrics } from "./metrics.ts";
+import { type Metrics, readDisk } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
-import { pulsarField, pulsarOptions, withLastPulses } from "./pulsars.ts";
+import { protoPulses, pulseHistory, pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -99,6 +105,8 @@ export interface AppOptions {
   timezone?: string;
   /** The Guests (ADR 0020): their state file, and the sync that applies it in Cloudflare Access. */
   guests?: GuestsOptions;
+  /** Reads the disk of the server, before and after a clean of Docker: the root filesystem by default, as the metrics. */
+  disk?: () => Promise<DiskUse>;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
@@ -117,6 +125,7 @@ export function createApp({
   heartbeatMs = 25000,
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
   guests,
+  disk = () => readDisk("/"),
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -217,6 +226,10 @@ export function createApp({
   });
 
   api.get("/session", (c) => c.json({ csrfToken: c.get("session").csrfToken, timezone }));
+
+  // The account of the owner, for the page Account and the sidebar: their email, already known for the
+  // Guests (nebula_email), and nothing else. null where the Guests are not set up.
+  api.get("/account", (c) => c.json({ email: guests?.ownerEmail ?? null } satisfies Account));
 
   api.post("/logout", (c) => {
     store.deleteSession(c.get("session").id);
@@ -537,6 +550,14 @@ export function createApp({
     return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
   });
 
+  // The installation of a repository as saved after each step (nebula proto install --progress): the review screen
+  // follows it while it runs, step by step. Read on the server alone, never on GitHub; null before the folder of the
+  // Proto exists, or without an installation. It only reads.
+  api.get("/repositories/:name/install", async (c) => {
+    const name = c.req.param("name");
+    return c.json({ install: await readJson<InstallResult | null>(["proto", "install", "--progress", "--json", "--", name]) });
+  });
+
   // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
   // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
   api.post("/repositories/:name/check", async (c) => {
@@ -728,15 +749,48 @@ export function createApp({
     );
   });
 
-  // The space a clean of Docker would free: shown before it is confirmed. It only reads.
-  api.get("/docker/clean", async (c) =>
-    c.json({ estimate: await readJson<CleanEstimate>(["docker", "clean", "--dry-run"]) }),
-  );
+  /** The disk of the server, or null when it cannot be read: the page then shows the clean without it. */
+  async function diskOrNull(): Promise<DiskUse | null> {
+    try {
+      return await disk();
+    } catch (error) {
+      console.error("Cannot read the disk of the server:", error);
+      return null;
+    }
+  }
 
-  // Removes the images no container uses, the stopped containers and the build cache; never a volume.
-  api.post("/docker/clean", (c) =>
-    act(c, { action: "docker-clean", proto: null, service: null }, ["docker", "clean"]),
-  );
+  // The space a clean of Docker would free, the disk now and the last cleans with the bytes each freed: shown before
+  // a clean is confirmed. It only reads.
+  api.get("/docker/clean", async (c) => {
+    const [estimate, used] = await Promise.all([readJson<CleanEstimate>(["docker", "clean", "--dry-run"]), diskOrNull()]);
+    // Asked of the journal itself, so that a clean older than its newest page is still found.
+    const cleans = activity.page(now(), { order: "newest", after: null, limit: LAST_CLEANS, action: "docker-clean", result: "succeeded" }).entries;
+    return c.json({ estimate, disk: used, cleans } satisfies CleanView);
+  });
+
+  // Removes the images no container uses, the stopped containers and the build cache; never a volume. Activity keeps
+  // the bytes Docker says it freed, and the answer gives them with the disk after the clean.
+  api.post("/docker/clean", (c) => {
+    const what: ActionTarget = { action: "docker-clean", proto: null, service: null };
+    return perform(
+      c,
+      what,
+      async () => {
+        const args = ["docker", "clean", "--json"];
+        const output = await runNebula(cli, args);
+        let freed: number;
+        try {
+          freed = (JSON.parse(output) as CleanResult).freed;
+        } catch {
+          throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+        }
+        // Written in its entry once Docker said it: perform records what after the step.
+        if (Number.isFinite(freed) && freed >= 0) what.freed = freed;
+        return { freed: what.freed ?? null, disk: await diskOrNull() };
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: {} } : null),
+    );
+  });
 
   api.get("/volumes", async (c) => {
     const { volumes } = await readJson<{ volumes: Volume[] }>(["volume", "list", "--json"]);
@@ -774,6 +828,35 @@ export function createApp({
       readJson<PulseList>(["pulse", "list", "--json", "--", proto]),
     ]);
     return c.json(withLastPulses(listed, pulses));
+  });
+
+  // The Pulsars of every Proto, each with its last Pulse and its recent ones, and whether all are
+  // paused: what the Inbox reads to tell a Pulsar that keeps failing. Read only, as above.
+  api.get("/pulsars", async (c) => {
+    const [listed, { pulses }] = await Promise.all([
+      readJson<PulsarList>(["pulsar", "list", "--json"]),
+      readJson<PulseList>(["pulse", "list", "--json"]),
+    ]);
+    return c.json(withRecentPulses(listed, pulses));
+  });
+
+  // The Pulses of every Proto counted by period, passed and failed: the Pulses of the sky, by hour over
+  // 12 hours by default, by half hour over 24 for its matrix (?range=24h&step=30m). Read only.
+  api.get("/pulses/history", async (c) => {
+    const query = readHistoryQuery(c.req.query("range") ?? "12h", c.req.query("step") ?? "1h", "12h");
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    // A step is always asked above (1h by default): this only tells the type so.
+    const { range, step } = query;
+    if (step === null) return c.json({ error: "Give the step of the history." }, 400);
+    const { pulses } = await readJson<PulseList>(["pulse", "list", "--json"]);
+    return c.json(pulseHistory(pulses, range, step, now()));
+  });
+
+  // The Pulses of a Proto over the last 90 days, of all its Pulsars, newest first: the history of the
+  // tab Pulsars of its page, from what nebula pulse list already gives. Read only.
+  api.get("/protos/:name/pulses", async (c) => {
+    const { pulses } = await readJson<PulseList>(["pulse", "list", "--json", "--", c.req.param("name")]);
+    return c.json(protoPulses(pulses, now()));
   });
 
   // The Pulses of a Pulsar, newest first, kept 90 days.
@@ -1133,7 +1216,31 @@ export function createApp({
     );
   }
 
-  api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+  /**
+   * The journal, a page at a time (spec #195): limit entries (ACTIVITY_MAX_PAGE at most; without it, the newest 1000 as
+   * the journal always gave them), after the cursor next of the page before, newest or oldest first, filtered by Proto
+   * (NURSERY, NO_PROTO), origin, action and result, with the counts of each result and what the filters may offer.
+   */
+  api.get("/activity", (c) => {
+    const query = c.req.query();
+    const limit = query.limit === undefined ? 1000 : Number(query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || (query.limit !== undefined && limit > ACTIVITY_MAX_PAGE)) {
+      return c.json({ error: `Give limit as a whole number from 1 to ${ACTIVITY_MAX_PAGE}.` }, 400);
+    }
+    const after = query.after === undefined ? null : parseCursor(query.after);
+    if (query.after !== undefined && after === null) return c.json({ error: "Give after as the next of the page before." }, 400);
+    const order = query.order ?? "newest";
+    if (!(ACTIVITY_ORDERS as readonly string[]).includes(order)) return c.json({ error: "Give order as newest or oldest." }, 400);
+    const { proto, origin, action, result } = query;
+    if (proto !== undefined && (proto === "" || proto.length > 100)) return c.json({ error: "Give proto as the name of a Proto." }, 400);
+    if (origin !== undefined && !(ACTIVITY_ORIGINS as readonly string[]).includes(origin)) return c.json({ error: "Unknown origin." }, 400);
+    if (action !== undefined && !(ACTIVITY_ACTIONS as readonly string[]).includes(action)) return c.json({ error: "Unknown action." }, 400);
+    if (result !== undefined && !(ACTIVITY_RESULTS as readonly string[]).includes(result)) return c.json({ error: "Give result as succeeded, failed or refused." }, 400);
+    return c.json(activity.page(now(), { order, after, limit, proto, origin, action, result } as ActivityPageQuery));
+  });
+
+  /** The entries per day over the retention of 90 days, in the time zone of the server, refusals counted apart. */
+  api.get("/activity/days", (c) => c.json(activity.days(now(), timezone)));
 
   /** The flag of nebula skill list that checks the newer commits of the sources, when asked. */
   function checkFlag(c: Context<Env>): string[] {
@@ -1316,12 +1423,12 @@ export function createApp({
     }
   }
 
+  // The history of the metrics of the server and of each Proto, the average and the maximum of each
+  // period: by automatic buckets of the range, or by steps (?step=1h for the sky, 30m for its matrix).
   api.get("/metrics/history", (c) => {
-    const range = c.req.query("range") ?? "24h";
-    if (!Object.hasOwn(HISTORY_RANGES, range)) {
-      return c.json({ error: `Unknown range ${range}: ask for ${Object.keys(HISTORY_RANGES).join(", ")}.` }, 400);
-    }
-    return c.json(metrics.history(range as HistoryRange));
+    const query = readHistoryQuery(c.req.query("range"), c.req.query("step"), "24h");
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    return c.json(metrics.history(query.range, query.step));
   });
 
   // The metrics, live: the last sample at once, then each new one, once a minute.

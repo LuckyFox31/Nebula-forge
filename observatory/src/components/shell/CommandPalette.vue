@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, type Component } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import { Languages, Monitor, Moon, Sun } from "@lucide/vue";
+import { CircleUser, Languages, Monitor, Moon, Sun } from "@lucide/vue";
 import LiveDot from "@/components/LiveDot.vue";
 import {
   CommandDialog,
@@ -17,24 +17,32 @@ import {
 import { LOCALE_NAMES, LOCALES, setLocale } from "@/i18n";
 import { ICONS } from "@/lib/icons";
 import { SECTIONS } from "@/lib/navigation";
+import { PROTO_TABS, type ProtoTabId } from "@/lib/proto-tabs";
 import { THEMES, useTheme } from "@/lib/theme";
 import { useProtosStore } from "@/stores/protos";
 
-// The command palette, on ⌘K or Ctrl+K: to go to a page or a Proto, or change the theme or the
-// language. It only navigates: it never runs an action on a Proto.
+// The command palette, on ⌘K or Ctrl+K, or the search at the head of every page: to go to a page (the
+// page Account included) or a Proto, or change the theme or the language. It only navigates: it never
+// runs an action on a Proto.
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
 // The tabs of the Proto open, to go from one to the other.
 const currentProto = computed(() => (typeof route.params.name === "string" ? route.params.name : null));
-const TABS = [
-  { route: "proto", label: "proto.tabs.overview", icon: ICONS.overview },
-  { route: "proto-services", label: "proto.tabs.services", icon: ICONS.logs },
-  { route: "proto-previews", label: "proto.tabs.previews", icon: ICONS.preview },
-  { route: "proto-pulsars", label: "proto.tabs.pulsars", icon: ICONS.pulsar },
-  { route: "proto-volumes", label: "proto.tabs.volumes", icon: ICONS.volume },
-];
+/** The icon of each tab of a Proto, in the palette alone (the tabs of the page have none). */
+const TAB_ICONS: Record<ProtoTabId, Component> = {
+  overview: ICONS.overview,
+  services: ICONS.logs,
+  previews: ICONS.preview,
+  pulsars: ICONS.pulsar,
+  volumes: ICONS.volume,
+  sharing: ICONS.sharing,
+  variables: ICONS.variables,
+  charts: ICONS.charts,
+  configurations: ICONS.configurations,
+};
+const TABS = PROTO_TABS.map((tab) => ({ route: tab.route, label: `proto.tabs.${tab.id}`, icon: TAB_ICONS[tab.id] }));
 const protos = useProtosStore();
 const { store: theme } = useTheme();
 const themeIcons = { light: Sun, dark: Moon, auto: Monitor };
@@ -67,6 +75,10 @@ function apply(change: () => void) {
         <CommandItem v-for="section in SECTIONS" :key="section.route" :value="`page-${section.route}`" @select="go({ name: section.route })">
           <component :is="section.icon" />
           {{ t(section.label) }}
+        </CommandItem>
+        <CommandItem value="page-account" @select="go({ name: 'account' })">
+          <CircleUser />
+          {{ t("account.label") }}
         </CommandItem>
       </CommandGroup>
       <CommandGroup v-if="protos.protos?.length" :heading="t('palette.protos')">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { FileText, Info, LoaderCircle, Lock, RefreshCw, Save, Settings2, TriangleAlert } from "@lucide/vue";
+import { LoaderCircle, Lock, RefreshCw, TriangleAlert } from "@lucide/vue";
 import { type ConfigAction, actionKey } from "../../../shared/activity";
 import {
   changedManaged,
@@ -12,19 +12,25 @@ import {
   stringSetting,
   withChoices,
 } from "../../../shared/claude-config";
+import RestartSessions from "@/components/configurations/RestartSessions.vue";
+import { MonoLabel } from "@/components/equinox";
+import SideCard from "@/components/proto-page/SideCard.vue";
+import TabColumns from "@/components/proto-page/TabColumns.vue";
+import TabSection from "@/components/proto-page/TabSection.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useActionsStore } from "@/stores/actions";
 import { useClaudeConfigStore } from "@/stores/claude-config";
 
-// The configuration of Claude of a level (ADR 0021): its settings.json, by a form for the common settings
-// (model, effort) or as JSON for the rest, checked before it is saved; and its CLAUDE.md. What Ansible
+// The configuration of Claude of a level (ADR 0021, spec #195, mockup Config-claude and Proto-claude): its
+// CLAUDE.md on the left; on the right its settings.json, by a form for the common settings (model, effort
+// in segments) or as JSON for the rest ("Advanced JSON"), checked before it is saved, then the sessions to
+// restart. What Ansible
 // enforces (permissions.defaultMode) shows locked. Each save expects the file as it was read: changed
 // meanwhile, by Claude or by hand, it is refused, and the file can be read again. The sessions read it once
 // restarted: each shows "Restart needed" until then, and nothing restarts by itself. Global: for every
@@ -104,6 +110,9 @@ const settingsDirty = computed(() =>
 );
 const claudeMdDirty = computed(() => claudeMdDraft.value !== config.value?.claude_md.text);
 
+/** The choices of effort, in segments: the default of Claude Code first. */
+const efforts = computed(() => [DEFAULT, ...EFFORTS]);
+
 /** The value Ansible enforces for every session, shown locked. */
 const managed = computed(() => Object.entries(config.value?.managed ?? {}));
 
@@ -128,131 +137,121 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="grid gap-4">
-    <div class="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
-      <Info class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <p>{{ t(proto === null ? "claudeConfig.everywhere" : "claudeConfig.onProto") }}</p>
-    </div>
+  <p v-if="store.error(proto) && !config" class="m-0 text-sm text-bad" role="alert">{{ store.error(proto) }}</p>
+  <TabColumns v-else-if="!config">
+    <Skeleton class="h-[440px] w-full" />
+    <template #aside><Skeleton class="h-72 w-full" /></template>
+  </TabColumns>
+  <TabColumns v-else>
+    <TabSection :id="`${id}-claude-md-title`" title="CLAUDE.md">
+      <template #meta>
+        <span class="normal-case tracking-normal wrap-anywhere">{{ config.claude_md.path }}</span>
+      </template>
+      <template #action>
+        <Badge v-if="config.claude_md.committed !== null && config.claude_md.sha256 !== 'none'" :variant="config.claude_md.committed ? 'outline' : 'warn'">
+          {{ t(config.claude_md.committed ? "claudeConfig.committed" : "claudeConfig.notCommittedShort") }}
+        </Badge>
+        <Button class="max-md:h-11" :disabled="busy || !claudeMdDirty" @click="save('config-claude-md')">
+          <LoaderCircle v-if="busy" class="animate-spin" />
+          {{ t("claudeConfig.saveClaudeMd") }}
+        </Button>
+      </template>
+      <p class="m-0 text-[13px] text-mute">{{ t(proto === null ? "claudeConfig.claudeMdDescription" : "claudeConfig.claudeMdProtoDescription") }}</p>
+      <Label :for="`${id}-claude-md`" class="sr-only">CLAUDE.md</Label>
+      <Textarea
+        :id="`${id}-claude-md`"
+        v-model="claudeMdDraft"
+        class="h-[320px] resize-y p-3.5 font-mono text-[13px] leading-relaxed md:h-[440px]"
+        :placeholder="t('claudeConfig.claudeMdPlaceholder')"
+      />
+      <div v-if="changed === 'config-claude-md'" class="flex flex-wrap items-center gap-2 text-sm text-bad" role="alert">
+        <TriangleAlert class="size-4" aria-hidden="true" />
+        {{ t("claudeConfig.changed") }}
+        <Button variant="outline" size="sm" @click="reload"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
+      </div>
+    </TabSection>
 
-    <p v-if="store.error(proto) && !config" class="text-sm text-destructive" role="alert">{{ store.error(proto) }}</p>
-    <template v-else-if="!config">
-      <Skeleton class="h-72 w-full" />
-      <Skeleton class="h-56 w-full" />
+    <template #aside>
+      <SideCard :id="`${id}-settings`" :title="t('claudeConfig.settingsTitle')">
+        <template #aside>
+          <span class="font-mono text-xs text-faint">{{ proto === null ? "settings.json" : ".claude/settings.json" }}</span>
+        </template>
+        <Badge v-if="config.settings.committed !== null && config.settings.sha256 !== 'none'" class="self-start" :variant="config.settings.committed ? 'outline' : 'warn'">
+          {{ t(config.settings.committed ? "claudeConfig.committed" : "claudeConfig.notCommittedShort") }}
+        </Badge>
+        <p v-if="config.settings.error" class="m-0 flex items-start gap-2 text-sm text-bad" role="alert">
+          <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {{ t("claudeConfig.unreadable", { error: config.settings.error }) }}
+        </p>
+
+        <template v-if="!advanced">
+          <MonoLabel as="label" :for="`${id}-model`">{{ t("claudeConfig.model") }}</MonoLabel>
+          <Select v-model="model">
+            <SelectTrigger :id="`${id}-model`" class="w-full max-md:h-11"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="DEFAULT">{{ t("claudeConfig.defaultValue") }}</SelectItem>
+              <SelectItem v-for="choice in models" :key="choice" :value="choice">{{ choice }}</SelectItem>
+            </SelectContent>
+          </Select>
+          <MonoLabel :id="`${id}-effort`">{{ t("claudeConfig.effort") }}</MonoLabel>
+          <ToggleGroup
+            type="single"
+            class="flex-wrap justify-start"
+            :model-value="effort"
+            :aria-labelledby="`${id}-effort`"
+            @update:model-value="(value) => value && (effort = String(value))"
+          >
+            <ToggleGroupItem v-for="choice in efforts" :key="choice" :value="choice" class="min-h-11 sm:min-h-0">
+              {{ choice === DEFAULT ? t("claudeConfig.defaultShort") : t(`claudeConfig.efforts.${choice}`) }}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </template>
+        <template v-else>
+          <Label :for="`${id}-json`" class="sr-only">{{ t("claudeConfig.advanced") }}</Label>
+          <p class="m-0 text-xs text-faint">{{ t("claudeConfig.advancedHint") }}</p>
+          <Textarea
+            :id="`${id}-json`"
+            v-model="settingsDraft"
+            rows="14"
+            autocapitalize="none"
+            spellcheck="false"
+            class="font-mono text-[13px]"
+            :aria-invalid="jsonError !== ''"
+          />
+          <p v-if="jsonError" class="m-0 text-sm text-bad" role="alert">{{ jsonError }}</p>
+        </template>
+
+        <div v-for="[key, value] in managed" :key="key" class="flex items-start gap-2.5 rounded-xl bg-raise-2 p-3">
+          <Lock class="mt-0.5 size-4 shrink-0 text-faint" aria-hidden="true" />
+          <span class="flex min-w-0 flex-col gap-1">
+            <span class="text-[13px] wrap-anywhere"><span class="font-mono">{{ key }}</span> · {{ typeof value === "string" ? value : JSON.stringify(value) }}</span>
+            <span class="text-xs font-medium text-mute">{{ t("claudeConfig.managedByAnsible") }}</span>
+            <span class="text-xs text-faint">{{ t(proto === null ? "claudeConfig.managedHint" : "claudeConfig.managedProtoHint") }}</span>
+          </span>
+        </div>
+
+        <div v-if="changed === 'config-settings'" class="flex flex-wrap items-center gap-2 text-sm text-bad" role="alert">
+          <TriangleAlert class="size-4" aria-hidden="true" />
+          {{ t("claudeConfig.changed") }}
+          <Button variant="outline" size="sm" @click="reload"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
+        </div>
+        <div class="flex gap-2">
+          <Button
+            variant="outline"
+            class="flex-1 max-md:h-11"
+            :aria-pressed="advanced"
+            :disabled="config.settings.error !== null"
+            @click="advanced = !advanced"
+          >
+            {{ t("claudeConfig.advanced") }}
+          </Button>
+          <Button class="flex-1 max-md:h-11" :disabled="busy || !settingsDirty || jsonError !== '' || (!advanced && settings === null)" @click="save('config-settings')">
+            <LoaderCircle v-if="busy" class="animate-spin" />
+            {{ t("claudeConfig.saveSettings") }}
+          </Button>
+        </div>
+      </SideCard>
+      <RestartSessions :proto="proto" />
     </template>
-    <template v-else>
-      <Card class="gap-3 py-4 card-elevated">
-        <CardHeader class="flex flex-wrap items-start justify-between gap-2">
-          <div class="grid gap-1">
-            <CardTitle class="flex items-center gap-2"><Settings2 class="size-4" aria-hidden="true" />{{ t("claudeConfig.settingsTitle") }}</CardTitle>
-            <CardDescription class="break-all font-mono text-xs">{{ config.settings.path }}</CardDescription>
-          </div>
-          <Badge v-if="config.settings.committed !== null && config.settings.sha256 !== 'none'" variant="outline">
-            {{ t(config.settings.committed ? "claudeConfig.committed" : "claudeConfig.notCommitted") }}
-          </Badge>
-        </CardHeader>
-        <CardContent class="grid gap-4">
-          <div class="flex items-center justify-between gap-4">
-            <div class="grid gap-0.5">
-              <Label :for="`${id}-advanced`">{{ t("claudeConfig.advanced") }}</Label>
-              <p class="text-xs text-muted-foreground">{{ t("claudeConfig.advancedHint") }}</p>
-            </div>
-            <Switch :id="`${id}-advanced`" v-model="advanced" :disabled="config.settings.error !== null" />
-          </div>
-
-          <p v-if="config.settings.error" class="flex items-start gap-2 text-sm text-destructive" role="alert">
-            <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {{ t("claudeConfig.unreadable", { error: config.settings.error }) }}
-          </p>
-
-          <div v-if="!advanced" class="grid gap-4 sm:grid-cols-2">
-            <div class="grid min-w-0 content-start gap-1.5">
-              <Label :for="`${id}-model`">{{ t("claudeConfig.model") }}</Label>
-              <Select v-model="model">
-                <SelectTrigger :id="`${id}-model`" class="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem :value="DEFAULT">{{ t("claudeConfig.defaultValue") }}</SelectItem>
-                  <SelectItem v-for="choice in models" :key="choice" :value="choice">{{ choice }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div class="grid min-w-0 content-start gap-1.5">
-              <Label :for="`${id}-effort`">{{ t("claudeConfig.effort") }}</Label>
-              <Select v-model="effort">
-                <SelectTrigger :id="`${id}-effort`" class="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem :value="DEFAULT">{{ t("claudeConfig.defaultValue") }}</SelectItem>
-                  <SelectItem v-for="choice in EFFORTS" :key="choice" :value="choice">{{ t(`claudeConfig.efforts.${choice}`) }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div v-else class="grid gap-1.5">
-            <Label :for="`${id}-json`" class="sr-only">{{ t("claudeConfig.advanced") }}</Label>
-            <Textarea
-              :id="`${id}-json`"
-              v-model="settingsDraft"
-              rows="14"
-              autocapitalize="none"
-              spellcheck="false"
-              class="font-mono text-sm"
-              :aria-invalid="jsonError !== ''"
-            />
-            <p v-if="jsonError" class="text-sm text-destructive" role="alert">{{ jsonError }}</p>
-          </div>
-
-          <div v-for="[key, value] in managed" :key="key" class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-            <Lock class="size-4 text-muted-foreground" aria-hidden="true" />
-            <span class="font-mono">{{ key }}</span>
-            <span class="font-mono text-muted-foreground">{{ JSON.stringify(value) }}</span>
-            <Badge variant="secondary">{{ t("claudeConfig.managedByAnsible") }}</Badge>
-            <span class="basis-full text-xs text-muted-foreground">{{ t(proto === null ? "claudeConfig.managedHint" : "claudeConfig.managedProtoHint") }}</span>
-          </div>
-
-          <div v-if="changed === 'config-settings'" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
-            <TriangleAlert class="size-4" aria-hidden="true" />
-            {{ t("claudeConfig.changed") }}
-            <Button variant="outline" size="sm" @click="reload"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
-          </div>
-          <div class="flex justify-end">
-            <Button :disabled="busy || !settingsDirty || jsonError !== '' || (!advanced && settings === null)" @click="save('config-settings')">
-              <LoaderCircle v-if="busy" class="animate-spin" />
-              <Save v-else />
-              {{ t("claudeConfig.saveSettings") }}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card class="gap-3 py-4 card-elevated">
-        <CardHeader class="flex flex-wrap items-start justify-between gap-2">
-          <div class="grid gap-1">
-            <CardTitle class="flex items-center gap-2"><FileText class="size-4" aria-hidden="true" />CLAUDE.md</CardTitle>
-            <CardDescription>{{ t(proto === null ? "claudeConfig.claudeMdDescription" : "claudeConfig.claudeMdProtoDescription") }}</CardDescription>
-            <CardDescription class="break-all font-mono text-xs">{{ config.claude_md.path }}</CardDescription>
-          </div>
-          <Badge v-if="config.claude_md.committed !== null && config.claude_md.sha256 !== 'none'" variant="outline">
-            {{ t(config.claude_md.committed ? "claudeConfig.committed" : "claudeConfig.notCommitted") }}
-          </Badge>
-        </CardHeader>
-        <CardContent class="grid gap-4">
-          <Label :for="`${id}-claude-md`" class="sr-only">CLAUDE.md</Label>
-          <Textarea :id="`${id}-claude-md`" v-model="claudeMdDraft" rows="14" class="font-mono text-sm" :placeholder="t('claudeConfig.claudeMdPlaceholder')" />
-          <div v-if="changed === 'config-claude-md'" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
-            <TriangleAlert class="size-4" aria-hidden="true" />
-            {{ t("claudeConfig.changed") }}
-            <Button variant="outline" size="sm" @click="reload"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
-          </div>
-          <div class="flex justify-end">
-            <Button :disabled="busy || !claudeMdDirty" @click="save('config-claude-md')">
-              <LoaderCircle v-if="busy" class="animate-spin" />
-              <Save v-else />
-              {{ t("claudeConfig.saveClaudeMd") }}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <p class="text-xs text-muted-foreground">{{ t("claudeConfig.restartHint") }}</p>
-    </template>
-  </div>
+  </TabColumns>
 </template>

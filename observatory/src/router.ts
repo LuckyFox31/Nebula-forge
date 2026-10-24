@@ -7,6 +7,8 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", name: "overview", component: () => import("@/pages/OverviewPage.vue") },
+    // What waits on the owner (CONTEXT.md, Inbox): the same list as its count and its excerpt on the overview.
+    { path: "/inbox", name: "inbox", component: () => import("@/pages/InboxPage.vue") },
     { path: "/protos", name: "protos", component: () => import("@/pages/ProtosPage.vue") },
     {
       path: "/protos/:name",
@@ -55,6 +57,8 @@ export const router = createRouter({
     { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
     { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
+    // The account of the owner: their email, the language and the theme of the Device, and signing out.
+    { path: "/account", name: "account", component: () => import("@/pages/AccountPage.vue") },
     { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],

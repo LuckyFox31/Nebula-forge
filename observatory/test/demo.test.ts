@@ -7,11 +7,19 @@ import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { writeDemoState } from "../demo/state.ts";
+import { runDemoCommand } from "../demo/cli.ts";
+import { installDuration, installProgress } from "../demo/repositories.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
+import { pastActivity } from "../demo/activity.ts";
 import type { GuestsView } from "../shared/guests.ts";
-import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
-import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { ProtoPulses, PulsarsOverview, PulsarsState, PulseHistory, PulseList, PulseReport } from "../shared/pulsars.ts";
+import { INBOX_KINDS, readHeadline, readInbox, SKY_STATES } from "../src/lib/sky.ts";
+import { missingBars, pulseTotals, serverBars } from "../src/lib/sky-bars.ts";
+import { demoWeather } from "../src/lib/demo-weather.ts";
+import { createDemoMetrics } from "../demo/metrics.ts";
+import type { Sample } from "../shared/metrics.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
@@ -91,6 +99,10 @@ async function json<T>(path: string): Promise<T> {
 }
 
 describe("demo nebula CLI", () => {
+  it("gives the email of the owner to the page Account", async () => {
+    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER });
+  });
+
   it("gives Protos in every state, and the Nursery", async () => {
     const { protos, nursery } = await json<ProtosState>("/api/protos");
     const statuses = new Set(protos.map((proto) => proto.status));
@@ -128,6 +140,69 @@ describe("demo nebula CLI", () => {
     expect(all.some((pulsar) => pulsar.lastPulse?.status === "failure")).toBe(true);
   });
 
+  it("gives the Pulses of shop over 90 days: passed, stopped by the quota, failed and skipped, a pull request among them", async () => {
+    const { days, from, pulses } = await json<ProtoPulses>("/api/protos/shop/pulses");
+    expect(days).toBe(90);
+    expect(pulses.every((pulse) => pulse.proto === "shop" && Date.parse(pulse.started) >= from)).toBe(true);
+    // Back to the start of the 90 days, newest first.
+    expect(Math.min(...pulses.map((pulse) => Date.parse(pulse.started))) - from).toBeLessThan(7 * 24 * 60 * 60 * 1000);
+    expect([...pulses].sort((a, b) => b.started.localeCompare(a.started))).toEqual(pulses);
+    for (const status of ["success", "quota", "failure", "skipped"]) expect(pulses.some((pulse) => pulse.status === status)).toBe(true);
+    expect(pulses.some((pulse) => pulse.pull_request !== null)).toBe(true);
+    expect(new Set(pulses.map((pulse) => pulse.pulsar))).toEqual(new Set(["nightly-tests", "deps-update", "weekly-report"]));
+  });
+
+  it("fills the Inbox with an item of each kind", async () => {
+    const { protos } = await json<ProtosState>("/api/protos");
+    const pulsars = await json<PulsarsOverview>("/api/pulsars");
+    const { guests } = await json<GuestsView>("/api/guests");
+    expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests });
+    expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS));
+    // The failures of health-check go through a skipped Pulse.
+    const failing = inbox.find((item) => item.kind === "pulsar-failing");
+    expect(failing).toMatchObject({ proto: "atlas", pulsar: "health-check", failures: 3 });
+    expect((failing as unknown as { last: { status: string } }).last.status).toBe("failure");
+  });
+
+  it("gives every weather of the headline through the switch of the demo, from its own data and samples", async () => {
+    const { protos } = await json<ProtosState>("/api/protos");
+    const pulsars = await json<PulsarsOverview>("/api/pulsars");
+    const { guests } = await json<GuestsView>("/api/guests");
+    const metrics = createDemoMetrics(() => protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name), () => 0, 60_000);
+    const seen: { sample: Sample | null } = { sample: null };
+    const unsubscribe = metrics.subscribe((sent) => (seen.sample = sent));
+    unsubscribe();
+    metrics.stop();
+    // The server of the demo booted 12 days before it started.
+    expect(seen.sample?.uptime).toBeGreaterThan(12 * 86_400);
+    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests };
+    // The demo data break atlas: turbulence, until the switch changes the weather.
+    expect(readHeadline(snapshot)?.state).toBe("turbulence");
+    for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);
+  });
+
+  it("gives the sky of 12 and 24 hours with their maximum, a brief peak and an hour without data, and the Pulses by hour", async () => {
+    const metrics = createDemoMetrics(() => ["shop", "atlas"], () => 0, 60_000);
+    const hours = metrics.history("12h", "1h");
+    const halfHours = metrics.history("24h", "30m");
+    metrics.stop();
+    const cpu = serverBars(hours, "cpu");
+    expect(cpu).toHaveLength(12);
+    // The Observatory of the demo stopped for over an hour, 9 hours ago.
+    expect(missingBars(cpu)).toBeGreaterThanOrEqual(1);
+    // A peak of a few minutes turns its hour red while its average stays low.
+    expect(cpu.some((bar) => bar.tone === "bad" && bar.height! < 0.5)).toBe(true);
+    expect(hours.protos.atlas!.every((point) => point.max.memory >= point.memory)).toBe(true);
+    expect(serverBars(halfHours, "memory")).toHaveLength(48);
+    expect(halfHours.server.length).toBeGreaterThan(40);
+
+    const pulses = await json<PulseHistory>("/api/pulses/history");
+    expect(pulses.slots).toHaveLength(12);
+    expect(pulseTotals(pulses).failing).toContainEqual({ proto: "atlas", pulsar: "health-check" });
+    expect((await json<PulseHistory>("/api/pulses/history?range=24h&step=30m")).slots).toHaveLength(48);
+  });
+
   it("gives the report of a Pulse", async () => {
     const { pulses } = await json<PulseList>("/api/protos/shop/pulsars/nightly-tests/pulses");
     const { pulse } = await json<{ pulse: PulseReport }>(`/api/pulses/${pulses[0]!.id}`);
@@ -142,6 +217,16 @@ describe("demo nebula CLI", () => {
     const { estimate } = await json<{ estimate: CleanEstimate }>("/api/docker/clean");
     expect(estimate.total).toBe(estimate.images.bytes + estimate.containers.bytes + estimate.build_cache.bytes);
     expect(estimate.total).toBeGreaterThan(0);
+  });
+
+  it("cleans Docker: the bytes freed are those of the estimate, kept in Activity, and nothing is left to free", async () => {
+    const { estimate } = await json<{ estimate: CleanEstimate }>("/api/docker/clean");
+    const response = await request("/api/docker/clean", { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ freed: estimate.total, entry: { action: "docker-clean", freed: estimate.total } });
+    const after = await json<CleanView>("/api/docker/clean");
+    expect(after.estimate.total).toBe(0);
+    expect(after.cleans[0]).toMatchObject({ action: "docker-clean", freed: estimate.total });
   });
 
   it("proposes a subdomain and the ports of a service for its Preview", async () => {
@@ -353,6 +438,8 @@ describe("demo nebula CLI", () => {
     let { env } = await json<{ env: ProtoEnv }>("/api/protos/shop/env");
     expect(env.variables.map((variable) => variable.name)).toContain("DATABASE_URL");
     expect(env.variables.find((variable) => variable.name === "DEBUG")?.empty).toBe(true);
+    // Changed after its containers started, as the mockup of the tab Variables shows it.
+    expect(env.restart_needed).toBe(true);
     expect(JSON.stringify(env)).not.toContain("demo-password");
     const revealed = await request("/api/protos/shop/env/DATABASE_URL/reveal", { method: "POST" });
     expect(((await revealed.json()) as { value: string }).value).toContain("demo-password");
@@ -456,7 +543,12 @@ describe("demo nebula CLI", () => {
 
   it("adds marketplaces and installs, disables, updates and uninstalls plugins, warning of the Skills copied twice", async () => {
     let { plugins } = await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins");
-    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);
+    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toMatchObject({
+      duplicates: ["grilling", "tdd"],
+      version: "1.3.0",
+      available_version: "1.3.1",
+    });
+    expect(plugins.available.every((plugin) => plugin.version !== null)).toBe(true);
     const unknown = await request("/api/configurations/global/plugins/marketplaces", { method: "POST", body: { address: "nobody/nothing" } });
     expect(unknown.status).toBe(502);
     const added = await request("/api/configurations/protos/blog/plugins/marketplaces", { method: "POST", body: { address: "https://github.com/nebula-protos/acme-plugins", ref: "v3.0.0" } });
@@ -473,6 +565,10 @@ describe("demo nebula CLI", () => {
     expect((await json<ProtosState>("/api/protos")).nursery.restartNeeded).toBe(false);
     const missing = await request("/api/configurations/global/plugins/nothing@mattpocock/install", { method: "POST" });
     expect(missing.status).toBe(502);
+    // An update installs the version its marketplace offers.
+    expect((await request("/api/configurations/global/plugins/mattpocock-skills@mattpocock/update", { method: "POST" })).status).toBe(200);
+    plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
+    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.version).toBe("1.3.1");
     expect((await request("/api/configurations/global/plugins/mattpocock-skills@mattpocock/uninstall", { method: "POST" })).status).toBe(200);
     plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
     expect(plugins.plugins.some((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toBe(false);
@@ -603,6 +699,7 @@ describe("demo nebula CLI", () => {
 
     const { plan } = await json<{ plan: InstallPlan }>("/api/repositories/journal/plan");
     expect(plan.installable).toBe(true);
+    expect((await json<{ install: InstallResult | null }>("/api/repositories/journal/install")).install).toBeNull();
     expect(plan.hooks.length).toBeGreaterThan(0);
     expect(plan.blueprint?.check.valid).toBe(true);
     expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
@@ -657,9 +754,47 @@ describe("demo nebula CLI", () => {
     const failed = await request("/api/repositories/kanban/install", { method: "POST", body: { password: vector.password } });
     const { result } = (await failed.json()) as { result: InstallResult };
     expect(result.steps.find((step) => step.name === "session")?.status).toBe("failed");
+    // Followed by the review screen as saved after each step (ticket #208).
+    expect((await json<{ install: InstallResult | null }>("/api/repositories/kanban/install")).install).toEqual(result);
     const retried = await request("/api/repositories/kanban/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
     expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
     const after = await json<RepositoryList>("/api/repositories");
     expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
   });
 });
+
+describe("the Activity of the demo", () => {
+  it("fills the calendar over the 90 days kept, with refusals, and the journal with pages to load", () => {
+    const now = Date.now();
+    const journal = openActivityStore(":memory:");
+    for (const entry of pastActivity(now)) journal.record(entry);
+    const { days } = journal.days(now, "Europe/Paris");
+    expect(days.length).toBeGreaterThan(80);
+    expect(days.filter((day) => day.refusals > 0).length).toBeGreaterThan(3);
+    expect(journal.page(now, { order: "newest", after: null, limit: 30 }).next).not.toBeNull();
+    journal.close();
+  });
+});
+
+describe("the installation of the demo, followed step by step (ticket #208)", () => {
+  it("shows its steps end one after the other, each a moment after the last, then waits as long before its result", () => {
+    const now = Date.UTC(2026, 9, 24, 12);
+    const state = seed(now);
+    const result = runDemoInstall(state, now);
+    expect(result.complete).toBe(true);
+    expect(installDuration(state, "journal", 100)).toBe(result.steps.length * 100);
+    expect(installProgress(state, "journal", now, 100)?.steps.every((step) => step.status === "pending")).toBe(true);
+    const third = installProgress(state, "journal", now + 250, 100)!;
+    expect(third.steps.map((step) => step.status).slice(0, 4)).toEqual(["done", "done", "pending", "pending"]);
+    expect(third.complete).toBe(false);
+    expect(installProgress(state, "journal", now + 5000, 100)).toEqual(result);
+    expect(installProgress(state, "journal", now, 0)).toEqual(result);
+    expect(installProgress(state, "atlas", now, 100)).toBeNull();
+  });
+});
+
+/** Installs journal in a state of the demo, with what its review needs, as the demo CLI would. */
+function runDemoInstall(state: ReturnType<typeof seed>, now: number): InstallResult {
+  const selection = { env: { SEARCH_API_KEY: "demo-search-key" }, previews: [{ service: "web" }, { service: "api", subdomain: "journal-api" }] };
+  return JSON.parse(runDemoCommand(state, ["proto", "install", "--accept", "--json", "--", "journal"], now, JSON.stringify(selection))) as InstallResult;
+}

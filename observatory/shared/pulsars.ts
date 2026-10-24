@@ -2,6 +2,8 @@
 // and nebula pulse list|show --json give them (their formats are in their --help), and as the API
 // serves them.
 
+import type { HistoryRange, HistoryStep } from "./metrics.ts";
+
 export type PulsarKind = "shell" | "claude";
 
 /** A Pulsar as nebula pulsar list --json gives it. */
@@ -113,4 +115,65 @@ export interface PulsarForm {
   /** claude only, like model: never given to a shell Pulsar. */
   max_turns?: number;
   model?: string;
+}
+
+/**
+ * How many Pulses that were not skipped GET /api/pulsars keeps of each Pulsar, with the skipped ones
+ * between them: enough to tell a series of failures (the Inbox asks for 3) through a pause.
+ */
+export const RECENT_PULSES = 10;
+/** And how many Pulses at most, skipped ones included: a long pause skips many. */
+export const MAX_RECENT_PULSES = 50;
+
+/** A Pulsar of any Proto, as GET /api/pulsars serves it: with its last Pulse and its recent ones, newest first. */
+export interface RecentPulsar extends Pulsar {
+  recent: PulseSummary[];
+}
+
+/** A period of the Pulses of every Proto, as GET /api/pulses/history serves it. */
+export interface PulseSlot {
+  /** The start of the period, in milliseconds since the epoch. */
+  at: number;
+  /** The Pulses that started in it and passed. */
+  succeeded: number;
+  /** Those that failed or ran out of time (failure, timeout): what the Inbox counts as failures. */
+  failed: number;
+  /** The Pulsars of the failed ones, each once, in the order the CLI lists them (newest first). */
+  failing: { proto: string; pulsar: string }[];
+}
+
+/**
+ * The Pulses of every Proto counted by period (the sky: by hour over 12 hours, its matrix by half hour
+ * over 24), by the time each started. Every period is there, an empty one with zeros. Skipped Pulses
+ * (during the global pause) and those stopped by the quota of Claude are counted in neither.
+ */
+export interface PulseHistory {
+  range: HistoryRange;
+  step: HistoryStep;
+  bucketMs: number;
+  /** The start of the first period: the slots are from, from + bucketMs, … up to the one under way. */
+  from: number;
+  slots: PulseSlot[];
+}
+
+/** What GET /api/pulsars serves: the Pulsars of every Proto, and whether all are paused. */
+export interface PulsarsOverview {
+  pulsars: RecentPulsar[];
+  /** true while all the Pulsars are paused: each Pulse is skipped. */
+  paused: boolean;
+}
+
+/** How many days back the Pulses of a Proto go (GET /api/protos/:name/pulses): as long as the CLI keeps their reports. */
+export const PULSE_DAYS = 90;
+
+/**
+ * What GET /api/protos/:name/pulses serves: the Pulses of a Proto that started in the last PULSE_DAYS
+ * days, of every one of its Pulsars, deleted ones included, newest first, as the CLI lists them.
+ */
+export interface ProtoPulses {
+  /** PULSE_DAYS. */
+  days: number;
+  /** The start of the window, in milliseconds since the epoch: now less PULSE_DAYS days. */
+  from: number;
+  pulses: PulseSummary[];
 }

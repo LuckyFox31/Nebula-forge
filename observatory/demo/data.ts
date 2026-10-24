@@ -8,7 +8,8 @@ import { seedMcp } from "./mcp.ts";
 import { seedPlugins } from "./plugins.ts";
 import { seedRepositories } from "./repositories.ts";
 import { seedSkills } from "./skills.ts";
-import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
+import { instantsOf, wallClock } from "../shared/planning.ts";
+import { DEMO_DOMAIN, DEMO_TIMEZONE, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
 // The sample data of the demo mode: every state the interface shows (Proto stopped, partial or that
 // Docker Compose cannot read, several Previews, Pulses failed or skipped, Pulsars paused, orphan
@@ -84,8 +85,8 @@ function protos(now: number): DemoProto[] {
       previews: [preview("api", "atlas", 4000)],
       session: "failed",
       github: `${GITHUB}/atlas`,
-      // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone.
-      memory: memory(1.9 * GIB, 2 * GIB, 3),
+      // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone (the Inbox).
+      memory: memory(1.2 * GIB, 2 * GIB, 3),
       // Asked by its Claude session, after the warden refused its tiles: waiting for the owner.
       privileged_request: {
         reason: "tiles renders the maps with Docker in Docker, which needs a privileged container",
@@ -119,7 +120,8 @@ function protos(now: number): DemoProto[] {
       session: "inactive",
       github: null,
       privileged: true,
-      memory: memory(0.6 * GIB),
+      // Held to 2 GiB, and near it: the Inbox offers to raise its ceiling.
+      memory: memory(1.84 * GIB, 2 * GIB),
       ports: { app: [8000] },
     },
     {
@@ -197,7 +199,7 @@ const OUTPUTS: Record<string, Record<PulseStatus, string>> = {
   },
 };
 
-/** The Pulses of the last two weeks, at the times of their Pulsar, each with its report. */
+/** The Pulses of the last two weeks, at the times of their Pulsar, each with its report; those of shop over 90 days. */
 function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
   const next = random(42);
   const reports: PulseReport[] = [];
@@ -217,11 +219,36 @@ function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
       const roll = next();
       let status: PulseStatus = roll < plan.failures ? "failure" : "success";
       if (pulsar.name === "deps-update" && index === 2) status = "quota";
-      // The last three failed: a series of failures, as the frieze of the Pulses shows it.
-      if (pulsar.name === "health-check" && index < 3) status = "failure";
+      // Three failures in a row, a skipped Pulse between them: a series of failures, as the frieze of the
+      // Pulses and the Inbox show it.
+      if (pulsar.name === "health-check" && index < 4) status = index === 1 ? "skipped" : "failure";
+      if (pulsar.name === "health-check" && index === 4) status = "success";
       if (pulsar.name === "health-check" && index === 5) status = "timeout";
       if (pulsar.name === "nightly-tests" && index === 6) status = "skipped";
       reports.push(pulseReport(pulsar, started, status, next));
+    }
+  }
+  // The older Pulses of shop, up to the 90 days the CLI keeps (the frieze of its tab Pulsars), from a
+  // generator of their own, so that the recent ones above, and what the Inbox reads of them, stay the same.
+  const older = random(90);
+  const histories: Record<string, { every: number; until: number; failures: number }> = {
+    "shop.nightly-tests": { every: DAY, until: 89 * DAY, failures: 0.08 },
+    "shop.deps-update": { every: 3.5 * DAY, until: 89 * DAY, failures: 0.1 },
+    "shop.weekly-report": { every: 7 * DAY, until: 89 * DAY, failures: 0 },
+  };
+  for (const pulsar of list) {
+    const history = histories[`${pulsar.proto}.${pulsar.name}`];
+    if (!history) continue;
+    const plan = plans[`${pulsar.proto}.${pulsar.name}`]!;
+    for (let index = plan.count; (index + 1) * history.every <= history.until; index++) {
+      const started = now - (index + 1) * history.every + older() * 10 * 60 * 1000;
+      const roll = older();
+      let status: PulseStatus = roll < history.failures ? "failure" : "success";
+      // A day of the quota of Claude, and a few days of the global pause, as the frieze shows them.
+      if (pulsar.name === "deps-update" && index === 9) status = "quota";
+      if (pulsar.name === "nightly-tests" && index >= 40 && index < 43) status = "skipped";
+      if (pulsar.name === "nightly-tests" && index === 25) status = "failure";
+      reports.push(pulseReport(pulsar, started, status, older));
     }
   }
   return reports;
@@ -289,15 +316,24 @@ export function seed(now: number): DemoState {
 /** The email of the owner of the Nebula of the demo: never a Guest. */
 export const DEMO_OWNER = "you@example.com";
 
-/** The Guests the demo starts with, around a time: one on its way out, one expired, one for good. */
+/**
+ * The Guests the demo starts with, around a time, one per kind of row of the timeline of the page
+ * Guests: an access that ends in 7 days, one for good, one ended 2 days ago, and one whose last day is
+ * today in the time zone of the demo (in 5 hours, or a minute before midnight when that comes first).
+ */
 export function seedGuests(now: number): GuestsState {
   const at = (offset: number) => new Date(now + offset).toISOString();
+  const wall = wallClock(now, DEMO_TIMEZONE);
+  const beforeMidnight = now + (Math.floor(wall / DAY) + 1) * DAY - wall - MINUTE;
+  const today = Math.max(now + MINUTE, Math.min(now + 5 * HOUR, beforeMidnight));
+  // Seven days later on the wall clock, a change of the clocks in between or not.
+  const inAWeek = instantsOf(wall + 7 * DAY, DEMO_TIMEZONE)[0] ?? now + 7 * DAY;
   return {
     guests: [
-      { email: "alice@client.example", protos: ["shop"], expiresAt: at(6 * DAY) },
+      { email: "alice@client.example", protos: ["shop"], expiresAt: new Date(inAWeek).toISOString() },
       { email: "bob@studio.example", protos: ["atlas", "shop"], expiresAt: null },
       { email: "carol@friends.example", protos: ["blog"], expiresAt: at(-2 * DAY) },
-      { email: "dan@agency.example", protos: ["first-light"], expiresAt: at(5 * HOUR) },
+      { email: "dan@agency.example", protos: ["first-light"], expiresAt: new Date(today).toISOString() },
     ],
     protos: { shop: { requireMfa: true } },
   };

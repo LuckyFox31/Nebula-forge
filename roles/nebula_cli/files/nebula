@@ -91,6 +91,9 @@
                                  blueprint (spec #174)
     nebula proto install <name> --accept --retry <step> [--json]
                                  run a failed step of the installation again, then those that waited for it
+    nebula proto install <name> --progress [--json]
+                                 print the installation of the Proto of that name as saved after each step, while
+                                 it runs or once it stopped, or none; reads nothing on GitHub, changes nothing
     nebula proto install <name> --check [--json]
                                  check the subdomains and the ceiling of memory of the selection read in JSON on
                                  stdin against the state of Nebula, as the review does; changes nothing
@@ -131,8 +134,8 @@
                                  make a Proto a Privileged Proto without a request
     nebula privileged revoke <proto> [--origin O]
                                  revoke it, and remove its containers, made with its rights; its volumes stay
-    nebula docker clean          remove the images no container uses, the stopped containers and the
-                                 build cache; never a volume
+    nebula docker clean [--json] remove the images no container uses, the stopped containers and the
+                                 build cache; never a volume. --json prints the bytes freed in JSON
     nebula docker clean --dry-run
                                  print in JSON the space it would free: see nebula docker clean --help
     nebula volume list [--json]  list the volumes, their Proto, size and status: see nebula volume list --help
@@ -3410,15 +3413,26 @@ The volumes are never counted, nor removed: see nebula volume list. A stopped co
 what it wrote outside its volumes: the next start of its Proto creates it again. An image only a
 stopped container uses stays, as docker system df counts it: it goes at the next clean, once its
 container is removed.
+
+With --json, nebula cleans, then prints one JSON object with the bytes each prune of Docker says it
+truly freed, 0 when it says nothing. Fields may be added, never renamed nor removed:
+
+  {"images": 1500000000,                the images no container uses
+   "containers": 12500,                 the stopped containers
+   "build_cache": 512000000,            the build cache
+   "freed": 2012012500}                 the bytes of the three
 """
 
 # In this order: the images before the containers, as docker system df counts them, so that a clean
 # frees what --dry-run said. Never docker system prune, nor --volumes.
 CLEAN_STEPS = (
-    ("the images no container uses", ("image", "prune", "--all", "--force")),
-    ("the stopped containers", ("container", "prune", "--force")),
-    ("the build cache", ("builder", "prune", "--all", "--force")),
+    ("images", "the images no container uses", ("image", "prune", "--all", "--force")),
+    ("containers", "the stopped containers", ("container", "prune", "--force")),
+    ("build_cache", "the build cache", ("builder", "prune", "--all", "--force")),
 )
+# The last line of a prune: "Total reclaimed space: 1.5GB" for the images and the containers, "Total: 512MB" for the
+# build cache (buildx).
+RECLAIMED_LINE = re.compile(r"^\s*Total(?: reclaimed space)?:\s*(\S+)\s*$")
 CLEANED_KINDS = (("Images", "images"), ("Containers", "containers"), ("Build Cache", "build_cache"))
 
 
@@ -3467,17 +3481,32 @@ def clean_estimate():
     return estimate
 
 
-def docker_clean(dry_run):
+def reclaimed_bytes(output):
+    """The bytes a prune of Docker says it freed, from its last total line; 0 when it prints none, or a size
+    Docker does not know."""
+    sizes = [match.group(1) for match in map(RECLAIMED_LINE.match, output.splitlines()) if match]
+    return (docker_size(sizes[-1]) or 0) if sizes else 0
+
+
+def docker_clean(dry_run, as_json=False):
+    """Removes what clean_estimate counts, never a volume, and says the bytes Docker truly freed: in JSON for the
+    Observatory (as_json), which keeps them in Activity, or one line per kind and their total."""
     if dry_run:
         print(json.dumps(clean_estimate(), indent=2))
         return
-    for what, command in CLEAN_STEPS:
+    freed = {}
+    for key, what, command in CLEAN_STEPS:
         result = run("docker", *command)
         if result.returncode != 0:
             raise NebulaError(f"could not remove {what}: {result.stderr.strip()}\nNo volume was touched")
-        reclaimed = [line for line in result.stdout.splitlines() if "reclaimed space" in line]
-        print(f"Removed {what}" + (f": {reclaimed[-1].strip()}" if reclaimed else ""))
-    print("No volume was touched: see nebula volume list")
+        freed[key] = reclaimed_bytes(result.stdout)
+        if not as_json:
+            print(f"Removed {what}: {format_size(freed[key])} freed")
+    freed["freed"] = sum(freed[key] for key, _, _ in CLEAN_STEPS)
+    if as_json:
+        print(json.dumps(freed, indent=2))
+        return
+    print(f"Freed {format_size(freed['freed'])} in all. No volume was touched: see nebula volume list")
 
 
 VOLUME_JSON_FORMAT = """\
@@ -7762,12 +7791,17 @@ nor removed:
      "name": "mattpocock-skills",
      "marketplace": "mattpocock",
      "version": "1.3.0",
+     "available_version": "1.3.1",    the version its marketplace, as last cloned, offers (its
+                                       marketplace.json, else the plugin.json of the plugin in it); null
+                                       when unknown. Newer when it differs from version: claude plugin
+                                       update installs it
      "enabled": true,
      "skills": ["grilling", "tdd"],    the names of its Skills, sorted
      "duplicates": ["tdd"]}],          those also copied as Skills the sessions of the level see (nebula
                                        skill): Claude would show them twice
    "available": [{                     those of the marketplaces Claude knows, not installed at the level
      "id": "lint@acme", "name": "lint", "marketplace": "acme", "description": "Lints",
+     "version": "0.1.0",               as its marketplace offers it; null when unknown
      "skills": [], "duplicates": []}]}
 """
 
@@ -7854,6 +7888,36 @@ def declared_marketplaces(settings_path):
     return marketplaces
 
 
+def marketplace_versions(location):
+    """The version of each plugin of a marketplace, by name, as its clone on the server offers it: the version
+    its .claude-plugin/marketplace.json gives, else the one of the plugin.json of the plugin, when the plugin
+    lies in the marketplace. A plugin of unknown version is left out; nothing is fetched from GitHub, so a
+    version is as new as the last clone of the marketplace."""
+    if not location:
+        return {}
+    root = pathlib.Path(location)
+    try:
+        catalog = json.loads((root / ".claude-plugin/marketplace.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    entries = catalog.get("plugins") if isinstance(catalog, dict) else None
+    versions = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        version, source = entry.get("version"), entry.get("source")
+        if not isinstance(version, str) and isinstance(source, str):
+            folder = (root / source).resolve()
+            try:
+                manifest = json.loads((folder / ".claude-plugin/plugin.json").read_text()) if folder.is_relative_to(root.resolve()) else {}
+            except (OSError, ValueError):
+                manifest = {}
+            version = manifest.get("version") if isinstance(manifest, dict) else None
+        if isinstance(version, str) and version.strip():
+            versions[entry["name"]] = version.strip()
+    return versions
+
+
 def show_plugins(proto, config):
     path = plugin_settings(proto, config)
     folder = config_dir(proto, config)
@@ -7874,6 +7938,7 @@ def show_plugins(proto, config):
         print(json.dumps(shown, indent=2))
         return
     copied = copied_skills(proto, config)
+    versions = {name: marketplace_versions(location) for name, location in locations.items()}
 
     def described(identifier, extra):
         name, _, marketplace = identifier.partition("@")
@@ -7885,8 +7950,11 @@ def show_plugins(proto, config):
                 not isinstance(project, str) or pathlib.Path(project).resolve() != folder.resolve())):
             continue
         skills = plugin_skills(plugin["installPath"]) if plugin.get("installPath") else []
+        name, _, marketplace = plugin["id"].partition("@")
         shown["plugins"].append(described(plugin["id"], {
-            "version": plugin.get("version"), "enabled": bool(plugin.get("enabled")),
+            "version": plugin.get("version"),
+            "available_version": versions.get(marketplace, {}).get(name),
+            "enabled": bool(plugin.get("enabled")),
             "skills": skills, "duplicates": sorted(copied.intersection(skills))}))
     installed = {plugin["id"] for plugin in shown["plugins"]}
     for plugin in listed.get("available", []):
@@ -7897,7 +7965,8 @@ def show_plugins(proto, config):
         location, source = locations.get(plugin.get("marketplaceName")), plugin.get("source")
         skills = plugin_skills(pathlib.Path(location) / source) if location and isinstance(source, str) else []
         shown["available"].append(described(identifier, {
-            "description": plugin.get("description", ""), "skills": skills,
+            "description": plugin.get("description", ""),
+            "version": versions.get(plugin.get("marketplaceName"), {}).get(identifier.partition("@")[0]), "skills": skills,
             "duplicates": sorted(copied.intersection(skills))}))
     shown["plugins"].sort(key=lambda plugin: plugin["id"])
     shown["available"].sort(key=lambda plugin: plugin["id"])
@@ -9086,6 +9155,23 @@ def check_install(name, text, as_json, config):
         print(f"Ceiling of memory {selection['memory_max']}: {memory or 'accepted'}")
 
 
+def show_install_progress(name, as_json, config):
+    """nebula proto install --progress: the installation of a Proto as --accept saves it after each step, for the
+    Observatory to follow it while it runs. It takes no lock and reads nothing on GitHub: before the folder of the Proto
+    exists, or without an installation, there is none (null in JSON). Its format is that of the result of --accept."""
+    check_label(name)
+    record = read_install(name, config)
+    result = install_result(record) if record else None
+    if as_json:
+        print(json.dumps(result, indent=2))
+    elif result is None:
+        print(f"No installation of {name}.")
+    else:
+        print(f"Installation of {result['repository']} as the Proto {name}:")
+        print_table([("STEP", "STATUS", "")] + [(step["name"], step["status"], step["message"] or step["error"] or "")
+                                                 for step in result["steps"]])
+
+
 def saved_selection(selection):
     return {key: value for key, value in selection.items() if key not in SECRET_SELECTION_KEYS}
 
@@ -9371,6 +9457,9 @@ def parse_arguments():
                               help="change nothing: read the repository and print what installing it would bring")
     install_mode.add_argument("--accept", action="store_true",
                               help="install it with the selection read in JSON on stdin: format below")
+    install_mode.add_argument("--progress", action="store_true",
+                              help="change nothing: print the installation of the Proto as saved after each step, "
+                                   "while it runs or once it stopped (null in JSON without one)")
     install_mode.add_argument("--check", action="store_true",
                               help="change nothing: check the subdomains and the ceiling of memory of the selection "
                                    "read in JSON on stdin against the state of Nebula")
@@ -9457,6 +9546,9 @@ def parse_arguments():
     )
     clean_parser.add_argument(
         "--dry-run", action="store_true", help="remove nothing: print in JSON the space it would free, format below",
+    )
+    clean_parser.add_argument(
+        "--json", action="store_true", help="once cleaned, print in JSON the bytes Docker freed, format below",
     )
     volume = commands.add_parser("volume", help="list and delete the volumes of Docker")
     volume_actions = volume.add_subparsers(dest="action", required=True)
@@ -9915,7 +10007,7 @@ def main():
             privileged_action(arguments.action, arguments.proto, getattr(arguments, "reason", None), arguments.origin,
                               config)
         elif arguments.command == "docker":
-            docker_clean(arguments.dry_run)
+            docker_clean(arguments.dry_run, arguments.json)
         elif arguments.command == "volume" and arguments.action == "list":
             list_volumes(config, arguments.json)
         elif arguments.command == "volume" and arguments.action == "delete":
@@ -9939,6 +10031,10 @@ def main():
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
             plan_install(arguments.name, arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.progress:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            show_install_progress(arguments.name, arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install" and arguments.check:
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")

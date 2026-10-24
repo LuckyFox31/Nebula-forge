@@ -45,6 +45,11 @@ function setMemory(totalKiB: number, availableKiB: number) {
   );
 }
 
+/** Seconds since the boot, then the idle time of all the cores, as /proc/uptime writes them. */
+function setUptime(seconds: number) {
+  writeFileSync(join(proc, "uptime"), `${seconds.toFixed(2)} ${(seconds * 1.7).toFixed(2)}\n`);
+}
+
 /** Bytes received and sent by each interface. */
 function setNetwork(interfaces: Record<string, [number, number]>) {
   const lines = Object.entries(interfaces).map(
@@ -110,6 +115,7 @@ esac
   writeFileSync(join(directory, "docker-fails"), "");
   setCpu(1000, 3000);
   setMemory(8 * 1024 * 1024, 6 * 1024 * 1024);
+  setUptime(12 * 24 * 3600 + 42.5);
   setNetwork({ lo: [500, 500], eth0: [1_000_000, 200_000] });
   setContainers("", "");
   clock = Date.UTC(2026, 9, 1, 12);
@@ -219,6 +225,21 @@ describe("sampling of the server", () => {
     expect(sample.server.diskUsed).toBeLessThanOrEqual(sample.server.diskTotal);
   });
 
+  it("reads how long the server has been running from /proc/uptime", async () => {
+    await sampler.sample();
+    clock += MINUTE;
+    setUptime(12 * 24 * 3600 + 102.5);
+    const sample = (await sampler.sample())!;
+    expect(sample.uptime).toBe(12 * 24 * 3600 + 102.5);
+  });
+
+  it("still samples without /proc/uptime, the uptime unknown", async () => {
+    rmSync(join(proc, "uptime"));
+    const sample = await sampleTwice();
+    expect(sample.uptime).toBeNull();
+    expect(sample.server.memoryTotal).toBe(8 * GiB);
+  });
+
   it("counts neither loopback nor the interfaces of Docker and WireGuard, which repeat the traffic of the others", async () => {
     setNetwork({ lo: [0, 0], eth0: [0, 0], docker0: [0, 0], "br-1a2b3c": [0, 0], veth9f8e: [0, 0], wg0: [0, 0] });
     await sampler.sample();
@@ -296,7 +317,12 @@ describe("history of the metrics", () => {
     expect(server.map((point) => point.at)).toEqual([first, first + MINUTE]);
     expect(server[0]).toMatchObject({ memoryUsed: 2 * GiB, memoryTotal: 8 * GiB });
     expect(protos.shop!.map((point) => point.at)).toEqual([first, first + MINUTE]);
-    expect(protos.shop![0]).toEqual({ at: first, cpu: expect.closeTo(0.1) as number, memory: 200 * MiB });
+    expect(protos.shop![0]).toEqual({
+      at: first,
+      cpu: expect.closeTo(0.1) as number,
+      memory: 200 * MiB,
+      max: { cpu: expect.closeTo(0.1) as number, memory: 200 * MiB },
+    });
   });
 
   it("averages longer ranges over buckets: a few hundred points at most", async () => {
@@ -321,6 +347,97 @@ describe("history of the metrics", () => {
     expect((await request("/api/metrics/history?range=1y", { cookie })).status).toBe(400);
   });
 
+  describe("by steps, for the sky", () => {
+    const HOUR = 60 * MINUTE;
+    /** A sample of the server (and of shop, when given) stored as the sampler would. */
+    function keep(at: number, cpu: number, memoryGiB: number, shop?: { cpu: number; memoryMiB: number }) {
+      metricsStore.record({
+        at,
+        server: {
+          cpu,
+          memoryUsed: memoryGiB * GiB,
+          memoryTotal: 8 * GiB,
+          diskUsed: 40 * GiB,
+          diskTotal: 100 * GiB,
+          networkReceived: cpu * 1000,
+          networkSent: 500,
+        },
+        protos: shop ? [{ name: "shop", cpu: shop.cpu, memory: shop.memoryMiB * MiB }] : [],
+        error: null,
+        uptime: null,
+      });
+    }
+
+    async function stepped(cookie: string, query: string) {
+      const response = await request(`/api/metrics/history?${query}`, { cookie });
+      expect(response.status).toBe(200);
+      return (await response.json()) as History;
+    }
+
+    beforeEach(() => {
+      // 12:30: the hour under way began at 12:00.
+      clock = Date.UTC(2026, 9, 1, 12, 30);
+      const noon = Date.UTC(2026, 9, 1, 12);
+      keep(noon - 12 * HOUR + 50 * MINUTE, 0.7, 7); // 00:50, before the 12 hours
+      keep(noon - HOUR + 10 * MINUTE, 0.1, 2, { cpu: 0.05, memoryMiB: 100 }); // 11:10
+      keep(noon - HOUR + 40 * MINUTE, 0.9, 6, { cpu: 0.25, memoryMiB: 300 }); // 11:40, a brief peak
+      keep(noon + 5 * MINUTE, 0.2, 3); // 12:05
+    });
+
+    it("gives the last 12 hours by the hour, with the average and the maximum, for the server and each Proto", async () => {
+      const { cookie } = await signIn();
+      const noon = Date.UTC(2026, 9, 1, 12);
+      const history = await stepped(cookie, "range=12h&step=1h");
+      expect(history).toMatchObject({ range: "12h", step: "1h", bucketMs: HOUR, from: noon - 11 * HOUR });
+      expect(history.server.map((point) => point.at)).toEqual([noon - HOUR, noon]);
+      expect(history.server[0]).toMatchObject({
+        cpu: expect.closeTo(0.5) as number,
+        memoryUsed: 4 * GiB,
+        memoryTotal: 8 * GiB,
+        max: { cpu: 0.9, memoryUsed: 6 * GiB, diskUsed: 40 * GiB, networkReceived: 900, networkSent: 500, network: 1400 },
+      });
+      expect(history.server[1]).toMatchObject({ cpu: 0.2, max: { cpu: 0.2, memoryUsed: 3 * GiB } });
+      expect(history.protos).toEqual({
+        shop: [
+          {
+            at: noon - HOUR,
+            cpu: expect.closeTo(0.15) as number,
+            memory: 200 * MiB,
+            max: { cpu: 0.25, memory: 300 * MiB },
+          },
+        ],
+      });
+    });
+
+    it("gives the last 24 hours by half hour, each with its own maximum", async () => {
+      const { cookie } = await signIn();
+      const noon = Date.UTC(2026, 9, 1, 12);
+      const history = await stepped(cookie, "range=24h&step=30m");
+      expect(history).toMatchObject({ range: "24h", step: "30m", bucketMs: 30 * MINUTE, from: noon + 30 * MINUTE - 24 * HOUR + 30 * MINUTE });
+      expect(history.server.map((point) => [point.at, point.cpu, point.max.cpu])).toEqual([
+        [noon - 12 * HOUR + 30 * MINUTE, 0.7, 0.7],
+        [noon - HOUR, 0.1, 0.1],
+        [noon - HOUR + 30 * MINUTE, 0.9, 0.9],
+        [noon, 0.2, 0.2],
+      ]);
+      expect(history.protos.shop!.map((point) => point.max.memory)).toEqual([100 * MiB, 300 * MiB]);
+    });
+
+    it("keeps the automatic buckets without a step", async () => {
+      const { cookie } = await signIn();
+      const history = await stepped(cookie, "range=12h");
+      expect(history.step).toBeNull();
+      expect(history.bucketMs).toBe(2 * MINUTE);
+      expect(history.server.every((point) => point.max.cpu >= point.cpu)).toBe(true);
+    });
+
+    it("refuses an unknown step, and a step that gives too many points", async () => {
+      const { cookie } = await signIn();
+      expect((await request("/api/metrics/history?range=12h&step=2h", { cookie })).status).toBe(400);
+      expect((await request("/api/metrics/history?range=7d&step=5m", { cookie })).status).toBe(400);
+    });
+  });
+
   it("purges the samples older than 7 days", async () => {
     setContainers("c1\t/home/dev/protos/shop\n", "c1\t20.00%\t200MiB / 7.6GiB\n");
     await sampleTwice();
@@ -336,6 +453,24 @@ describe("history of the metrics", () => {
     expect(times("server_samples")).toEqual([old + 7 * DAY, old + 7 * DAY + MINUTE]);
     expect(times("proto_samples")).toEqual([old + 7 * DAY, old + 7 * DAY + MINUTE]);
     db.close();
+  });
+
+  it("opens a database of before the uptime: its last sample has none, the next ones do", async () => {
+    const path = join(directory, "before.db");
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE server_samples (at INTEGER PRIMARY KEY, cpu REAL NOT NULL, memory_used INTEGER NOT NULL,
+        memory_total INTEGER NOT NULL, disk_used INTEGER NOT NULL, disk_total INTEGER NOT NULL,
+        network_received REAL NOT NULL, network_sent REAL NOT NULL);
+      INSERT INTO server_samples VALUES (${clock}, 0.5, 1, 2, 3, 4, 5, 6);
+    `);
+    db.close();
+    const before = openMetricsStore(path);
+    expect(before.latest()).toMatchObject({ at: clock, uptime: null });
+    const server = { cpu: 0.1, memoryUsed: 1, memoryTotal: 2, diskUsed: 3, diskTotal: 4, networkReceived: 5, networkSent: 6 };
+    before.record({ at: clock + MINUTE, server, protos: [], error: null, uptime: 3600 });
+    expect(before.latest()).toMatchObject({ at: clock + MINUTE, uptime: 3600 });
+    before.close();
   });
 });
 
@@ -355,7 +490,7 @@ describe("live metrics", () => {
 
     const first = (await stream.next()) as { event: string; data: Sample };
     expect(first.event).toBe("sample");
-    expect(first.data).toMatchObject({ at: clock, protos: [{ name: "shop", memory: 200 * MiB }], error: null });
+    expect(first.data).toMatchObject({ at: clock, protos: [{ name: "shop", memory: 200 * MiB }], error: null, uptime: 12 * 24 * 3600 + 42.5 });
 
     clock += MINUTE;
     setMemory(8 * 1024 * 1024, 4 * 1024 * 1024);
@@ -392,7 +527,7 @@ describe("live metrics", () => {
     const stream = events(await request("/api/metrics/events", { cookie }));
     expect(await stream.next()).toMatchObject({
       event: "sample",
-      data: { at: clock, server: { memoryUsed: 2 * GiB }, protos: [{ name: "shop", memory: 200 * MiB }] },
+      data: { at: clock, server: { memoryUsed: 2 * GiB }, protos: [{ name: "shop", memory: 200 * MiB }], uptime: 12 * 24 * 3600 + 42.5 },
     });
     await stream.close();
   });

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Download, LoaderCircle, Search } from "@lucide/vue";
+import { LoaderCircle } from "@lucide/vue";
 import { GLOBAL_SKILLS } from "../../../shared/activity";
 import type { SkillSource, SourceSkill } from "../../../shared/skills";
-import { Badge } from "@/components/ui/badge";
+import SideCard from "@/components/proto-page/SideCard.vue";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,8 +13,10 @@ import { errorMessage } from "@/lib/api";
 import { useActionsStore } from "@/stores/actions";
 import { useSkillsStore } from "@/stores/skills";
 
-// Installs Skills from GitHub, global or on a Proto: paste the address of a repository or of a folder
-// of it, read its Skills at its current commit, tick some, install them in one action.
+// Installs Skills from GitHub, global or on a Proto (spec #195, mockup Config and Proto-skills: the card
+// beside the list): paste the address of a repository or of a folder of it, read its Skills at its
+// current commit, tick some, install them in one action. A Skill that cannot be installed (invalid name,
+// already there, a global one of that name) shows why, unticked.
 const props = defineProps<{
   /** The Proto to install them on; null for the global Skills. */
   proto: string | null;
@@ -83,72 +84,61 @@ async function install() {
 </script>
 
 <template>
-  <Card class="gap-4 card-elevated">
-    <CardHeader>
-      <CardTitle>{{ t("skills.installTitle") }}</CardTitle>
-      <CardDescription>{{ t(proto === null ? "skills.installDescription" : "skills.installProtoDescription") }}</CardDescription>
-    </CardHeader>
-    <CardContent class="grid gap-4">
-      <form class="flex flex-col gap-2 sm:flex-row" @submit.prevent="read">
-        <Label for="skill-address" class="sr-only">{{ t("skills.address") }}</Label>
-        <Input
-          id="skill-address"
-          v-model="address"
-          type="text"
-          inputmode="url"
-          autocapitalize="none"
-          autocomplete="off"
-          spellcheck="false"
-          :placeholder="t('skills.addressPlaceholder')"
-          class="font-mono text-sm sm:flex-1"
-        />
-        <Button type="submit" variant="outline" :disabled="reading || address.trim() === ''">
-          <LoaderCircle v-if="reading" class="animate-spin" />
-          <Search v-else />
-          {{ t("skills.read") }}
-        </Button>
-      </form>
-      <p class="-mt-2 text-xs text-muted-foreground">{{ t("skills.addressHint") }}</p>
-      <p v-if="error" class="text-sm whitespace-pre-line text-destructive" role="alert">{{ error }}</p>
+  <SideCard :id="`install-skills-${proto ?? 'global'}`" :title="t(proto === null ? 'skills.installTitle' : 'skills.installProtoTitle')">
+    <p class="m-0 text-[13px] leading-normal text-mute">{{ t(proto === null ? "skills.installDescription" : "skills.installProtoDescription") }}</p>
+    <form class="flex gap-2" @submit.prevent="read">
+      <Label :for="`skill-address-${proto ?? 'global'}`" class="sr-only">{{ t("skills.address") }}</Label>
+      <Input
+        :id="`skill-address-${proto ?? 'global'}`"
+        v-model="address"
+        type="text"
+        inputmode="url"
+        autocapitalize="none"
+        autocomplete="off"
+        spellcheck="false"
+        :placeholder="t('skills.addressPlaceholder')"
+        class="min-w-0 flex-1 max-md:h-11"
+      />
+      <Button type="submit" variant="outline" class="max-md:h-11" :disabled="reading || address.trim() === ''">
+        <LoaderCircle v-if="reading" class="animate-spin" />
+        {{ t("skills.read") }}
+      </Button>
+    </form>
+    <p v-if="error" class="m-0 text-sm whitespace-pre-line text-bad" role="alert">{{ error }}</p>
 
-      <fieldset v-if="source" class="grid gap-3">
-        <legend class="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <span class="font-medium">{{ t("skills.found", { n: source.skills.length }, source.skills.length) }}</span>
-          <span class="font-mono text-xs text-muted-foreground">{{ source.source }}{{ source.ref ? `@${source.ref}` : "" }} · {{ source.commit.slice(0, 12) }}</span>
-        </legend>
-        <div v-if="pickable.length > 1" class="flex items-center gap-2">
-          <Checkbox id="skill-all" :model-value="all" @update:model-value="toggleAll" />
-          <Label for="skill-all" class="font-medium">{{ t("skills.all") }}</Label>
-        </div>
-        <ul class="grid max-h-96 gap-1 overflow-y-auto rounded-md border p-2">
-          <li v-for="skill in source.skills" :key="skill.path" class="flex items-start gap-3 rounded-md p-2 hover:bg-muted/50">
-            <Checkbox
-              :id="`skill-${skill.path}`"
-              class="mt-0.5"
-              :disabled="refusal(skill) !== null"
-              :model-value="picked.includes(skill.name)"
-              @update:model-value="(on) => toggle(skill.name, on)"
-            />
-            <Label :for="`skill-${skill.path}`" class="grid min-w-0 flex-1 gap-0.5 font-normal" :class="{ 'opacity-60': refusal(skill) !== null }">
-              <span class="flex flex-wrap items-center gap-2">
-                <span class="font-mono text-sm font-medium">{{ skill.name }}</span>
-                <Badge v-if="refusal(skill)" variant="outline" class="font-normal">{{ skill.error || !installed.has(skill.name) ? t("skills.cannotInstall") : t("skills.installed") }}</Badge>
-              </span>
-              <span v-if="skill.description" class="text-xs text-muted-foreground">{{ skill.description }}</span>
-              <span v-if="skill.error" class="text-xs text-destructive">{{ skill.error }}</span>
-              <span v-else-if="global.has(skill.name) && !installed.has(skill.name)" class="text-xs text-muted-foreground">{{ t("skills.globalHasIt") }}</span>
-              <span class="font-mono text-[11px] text-muted-foreground/80 wrap-anywhere">{{ skill.path }}</span>
-            </Label>
-          </li>
-        </ul>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <Button :disabled="busy || picked.length === 0" @click="install">
-            <LoaderCircle v-if="busy" class="animate-spin" />
-            <Download v-else />
-            {{ t("skills.install", { n: picked.length }, picked.length) }}
-          </Button>
-        </div>
-      </fieldset>
-    </CardContent>
-  </Card>
+    <fieldset v-if="source" class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+      <legend class="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span class="eq-label">{{ t("skills.found", { n: source.skills.length }, source.skills.length) }}</span>
+        <span class="font-mono text-[11px] text-faint wrap-anywhere">{{ source.source }}{{ source.ref ? `@${source.ref}` : "" }} · {{ source.commit.slice(0, 7) }}</span>
+      </legend>
+      <div v-if="pickable.length > 1" class="flex items-center gap-3 py-1">
+        <Checkbox :id="`skill-all-${proto ?? 'global'}`" :model-value="all" @update:model-value="toggleAll" />
+        <Label :for="`skill-all-${proto ?? 'global'}`" class="text-[13px] font-medium">{{ t("skills.all") }}</Label>
+      </div>
+      <ul class="m-0 max-h-96 list-none overflow-y-auto p-0">
+        <li v-for="(skill, index) in source.skills" :key="skill.path" class="flex items-start gap-3 py-2.5" :class="{ 'border-t border-line': index > 0 }">
+          <Checkbox
+            :id="`skill-${proto ?? 'global'}-${skill.path}`"
+            class="mt-0.5"
+            :disabled="refusal(skill) !== null"
+            :model-value="picked.includes(skill.name)"
+            @update:model-value="(on) => toggle(skill.name, on)"
+          />
+          <Label :for="`skill-${proto ?? 'global'}-${skill.path}`" class="flex min-w-0 flex-1 flex-col items-start gap-1 font-normal">
+            <span class="font-mono text-[13px] font-medium" :class="refusal(skill) !== null ? 'text-faint' : 'text-ink'">
+              {{ skill.name }}<template v-if="installed.has(skill.name)"> · {{ t("skills.installed") }}</template>
+            </span>
+            <span v-if="skill.description" class="text-xs text-mute">{{ skill.description }}</span>
+            <span v-if="skill.error" class="text-xs text-bad">{{ skill.error }}</span>
+            <span v-else-if="global.has(skill.name) && !installed.has(skill.name)" class="text-xs text-warn">{{ t("skills.globalHasIt") }}</span>
+          </Label>
+        </li>
+      </ul>
+      <Button class="mt-1 max-md:h-11" :disabled="busy || picked.length === 0" @click="install">
+        <LoaderCircle v-if="busy" class="animate-spin" />
+        {{ proto === null ? t("skills.install", { n: picked.length }, picked.length) : t("skills.installOn", { proto }) }}
+      </Button>
+    </fieldset>
+    <p class="m-0 text-xs text-faint">{{ t("skills.addressHint") }}</p>
+  </SideCard>
 </template>

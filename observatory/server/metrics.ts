@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { readFile, statfs } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { History, HistoryRange, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
+import type { History, HistoryRange, HistoryStep, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
 import type { MetricsStore } from "./metrics-store.ts";
+import type { DiskUse } from "../shared/docker.ts";
 
 // The metrics are read directly, never through the nebula CLI, which only carries the actions
 // (spec #42): the server from /proc, the Protos from docker stats, as dev, in the docker group.
@@ -18,7 +19,8 @@ const VIRTUAL_INTERFACES = /^(lo|docker\d*|br-|veth|wg)/;
 export interface Metrics {
   /** Calls the listener with the last sample at once, if any, then with each new one, until unsubscribed. */
   subscribe(listener: (sample: Sample) => void): () => void;
-  history(range: HistoryRange): History;
+  /** The history of a range up to now; by steps aligned on the clock when a step is given. */
+  history(range: HistoryRange, step?: HistoryStep | null): History;
 }
 
 export interface Sampler extends Metrics {
@@ -71,11 +73,12 @@ export function createSampler({
 
   async function sample(): Promise<Sample | null> {
     const at = now();
-    const [cpu, memory, network, disk] = await Promise.all([
+    const [cpu, memory, network, disk, uptime] = await Promise.all([
       readCpu(procDir),
       readMemory(procDir),
       readNetwork(procDir),
       readDisk(diskPath),
+      readUptime(procDir),
     ]);
     const counters = { at, cpuBusy: cpu.busy, cpuTotal: cpu.total, received: network.received, sent: network.sent };
     const before = previous;
@@ -95,7 +98,7 @@ export function createSampler({
       networkReceived: rate(counters.received, before.received),
       networkSent: rate(counters.sent, before.sent),
     };
-    const result: Sample = { at, server, ...protos };
+    const result: Sample = { at, server, ...protos, uptime };
     store.record(result);
     last = result;
     for (const listener of listeners) listener(result);
@@ -129,8 +132,8 @@ export function createSampler({
       if (last) listener(last);
       return () => listeners.delete(listener);
     },
-    history(range) {
-      return store.history(range, now());
+    history(range, step) {
+      return store.history(range, now(), step);
     },
   };
 }
@@ -144,6 +147,19 @@ async function readCpu(procDir: string) {
   const idle = fields[3]! + fields[4]!;
   const cores = lines.filter((line) => /^cpu\d+\s/.test(line)).length;
   return { busy: total - idle, total, cores: Math.max(cores, 1) };
+}
+
+/**
+ * How long the server has been running, in seconds: the first field of /proc/uptime. The headline of the
+ * overview tells it; null when the kernel does not answer, which never stops a sample.
+ */
+async function readUptime(procDir: string): Promise<number | null> {
+  try {
+    const seconds = Number((await readFile(join(procDir, "uptime"), "utf8")).trim().split(/\s+/)[0]);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  } catch {
+    return null;
+  }
 }
 
 /** In bytes: /proc/meminfo counts kB, which are KiB. */
@@ -170,8 +186,8 @@ async function readNetwork(procDir: string) {
   return { received, sent };
 }
 
-/** As df counts it: the space used, out of what the user may use (the space kept for root aside). */
-async function readDisk(path: string) {
+/** As df counts it: the space used, out of what the user may use (the space kept for root aside). Also read by the page Clean up, before and after a clean. */
+export async function readDisk(path: string): Promise<DiskUse> {
   const stats = await statfs(path);
   const used = (stats.blocks - stats.bfree) * stats.bsize;
   return { used, total: used + stats.bavail * stats.bsize };

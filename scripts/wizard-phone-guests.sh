@@ -526,7 +526,8 @@ else
   say "On your phone, in the Observatory, on the page ${BOLD}Guests${RESET}, ${BOLD}Invite a Guest${RESET}:"
   step "email: ${BOLD}$GUEST${RESET};"
   step "Protos: ${BOLD}$SHARED${RESET} only;"
-  step "access: ${BOLD}24 hours${RESET}."
+  step "access: ${BOLD}24 hours${RESET};"
+  step "${BOLD}In short${RESET} sums it up: ${BOLD}Invite${RESET}."
   note "Each change reaches Cloudflare Access within a minute."
   say ""
   pause "Press Enter once invited"
@@ -578,7 +579,7 @@ else
   # ── MFA ────────────────────────────────────────────────────────────────
   stage "A Proto that requires MFA"
   say "In the Observatory, on the page of ${BOLD}$SHARED${RESET}, its tab ${BOLD}Sharing${RESET}:"
-  step "turn on ${BOLD}Require MFA of the Guests${RESET}."
+  step "in the card ${BOLD}Require MFA${RESET}, turn on its switch."
   say ""
   pause "Press Enter once turned on"
   MFA=held
@@ -667,7 +668,7 @@ pause "Press Enter to continue"
 stage "Remove the Guest, then the test Protos"
 say "In the Observatory, on the page ${BOLD}Guests${RESET}:"
 step "${BOLD}Remove${RESET} $GUEST;"
-step "on the page ${BOLD}Activity${RESET}: its invitation, the MFA of $SHARED, its end and its removal are there."
+step "on the page ${BOLD}Activity${RESET} (under ${BOLD}More${RESET} on the phone), in its ${BOLD}Journal${RESET}: its invitation, the MFA of $SHARED, its end and its removal."
 say ""
 pause "Press Enter once removed"
 CLEANED=held

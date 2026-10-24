@@ -1,44 +1,50 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
+import { LockKeyhole } from "@lucide/vue";
+import MonoLabel from "@/components/equinox/MonoLabel.vue";
+import { useGuestsStore } from "@/stores/guests";
 import { useProtosStore } from "@/stores/protos";
 
-// The Protos of a Guest, picked one by one; "All the Protos" ticks those that exist now, never those
-// created later.
+// The Protos of a Guest, picked one by one as pressed buttons (Equinox, Guests-invite): those that exist
+// now, never those created later. A Proto whose Guests pass the second factor of Access shows a lock.
 const picked = defineModel<string[]>({ required: true });
 const props = defineProps<{ id: string; invalid?: boolean }>();
 const { t } = useI18n();
 const protos = useProtosStore();
+const guests = useGuestsStore();
 const names = computed(() => (protos.protos ?? []).map((proto) => proto.name));
-const all = computed(() => names.value.length > 0 && names.value.every((name) => picked.value.includes(name)));
 
-function toggle(name: string, on: boolean | "indeterminate") {
-  picked.value = on === true ? [...new Set([...picked.value, name])] : picked.value.filter((candidate) => candidate !== name);
+/** Whether the Guests of that Proto pass the second factor too. */
+function requiresMfa(name: string): boolean {
+  return guests.view?.protos[name]?.requireMfa === true;
 }
 
-function toggleAll(on: boolean | "indeterminate") {
-  picked.value = on === true ? [...names.value] : [];
+function toggle(name: string) {
+  picked.value = picked.value.includes(name) ? picked.value.filter((candidate) => candidate !== name) : [...picked.value, name];
 }
 </script>
 
 <template>
-  <fieldset class="grid gap-2" :aria-invalid="invalid || undefined">
-    <legend class="mb-2 text-sm leading-none font-medium">{{ t("guests.protos") }}</legend>
-    <p v-if="names.length === 0" class="text-sm text-muted-foreground">{{ t("guests.noProtos") }}</p>
-    <template v-else>
-      <div class="flex items-center gap-2">
-        <Checkbox :id="`${props.id}-all`" :model-value="all" @update:model-value="toggleAll" />
-        <Label :for="`${props.id}-all`" class="font-medium">{{ t("guests.allProtos") }}</Label>
-      </div>
-      <div class="grid max-h-48 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
-        <div v-for="name in names" :key="name" class="flex min-w-0 items-center gap-2">
-          <Checkbox :id="`${props.id}-${name}`" :model-value="picked.includes(name)" @update:model-value="(on) => toggle(name, on)" />
-          <Label :for="`${props.id}-${name}`" class="truncate font-normal">{{ name }}</Label>
-        </div>
-      </div>
-      <p class="text-sm text-muted-foreground">{{ t("guests.allProtosHint") }}</p>
-    </template>
+  <fieldset class="flex min-w-0 flex-col gap-2.5" :aria-invalid="invalid || undefined" :aria-describedby="`${props.id}-hint`">
+    <MonoLabel as="legend" class="mb-2.5">{{ t("guests.protos") }}</MonoLabel>
+    <p v-if="names.length === 0" class="text-sm text-mute">{{ t("guests.noProtos") }}</p>
+    <div v-else class="flex flex-wrap gap-2" :class="{ 'rounded-lg shadow-[0_0_0_2px_var(--bad)]': invalid }">
+      <button
+        v-for="name in names"
+        :key="name"
+        type="button"
+        :aria-pressed="picked.includes(name)"
+        class="inline-flex h-10 max-w-full items-center gap-2 rounded-lg px-3.5 text-sm leading-none font-medium text-ink shadow-[inset_0_0_0_1px_var(--line)] transition-[background-color,box-shadow] outline-none hover:bg-raise-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-highlight aria-pressed:bg-nav-on aria-pressed:shadow-[inset_0_0_0_2px_var(--highlight)] max-sm:h-11"
+        @click="toggle(name)"
+      >
+        <span class="truncate">{{ name }}</span>
+        <template v-if="requiresMfa(name)">
+          <LockKeyhole class="size-3.5 shrink-0 text-highlight" aria-hidden="true" />
+          <span class="sr-only">({{ t("guestsPage.mfa") }})</span>
+        </template>
+      </button>
+    </div>
+    <p :id="`${props.id}-hint`" class="text-xs text-faint">{{ t("guestsPage.pickHint") }}</p>
   </fieldset>
 </template>

@@ -1,4 +1,19 @@
-import type { PulsarField, PulsarForm, PulsarList, PulsarsState, PulseSummary } from "../shared/pulsars.ts";
+import {
+  MAX_RECENT_PULSES,
+  PULSE_DAYS,
+  RECENT_PULSES,
+  type PulsarField,
+  type PulsarForm,
+  type PulsarList,
+  type PulsarsOverview,
+  type ProtoPulses,
+  type PulsarsState,
+  type PulseHistory,
+  type PulseSlot,
+  type PulseSummary,
+} from "../shared/pulsars.ts";
+import { firstSlot, HISTORY_STEPS, historySlots, type HistoryRange, type HistoryStep } from "../shared/metrics.ts";
+import { DAY_MS } from "../shared/time.ts";
 
 /**
  * The Pulsars of a Proto as the API serves them: each with its last Pulse, the first of its own in
@@ -10,6 +25,74 @@ export function withLastPulses(listed: PulsarList, pulses: PulseSummary[]): Puls
   return {
     pulsars: listed.pulsars.map((pulsar) => ({ ...pulsar, lastPulse: last.get(pulsar.name) ?? null })),
     paused: listed.paused,
+  };
+}
+
+/**
+ * The Pulsars of every Proto as GET /api/pulsars serves them: each with its last Pulse and its recent
+ * ones, newest first, as the CLI lists the Pulses of every Proto. Recent: until RECENT_PULSES of them
+ * were not skipped, the skipped ones between them kept, MAX_RECENT_PULSES at most. What they mean (a
+ * series of failures, for the Inbox) is read by the interface (src/lib/sky.ts), not here.
+ */
+export function withRecentPulses(listed: PulsarList, pulses: PulseSummary[]): PulsarsOverview {
+  const recent = new Map<string, { pulses: PulseSummary[]; ran: number }>();
+  const key = (proto: string, pulsar: string) => `${proto}\u0000${pulsar}`;
+  for (const pulse of pulses) {
+    const own = recent.get(key(pulse.proto, pulse.pulsar)) ?? { pulses: [], ran: 0 };
+    recent.set(key(pulse.proto, pulse.pulsar), own);
+    if (own.ran >= RECENT_PULSES || own.pulses.length >= MAX_RECENT_PULSES) continue;
+    own.pulses.push(pulse);
+    if (pulse.status !== "skipped") own.ran++;
+  }
+  return {
+    pulsars: listed.pulsars.map((pulsar) => {
+      const own = recent.get(key(pulsar.proto, pulsar.name))?.pulses ?? [];
+      return { ...pulsar, lastPulse: own[0] ?? null, recent: own };
+    }),
+    paused: listed.paused,
+  };
+}
+
+/**
+ * The Pulses of every Proto counted by period, as GET /api/pulses/history serves them: every period of
+ * the range by steps up to the one under way, each Pulse in the period it started in. success counts
+ * as succeeded, failure and timeout as failed (as the Inbox reads a failure); skipped and quota in
+ * neither. A Pulse whose start cannot be read, or falls outside the range, is left out.
+ */
+export function pulseHistory(pulses: PulseSummary[], range: HistoryRange, step: HistoryStep, now: number): PulseHistory {
+  const bucketMs = HISTORY_STEPS[step];
+  const from = firstSlot(range, step, now);
+  const slots: PulseSlot[] = historySlots({ from, bucketMs, range }).map((at) => ({ at, succeeded: 0, failed: 0, failing: [] }));
+  for (const pulse of pulses) {
+    const started = Date.parse(pulse.started);
+    if (Number.isNaN(started)) continue;
+    const slot = slots[Math.floor((started - from) / bucketMs)];
+    if (!slot || started < from) continue;
+    if (pulse.status === "success") slot.succeeded++;
+    else if (pulse.status === "failure" || pulse.status === "timeout") {
+      slot.failed++;
+      if (!slot.failing.some((one) => one.proto === pulse.proto && one.pulsar === pulse.pulsar)) {
+        slot.failing.push({ proto: pulse.proto, pulsar: pulse.pulsar });
+      }
+    }
+  }
+  return { range, step, bucketMs, from, slots };
+}
+
+/**
+ * The Pulses of a Proto over the last PULSE_DAYS days, as GET /api/protos/:name/pulses serves them: those
+ * the CLI lists (newest first, its order kept) that started since now less PULSE_DAYS days. The CLI
+ * already drops older reports; a Pulse whose start cannot be read is left out too, as it has no day.
+ */
+export function protoPulses(pulses: PulseSummary[], now: number): ProtoPulses {
+  const from = now - PULSE_DAYS * DAY_MS;
+  return {
+    days: PULSE_DAYS,
+    from,
+    pulses: pulses.filter((pulse) => {
+      const started = Date.parse(pulse.started);
+      return !Number.isNaN(started) && started >= from;
+    }),
   };
 }
 

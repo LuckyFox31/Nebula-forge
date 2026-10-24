@@ -355,8 +355,10 @@ case "$1 $2" in
       echo "$FAKE_DOCKER_RM_FAILS" >&2
       exit 1
     fi
-    case "$2" in
-      prune) echo "Total reclaimed space: 1.5GB" ;;
+    case "$1 $2" in
+      "image prune") printf 'Deleted Images:\nuntagged: shop-web:latest\n\nTotal reclaimed space: 1.5GB\n' ;;
+      "container prune") printf 'Deleted Containers:\n4f9c1e0b7a2d\n\nTotal reclaimed space: 12.5kB\n' ;;
+      "builder prune") printf 'ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\nq1w2e3\ttrue\t512MB\t2 days ago\nTotal:\t512MB\n' ;;
     esac
     exit 0 ;;
 esac
@@ -659,7 +661,8 @@ sys.exit(1)
 # a plugin enabled, in the settings.json of its scope: ~/.claude/settings.json (user), or .claude/settings.json
 # of the folder it runs in (project). A plugin is copied into ~/.claude/plugins/cache, its Skills in
 # skills/<name>/SKILL.md; a marketplace into ~/.claude/plugins/marketplaces/<name>, each plugin in
-# plugins/<name>. Fails as claude does, with ✘ and a message, when FAKE_CLAUDE_PLUGIN_FAILS is set too.
+# plugins/<name>, listed with its version in .claude-plugin/marketplace.json. Fails as claude does, with ✘ and
+# a message, when FAKE_CLAUDE_PLUGIN_FAILS is set too.
 FAKE_CLAUDE_PLUGIN = """\
 #!PYTHON
 import json, os, pathlib, shutil, sys
@@ -712,6 +715,11 @@ if args[:2] == ["marketplace", "add"]:
         for skill in details.get("skills", []):
             (location / "plugins" / plugin / "skills" / skill).mkdir(parents=True, exist_ok=True)
             (location / "plugins" / plugin / "skills" / skill / "SKILL.md").write_text(f"---\\nname: {skill}\\n---\\n")
+    entries = [{"name": plugin, "source": f"./plugins/{plugin}", "description": details["description"],
+                **({"version": details["version"]} if "version" in details else {})}
+               for plugin, details in catalog[repository]["plugins"].items()]
+    (location / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (location / ".claude-plugin/marketplace.json").write_text(json.dumps({"name": name, "plugins": entries}))
     state["marketplaces"][name] = {"repo": repository, "ref": ref or None, "installLocation": str(location)}
     scope = option("--scope", default="user")
     declared = {"source": "github", "repo": repository, **({"ref": ref} if ref else {})}
@@ -4094,8 +4102,21 @@ class NebulaCliTest(unittest.TestCase):
             "docker container prune --force",
             "docker builder prune --all --force",
         ])
-        self.assertIn("1.5GB", result.stdout)
+        self.assertIn("1.5 GB", result.stdout)
+        self.assertIn("Freed 2.0 GB in all", result.stdout)
         self.assertIn("No volume was touched", result.stdout)
+
+    def test_gives_in_json_the_bytes_docker_truly_freed(self):
+        result = self.nebula("docker", "clean", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # As each prune says it: "Total reclaimed space" of the images and the containers, "Total" of the build cache.
+        self.assertEqual(json.loads(result.stdout), {
+            "images": 1_500_000_000,
+            "containers": 12_500,
+            "build_cache": 512_000_000,
+            "freed": 2_012_012_500,
+        })
+        self.assertEqual(len(self.docker_calls()), 3)
 
     def test_gives_the_message_of_docker_when_a_clean_fails(self):
         failure = "Cannot connect to the Docker daemon"
@@ -7908,7 +7929,7 @@ class NebulaCliTest(unittest.TestCase):
         }])
         self.assertEqual(shown["available"], [{
             "id": "mattpocock-skills@mattpocock", "name": "mattpocock-skills", "marketplace": "mattpocock",
-            "description": "Skills of Matt", "skills": ["grilling", "tdd"], "duplicates": [],
+            "description": "Skills of Matt", "version": "1.3.0", "skills": ["grilling", "tdd"], "duplicates": [],
         }])
 
     def test_plugin_marketplace_add_pins_a_ref(self):
@@ -7949,9 +7970,53 @@ class NebulaCliTest(unittest.TestCase):
         shown = self.show_plugins("--global")
         self.assertEqual(shown["plugins"], [{
             "id": "mattpocock-skills@mattpocock", "name": "mattpocock-skills", "marketplace": "mattpocock",
-            "version": "1.3.0", "enabled": True, "skills": ["grilling", "tdd"], "duplicates": ["tdd"],
+            "version": "1.3.0", "available_version": "1.3.0", "enabled": True, "skills": ["grilling", "tdd"],
+            "duplicates": ["tdd"],
         }])
         self.assertEqual(shown["available"], [])
+
+    def marketplace_catalog(self, name="mattpocock"):
+        """The marketplace.json of the clone of a marketplace on the server, as claude plugin keeps it."""
+        return self.home / ".claude/plugins/marketplaces" / name / ".claude-plugin/marketplace.json"
+
+    def test_plugin_show_gives_the_version_its_marketplace_offers(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        # The marketplace was cloned again since (claude plugin marketplace update): it offers 1.3.1.
+        path = self.marketplace_catalog()
+        catalog = json.loads(path.read_text())
+        catalog["plugins"][0]["version"] = "1.3.1"
+        path.write_text(json.dumps(catalog))
+        plugin = self.show_plugins("--global")["plugins"][0]
+        self.assertEqual((plugin["version"], plugin["available_version"]), ("1.3.0", "1.3.1"))
+        # Nothing reached GitHub to tell it: the clone on the server is read as it is.
+        self.assertEqual([call["args"][1:3] for call in self.plugin_calls()][-2:], [["list", "--json"], ["marketplace", "list"]])
+
+    def test_plugin_show_reads_the_version_of_its_plugin_json_when_the_marketplace_gives_none(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        path = self.marketplace_catalog()
+        catalog = json.loads(path.read_text())
+        del catalog["plugins"][0]["version"]
+        path.write_text(json.dumps(catalog))
+        manifest = path.parent.parent / "plugins/mattpocock-skills/.claude-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": "mattpocock-skills", "version": "2.0.0"}))
+        self.assertEqual(self.show_plugins("--global")["plugins"][0]["available_version"], "2.0.0")
+
+    def test_plugin_show_gives_no_available_version_when_unknown(self):
+        self.plugin("marketplace", "add", "--global", "--", "mattpocock/skills")
+        self.plugin("install", "--global", "--", "mattpocock-skills@mattpocock")
+        path = self.marketplace_catalog()
+        for broken in (json.dumps({"name": "mattpocock", "plugins": [{"name": "mattpocock-skills", "source": "./plugins/mattpocock-skills"}]}),
+                       json.dumps({"name": "mattpocock", "plugins": [{"name": "mattpocock-skills", "source": "../../elsewhere"}]}),
+                       "not json", None):
+            with self.subTest(catalog=broken):
+                if broken is None:
+                    path.unlink()
+                else:
+                    path.write_text(broken)
+                self.assertIsNone(self.show_plugins("--global")["plugins"][0]["available_version"])
 
     def test_plugin_global_tells_its_skills_copied_on_a_proto(self):
         folder = self.add_proto("shop")

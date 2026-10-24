@@ -13,7 +13,7 @@ import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint 
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
-import { addProtoRepository, checkInstall, install, listRepositories, planInstall } from "./repositories.ts";
+import { addProtoRepository, checkInstall, demoStepMs, install, installProgress, listRepositories, planInstall } from "./repositories.ts";
 import { DEMO_DOMAIN, type DemoProto, type DemoState } from "./state.ts";
 
 // What the demo nebula CLI does with its arguments: the commands the Observatory calls, with the same
@@ -37,7 +37,7 @@ export function readsOnly(args: string[]): boolean {
     words.slice(0, 3).join(" ") === "proto env reveal" ||
     words.slice(0, 3).join(" ") === "proto blueprint show" ||
     ["chart list", "chart show", "proto list", "proto repositories", "volume list", "pulsar list", "pulse list", "pulse show", "skill list", "skill inspect", "config show"].includes(command) ||
-    (command === "proto install" && (args.includes("--plan") || args.includes("--check"))) ||
+    (command === "proto install" && (args.includes("--plan") || args.includes("--check") || args.includes("--progress"))) ||
     args.includes("--dry-run") ||
     args.includes("--propose")
   );
@@ -65,6 +65,7 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "proto install":
       if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
       if (flags.includes("--check")) return json(checkInstall(state, names[0]!, input));
+      if (flags.includes("--progress")) return json(installProgress(state, names[0]!, now, demoStepMs()));
       return json(
         install(state, names[0]!, option("retry"), input, now, {
           create: (name) => createProto(state, name),
@@ -142,10 +143,15 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "privileged grant":
     case "privileged revoke":
       return privilege(state, words[1] as PrivilegeVerb, names[0]!);
-    case "docker clean":
+    case "docker clean": {
       if (flags.includes("--dry-run")) return json(state.clean);
+      // What each prune would say it freed: all that the estimate counted. The disk of the demo shrinks by as much.
+      const { images, containers, build_cache, total } = state.clean;
+      state.freed = (state.freed ?? 0) + total;
       state.clean = { images: { count: 0, bytes: 0 }, containers: { count: 0, bytes: 0 }, build_cache: { count: 0, bytes: 0 }, total: 0 };
-      return "Freed the space.\n";
+      const result = { images: images.bytes, containers: containers.bytes, build_cache: build_cache.bytes, freed: total };
+      return flags.includes("--json") ? json(result) : "Freed the space.\n";
+    }
     case "volume list":
       return json({ volumes: state.volumes });
     case "volume delete":
