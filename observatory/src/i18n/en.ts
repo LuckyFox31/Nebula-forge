@@ -1184,11 +1184,17 @@ const en = {
     share: "{share} of what a clean frees",
   },
   login: {
-    title: "Nebula Observatory",
+    title: "Open the dome.",
     description: "Type the password of the Observatory to sign in.",
     password: "Password",
     signIn: "Sign in",
     signingIn: "Signing in…",
+    eyebrow: "Observatory",
+    showPassword: "Show the password",
+    hidePassword: "Hide the password",
+    wrongPassword: "That is not the password. Try again.",
+    private: "Private · reached through WireGuard",
+    singleOwner: "A single owner · no account to create",
   },
 };
 

@@ -1182,11 +1182,17 @@ const es: Messages = {
     share: "{share} de lo que libera una limpieza",
   },
   login: {
-    title: "Nebula Observatory",
+    title: "Abre la cúpula.",
     description: "Escribe la contraseña del Observatory para iniciar sesión.",
     password: "Contraseña",
     signIn: "Iniciar sesión",
     signingIn: "Iniciando sesión…",
+    eyebrow: "Observatory",
+    showPassword: "Mostrar la contraseña",
+    hidePassword: "Ocultar la contraseña",
+    wrongPassword: "Esa no es la contraseña. Inténtalo de nuevo.",
+    private: "Privado · accesible por WireGuard",
+    singleOwner: "Un solo propietario · ninguna cuenta que crear",
   },
 };
 
