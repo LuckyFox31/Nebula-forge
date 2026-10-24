@@ -12,6 +12,10 @@ log:
   level: INFO
 
 entryPoints:
+  # The API of Traefik, on the loopback of its container alone (traefik_api_address): published nowhere.
+  traefik:
+    address: "{{ traefik_api_address }}"
+
   # Reached by the tunnel only: Traefik publishes no port on the server for it.
   web:
     address: ":80"
@@ -43,6 +47,11 @@ entryPoints:
           - main: "{{ nebula_domain }}"
             sans:
               - "*.{{ nebula_domain }}"
+
+# Read only, on the entry point traefik alone; no dashboard.
+api:
+  insecure: true
+  dashboard: false
 
 providers:
   docker:

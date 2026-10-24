@@ -596,6 +596,7 @@ def load_config():
             "github_org": section["github_org"],
             "domain": section["domain"],
             "traefik_container": section["traefik_container"],
+            "traefik_api": section.get("traefik_api", "http://127.0.0.1:8080"),
             "pulsars_dir": pathlib.Path(section["pulsars_dir"]),
             "pulses_dir": pathlib.Path(section["pulses_dir"]),
             "claude": section["claude"],
@@ -2739,6 +2740,28 @@ def code_server_ready(name, deadline):
         time.sleep(0.5)
 
 
+def code_server_routed(proto, name, config, deadline):
+    """Waits for Traefik to serve the code-server of a Proto: until it read the labels of its container, code.<domain>/
+    <proto>/ is still the route out of a code-server, which sends a Device to the Observatory. No request through
+    Traefik tells one from the other from the server, which the middleware of the Devices refuses on both: its API,
+    in its container, tells whether it has the route of the code-server. False when the code-server stopped, or Traefik
+    did not take its route in time."""
+    router = CODE_SERVER_ROUTER.format(proto=proto)
+    while True:
+        result = run("docker", "exec", config["traefik_container"], "wget", "--quiet", "--output-document=-",
+                     f"{config['traefik_api']}/api/http/routers/{router}@docker")
+        if result.returncode == 0:
+            try:
+                if json.loads(result.stdout).get("status") == "enabled":
+                    return True
+            except (ValueError, AttributeError):
+                pass
+        state = run("docker", "container", "inspect", "--format", "{{.State.Running}}", name)
+        if state.returncode != 0 or state.stdout.strip() != "true" or time.monotonic() > deadline:
+            return False
+        time.sleep(0.5)
+
+
 def idle_seconds(value):
     if not value.isdigit() or int(value) < CODE_SERVER_MIN_IDLE:
         raise argparse.ArgumentTypeError(f"invalid idle timeout '{value}': give {CODE_SERVER_MIN_IDLE} seconds or more")
@@ -2782,11 +2805,18 @@ def start_code_server(proto, idle_timeout, as_json, config):
             joined = run("docker", "network", "connect", project_network, name)
             if joined.returncode != 0:
                 print(f"nebula: could not join {name} to {project_network}: {joined.stderr.strip()}", file=sys.stderr)
-        if not code_server_ready(name, time.monotonic() + config["code_server_wait"]):
+        deadline = time.monotonic() + config["code_server_wait"]
+        if not code_server_ready(name, deadline):
             logs = run("docker", "logs", "--tail", "20", name)
             run("docker", "rm", "--force", name)
             raise NebulaError(f"the code-server of {proto} did not answer within {config['code_server_wait']:g} "
                               f"seconds: {(logs.stdout + logs.stderr).strip() or 'it printed nothing'}")
+        # Else the Device the Observatory sends to it lands on the route out of a code-server, back to the Observatory.
+        if not code_server_routed(proto, name, config, deadline):
+            run("docker", "rm", "--force", name)
+            raise NebulaError(f"Traefik did not serve the code-server of {proto} within "
+                              f"{config['code_server_wait']:g} seconds: docker logs {config['traefik_container']} "
+                              "tells why")
         message = f"Started the code-server of {proto}: {url}, until it stays idle {idle_timeout} seconds"
     if as_json:
         print(json.dumps({"proto": proto, "url": url, "running": True}, indent=2))

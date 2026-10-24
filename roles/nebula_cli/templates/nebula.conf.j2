@@ -13,6 +13,8 @@ github_api = {{ nebula_cli_github_api }}
 domain = {{ nebula_domain }}
 # The container of Traefik: nebula connects it to the network of each exposed Proto (ADR 0024).
 traefik_container = {{ nebula_cli_traefik_container }}
+# The API of Traefik, reached by docker exec in its container only: whether it serves a code-server yet.
+traefik_api = {{ nebula_cli_traefik_api }}
 # The Pulsars, one JSON file per Proto: nebula alone writes them.
 pulsars_dir = {{ nebula_cli_pulsars_dir }}
 # The clones the Pulses work in, and their reports.
