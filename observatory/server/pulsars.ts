@@ -1,4 +1,13 @@
-import type { PulsarField, PulsarForm, PulsarList, PulsarsState, PulseSummary } from "../shared/pulsars.ts";
+import {
+  MAX_RECENT_PULSES,
+  RECENT_PULSES,
+  type PulsarField,
+  type PulsarForm,
+  type PulsarList,
+  type PulsarsOverview,
+  type PulsarsState,
+  type PulseSummary,
+} from "../shared/pulsars.ts";
 
 /**
  * The Pulsars of a Proto as the API serves them: each with its last Pulse, the first of its own in
@@ -9,6 +18,31 @@ export function withLastPulses(listed: PulsarList, pulses: PulseSummary[]): Puls
   for (const pulse of pulses) if (!last.has(pulse.pulsar)) last.set(pulse.pulsar, pulse);
   return {
     pulsars: listed.pulsars.map((pulsar) => ({ ...pulsar, lastPulse: last.get(pulsar.name) ?? null })),
+    paused: listed.paused,
+  };
+}
+
+/**
+ * The Pulsars of every Proto as GET /api/pulsars serves them: each with its last Pulse and its recent
+ * ones, newest first, as the CLI lists the Pulses of every Proto. Recent: until RECENT_PULSES of them
+ * were not skipped, the skipped ones between them kept, MAX_RECENT_PULSES at most. What they mean (a
+ * series of failures, for the Inbox) is read by the interface (src/lib/sky.ts), not here.
+ */
+export function withRecentPulses(listed: PulsarList, pulses: PulseSummary[]): PulsarsOverview {
+  const recent = new Map<string, { pulses: PulseSummary[]; ran: number }>();
+  const key = (proto: string, pulsar: string) => `${proto}\u0000${pulsar}`;
+  for (const pulse of pulses) {
+    const own = recent.get(key(pulse.proto, pulse.pulsar)) ?? { pulses: [], ran: 0 };
+    recent.set(key(pulse.proto, pulse.pulsar), own);
+    if (own.ran >= RECENT_PULSES || own.pulses.length >= MAX_RECENT_PULSES) continue;
+    own.pulses.push(pulse);
+    if (pulse.status !== "skipped") own.ran++;
+  }
+  return {
+    pulsars: listed.pulsars.map((pulsar) => {
+      const own = recent.get(key(pulsar.proto, pulsar.name))?.pulses ?? [];
+      return { ...pulsar, lastPulse: own[0] ?? null, recent: own };
+    }),
     paused: listed.paused,
   };
 }

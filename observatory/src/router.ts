@@ -7,6 +7,8 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", name: "overview", component: () => import("@/pages/OverviewPage.vue") },
+    // What waits on the owner (CONTEXT.md, Inbox): the same list as its count and its excerpt on the overview.
+    { path: "/inbox", name: "inbox", component: () => import("@/pages/InboxPage.vue") },
     { path: "/protos", name: "protos", component: () => import("@/pages/ProtosPage.vue") },
     {
       path: "/protos/:name",

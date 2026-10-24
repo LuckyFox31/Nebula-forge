@@ -7,7 +7,7 @@ import { PHONE_TABS, SECTIONS, sectionOf } from "@/lib/navigation";
 import { useNavCountsStore } from "@/stores/nav-counts";
 
 // The tab bar of the phone, fixed at the bottom of every page, as the mockup docks it: the tabs of
-// PHONE_TABS (Overview, Protos; the Inbox comes with #200), each 56 px high, the current one marked by
+// PHONE_TABS (Overview, Protos, Inbox), each 56 px high, the current one marked by
 // the highlight and aria-current, an alert count (warn or bad) as a badge; then More, which opens the
 // shared menu, and stands for the current page when it is none of the tabs.
 const more = defineModel<boolean>("more", { default: false });

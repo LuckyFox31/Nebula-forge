@@ -14,6 +14,7 @@ export interface Section {
 
 export const SECTIONS: Section[] = [
   { route: "overview", label: "nav.overview", icon: ICONS.overview },
+  { route: "inbox", label: "nav.inbox", icon: ICONS.inbox },
   { route: "protos", label: "nav.protos", icon: ICONS.proto },
   { route: "repositories", label: "nav.repositories", icon: ICONS.repository },
   { route: "guests", label: "nav.guests", icon: ICONS.guest },
@@ -25,6 +26,6 @@ export const SECTIONS: Section[] = [
 
 /**
  * The tabs of the bar at the bottom of the phone, before More, which opens the shared menu with every
- * section. The Inbox (#200) is added after protos; its count shows as a badge on its tab.
+ * section. The count of the Inbox shows as a badge on its tab.
  */
-export const PHONE_TABS: SectionRoute[] = ["overview", "protos"];
+export const PHONE_TABS: SectionRoute[] = ["overview", "protos", "inbox"];

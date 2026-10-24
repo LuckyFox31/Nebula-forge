@@ -191,3 +191,59 @@ describe("report of a Pulse", () => {
     expect(await response.json()).toEqual({ error: "no Pulse 'shop.nightly.x': see nebula pulse list" });
   });
 });
+
+describe("Pulsars of every Proto", () => {
+  it("needs a session", async () => {
+    expect((await request("/api/pulsars")).status).toBe(401);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  it("reads the Pulsars of every Proto, each with its last Pulse and its recent ones, through the CLI", async () => {
+    const cookie = await signIn();
+    const health = pulsar({ proto: "atlas", name: "health" });
+    fake.setPulsars([pulsar(), health], true);
+    // Newest first, as the CLI lists those of every Proto.
+    const failed = pulse({ id: "atlas.health.3", proto: "atlas", pulsar: "health", status: "failure", exit_code: 1 });
+    const skipped = pulse({ id: "atlas.health.2", proto: "atlas", pulsar: "health", status: "skipped", reason: "all the Pulsars were paused" });
+    const own = pulse({ id: "shop.nightly.1" });
+    fake.setPulses([failed, skipped, own]);
+
+    const response = await request("/api/pulsars", { cookie });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      pulsars: [
+        { ...pulsar(), lastPulse: own, recent: [own] },
+        { ...health, lastPulse: failed, recent: [failed, skipped] },
+      ],
+      paused: true,
+    });
+    expect(fake.calls().sort()).toEqual(["pulsar list --json", "pulse list --json"]);
+  });
+
+  it("keeps the 10 last Pulses that ran, with the skipped ones between them, 50 at most", async () => {
+    const cookie = await signIn();
+    fake.setPulsars([pulsar()]);
+    const ran = (index: number) => pulse({ id: `ran.${index}` });
+    const skip = (index: number) => pulse({ id: `skip.${index}`, status: "skipped" });
+    type Answer = { pulsars: { recent: { id: string }[] }[] };
+    // 2 skipped, then 12 that ran: the 2 and the first 10.
+    fake.setPulses([skip(1), skip(2), ...Array.from({ length: 12 }, (_, index) => ran(index))]);
+    let answer = (await (await request("/api/pulsars", { cookie })).json()) as Answer;
+    expect(answer.pulsars[0]!.recent.map((one) => one.id)).toEqual(["skip.1", "skip.2", ...Array.from({ length: 10 }, (_, index) => `ran.${index}`)]);
+
+    // A long pause: 60 skipped, then one that ran, out of reach.
+    fake.setPulses([...Array.from({ length: 60 }, (_, index) => skip(index)), ran(0)]);
+    answer = (await (await request("/api/pulsars", { cookie })).json()) as Answer;
+    expect(answer.pulsars[0]!.recent).toHaveLength(50);
+  });
+
+  it("gives an empty history to a Pulsar that never ran", async () => {
+    const cookie = await signIn();
+    fake.setPulsars([pulsar()]);
+    fake.setPulses([]);
+    expect(await (await request("/api/pulsars", { cookie })).json()).toEqual({
+      pulsars: [{ ...pulsar(), lastPulse: null, recent: [] }],
+      paused: false,
+    });
+  });
+});

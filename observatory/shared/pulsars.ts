@@ -114,3 +114,23 @@ export interface PulsarForm {
   max_turns?: number;
   model?: string;
 }
+
+/**
+ * How many Pulses that were not skipped GET /api/pulsars keeps of each Pulsar, with the skipped ones
+ * between them: enough to tell a series of failures (the Inbox asks for 3) through a pause.
+ */
+export const RECENT_PULSES = 10;
+/** And how many Pulses at most, skipped ones included: a long pause skips many. */
+export const MAX_RECENT_PULSES = 50;
+
+/** A Pulsar of any Proto, as GET /api/pulsars serves it: with its last Pulse and its recent ones, newest first. */
+export interface RecentPulsar extends Pulsar {
+  recent: PulseSummary[];
+}
+
+/** What GET /api/pulsars serves: the Pulsars of every Proto, and whether all are paused. */
+export interface PulsarsOverview {
+  pulsars: RecentPulsar[];
+  /** true while all the Pulsars are paused: each Pulse is skipped. */
+  paused: boolean;
+}

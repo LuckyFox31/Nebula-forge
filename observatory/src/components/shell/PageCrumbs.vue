@@ -61,6 +61,7 @@ const crumbs = computed<Crumb[]>(() => {
       ];
     case "repositories-review":
       return [{ label: t("nav.repositories"), to: { name: "repositories" } }, { label: repository! }];
+    case "inbox":
     case "repositories":
     case "guests":
     case "volumes":
