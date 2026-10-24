@@ -6,7 +6,7 @@ import { motion } from "motion-v";
 import { ExternalLink, Search } from "@lucide/vue";
 import type { Proto } from "../../shared/protos";
 import LiveDot from "@/components/LiveDot.vue";
-import NebulaLogo from "@/components/NebulaLogo.vue";
+import NebulaMark from "@/components/brand/NebulaMark.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
 import ProtoRowMenu from "@/components/protos/ProtoRowMenu.vue";
 import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
@@ -73,7 +73,7 @@ onUnmounted(() => {
       <Skeleton v-for="index in 5" :key="index" class="h-10 w-full" />
     </Card>
     <Card v-else-if="protos.protos.length === 0" class="items-center gap-3 py-12 text-center card-elevated">
-      <NebulaLogo class="size-16" />
+      <NebulaMark class="size-16" />
       <p class="font-medium">{{ t("empty.title") }}</p>
       <p class="max-w-md text-sm text-muted-foreground">{{ t("empty.description") }} {{ t("empty.nursery") }}</p>
       <NewProtoDialog variant="outline" />

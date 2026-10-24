@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { Sparkles } from "@lucide/vue";
 import FadeScroll from "@/components/FadeScroll.vue";
-import NebulaLogo from "@/components/NebulaLogo.vue";
+import NebulaMark from "@/components/brand/NebulaMark.vue";
 import AlertsCard from "@/components/overview/AlertsCard.vue";
 import KpiTile from "@/components/overview/KpiTile.vue";
 import NewProtoDialog from "@/components/overview/NewProtoDialog.vue";
@@ -138,7 +138,7 @@ onUnmounted(() => {
             <Skeleton v-for="index in 4" :key="index" class="h-9 w-full" />
           </div>
           <div v-else-if="list.length === 0" class="flex flex-col items-center gap-3 py-6 text-center">
-            <NebulaLogo class="size-14" />
+            <NebulaMark class="size-14" />
             <div class="grid gap-1">
               <p class="font-medium">{{ t("empty.title") }}</p>
               <p class="max-w-sm text-sm text-muted-foreground">{{ t("empty.description") }}</p>

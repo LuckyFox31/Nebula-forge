@@ -13,6 +13,8 @@ observatory_source_excludes:
   - dist
   - test
   - demo
+  # The maintainer's logos, sources of the icons of public/ (scripts/observatory-icons.sh): not built.
+  - brand
 
 # Sources and build belong to root: dev runs the Observatory, but does not rewrite it.
 observatory_dir: /opt/nebula-observatory

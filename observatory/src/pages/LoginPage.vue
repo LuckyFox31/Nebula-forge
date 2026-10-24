@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { LoaderCircle } from "@lucide/vue";
-import NebulaLogo from "@/components/NebulaLogo.vue";
+import NebulaMark from "@/components/brand/NebulaMark.vue";
 import StarField from "@/components/StarField.vue";
 import LanguageMenu from "@/components/shell/LanguageMenu.vue";
 import ThemeMenu from "@/components/shell/ThemeMenu.vue";
@@ -55,7 +55,7 @@ async function submit() {
     <div class="relative grid w-full max-w-sm gap-7">
       <div class="grid justify-items-center gap-4 text-center">
         <div class="login-halo relative grid place-items-center">
-          <NebulaLogo animated sizes="11rem" class="relative size-44" />
+          <NebulaMark animated class="relative size-44" />
         </div>
         <div class="grid gap-1.5">
           <h1 class="login-text text-3xl font-semibold tracking-tight">{{ t("login.title") }}</h1>
