@@ -1,4 +1,5 @@
 import type { ActivityDays, ActivityEntry } from "../../shared/activity.ts";
+import { DAY_MS } from "../../shared/time.ts";
 
 // The calendar of the Activity page (spec #195), without Vue: the year of today drawn day by day, a column per week from
 // Monday to Sunday, each day kept by the journal coloured by how much happened, those with a refusal marked, those older
@@ -33,7 +34,6 @@ export interface YearCalendar {
   refusalDays: number;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The moment, at midnight UTC, of a YYYY-MM-DD. */
 function dateOf(day: string): number {
