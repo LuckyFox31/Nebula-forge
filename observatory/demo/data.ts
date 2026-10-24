@@ -199,7 +199,7 @@ const OUTPUTS: Record<string, Record<PulseStatus, string>> = {
   },
 };
 
-/** The Pulses of the last two weeks, at the times of their Pulsar, each with its report. */
+/** The Pulses of the last two weeks, at the times of their Pulsar, each with its report; those of shop over 90 days. */
 function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
   const next = random(42);
   const reports: PulseReport[] = [];
@@ -226,6 +226,29 @@ function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
       if (pulsar.name === "health-check" && index === 5) status = "timeout";
       if (pulsar.name === "nightly-tests" && index === 6) status = "skipped";
       reports.push(pulseReport(pulsar, started, status, next));
+    }
+  }
+  // The older Pulses of shop, up to the 90 days the CLI keeps (the frieze of its tab Pulsars), from a
+  // generator of their own, so that the recent ones above, and what the Inbox reads of them, stay the same.
+  const older = random(90);
+  const histories: Record<string, { every: number; until: number; failures: number }> = {
+    "shop.nightly-tests": { every: DAY, until: 89 * DAY, failures: 0.08 },
+    "shop.deps-update": { every: 3.5 * DAY, until: 89 * DAY, failures: 0.1 },
+    "shop.weekly-report": { every: 7 * DAY, until: 89 * DAY, failures: 0 },
+  };
+  for (const pulsar of list) {
+    const history = histories[`${pulsar.proto}.${pulsar.name}`];
+    if (!history) continue;
+    const plan = plans[`${pulsar.proto}.${pulsar.name}`]!;
+    for (let index = plan.count; (index + 1) * history.every <= history.until; index++) {
+      const started = now - (index + 1) * history.every + older() * 10 * 60 * 1000;
+      const roll = older();
+      let status: PulseStatus = roll < history.failures ? "failure" : "success";
+      // A day of the quota of Claude, and a few days of the global pause, as the frieze shows them.
+      if (pulsar.name === "deps-update" && index === 9) status = "quota";
+      if (pulsar.name === "nightly-tests" && index >= 40 && index < 43) status = "skipped";
+      if (pulsar.name === "nightly-tests" && index === 25) status = "failure";
+      reports.push(pulseReport(pulsar, started, status, older));
     }
   }
   return reports;

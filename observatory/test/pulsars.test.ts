@@ -7,7 +7,7 @@ import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { installFakeNebula, pulsar, pulse, report } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
-import type { PulseHistory, PulseStatus } from "../shared/pulsars.ts";
+import type { ProtoPulses, PulseHistory, PulseStatus } from "../shared/pulsars.ts";
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
   password: string;
@@ -162,6 +162,57 @@ describe("history of a Pulsar", () => {
     const response = await request("/api/protos/shop/pulsars/Night/pulses", { cookie });
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "invalid name 'Night': see nebula pulsar list" });
+  });
+});
+
+describe("Pulses of a Proto over 90 days", () => {
+  const DAY = 24 * HOUR;
+  /** A Pulse of shop that started some days before NOW. */
+  const ago = (days: number, fields: Parameters<typeof pulse>[0] = {}) =>
+    pulse({ id: `shop.${fields.pulsar ?? "nightly"}.${days}`, started: new Date(NOW - days * DAY).toISOString(), ...fields });
+
+  it("needs a session", async () => {
+    expect((await request("/api/protos/shop/pulses")).status).toBe(401);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  it("lists the Pulses of every Pulsar of the Proto over the last 90 days, newest first, through the CLI", async () => {
+    const cookie = await signIn();
+    const pulses = [
+      ago(0.5, { status: "failure", exit_code: 1 }),
+      ago(2, { pulsar: "audit", kind: "claude", status: "quota", turns: 3 }),
+      ago(3, { status: "skipped", reason: "all Pulsars paused", duration: 0, exit_code: null }),
+      ago(40, { pulsar: "gone", pull_request: "https://github.com/my-protos/shop/pull/4" }),
+      ago(89.9),
+    ];
+    fake.setPulses(pulses);
+    const response = await request("/api/protos/shop/pulses", { cookie });
+    expect(response.status).toBe(200);
+    expect((await response.json()) as ProtoPulses).toEqual({ days: 90, from: NOW - 90 * DAY, pulses });
+    // After "--", a name is never read as an option of the CLI.
+    expect(fake.calls()).toEqual(["pulse list --json -- shop"]);
+  });
+
+  it("leaves out the Pulses older than 90 days, and those whose start cannot be read", async () => {
+    const cookie = await signIn();
+    fake.setPulses([ago(1), ago(90.1), pulse({ id: "shop.nightly.unknown", started: "not a date" }), ago(120)]);
+    const { pulses } = (await (await request("/api/protos/shop/pulses", { cookie })).json()) as ProtoPulses;
+    expect(pulses.map((one) => one.id)).toEqual(["shop.nightly.1"]);
+  });
+
+  it("gives an empty list to a Proto without Pulses", async () => {
+    const cookie = await signIn();
+    fake.setPulses([]);
+    expect(await (await request("/api/protos/shop/pulses", { cookie })).json()).toEqual({ days: 90, from: NOW - 90 * DAY, pulses: [] });
+  });
+
+  it("gives the message of the CLI when it fails, and writes nothing in Activity", async () => {
+    const cookie = await signIn();
+    fake.setFailure("no Proto named shop: see nebula proto list");
+    const response = await request("/api/protos/shop/pulses", { cookie });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "no Proto named shop: see nebula proto list" });
+    expect(activity.list(Date.now())).toEqual([]);
   });
 });
 

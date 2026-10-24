@@ -700,7 +700,7 @@ pause "Press Enter to continue"
 
 # ── A claude Pulsar ──────────────────────────────────────────────────────
 stage "A claude Pulsar opens its draft pull request"
-say "On your phone, in the Observatory, on the page of $A, in its Pulsars, create a Pulsar:"
+say "On your phone, in the Observatory, on the page of $A, tab ${BOLD}Pulsars${RESET}, ${BOLD}New Pulsar${RESET}:"
 step "name: ${BOLD}$CLAUDE_PULSAR${RESET}, kind: ${BOLD}claude${RESET};"
 step "prompt: ${BOLD}$CLAUDE_PROMPT${RESET}"
 step "schedule: ${BOLD}yearly${RESET}; model: ${BOLD}sonnet${RESET}; ${BOLD}may modify${RESET}: on;"

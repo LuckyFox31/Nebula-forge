@@ -516,7 +516,7 @@ pause "Press Enter to continue"
 
 # ── A claude Pulsar that may modify ──────────────────────────────────────
 stage "A claude Pulsar that may modify: run it now"
-say "On your phone, in the Observatory, on the page of $PROTO, in its Pulsars, create a Pulsar:"
+say "On your phone, in the Observatory, on the page of $PROTO, tab ${BOLD}Pulsars${RESET}, ${BOLD}New Pulsar${RESET}:"
 step "name: ${BOLD}$CLAUDE_PULSAR${RESET}, kind: ${BOLD}claude${RESET};"
 step "prompt: ${BOLD}$CLAUDE_PROMPT${RESET}"
 step "schedule: ${BOLD}yearly${RESET}; model: ${BOLD}sonnet${RESET}; ${BOLD}may modify${RESET}: on;"
@@ -575,7 +575,7 @@ pause "Press Enter to continue"
 # ── A shell Pulsar on its schedule ───────────────────────────────────────
 stage "A shell Pulsar scheduled in the next minutes"
 DUE=$("${SSH[@]}" "$SERVER" "date --date '+4 min' '+%Y-%m-%d %H:%M:00'")
-say "In the Observatory, on the page of $PROTO, create another Pulsar:"
+say "In the Observatory, on the page of $PROTO, tab ${BOLD}Pulsars${RESET}, ${BOLD}New Pulsar${RESET} again:"
 step "name: ${BOLD}$SHELL_PULSAR${RESET}, kind: ${BOLD}shell${RESET};"
 step "command: ${BOLD}$SHELL_COMMAND${RESET}"
 step "schedule: ${BOLD}$DUE${RESET}, the time of the server in four minutes; read-only."
@@ -604,7 +604,7 @@ if [[ "$SHELL" == held ]]; then
     SHELL=failed
   fi
   say ""
-  step "in the Observatory, open the history of $SHELL_PULSAR, then the report of its Pulse:"
+  step "in the Observatory, pick $SHELL_PULSAR: under ${BOLD}Pulses · the last 90 days${RESET}, its Pulse, then ${BOLD}Report${RESET}:"
   say "    its output shows the last commit of $PROTO and its files."
   say ""
   confirm "Does the report show on the phone?" || SHELL=failed
@@ -614,10 +614,10 @@ pause "Press Enter to continue"
 
 # ── The global switch ────────────────────────────────────────────────────
 stage "Pause all the Pulsars: a Pulse is skipped"
-say "In the Observatory, on the page of $PROTO:"
-step "${BOLD}Pause all the Pulsars${RESET};"
-step "on $SHELL_PULSAR, ${BOLD}Run now${RESET}: the Pulse is skipped, and noted in its history;"
-step "then ${BOLD}Resume all the Pulsars${RESET}."
+say "In the Observatory, on the page of $PROTO, tab ${BOLD}Pulsars${RESET}:"
+step "${BOLD}Pause all${RESET} (it pauses the Pulsars of every Proto);"
+step "on $SHELL_PULSAR, ${BOLD}Run now${RESET}: the Pulse is skipped, its list says ${BOLD}Skipped: $ALL_PAUSED${RESET};"
+step "then ${BOLD}Resume all${RESET}."
 say ""
 PAUSED=held
 LAST=$(last_pulse "$SHELL_PULSAR" || true)
@@ -646,8 +646,8 @@ pause "Press Enter to continue"
 
 # ── Clean up ─────────────────────────────────────────────────────────────
 stage "Delete the Pulsars, then the repository of this run"
-say "In the Observatory, on the page of $PROTO:"
-step "${BOLD}delete${RESET} $CLAUDE_PULSAR, then $SHELL_PULSAR;"
+say "In the Observatory, on the page of $PROTO, tab ${BOLD}Pulsars${RESET}:"
+step "pick $CLAUDE_PULSAR, then its bin button and ${BOLD}Delete${RESET}; the same for $SHELL_PULSAR;"
 step "on the page ${BOLD}Activity${RESET}: every action of this run on the Pulsars is there."
 say ""
 pause "Press Enter once done"
