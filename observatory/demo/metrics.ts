@@ -51,9 +51,12 @@ function protos(at: number, running: string[], jitter: number): ProtoMetrics[] {
     });
 }
 
+/** When the server of the demo booted: 12 days before the demo started, as in the mockup. */
+const BOOTED = Date.now() - 12 * DAY - 5 * 60 * MINUTE;
+
 function sample(at: number, running: string[]): Sample {
   const jitter = Math.random() * 2 - 1;
-  return { at, server: server(at, jitter), protos: protos(at, running, jitter), error: null };
+  return { at, server: server(at, jitter), protos: protos(at, running, jitter), error: null, uptime: Math.max(0, (at - BOOTED) / 1000) };
 }
 
 /**

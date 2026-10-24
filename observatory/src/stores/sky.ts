@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import type { PulsarsOverview } from "../../shared/pulsars";
 import { api, errorMessage } from "@/lib/api";
 import { readSky, type SkySnapshot } from "@/lib/sky";
@@ -9,16 +9,24 @@ import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
 
 // The sky of Nebula, live (spec #195): the snapshot of what the stores know, read by the pure module
-// lib/sky.ts. The single source of the Inbox: its page, its excerpt on the overview, the count of the
-// sidebar and the badge of the tab of the phone all read sky.inbox, never their own list.
+// lib/sky.ts. The single source of the Inbox and of the headline: the page Inbox, its excerpt and the
+// headline on the overview, the count of the sidebar and the badge of the tab of the phone all read
+// this store, never their own list.
 //
 // The shell starts it once framed (lib/shell-counts.ts): the Protos come live from their store, the
-// Guests from theirs, the last sample from the metrics while a page listens to them; the Pulsars of
-// every Proto, which no stream sends, are read here, once a minute (a Pulse ends on its own), when
-// the Protos change and after each action on a Pulsar.
+// Guests from theirs, the samples from the metrics, which this store listens to (without their
+// history) so that the headline follows each sample on every page; the Pulsars of every Proto, which
+// no stream sends, are read here, once a minute (a Pulse ends on its own), when the Protos change and
+// after each action on a Pulsar. A clock ticks every few seconds: a sample that stops coming is a lost
+// signal within moments of its 3 minutes.
 
-/** How often the Pulsars and the clock of the ages are read again. */
+/** How often the Pulsars are read again. */
 const REFRESH_MS = 60_000;
+/** How often the clock of the ages and of the freshness of the sample ticks. */
+const CLOCK_MS = 15_000;
+
+/** What changes a snapshot before it is read: the switch of the weather of the demo mode alone sets one. */
+export type SnapshotOverride = (snapshot: SkySnapshot) => SkySnapshot;
 
 export const useSkyStore = defineStore("sky", () => {
   const protos = useProtosStore();
@@ -29,8 +37,11 @@ export const useSkyStore = defineStore("sky", () => {
   const pulsars = ref<PulsarsOverview | null>(null);
   const pulsarsError = ref("");
   const now = ref(Date.now());
+  /** Set by the demo mode only (components/overview/DemoWeather.vue): never on a real Nebula. */
+  const override = shallowRef<SnapshotOverride | null>(null);
   let users = 0;
-  let ticker: ReturnType<typeof setInterval> | undefined;
+  let poller: ReturnType<typeof setInterval> | undefined;
+  let clock: ReturnType<typeof setInterval> | undefined;
   // Only the answer to the last request counts: an older one may come back after it.
   let request = 0;
 
@@ -46,16 +57,22 @@ export const useSkyStore = defineStore("sky", () => {
     }
   }
 
-  const snapshot = computed<SkySnapshot>(() => ({
-    now: now.value,
-    sample: metrics.latest,
-    protos: protos.protos,
-    pulsars: pulsars.value,
-    guests: guests.view?.guests ?? null,
-  }));
+  /** What the stores know now, as the sky reads it (changed by the demo mode, if it says so). */
+  const snapshot = computed<SkySnapshot>(() => {
+    const read: SkySnapshot = {
+      now: now.value,
+      sample: metrics.latest,
+      protos: protos.protos,
+      pulsars: pulsars.value,
+      guests: guests.view?.guests ?? null,
+    };
+    return override.value ? override.value(read) : read;
+  });
   const sky = computed(() => readSky(snapshot.value));
   /** The Inbox, the most serious first. */
   const inbox = computed(() => sky.value.inbox);
+  /** The weather of the headline; null while the Protos are not read yet. */
+  const headline = computed(() => sky.value.headline);
   /** Whether every source of the Inbox was read once (or failed): an empty Inbox means nothing waits. */
   const ready = computed(
     () => protos.protos !== null && (guests.view !== null || guests.error !== "") && (pulsars.value !== null || pulsarsError.value !== ""),
@@ -74,6 +91,11 @@ export const useSkyStore = defineStore("sky", () => {
         .join(),
     () => users > 0 && void loadPulsars(),
   );
+  // A sample is newer than the clock: the clock follows, so that its age is never counted from before it.
+  watch(
+    () => metrics.latest?.at,
+    () => (now.value = Date.now()),
+  );
 
   /** Keeps the sky live while a part of the interface needs it; returns the function that lets it go. */
   function start(): () => void {
@@ -81,19 +103,22 @@ export const useSkyStore = defineStore("sky", () => {
     if (users === 1) {
       void loadPulsars();
       if (guests.view === null) void guests.load();
-      ticker = setInterval(() => {
-        now.value = Date.now();
-        void loadPulsars();
-      }, REFRESH_MS);
+      metrics.listenSamples();
+      poller = setInterval(() => void loadPulsars(), REFRESH_MS);
+      clock = setInterval(() => (now.value = Date.now()), CLOCK_MS);
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       users--;
-      if (users === 0) clearInterval(ticker);
+      if (users === 0) {
+        clearInterval(poller);
+        clearInterval(clock);
+        metrics.stopSamples();
+      }
     };
   }
 
-  return { pulsars, pulsarsError, now, sky, inbox, ready, start, loadPulsars };
+  return { pulsars, pulsarsError, now, snapshot, sky, inbox, headline, ready, override, start, loadPulsars };
 });

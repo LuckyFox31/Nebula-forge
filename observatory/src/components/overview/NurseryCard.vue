@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { Ban, Check, Copy, MessageSquareText, Smartphone } from "@lucide/vue";
+import { Copy, MessageSquareText } from "@lucide/vue";
 import { NURSERY } from "../../../shared/activity";
 import SessionControl from "@/components/SessionControl.vue";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { SectionHeader } from "@/components/equinox";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ICONS } from "@/lib/icons";
 import { useProtosStore } from "@/stores/protos";
 
-// The Nursery, a desk in its own enclosure (ADR 0029): what it does, what it never does and where that is
-// done instead, where to find it in the Claude app, and requests it accepts, each copied in a tap to paste
-// there. Its session can only be started from here: Nebula never stops it.
+// The Nursery at the foot of the overview, a desk in its own enclosure (ADR 0029): the state of its
+// session, which can only be started from here (Nebula never stops it), what it is for, and requests it
+// accepts, each copied in a tap to paste in the session Nursery of the Claude app. The sidebar shows it
+// too, smaller (NurseryPanel), with the first request.
+withDefaults(defineProps<{ index?: number }>(), { index: 5 });
 const { t } = useI18n();
 const protos = useProtosStore();
-const DOES = ["create", "list", "privileged"] as const;
 const EXAMPLES = ["create", "list", "privileged"] as const;
 
 async function copy(text: string) {
@@ -28,63 +28,27 @@ async function copy(text: string) {
 </script>
 
 <template>
-  <Card class="min-w-0 gap-4 card-elevated">
-    <CardHeader class="grid gap-1">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle class="flex items-center gap-2">
-          <component :is="ICONS.nursery" class="size-4 text-muted-foreground" aria-hidden="true" />
-          {{ t("nursery.title") }}
-        </CardTitle>
+  <section aria-labelledby="overview-nursery" class="flex flex-col gap-3 md:gap-4">
+    <SectionHeader :index="index" id="overview-nursery" :title="t('nursery.title')">
+      <template #action>
         <SessionControl v-if="protos.nursery" :name="NURSERY" :session="protos.nursery.session" :restart-needed="protos.nursery.restartNeeded" />
         <Skeleton v-else class="h-8 w-40" />
-      </div>
-      <CardDescription>{{ t("nursery.description") }}</CardDescription>
-    </CardHeader>
-    <CardContent class="grid gap-4">
-      <div class="grid gap-4 md:grid-cols-2">
-        <section class="grid content-start gap-2">
-          <h3 class="text-sm font-medium">{{ t("nursery.doesTitle") }}</h3>
-          <ul class="grid gap-1.5 text-sm">
-            <li v-for="item in DOES" :key="item" class="flex items-start gap-2">
-              <Check class="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
-              <span class="min-w-0">{{ t(`nursery.does.${item}`) }}</span>
-            </li>
-          </ul>
-        </section>
-        <div class="grid content-start gap-4">
-          <section class="grid gap-2">
-            <h3 class="text-sm font-medium">{{ t("nursery.doesNotTitle") }}</h3>
-            <p class="flex items-start gap-2 text-sm text-muted-foreground">
-              <Ban class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span class="min-w-0">{{ t("nursery.doesNot") }}</span>
-            </p>
-          </section>
-          <section class="grid gap-2">
-            <h3 class="text-sm font-medium">{{ t("nursery.reachTitle") }}</h3>
-            <p class="flex items-start gap-2 text-sm text-muted-foreground">
-              <Smartphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span class="min-w-0">{{ t("nursery.reach") }}</span>
-            </p>
-          </section>
-        </div>
-      </div>
-      <section class="grid gap-2 border-t pt-4">
-        <h3 class="text-sm font-medium">{{ t("nursery.examplesTitle") }}</h3>
-        <ul class="grid grid-cols-1 gap-1.5">
-          <li v-for="example in EXAMPLES" :key="example" class="min-w-0">
-            <button
-              type="button"
-              class="group flex min-h-11 w-full items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-left text-sm transition-colors hover:border-primary/40 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-              @click="copy(t(`nursery.examples.${example}`))"
-            >
-              <MessageSquareText class="size-4 shrink-0 text-primary" aria-hidden="true" />
-              <span class="sr-only">{{ t("nursery.copy") }}:</span>
-              <span class="min-w-0 flex-1 leading-snug">{{ t(`nursery.examples.${example}`) }}</span>
-              <Copy class="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />
-            </button>
-          </li>
-        </ul>
-      </section>
-    </CardContent>
-  </Card>
+      </template>
+    </SectionHeader>
+    <p class="m-0 max-w-[720px] text-[15px] leading-normal text-mute">{{ t("nursery.description") }} {{ t("nursery.reach") }}</p>
+    <ul role="list" class="m-0 grid list-none grid-cols-1 gap-2 p-0 lg:grid-cols-3">
+      <li v-for="example in EXAMPLES" :key="example" class="min-w-0">
+        <button
+          type="button"
+          class="group flex min-h-11 w-full items-center gap-3 rounded-lg bg-raise px-4 py-3 text-left text-sm text-ink shadow-[inset_0_0_0_1px_var(--line)] transition-colors hover:bg-raise-2 focus-visible:outline-2 focus-visible:outline-highlight"
+          @click="copy(t(`nursery.examples.${example}`))"
+        >
+          <MessageSquareText class="size-4 shrink-0 text-highlight" aria-hidden="true" />
+          <span class="sr-only">{{ t("nursery.copy") }}:</span>
+          <span class="min-w-0 flex-1 leading-snug">{{ t(`nursery.examples.${example}`) }}</span>
+          <Copy class="size-4 shrink-0 text-faint transition-colors group-hover:text-ink" aria-hidden="true" />
+        </button>
+      </li>
+    </ul>
+  </section>
 </template>
