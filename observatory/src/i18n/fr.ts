@@ -17,8 +17,6 @@ const fr: Messages = {
     guests: "Invités",
     configurations: "Configurations",
     navigation: "Navigation",
-    noProtos: "Aucun Proto pour l'instant",
-    toggleSidebar: "Afficher ou réduire la barre latérale",
     breadcrumb: "Fil d'Ariane",
     services: "Services et logs",
     pulsars: "Pulsars",
@@ -29,7 +27,7 @@ const fr: Messages = {
     label: "Thème",
     light: "Clair",
     dark: "Sombre",
-    auto: "Automatique",
+    auto: "Auto",
   },
   language: {
     label: "Langue",
@@ -1187,6 +1185,29 @@ const fr: Messages = {
     password: "Mot de passe",
     signIn: "Se connecter",
     signingIn: "Connexion…",
+  },
+  shell: {
+    search: "Rechercher ou lancer une commande",
+    owner: "Propriétaire",
+    themeToLight: "Passer au thème clair",
+    themeToDark: "Passer au thème sombre",
+    tabs: "Navigation principale",
+    menu: "Menu",
+    menuDescription: "Chaque page avec son compteur, le compte et le thème.",
+    nursery: {
+      live: "En ligne",
+      description: "Demandez-lui un nouveau Proto depuis l'app Claude de votre téléphone.",
+      copy: "Copier une demande",
+      copyFailed: "Le navigateur a refusé le presse-papiers : copiez une demande depuis la vue d'ensemble.",
+    },
+  },
+  accountPage: {
+    owner: "Propriétaire",
+    noEmail: "Inconnu",
+    ownerHint: "L'email donné à l'installation. Lui et le mot de passe de l'Observatory se changent par l'assistant, depuis votre Mac.",
+    device: "Ce Device",
+    deviceHint: "La langue et le thème sont gardés sur ce Device seulement : chaque Device a les siens.",
+    signOutHint: "Déconnectez ce Device, ou chaque Device connecté à l'Observatory, un téléphone perdu par exemple.",
   },
 };
 

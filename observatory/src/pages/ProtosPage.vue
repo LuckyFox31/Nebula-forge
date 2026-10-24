@@ -64,7 +64,6 @@ onUnmounted(() => {
           <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input v-model="filter" type="search" :aria-label="t('protos.filter')" :placeholder="t('protos.filter')" class="w-full pl-8 sm:w-56" />
         </div>
-        <NewProtoDialog size="default" />
       </div>
     </div>
     <p v-if="protos.error" class="text-sm text-destructive" role="alert">{{ protos.error }}</p>

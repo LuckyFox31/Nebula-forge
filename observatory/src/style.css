@@ -350,7 +350,7 @@
 }
 
 /*
- * A discreet field of stars, drawn by gradients: the login page and the head of the sidebar only.
+ * A discreet field of stars, drawn by gradients: the login page only.
  * Its colour is that of --stars, white on a dark background.
  */
 @utility starfield {
@@ -368,10 +368,6 @@
   background-size: 220px 140px;
 }
 
-/* The glow of phase 9 at the top of each page: transparent now (--glow), Equinox being flat. */
-.nebula-glow {
-  background: radial-gradient(60% 100% at 30% 0%, var(--glow), transparent 70%);
-}
 /* The live dot: it pulses on what runs. */
 @keyframes live-pulse {
   0% {

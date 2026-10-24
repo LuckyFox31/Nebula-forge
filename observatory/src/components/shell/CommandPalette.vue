@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import { Languages, Monitor, Moon, Sun } from "@lucide/vue";
+import { CircleUser, Languages, Monitor, Moon, Sun } from "@lucide/vue";
 import LiveDot from "@/components/LiveDot.vue";
 import {
   CommandDialog,
@@ -20,8 +20,9 @@ import { SECTIONS } from "@/lib/navigation";
 import { THEMES, useTheme } from "@/lib/theme";
 import { useProtosStore } from "@/stores/protos";
 
-// The command palette, on ⌘K or Ctrl+K: to go to a page or a Proto, or change the theme or the
-// language. It only navigates: it never runs an action on a Proto.
+// The command palette, on ⌘K or Ctrl+K, or the search at the head of every page: to go to a page (the
+// page Account included) or a Proto, or change the theme or the language. It only navigates: it never
+// runs an action on a Proto.
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const router = useRouter();
@@ -67,6 +68,10 @@ function apply(change: () => void) {
         <CommandItem v-for="section in SECTIONS" :key="section.route" :value="`page-${section.route}`" @select="go({ name: section.route })">
           <component :is="section.icon" />
           {{ t(section.label) }}
+        </CommandItem>
+        <CommandItem value="page-account" @select="go({ name: 'account' })">
+          <CircleUser />
+          {{ t("account.label") }}
         </CommandItem>
       </CommandGroup>
       <CommandGroup v-if="protos.protos?.length" :heading="t('palette.protos')">

@@ -1,0 +1,99 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type ActivityStore, openActivityStore } from "../server/activity.ts";
+import { createApp } from "../server/app.ts";
+import { openStore, type Store } from "../server/store.ts";
+import type { Account } from "../shared/account.ts";
+import { installFakeNebula } from "./fake-nebula.ts";
+import { noMetrics } from "./no-metrics.ts";
+
+// The account of the owner, for the page Account and the sidebar: the email of the owner, served to a
+// signed-in Device only, and null where the Guests, which know it, are not set up.
+
+const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
+  password: string;
+  digest: string;
+};
+
+const HOST = "nebula.example.com";
+const OWNER = "owner@example.com";
+
+let directory: string;
+let store: Store;
+let activity: ActivityStore;
+let savedEnv: NodeJS.ProcessEnv;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "observatory-account-api-"));
+  savedEnv = { ...process.env };
+  installFakeNebula(directory);
+  store = openStore(join(directory, "observatory.db"));
+  activity = openActivityStore(join(directory, "activity.db"));
+});
+
+afterEach(() => {
+  process.env = savedEnv;
+  store.close();
+  activity.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function app(withGuests = true) {
+  return createApp({
+    store,
+    activity,
+    passwordDigest: vector.digest,
+    remoteAddress: () => "172.18.0.2",
+    codeServerUrl: "https://code.example.com",
+    metrics: noMetrics,
+    guests: withGuests ? { file: join(directory, "guests.json"), ownerEmail: OWNER, startSync: async () => {} } : undefined,
+  });
+}
+
+async function signIn(observatory: ReturnType<typeof app>): Promise<string> {
+  const response = await observatory.request("/api/login", {
+    method: "POST",
+    headers: { Host: HOST, "Content-Type": "application/json" },
+    body: JSON.stringify({ password: vector.password }),
+  });
+  expect(response.status).toBe(200);
+  return (response.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+}
+
+describe("the account of the owner", () => {
+  it("serves the email of the owner to a signed-in Device", async () => {
+    const observatory = app();
+    const cookie = await signIn(observatory);
+    const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
+    expect(response.status).toBe(200);
+    expect((await response.json()) as Account).toEqual({ email: OWNER });
+  });
+
+  it("refuses a Device without a session", async () => {
+    const response = await app().request("/api/account", { headers: { Host: HOST } });
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).not.toContain(OWNER);
+  });
+
+  it("refuses a Device whose session has ended", async () => {
+    const observatory = app();
+    const cookie = await signIn(observatory);
+    const csrf = ((await (await observatory.request("/api/session", { headers: { Host: HOST, Cookie: cookie } })).json()) as { csrfToken: string })
+      .csrfToken;
+    const logout = await observatory.request("/api/logout", {
+      method: "POST",
+      headers: { Host: HOST, Cookie: cookie, "X-CSRF-Token": csrf, Origin: `https://${HOST}` },
+    });
+    expect(logout.status).toBe(204);
+    expect((await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } })).status).toBe(401);
+  });
+
+  it("gives no email where the Guests are not set up", async () => {
+    const observatory = app(false);
+    const cookie = await signIn(observatory);
+    const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
+    expect((await response.json()) as Account).toEqual({ email: null });
+  });
+});

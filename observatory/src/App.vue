@@ -22,5 +22,6 @@ watch(
 <template>
   <AppShell v-if="framed" />
   <RouterView v-else />
-  <Toaster rich-colors close-button position="bottom-right" />
+  <!-- On a phone, above the tab bar of the frame. -->
+  <Toaster rich-colors close-button position="bottom-right" :mobile-offset="framed ? { bottom: 'calc(env(safe-area-inset-bottom) + 84px)' } : undefined" />
 </template>

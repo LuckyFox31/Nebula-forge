@@ -91,6 +91,10 @@ async function json<T>(path: string): Promise<T> {
 }
 
 describe("demo nebula CLI", () => {
+  it("gives the email of the owner to the page Account", async () => {
+    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER });
+  });
+
   it("gives Protos in every state, and the Nursery", async () => {
     const { protos, nursery } = await json<ProtosState>("/api/protos");
     const statuses = new Set(protos.map((proto) => proto.status));

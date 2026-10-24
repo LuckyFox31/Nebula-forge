@@ -21,6 +21,7 @@ import {
   SESSION_ACTIONS,
   skillUpdateAction,
 } from "../shared/activity.ts";
+import type { Account } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
@@ -217,6 +218,10 @@ export function createApp({
   });
 
   api.get("/session", (c) => c.json({ csrfToken: c.get("session").csrfToken, timezone }));
+
+  // The account of the owner, for the page Account and the sidebar: their email, already known for the
+  // Guests (nebula_email), and nothing else. null where the Guests are not set up.
+  api.get("/account", (c) => c.json({ email: guests?.ownerEmail ?? null } satisfies Account));
 
   api.post("/logout", (c) => {
     store.deleteSession(c.get("session").id);
