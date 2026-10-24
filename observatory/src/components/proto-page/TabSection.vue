@@ -10,8 +10,8 @@ const props = defineProps<{
   /** The id of its heading: the section points at it (aria-labelledby). Unique on the page. */
   id: string;
   title?: string;
-  /** A count beside the title; hidden when null or absent. */
-  count?: number | null;
+  /** A count beside the title, or a short fact in its place ("1.8 GB", ".env"); hidden when null or absent. */
+  count?: number | string | null;
 }>();
 </script>
 

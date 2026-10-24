@@ -22,7 +22,6 @@ import { useActionsStore } from "@/stores/actions";
 // containers come back from a wide screen.
 const props = defineProps<{
   volumes: Volume[];
-  hideProto?: boolean;
   /** The map of the page, for the colour of each bar; the Proto colour of the sky otherwise. */
   map?: VolumeMap;
 }>();
@@ -81,7 +80,7 @@ async function remove() {
 /** The sortable columns, with the screens they show on. */
 const columns = computed(() => [
   { key: "name" as const, label: t("volumes.name"), class: "" },
-  ...(props.hideProto ? [] : [{ key: "proto" as const, label: t("volumes.proto"), class: "hidden md:table-cell" }]),
+  { key: "proto" as const, label: t("volumes.proto"), class: "hidden md:table-cell" },
   { key: "size" as const, label: t("volumes.size"), class: "" },
   { key: "status" as const, label: t("volumes.status"), class: "hidden md:table-cell" },
 ]);
@@ -124,7 +123,7 @@ const columns = computed(() => [
             </span>
           </div>
         </TableCell>
-        <TableCell v-if="!hideProto" class="hidden px-0 py-2 pr-4 text-sm md:table-cell">
+        <TableCell class="hidden px-0 py-2 pr-4 text-sm md:table-cell">
           <RouterLink
             v-if="volume.proto && volume.status === 'used'"
             :to="{ name: 'proto-volumes', params: { name: volume.proto } }"

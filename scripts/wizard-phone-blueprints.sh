@@ -677,8 +677,9 @@ say "On your phone:"
 step "open ${BOLD}${URL:-https://$FULL.$DOMAIN}${RESET}, WireGuard on or off, and log in through Cloudflare Access:"
 say "    the page shows ${BOLD}$PAGE${RESET};"
 step "in the Observatory, on the page of $FULL, its ${BOLD}Pulsars${RESET}: $PULSAR, paused;"
-step "its ${BOLD}Variables${RESET} tab: $GENERATED and $PROVIDED, their values masked; reveal $PROVIDED:"
-say "    ${BOLD}$TYPED${RESET}; its Blueprint, valid, declares both."
+step "its ${BOLD}Variables${RESET} tab: $GENERATED (${BOLD}Generated${RESET}) and $PROVIDED (${BOLD}To provide${RESET}), their values"
+say "    masked; reveal $PROVIDED with its eye button: ${BOLD}$TYPED${RESET}; the card ${BOLD}Blueprint${RESET}, valid,"
+say "    counts 2 ${BOLD}Declared variables${RESET}."
 say ""
 confirm "Did the Preview open, the Pulsar show paused, and the Variables tab show both variables?" || BROUGHT=failed
 result "Its Preview served, its Pulsar paused, the variable typed on its review and the generated one in its .env, never a value in Activity" \
