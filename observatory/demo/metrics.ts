@@ -11,13 +11,18 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 const GB = 1_000_000_000;
 
-/** What each running Proto of the demo uses, on average. */
+/**
+ * What each running Proto of the demo uses, on average: the memory near what the demo CLI tells of each (demo/data.ts), so
+ * that the peak of 12 hours of the list of the Protos stays above what it uses now.
+ */
+const GIB = 2 ** 30;
 const PROTO_LOAD: Record<string, { cpu: number; memory: number }> = {
-  "first-light": { cpu: 0.004, memory: 0.09 * GB },
-  shop: { cpu: 0.06, memory: 1.1 * GB },
-  atlas: { cpu: 0.11, memory: 2.4 * GB },
-  blog: { cpu: 0.01, memory: 0.3 * GB },
-  notes: { cpu: 0.008, memory: 0.18 * GB },
+  "first-light": { cpu: 0.004, memory: 0.38 * GIB },
+  shop: { cpu: 0.09, memory: 3 * GIB },
+  atlas: { cpu: 0.15, memory: 1.15 * GIB },
+  blog: { cpu: 0.01, memory: 0.3 * GIB },
+  notes: { cpu: 0.03, memory: 1.75 * GIB },
+  sketch: { cpu: 0.02, memory: 0.28 * GIB },
 };
 
 /** A wave of a period, from -1 to 1, and a little noise: smooth, and never twice the same. */
@@ -60,9 +65,12 @@ function protos(at: number, running: string[], jitter: number): ProtoMetrics[] {
     });
 }
 
-/** The hour without a sample of the demo: from 9 hours before it started, so that a whole hour of the sky is empty. */
+/**
+ * The hours without a sample of the demo: from 9 hours before it started, two hours long, so that at least one whole hour of
+ * the sky is empty whatever the minute it starts at (a shorter gap may straddle two hours and leave both with a sample).
+ */
 const GAP_FROM = 9 * 60 * MINUTE;
-const GAP_LENGTH = 75 * MINUTE;
+const GAP_LENGTH = 120 * MINUTE;
 
 /** When the server of the demo booted: 12 days before the demo started, as in the mockup. */
 const BOOTED = Date.now() - 12 * DAY - 5 * 60 * MINUTE;
