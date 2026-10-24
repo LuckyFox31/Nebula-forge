@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
-import { ArrowUpRight, Code, GitBranch, LoaderCircle, Play, RotateCw, ShieldAlert, ShieldQuestion, Square } from "@lucide/vue";
+import { ArrowUpRight, Code, GitBranch, LoaderCircle, Play, RotateCw, ShieldAlert, ShieldQuestion, Square, CircleStop } from "@lucide/vue";
 import type { Proto } from "../../../shared/protos";
 import ProtoAvatar from "@/components/overview/ProtoAvatar.vue";
 import ProtoTabs from "@/components/proto-page/ProtoTabs.vue";
 import { Button } from "@/components/ui/button";
+import { useOpenCode } from "@/lib/open-code";
+import { sessionTone as toneOfSession } from "@/lib/proto-list";
 import { runningServices } from "@/lib/proto-tabs";
 import { useActionsStore } from "@/stores/actions";
 
@@ -17,7 +18,6 @@ import { useActionsStore } from "@/stores/actions";
 // repository on GitHub; then the tabs. Deleting the Proto is at the bottom of its Overview.
 const props = defineProps<{ proto: Proto }>();
 const { t } = useI18n();
-const router = useRouter();
 const actions = useActionsStore();
 const busy = computed(() => actions.running(props.proto.name));
 const startable = computed(() => !props.proto.error && props.proto.services.length > 0);
@@ -28,19 +28,13 @@ const hostOf = (url: string) => new URL(url).host;
 const STATUS_DOT: Record<Proto["status"], string> = { running: "bg-ok", partial: "bg-warn", stopped: "bg-faint" };
 
 /** The colour of the session in the line: ok while live, bad once failed, muted otherwise. */
-const sessionTone = computed(() => (props.proto.session === "active" ? "text-ok" : props.proto.session === "failed" ? "text-bad" : "text-mute"));
-const sessionSquare = computed(() => (props.proto.session === "active" ? "bg-ok" : props.proto.session === "failed" ? "bg-bad" : "bg-faint"));
+const SESSION_TEXT = { ok: "text-ok", bad: "text-bad", mute: "text-mute" } as const;
+const SESSION_SQUARE = { ok: "bg-ok", bad: "bg-bad", mute: "bg-faint" } as const;
+const sessionTone = computed(() => SESSION_TEXT[toneOfSession(props.proto.session)]);
+const sessionSquare = computed(() => SESSION_SQUARE[toneOfSession(props.proto.session)]);
 
-/**
- * Opens the code-server of the Proto (ADR 0031) in a tab opened at once, while the tap still counts as one, else the
- * browser would block it: a page of the Observatory there starts it, then goes to it once Traefik serves it.
- */
-function openCodeServer() {
-  const page = { name: "code-server", params: { name: props.proto.name } };
-  const tab = window.open(router.resolve(page).href, "_blank");
-  if (tab) tab.opener = null;
-  else void router.push(page);
-}
+/** Opens its code-server in a tab of its own (ADR 0031), started first when it does not run (lib/open-code.ts). */
+const openCode = useOpenCode();
 </script>
 
 <template>
@@ -100,12 +94,12 @@ function openCodeServer() {
         <ArrowUpRight aria-hidden="true" />
         {{ hostOf(preview.url) }}
       </Button>
-      <template v-if="proto.code_server === 'running'">
-        <Button as="a" :href="proto.codeServerUrl" target="_blank" rel="noopener noreferrer" variant="outline" size="sm" class="max-md:h-11" :title="t('protoRow.codeHint')">
-          <Code aria-hidden="true" />
-          {{ t("proto.header.openCode") }}
-        </Button>
-        <Button
+      <Button variant="outline" size="sm" class="max-md:h-11" :disabled="busy && proto.code_server !== 'running'" :title="t('protoRow.codeHint')" @click="openCode(proto)">
+        <Code aria-hidden="true" />
+        {{ t("proto.header.openCode") }}
+      </Button>
+      <Button
+          v-if="proto.code_server === 'running'"
           variant="ghost"
           size="icon"
           class="max-md:size-11"
@@ -114,13 +108,8 @@ function openCodeServer() {
           :title="t('protoRow.codeStop', { name: proto.name })"
           @click="actions.run(proto.name, 'code-server-stop')"
         >
-          <Square aria-hidden="true" />
+          <CircleStop aria-hidden="true" />
         </Button>
-      </template>
-      <Button v-else variant="outline" size="sm" class="max-md:h-11" :disabled="busy" :title="t('protoRow.codeHint')" @click="openCodeServer">
-        <Code aria-hidden="true" />
-        {{ t("proto.header.openCode") }}
-      </Button>
       <Button v-if="proto.github" as="a" :href="proto.github" target="_blank" rel="noopener noreferrer" variant="outline" size="sm" class="max-md:h-11">
         <GitBranch aria-hidden="true" />
         {{ t("protoRow.github") }}

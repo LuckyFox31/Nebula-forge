@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendLines, filterLines } from "../src/lib/logs.ts";
+import { appendLines, filterLines, readLogLine } from "../src/lib/logs.ts";
 
 describe("lines of the logs on a page", () => {
   it("keep the last lines only, the oldest going first", () => {
@@ -14,5 +14,28 @@ describe("lines of the logs on a page", () => {
     expect(filterLines(lines, " error ")).toEqual(["Error: connection refused"]);
     expect(filterLines(lines, "")).toBe(lines);
     expect(filterLines(lines, "timeout")).toEqual([]);
+  });
+});
+
+describe("a line of the logs read for the viewer (#204)", () => {
+  it("takes the time and the level it starts with, the date dropped", () => {
+    expect(readLogLine("2026-10-24T21:41:02.123Z INFO  GET / 200 in 41ms")).toEqual({ time: "21:41:02", level: "info", message: "GET / 200 in 41ms" });
+    expect(readLogLine("21:41:12 WARN Image is 2.4 MB")).toEqual({ time: "21:41:12", level: "warn", message: "Image is 2.4 MB" });
+    expect(readLogLine("[2026-10-24 21:41:31] [error] api did not answer")).toEqual({ time: "21:41:31", level: "error", message: "api did not answer" });
+    expect(readLogLine("level=warn msg=slow")).toEqual({ time: null, level: "warn", message: "msg=slow" });
+    expect(readLogLine("FATAL: out of memory")).toEqual({ time: null, level: "error", message: "out of memory" });
+  });
+
+  it("tells a date and time with its zone in the time zone asked, one without a zone as written", () => {
+    expect(readLogLine("2026-10-24T19:41:02Z INFO up", "Europe/Paris").time).toBe("21:41:02");
+    expect(readLogLine("2026-10-24T19:41:02+00:00 up", "Europe/Paris").time).toBe("21:41:02");
+    expect(readLogLine("2026-10-24 19:41:02 up", "Europe/Paris").time).toBe("19:41:02");
+    expect(readLogLine("19:41:02 up", "Europe/Paris").time).toBe("19:41:02");
+  });
+
+  it("finds no level in the middle of a message, and keeps a line without time nor level whole", () => {
+    expect(readLogLine("compiled with 0 errors")).toEqual({ time: null, level: null, message: "compiled with 0 errors" });
+    expect(readLogLine("Errors: none")).toEqual({ time: null, level: null, message: "Errors: none" });
+    expect(readLogLine("")).toEqual({ time: null, level: null, message: "" });
   });
 });

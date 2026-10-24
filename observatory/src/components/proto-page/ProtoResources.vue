@@ -58,9 +58,12 @@ const memoryFact = computed(() => {
         <SkyBars class="h-18" :bars="cpuBars" :label="t('proto.overview.cpuBars', { name: proto.name })" stress-last />
         <MonoLabel>{{ t("kpi.cpu") }}</MonoLabel>
         <p class="m-0 font-display text-[32px] leading-none font-semibold tracking-[-0.03em]">
-          <template v-if="now">{{ formatPercent(now.cpu) }}</template>
-          <template v-else>{{ t("proto.overview.idle") }}</template>
-          <span class="text-[15px] font-medium tracking-normal text-faint"> {{ t("proto.overview.ofServer") }} · {{ cpuFact }}</span>
+          <template v-if="now">
+            {{ formatPercent(now.cpu) }}<span class="ml-1.5 text-[15px] font-medium tracking-normal text-faint">{{ t("proto.overview.ofServer") }} · {{ cpuFact }}</span>
+          </template>
+          <template v-else>
+            {{ t("proto.overview.idle") }}<span class="ml-1.5 text-[15px] font-medium tracking-normal text-faint">· {{ cpuFact }}</span>
+          </template>
         </p>
       </div>
       <div class="flex min-w-0 flex-col gap-2.5 border-line py-4.5 max-sm:border-t sm:border-l sm:pl-5">
@@ -69,7 +72,7 @@ const memoryFact = computed(() => {
         <p class="m-0 font-display text-[32px] leading-none font-semibold tracking-[-0.03em]">
           <template v-if="memoryNow !== null">{{ formatBytes(memoryNow) }}</template>
           <template v-else>{{ t("proto.overview.idle") }}</template>
-          <span v-if="memoryFact" class="text-[15px] font-medium tracking-normal text-faint"> {{ memoryFact }}</span>
+          <span v-if="memoryFact" class="ml-1.5 text-[15px] font-medium tracking-normal text-faint">{{ memoryFact }}</span>
         </p>
       </div>
     </div>
