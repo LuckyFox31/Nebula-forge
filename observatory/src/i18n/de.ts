@@ -164,6 +164,14 @@ const de: Messages = {
     codeHint: "code-server startet bei Bedarf im Gehege des Protos und stoppt sich selbst, sobald er untätig ist.",
     github: "GitHub",
   },
+  codeServer: {
+    starting: "Der code-server von {name} startet…",
+    hint: "Dieser Tab öffnet ihn, sobald er bereitsteht.",
+    failed: "Der code-server von {name} konnte nicht starten.",
+    retry: "Erneut versuchen",
+    back: "Zurück zu {name}",
+    unknown: "Kein Proto heißt {name}.",
+  },
   errors: {
     noAnswer: "Das Observatory antwortet nicht. Ist der WireGuard-Tunnel aktiv?",
     unexpected: "Unerwartete Antwort ({status}).",

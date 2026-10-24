@@ -18,6 +18,8 @@ nebula_cli_github_api: https://api.github.com
 # connects the container of Traefik (traefik_container of the traefik role); never on the proxy network
 # (ADR 0024). Ansible never connects Traefik to the network of a Proto (ADR 0001).
 nebula_cli_traefik_container: "{{ traefik_container }}"
+# The API of Traefik, in its container (traefik role): nebula code-server start waits there for Traefik to serve it.
+nebula_cli_traefik_api: "http://{{ traefik_api_address }}"
 
 # The Pulsars (nebula pulsar create): one JSON file per Proto, written by the CLI alone, readable by
 # dev alone. Backed up (backup role): a rebuilt server finds them again.

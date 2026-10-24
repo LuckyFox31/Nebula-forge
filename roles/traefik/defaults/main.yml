@@ -15,6 +15,12 @@ traefik_devices_network: devices
 
 traefik_config: /etc/traefik/traefik.yml
 
+# The API of Traefik, read only and without its dashboard, on the loopback of its container alone: never published,
+# no container shares its network namespace, so only docker exec on Traefik reaches it (root, and dev, the platform).
+# nebula code-server start asks it whether Traefik serves a code-server yet, which no request through Traefik can tell
+# from the server: the middleware of the Devices refuses it, on the route of the code-server as on the one out of it.
+traefik_api_address: 127.0.0.1:8080
+
 # The services of the Devices (the code-server of each Proto, the Observatory) are served in HTTPS on the
 # WireGuard address of the server only: nothing reaches them from the public IP (ADR 0002).
 traefik_wireguard_address: 10.8.0.1

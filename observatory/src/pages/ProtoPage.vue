@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { RouterLink, RouterView, useRoute } from "vue-router";
+import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { Code, ExternalLink, GitBranch, LoaderCircle, Play, RotateCw, Square, Trash2 } from "@lucide/vue";
 import FadeScroll from "@/components/FadeScroll.vue";
 import DeleteProtoDialog from "@/components/protos/DeleteProtoDialog.vue";
@@ -21,6 +21,7 @@ import { useProtosStore } from "@/stores/protos";
 // each with its own address.
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const protos = useProtosStore();
 const metrics = useMetricsStore();
 const actions = useActionsStore();
@@ -44,18 +45,14 @@ const tabKey = computed(() => tabs.value.find((tab) => tab.active.includes(Strin
 const hostOf = (url: string) => new URL(url).host;
 
 /**
- * Starts the code-server of the Proto, then opens it (ADR 0031). The tab is opened at once, while the tap still counts
- * as one, else the browser would block it; it goes to code-server once it answers, or closes if it could not start.
+ * Opens the code-server of the Proto (ADR 0031) in a tab opened at once, while the tap still counts as one, else the
+ * browser would block it: a page of the Observatory there starts it, then goes to it once Traefik serves it.
  */
-async function openCodeServer(proto: string, url: string) {
-  const tab = window.open("", "_blank");
+function openCodeServer(proto: string) {
+  const page = { name: "code-server", params: { name: proto } };
+  const tab = window.open(router.resolve(page).href, "_blank");
   if (tab) tab.opener = null;
-  if (await actions.run(proto, "code-server-start")) {
-    if (tab) tab.location.href = url;
-    else window.location.assign(url);
-  } else {
-    tab?.close();
-  }
+  else void router.push(page);
 }
 
 onMounted(() => {
@@ -140,7 +137,7 @@ onUnmounted(() => {
                 <Square />
               </Button>
             </template>
-            <Button v-else variant="ghost" size="sm" :disabled="busy" :title="t('protoRow.codeHint')" @click="openCodeServer(proto.name, proto.codeServerUrl)">
+            <Button v-else variant="ghost" size="sm" :disabled="busy" :title="t('protoRow.codeHint')" @click="openCodeServer(proto.name)">
               <Code />
               {{ t("protoRow.code") }}
             </Button>

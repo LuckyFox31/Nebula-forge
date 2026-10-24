@@ -207,6 +207,9 @@ fi
 # lists the containers connected to it: "network inspect" finds them, "network create", "connect",
 # "disconnect" and "rm" change them as Docker would, and fail with FAKE_NETWORK_FAILS when it is set;
 # "container ls --filter label=nebula.code-server" prints FAKE_CODE_SERVERS, the Protos whose code-server runs;
+# "exec traefik wget" asks the API of Traefik for a router: it has none for the first FAKE_TRAEFIK_UNROUTED asks
+# (never: for none), then has it enabled; "container inspect --format {{.State.Running}}" finds FAKE_RUNNING_CONTAINER
+# running, as the enclosures of FAKE_ENCLOSURES;
 # "container inspect" prints the networks of a container, proxy and those it is connected to, or fails
 # like for a missing container when FAKE_NO_TRAEFIK is set. "compose ps --quiet ... <service>" prints the
 # container <proto>-<service>-1 when the service is in FAKE_RUNNING, and "compose ps --quiet --status running" those
@@ -250,7 +253,18 @@ if [ "$1 $2 $3 $4" = "container inspect --format {{.State.StartedAt}}" ]; then
   for container; do echo "${FAKE_STARTED_AT:-2020-01-01T00:00:00.123456789Z}"; done
   exit 0
 fi
+if [ "$1 $2 $3" = "exec traefik wget" ]; then
+  asked=$(cat "$FAKE_LOG.traefik" 2>/dev/null || echo 0)
+  echo $((asked + 1)) > "$FAKE_LOG.traefik"
+  if [ "$FAKE_TRAEFIK_UNROUTED" = never ] || [ "$asked" -lt "${FAKE_TRAEFIK_UNROUTED:-0}" ]; then
+    echo "wget: server returned error: HTTP/1.1 404 Not Found" >&2
+    exit 1
+  fi
+  echo '{"status": "enabled", "name": "'"${last##*/}"'"}'
+  exit 0
+fi
 if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
+  [ -n "$FAKE_RUNNING_CONTAINER" ] && [ "$last" = "$FAKE_RUNNING_CONTAINER" ] && echo true && exit 0
   for enclosure in $FAKE_ENCLOSURES; do
     [ "nebula-enclosure-$enclosure" = "$last" ] && echo true && exit 0
   done
@@ -957,7 +971,7 @@ class NebulaCliTest(unittest.TestCase):
         config = self.root / "nebula.conf"
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
-            f"domain = {DOMAIN}\ntraefik_container = traefik\n"
+            f"domain = {DOMAIN}\ntraefik_container = traefik\ntraefik_api = http://127.0.0.1:8080\n"
             f"pulsars_dir = {self.pulsars}\npulses_dir = {self.pulses}\nclaude = {self.claude}\n"
             f"guests_file = {self.guests}\nguests_sync_unit = {GUESTS_SYNC_UNIT}\n"
             f"skills_file = {self.skills_state}\nmcp_tokens_file = {self.mcp_tokens}\n"
@@ -3631,10 +3645,32 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("docker network create --label nebula.code-server=shop nebula-code-shop", calls)
         self.assertIn("docker network connect --gw-priority -1 nebula-code-shop traefik", calls)
         self.assertLess(calls.index("docker rm --force nebula-code-shop"), calls.index(f"docker run --detach {' '.join(arguments)}"))
-        # Then it waits for code-server to answer.
-        self.assertIn("docker exec nebula-code-shop curl --silent --fail --output /dev/null --max-time 2 "
-                      "http://127.0.0.1:8080/healthz", calls)
+        # Then it waits for code-server to answer, then for Traefik to serve it.
+        healthz = ("docker exec nebula-code-shop curl --silent --fail --output /dev/null --max-time 2 "
+                   "http://127.0.0.1:8080/healthz")
+        routed = ("docker exec traefik wget --quiet --output-document=- "
+                  "http://127.0.0.1:8080/api/http/routers/nebula-code-server-shop@docker")
+        self.assertLess(calls.index(healthz), calls.index(routed))
         self.assertEqual(self.networks()["nebula-code-shop"], ["traefik"])
+
+    def test_answers_only_once_traefik_serves_the_code_server(self):
+        # Until Traefik read the labels of the container, code.<domain>/shop/ sends the Device back to the Observatory.
+        self.add_proto("shop")
+        result = self.start_code_server(FAKE_TRAEFIK_UNROUTED="2", FAKE_RUNNING_CONTAINER="nebula-code-shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"https://code.{DOMAIN}/shop/", result.stdout)
+        asked = [call for call in self.calls() if call.startswith("docker exec traefik wget ")]
+        self.assertEqual(len(asked), 3, self.calls())
+        self.assertNotIn("docker rm --force nebula-code-shop", self.calls()[-1])
+
+    def test_removes_a_code_server_traefik_does_not_serve_in_time(self):
+        self.add_proto("shop")
+        result = self.start_code_server(FAKE_TRAEFIK_UNROUTED="never", FAKE_RUNNING_CONTAINER="nebula-code-shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Traefik did not serve the code-server of shop within 1 seconds", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        calls = [call.rsplit(" @ ", 1)[0] for call in self.calls()]
+        self.assertEqual(calls[-1], "docker rm --force nebula-code-shop")
 
     def test_gives_the_code_server_the_tokens_of_its_proto_and_joins_the_networks_of_its_project(self):
         self.add_proto("shop")

@@ -164,6 +164,14 @@ const es: Messages = {
     codeHint: "code-server arranca a petición, en el recinto del Proto, y se detiene solo cuando queda inactivo.",
     github: "GitHub",
   },
+  codeServer: {
+    starting: "Iniciando el code-server de {name}…",
+    hint: "Esta pestaña lo abre en cuanto esté servido.",
+    failed: "El code-server de {name} no ha podido iniciarse.",
+    retry: "Reintentar",
+    back: "Volver a {name}",
+    unknown: "Ningún Proto se llama {name}.",
+  },
   errors: {
     noAnswer: "El Observatory no responde. ¿Está activo el túnel WireGuard?",
     unexpected: "Respuesta inesperada ({status}).",

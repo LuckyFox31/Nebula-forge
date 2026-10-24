@@ -1286,6 +1286,52 @@
           {% endfor %}
         quiet: true
 
+    # The API of Traefik, which nebula code-server start asks whether Traefik serves a code-server yet, answers on the
+    # loopback of its container alone: never to a container of the proxy network.
+    - name: As dev, ask the API of Traefik in its container
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ traefik_container }}", wget, --quiet, --output-document=-,
+               "http://{{ traefik_api_address }}/api/version"]
+      become: true
+      become_user: dev
+      register: verify_traefik_api
+      changed_when: false
+      failed_when: false
+
+    - name: As dev, from a container of the proxy network, ask Traefik for its API
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --network={{ docker_proxy_network }}
+          - "{{ verify_docker_test_image }}"
+          - curl
+          - --silent
+          - --output
+          - /dev/null
+          - --max-time
+          - "5"
+          - --write-out
+          - "%{http_code}"
+          - "http://{{ traefik_container }}:{{ traefik_api_address | split(':') | last }}/api/version"
+      become: true
+      become_user: dev
+      register: verify_traefik_api_from_proxy
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the API of Traefik answers in its container alone
+      ansible.builtin.assert:
+        that:
+          - verify_traefik_api.rc == 0
+          - verify_traefik_api.stdout is search('"Version"')
+          - verify_traefik_api_from_proxy.stdout == '000'
+        fail_msg: >-
+          the API of Traefik must answer in its container ({{ verify_traefik_api.stderr | default('') }}) and to no
+          container of the proxy network, which gets {{ verify_traefik_api_from_proxy.stdout | default('nothing') }}
+        quiet: true
+
     # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
     # other way in: ask it for code.<domain> directly, at the address of the Previews. Any answer
     # but the login of code-server, a timeout included, means it is not served.
@@ -4959,8 +5005,9 @@
           register: verify_code_started
           no_log: true
 
-        # Traefik reads the labels of the new container within seconds.
-        - name: From the Mac, through WireGuard, open the code-server of A without a password
+        # At once: the start answers once Traefik serves the code-server, never while code.<domain>/<proto>/ still sends
+        # the Device back to the Observatory, where the tab of "Open code" would land (#215).
+        - name: From the Mac, through WireGuard, open the code-server of A without a password, at once
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}"
             follow_redirects: none
@@ -4971,9 +5018,7 @@
           vars:
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_code_anonymous
-          until: verify_code_anonymous.status == 302 and verify_code_anonymous.location is search('login')
-          retries: 12
-          delay: 5
+          failed_when: verify_code_anonymous.status != 302 or verify_code_anonymous.location is not search('login')
 
         - name: From the Mac, log in to the code-server of A with the password of the Vault
           ansible.builtin.uri:
