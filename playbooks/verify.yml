@@ -2064,11 +2064,36 @@
       changed_when: false
       failed_when: false
 
+    # Playwright reads a simulated apt-get install: a package already installed but with an update pending
+    # (a phased Ubuntu update, for instance) is listed too. Only what dpkg does not have installed is missing.
+    - name: Keep the packages Playwright reports as missing
+      ansible.builtin.set_fact:
+        verify_playwright_reported: >-
+          {{ (verify_playwright_deps.stdout ~ '\n' ~ verify_playwright_deps.stderr)
+             | regex_findall('(?m)^  ([a-z0-9][a-z0-9+.:-]*)\s*$') | unique }}
+
+    - name: Ask dpkg which of the reported packages are installed
+      ansible.builtin.command:
+        argv: "{{ ['dpkg-query', '--show', '--showformat=${Package} ${db:Status-Abbrev}\\n'] + verify_playwright_reported }}"
+      register: verify_playwright_dpkg
+      changed_when: false
+      failed_when: false
+      when: verify_playwright_reported | length > 0
+
     - name: Assert that no system library of Chromium is missing
+      vars:
+        verify_playwright_installed: >-
+          {{ (verify_playwright_dpkg.stdout | default('')).splitlines()
+             | select('match', '^\S+ ii') | map('split', ' ') | map('first') | map('regex_replace', ':.*$', '') | list }}
+        verify_playwright_missing: >-
+          {{ verify_playwright_reported | map('regex_replace', ':.*$', '') | difference(verify_playwright_installed) }}
       ansible.builtin.assert:
-        that: verify_playwright_deps.rc == 0
+        that: >-
+          verify_playwright_deps.rc == 0
+          or (verify_playwright_reported | length > 0 and verify_playwright_missing | length == 0)
         fail_msg: >-
-          {{ verify_playwright_deps.stdout }} {{ verify_playwright_deps.stderr }}: add them to
+          {{ verify_playwright_missing | join(' ') if verify_playwright_reported
+             else verify_playwright_deps.stdout ~ ' ' ~ verify_playwright_deps.stderr }}: add them to
           devtools_playwright_packages (devtools role)
         quiet: true
 
