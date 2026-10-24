@@ -6,6 +6,7 @@ import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { ActivityEntry } from "../shared/activity.ts";
+import { newerVersion, type PluginConfig } from "../shared/plugins.ts";
 import { installFakeNebula, pluginConfig } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 
@@ -112,6 +113,23 @@ describe("reading the plugins", () => {
     expect(((await response.json()) as { plugins: { committed: boolean } }).plugins.committed).toBe(false);
     expect((await get("/configurations/protos/--help/plugins", session)).status).toBe(200);
     expect(fake.calls()).toEqual(["config plugin show --proto=shop", "config plugin show --proto=--help"]);
+  });
+
+  it("passes on the version each marketplace offers, null when unknown", async () => {
+    const session = await signIn();
+    const config = pluginConfig();
+    fake.setPlugins({
+      ...config,
+      plugins: [...config.plugins, { ...config.plugins[0]!, id: "lint@acme", name: "lint", marketplace: "acme", version: null, available_version: null }],
+      available: [{ id: "fmt@acme", name: "fmt", marketplace: "acme", description: "Formats", version: "0.2.0", skills: [], duplicates: [] }],
+    });
+    const { plugins } = (await (await get("/configurations/global/plugins", session)).json()) as { plugins: PluginConfig };
+    expect(plugins.plugins.map((plugin) => [plugin.id, plugin.version, plugin.available_version])).toEqual([
+      ["mattpocock-skills@mattpocock", "1.3.0", "1.3.1"],
+      ["lint@acme", null, null],
+    ]);
+    expect(plugins.plugins.map(newerVersion)).toEqual(["1.3.1", null]);
+    expect(plugins.available[0]!.version).toBe("0.2.0");
   });
 
   it("needs a session", async () => {

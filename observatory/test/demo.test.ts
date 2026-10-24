@@ -529,7 +529,12 @@ describe("demo nebula CLI", () => {
 
   it("adds marketplaces and installs, disables, updates and uninstalls plugins, warning of the Skills copied twice", async () => {
     let { plugins } = await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins");
-    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.duplicates).toEqual(["grilling", "tdd"]);
+    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toMatchObject({
+      duplicates: ["grilling", "tdd"],
+      version: "1.3.0",
+      available_version: "1.3.1",
+    });
+    expect(plugins.available.every((plugin) => plugin.version !== null)).toBe(true);
     const unknown = await request("/api/configurations/global/plugins/marketplaces", { method: "POST", body: { address: "nobody/nothing" } });
     expect(unknown.status).toBe(502);
     const added = await request("/api/configurations/protos/blog/plugins/marketplaces", { method: "POST", body: { address: "https://github.com/nebula-protos/acme-plugins", ref: "v3.0.0" } });
@@ -546,6 +551,10 @@ describe("demo nebula CLI", () => {
     expect((await json<ProtosState>("/api/protos")).nursery.restartNeeded).toBe(false);
     const missing = await request("/api/configurations/global/plugins/nothing@mattpocock/install", { method: "POST" });
     expect(missing.status).toBe(502);
+    // An update installs the version its marketplace offers.
+    expect((await request("/api/configurations/global/plugins/mattpocock-skills@mattpocock/update", { method: "POST" })).status).toBe(200);
+    plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
+    expect(plugins.plugins.find((plugin) => plugin.id === "mattpocock-skills@mattpocock")?.version).toBe("1.3.1");
     expect((await request("/api/configurations/global/plugins/mattpocock-skills@mattpocock/uninstall", { method: "POST" })).status).toBe(200);
     plugins = (await json<{ plugins: PluginConfig }>("/api/configurations/global/plugins")).plugins;
     expect(plugins.plugins.some((plugin) => plugin.id === "mattpocock-skills@mattpocock")).toBe(false);

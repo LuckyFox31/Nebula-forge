@@ -59,6 +59,12 @@ export const useSkillsStore = defineStore("skills", () => {
     loadings.value[key] = false;
   }
 
+  /** Reads a level never read nor being read: the counts of a page, beside the panel that reads it itself. */
+  function ensure(proto: string | null) {
+    const key = levelKey(proto);
+    if (!(key in lists.value) && !loadings.value[key]) void load(proto);
+  }
+
   /** The Skills of a repository of GitHub, or of a folder of it; throws with the message of the CLI. */
   async function inspect(address: string): Promise<SkillSource> {
     return (await api<{ source: SkillSource }>(`/configurations/skills/inspect?address=${encodeURIComponent(address)}`)).source;
@@ -96,5 +102,5 @@ export const useSkillsStore = defineStore("skills", () => {
     return succeeded;
   }
 
-  return { skills, error, loading, checking, load, inspect, install, check, update, remove };
+  return { skills, error, loading, checking, load, ensure, inspect, install, check, update, remove };
 });

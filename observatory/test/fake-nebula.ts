@@ -309,6 +309,7 @@ export function pluginConfig(fields: Partial<PluginConfig> = {}): PluginConfig {
         name: "mattpocock-skills",
         marketplace: "mattpocock",
         version: "1.3.0",
+        available_version: "1.3.1",
         enabled: true,
         skills: ["grilling", "tdd"],
         duplicates: ["tdd"],

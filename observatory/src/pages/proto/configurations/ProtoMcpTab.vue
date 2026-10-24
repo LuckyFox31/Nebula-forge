@@ -8,7 +8,7 @@ defineProps<{ proto: Proto }>();
 </script>
 
 <template>
-  <div class="grid gap-8">
+  <div class="flex flex-col gap-10">
     <McpPanel :key="proto.name" :proto="proto.name" />
     <PluginsPanel :key="`plugins-${proto.name}`" :proto="proto.name" />
   </div>
