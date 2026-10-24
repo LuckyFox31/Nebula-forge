@@ -1925,14 +1925,29 @@
             ansible_python_interpreter: auto_silent
           register: verify_observatory_memory
 
+        # MemoryCurrent counts the page cache of the files it reads too (its assets, its databases), which the
+        # kernel takes back when it needs it: the memory of the Observatory is the rest.
+        - name: Read the memory of the Observatory by kind
+          ansible.builtin.slurp:
+            src: "/sys/fs/cgroup{{ verify_observatory_memory.status.ControlGroup }}/memory.stat"
+          vars:
+            ansible_python_interpreter: auto_silent
+          register: verify_observatory_memory_stat
+
         - name: Assert that the Observatory uses less than 100 MB of memory
+          vars:
+            verify_observatory_page_cache: >-
+              {{ (verify_observatory_memory_stat.content | b64decode | regex_search('(?m)^file ([0-9]+)$', '\1')
+                  | default(['0'], true) | first) | int }}
+            verify_observatory_used: >-
+              {{ verify_observatory_memory.status.MemoryCurrent | int - verify_observatory_page_cache | int }}
           ansible.builtin.assert:
             that:
               - verify_observatory_memory.status.MemoryCurrent | default('') is match('^[0-9]+$')
-              - verify_observatory_memory.status.MemoryCurrent | int < 100 * 1000 * 1000
+              - verify_observatory_used | int < 100 * 1000 * 1000
             fail_msg: >-
-              {{ observatory_service }} uses {{ verify_observatory_memory.status.MemoryCurrent | default('an unknown amount of') }}
-              bytes of memory: more than 100 MB
+              {{ observatory_service }} uses {{ verify_observatory_used }} bytes of memory, out of the page cache
+              of its files ({{ verify_observatory_page_cache }} bytes): more than 100 MB
             quiet: true
 
         - name: From the Mac, log out of the Observatory without the CSRF token
