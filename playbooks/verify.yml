@@ -1606,7 +1606,37 @@
             status_code: [200]
           delegate_to: localhost
           connection: local
+          register: verify_observatory_session
           no_log: true
+
+        # The page Account and the sidebar (spec #195): the email of the owner, the one of the Guests, and nothing
+        # without a session.
+        - name: From the Mac, ask for the account of the owner without a session
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/account"
+            status_code: [401]
+          delegate_to: localhost
+          connection: local
+
+        - name: From the Mac, read the account of the owner through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/account"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_account
+          no_log: true
+
+        - name: Assert that the Observatory gives the email of the owner as the account
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_account.json.keys() | list == ['email']
+              - verify_observatory_account.json.email == observatory_access.ownerEmail
+            fail_msg: >-
+              the account of the Observatory is {{ verify_observatory_account.json | default(verify_observatory_account.status) }},
+              not the email of the owner, nebula_email (site.yml --tags observatory)
+            quiet: true
 
         - name: From the Mac, read the Protos through the Observatory
           ansible.builtin.uri:
@@ -1677,6 +1707,76 @@
               is the nebula CLI up to date (site.yml --tags nebula_cli)?
             quiet: true
 
+        # The journal of Equinox (spec #195), a page at a time: 30 entries, the cursor of the next page and the count of
+        # each result; filtered by Proto, action and result, the failed restart above; and the entries of each day, in
+        # the time zone of the server.
+        - name: From the Mac, read a page of Activity, a filtered page and the entries per day through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/activity{{ item }}"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          loop:
+            - "?limit=30"
+            - "?limit=30&proto={{ verify_missing_proto }}&action=restart&result=failed"
+            - "/days"
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_journal
+          no_log: true
+
+        # A server with 30 entries or fewer has no next page.
+        - name: From the Mac, read the next page of Activity through the Observatory
+          ansible.builtin.uri:
+            url: >-
+              {{ verify_observatory_url }}/api/activity?limit=30&after={{ verify_observatory_journal.results[0].json.next | urlencode }}
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_journal_next
+          when: verify_observatory_journal.results[0].json.next is string
+          no_log: true
+
+        - name: Assert that the Observatory pages, filters and counts Activity per day
+          vars:
+            verify_journal_page: "{{ verify_observatory_journal.results[0].json }}"
+            verify_journal_filtered: "{{ verify_observatory_journal.results[1].json }}"
+            verify_journal_days: "{{ verify_observatory_journal.results[2].json }}"
+            verify_journal_next: "{{ verify_observatory_journal_next.json | default({'entries': [], 'next': none}) }}"
+            verify_journal_today: >-
+              {{ verify_journal_days.days | selectattr('day', 'equalto', verify_journal_days.today) | first | default({}) }}
+          ansible.builtin.assert:
+            that:
+              - verify_journal_page.entries | length == [verify_journal_page.counts.all, 30] | min
+              - (verify_journal_page.next is none) == (verify_journal_page.counts.all <= 30)
+              - verify_journal_page.counts.all == verify_journal_page.counts.succeeded + verify_journal_page.counts.failed
+              - verify_journal_page.facets.actions | length > 0
+              - >-
+                verify_journal_next.entries | map(attribute='id') | list | intersect(verify_journal_page.entries | map(attribute='id') | list)
+                | list == []
+              - >-
+                verify_journal_next.entries == []
+                or (verify_journal_next.entries | first).at <= (verify_journal_page.entries | last).at
+              - verify_journal_page.next is none or verify_journal_next.entries | length > 0
+              - verify_journal_filtered.entries | length > 0
+              - (verify_journal_filtered.entries | first).error | default('') == verify_observatory_action.json.error
+              - verify_journal_filtered.entries | map(attribute='proto') | unique | list == [verify_missing_proto]
+              - verify_journal_filtered.entries | map(attribute='action') | unique | list == ['restart']
+              - verify_journal_filtered.entries | map(attribute='result') | unique | list == ['failed']
+              - verify_journal_filtered.counts.succeeded == 0
+              - verify_journal_filtered.counts.failed >= 1
+              - verify_journal_days.timezone == verify_observatory_session.json.timezone
+              - verify_journal_days.today is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+              - verify_journal_days.kept <= verify_journal_days.today
+              - verify_journal_today.count | default(0) >= 1
+            fail_msg: >-
+              the journal of Activity misbehaves (site.yml --tags observatory): a page of 30 gives
+              {{ verify_journal_page.entries | length }} entries of {{ verify_journal_page.counts }}, next
+              {{ verify_journal_page.next }}, then {{ verify_journal_next.entries | length }} entries; filtered on the restart
+              of {{ verify_missing_proto }}, {{ verify_journal_filtered.entries[:3] }} and {{ verify_journal_filtered.counts }};
+              per day, today {{ verify_journal_days.today }} in {{ verify_journal_days.timezone }} gives {{ verify_journal_today }}
+            quiet: true
+
         # The logs of a service come through the nebula CLI too: those of a Proto that does not exist
         # end the stream at once, with the message of the CLI.
         - name: From the Mac, follow the logs of a Proto that does not exist through the Observatory
@@ -1727,6 +1827,88 @@
               - verify_observatory_sample.networkReceived >= 0
               - verify_observatory_sample.networkSent >= 0
             fail_msg: "the last sample of the Observatory is not one of this server: {{ verify_observatory_sample }}"
+            quiet: true
+
+        # The sky of Equinox (spec #195): the last 12 hours by hour, each one with its average and its maximum, for
+        # the server and for each Proto; an hour without a sample has no point. SQLite may round an average a hair
+        # above the maximum of equal samples: the margins allow it.
+        - name: From the Mac, read the metrics of the last 12 hours by hour through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/metrics/history?range=12h&step=1h"
+            headers: "{{ verify_observatory_cookie }}"
+            status_code: [200]
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_sky
+          no_log: true
+
+        - name: Assert that the Observatory gives each hour its average and its maximum, for the server and each Proto
+          vars:
+            verify_sky: "{{ verify_observatory_sky.json }}"
+            verify_sky_proto_points: "{{ verify_sky.protos.values() | flatten }}"
+            verify_sky_above_max: >-
+              {% for point in verify_sky.server %}{% if point.max.cpu + 0.000001 < point.cpu
+              or point.max.cpu > 1 or point.max.memoryUsed + 1 < point.memoryUsed
+              or point.max.diskUsed + 1 < point.diskUsed or point.max.networkReceived + 0.001 < point.networkReceived
+              or point.max.networkSent + 0.001 < point.networkSent
+              or point.max.network + 0.001 < point.max.networkReceived %}server {{ point.at }} {% endif %}{% endfor %}
+              {% for point in verify_sky_proto_points %}{% if point.max.cpu + 0.000001 < point.cpu
+              or point.max.memory + 1 < point.memory %}Proto {{ point.at }} {% endif %}{% endfor %}
+          ansible.builtin.assert:
+            that:
+              - verify_sky.range == '12h'
+              - verify_sky.step == '1h'
+              - verify_sky.bucketMs == 3600000
+              - verify_sky.from % 3600000 == 0
+              - verify_sky.server | length > 0
+              - verify_sky.server | length <= 12
+              - verify_sky.server | map(attribute='at') | min >= verify_sky.from
+              - verify_sky.server | map(attribute='at') | max <= verify_sky.from + 11 * 3600000
+              - verify_sky_above_max | string | trim == ''
+            fail_msg: >-
+              the history of the last 12 hours by hour is not that of the sky (site.yml --tags observatory):
+              {{ verify_sky | dict2items | rejectattr('key', 'in', ['server', 'protos']) | items2dict }}, the server has
+              {{ verify_sky.server | length }} points; maxima below their average:
+              {{ verify_sky_above_max | string | trim | default('none', true) }}; last point {{ verify_sky.server | last }}
+            quiet: true
+
+        # The uptime of the server comes with each sample (spec #195): the headline tells how long the server has been
+        # up. curl leaves after 3 seconds, like a page that closes; the cookie goes through its input, never on its
+        # command line.
+        - name: From the Mac, follow the metrics through the Observatory for 3 seconds
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --silent
+              - --no-buffer
+              - --max-time
+              - "3"
+              - --header
+              - "@-"
+              - "{{ verify_observatory_url }}/api/metrics/events"
+            stdin: "Cookie: {{ verify_observatory_cookie.Cookie }}"
+          delegate_to: localhost
+          connection: local
+          register: verify_observatory_events
+          changed_when: false
+          # 28: curl stopped at the end of its 3 seconds, the stream still open.
+          failed_when: verify_observatory_events.rc not in [0, 28]
+          no_log: true
+
+        - name: Assert that each sample of the Observatory gives the uptime of the server
+          vars:
+            verify_observatory_live: "{{ verify_observatory_events.stdout | regex_search('event: sample\\sdata: (.+)', '\\1') }}"
+            verify_observatory_live_sample: "{{ (verify_observatory_live or ['{}']) | first | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - verify_observatory_events.rc == 28
+              - verify_observatory_live_sample.uptime | default(none) is number
+              - verify_observatory_live_sample.uptime > 0
+              - verify_observatory_live_sample.server.memoryTotal | default(0) > 0
+            fail_msg: >-
+              the first sample the Observatory sends live has no uptime (site.yml --tags observatory):
+              {{ verify_observatory_events.stdout | default('nothing') | truncate(500) }}
+              (curl {{ verify_observatory_events.rc | default('failed') }})
             quiet: true
 
         # Measured once it samples, its databases filled: the Observatory must stay light on the server.
@@ -6521,6 +6703,20 @@
           register: verify_install_plan
           no_log: true
 
+        # The review of Equinox follows the installation step by step (nebula proto install --progress): none before it.
+        - name: From the Mac, read the installation of the test repository through the Observatory, before it
+          ansible.builtin.uri:
+            url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
+            headers: "{{ verify_install_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_install_progress_before
+          no_log: true
+
         - name: From the Mac, try to install the test repository with a wrong password
           ansible.builtin.uri:
             url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
@@ -6588,7 +6784,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, list the repositories and read Activity after the installation
+        - name: From the Mac, list the repositories, read Activity and the installation after the installation
           ansible.builtin.uri:
             url: "{{ item }}"
             headers: "{{ verify_install_headers }}"
@@ -6597,6 +6793,7 @@
           loop:
             - "{{ verify_install_api }}"
             - "{{ verify_observatory_url }}/api/activity"
+            - "{{ verify_install_api }}/{{ verify_install_proto }}/install"
           become: false
           delegate_to: localhost
           connection: local
@@ -6620,6 +6817,7 @@
             verify_install_entries: >-
               {{ verify_install_after.results[1].json.entries | default([])
                  | selectattr('proto', 'equalto', verify_install_proto) | list }}
+            verify_install_progress: "{{ verify_install_after.results[2].json.install | default(none) }}"
           ansible.builtin.assert:
             that:
               - verify_install_listed_entry.status | default('') == 'installable'
@@ -6641,8 +6839,17 @@
                 == verify_install_steps | map('regex_replace', '^', 'install-') | sort
               - verify_install_entries | map(attribute='origin') | unique | list == ['blueprint']
               - verify_install_entries | map(attribute='result') | unique | list == ['succeeded']
+              - verify_install_progress_before.json.keys() | list == ['install']
+              - verify_install_progress_before.json.install is none
+              - verify_install_progress.complete | default(false)
+              - verify_install_progress.steps | map(attribute='name') | list == verify_install_steps
+              - >-
+                verify_install_progress.steps | map(attribute='status') | list
+                == verify_install_result.steps | map(attribute='status') | list
             fail_msg: >-
               installing a repository as a Proto through the Observatory misbehaves (site.yml --tags nebula_cli,observatory):
+              the installation read before it is {{ verify_install_progress_before.json | default(verify_install_progress_before.status) }},
+              after it {{ verify_install_progress }};
               the list gives {{ verify_install_listed_entry }}; the plan
               {{ verify_install_plan.json | default(verify_install_plan.status) }}; the installation
               {{ verify_install_done.json | default(verify_install_done.status) }}; its session is
@@ -7912,6 +8119,21 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_cleaned
           no_log: true
+
+        # The page Clean up of Equinox (spec #195): the bytes Docker said it freed, kept in Activity with the clean.
+        - name: From the Mac, read the last cleans through the Observatory
+          ansible.builtin.uri:
+            url: "{{ verify_observatory_url }}/api/docker/clean"
+            headers: "{{ verify_disk_headers }}"
+            status_code: [200]
+          become: false
+          delegate_to: localhost
+          connection: local
+          vars:
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_disk_cleans
+          no_log: true
+
         - name: As dev, read the volumes of Docker after the clean
           ansible.builtin.command: docker volume ls --format '{{ "{{" }}.Name{{ "}}" }}'
           become: true
@@ -8008,6 +8230,7 @@
             verify_disk_entry: >-
               {{ verify_disk_listed.json.volumes | default([]) | selectattr('name', 'equalto', verify_disk_volume) | first | default({}) }}
             verify_disk_entries: "{{ verify_disk_activity.json.entries[:5] }}"
+            verify_disk_last_clean: "{{ verify_disk_cleans.json.cleans | default([]) | first | default({}) }}"
           ansible.builtin.assert:
             that:
               - verify_disk_entry.proto | default('') == verify_disk_proto
@@ -8018,6 +8241,19 @@
               - verify_disk_refused.json.error is search('stop ' ~ verify_disk_proto ~ ' first')
               - verify_disk_estimate.json.estimate.total is number
               - verify_disk_cleaned.status == 200
+              - verify_disk_estimate.json.disk.used | default(0) > 0
+              - verify_disk_estimate.json.disk.used < verify_disk_estimate.json.disk.total
+              - verify_disk_estimate.json.cleans | length <= 3
+              - verify_disk_cleaned.json.freed is number
+              - verify_disk_cleaned.json.freed >= 0
+              - verify_disk_cleaned.json.disk.total | default(0) == verify_disk_estimate.json.disk.total
+              - verify_disk_cleans.json.cleans | length >= 1
+              - verify_disk_cleans.json.cleans | length <= 3
+              - verify_disk_cleans.json.cleans | map(attribute='action') | unique | list == ['docker-clean']
+              - verify_disk_cleans.json.cleans | map(attribute='result') | unique | list == ['succeeded']
+              - verify_disk_last_clean.id | default('') == verify_disk_entries[3].id | default('none')
+              - verify_disk_last_clean.freed | default(none) == verify_disk_cleaned.json.freed
+              - verify_disk_entries[3].freed | default(none) == verify_disk_cleaned.json.freed
               - verify_disk_volumes_before.stdout_lines | difference(verify_disk_volumes_after.stdout_lines) == []
               - verify_disk_shown_after[verify_disk_volume] | default('') == 'used'
               - verify_disk_not_orphan.json.error is search('not an orphan')
@@ -8039,7 +8275,8 @@
               the volumes show {{ verify_disk_shown }}, then {{ verify_disk_shown_after }}; deleting the volume in use gives
               {{ verify_disk_refused.json | default(verify_disk_refused.status) }}; the estimate is
               {{ verify_disk_estimate.json | default(verify_disk_estimate.status) }}; the clean gives
-              {{ verify_disk_cleaned.json | default(verify_disk_cleaned.status) }}; the volumes were
+              {{ verify_disk_cleaned.json | default(verify_disk_cleaned.status) }}, then the last cleans are
+              {{ verify_disk_cleans.json.cleans | default(verify_disk_cleans.status) }}; the volumes were
               {{ verify_disk_volumes_before.stdout_lines }}, then {{ verify_disk_volumes_after.stdout_lines }}, then
               {{ verify_disk_volumes_end.stdout_lines }}; the purge gives {{ verify_disk_purged.json | default(verify_disk_purged.status) }}
               and {{ verify_disk_not_orphan.json | default(verify_disk_not_orphan.status) }}; the deletion gives
@@ -8792,6 +9029,71 @@
                 status_code: [200]
               register: verify_pulsars_run_report
               no_log: true
+
+            # The views of Equinox (spec #195), read only: the Pulsars of every Proto with their recent Pulses (the
+            # Inbox), the Pulses of every Proto by hour over 12 hours (the sky) and those of the test Proto over 90 days.
+            - name: From the Mac, read the Pulsars of every Proto, the Pulses by hour and those of the test Proto through the Observatory
+              ansible.builtin.uri:
+                url: "{{ verify_pulsars_api }}/{{ item }}"
+                headers: "{{ verify_pulsars_headers }}"
+                status_code: [200]
+              loop:
+                - pulsars
+                - pulses/history?range=12h&step=1h
+                - protos/{{ verify_pulsar_proto }}/pulses
+              register: verify_pulsars_equinox
+              no_log: true
+
+            - name: Assert that the Observatory gives the recent Pulses of every Pulsar, the Pulses by hour and those of 90 days
+              vars:
+                verify_pulsars_overview: "{{ verify_pulsars_equinox.results[0].json }}"
+                verify_pulsars_history: "{{ verify_pulsars_equinox.results[1].json }}"
+                verify_pulsars_days: "{{ verify_pulsars_equinox.results[2].json }}"
+                verify_pulsars_test: >-
+                  {{ verify_pulsars_overview.pulsars | selectattr('proto', 'equalto', verify_pulsar_proto)
+                     | selectattr('name', 'equalto', verify_pulsar_name) | first | default({}) }}
+                verify_pulsars_failing: >-
+                  {{ verify_pulsars_overview.pulsars | selectattr('proto', 'equalto', verify_pulsar_proto)
+                     | selectattr('name', 'equalto', verify_pulsar_failing_name) | first | default({}) }}
+                verify_pulsars_failing_slots: >-
+                  {{ verify_pulsars_history.slots | map(attribute='failing') | flatten
+                     | selectattr('proto', 'equalto', verify_pulsar_proto)
+                     | selectattr('pulsar', 'equalto', verify_pulsar_failing_name) | list }}
+                verify_pulsars_test_ids: "{{ verify_pulsars_run.json.pulses | map(attribute='id') | list }}"
+              ansible.builtin.assert:
+                that:
+                  - not verify_pulsars_overview.paused
+                  - (verify_pulsars_test.recent | default([]) | first | default({})).id | default('') == verify_pulsars_test_ids[0]
+                  - verify_pulsars_skipped.json.pulses[0].id in verify_pulsars_test.recent | map(attribute='id') | list
+                  - (verify_pulsars_failing.recent | default([]) | first | default({})).status | default('') == 'failure'
+                  - verify_pulsars_history.range == '12h'
+                  - verify_pulsars_history.step == '1h'
+                  - verify_pulsars_history.bucketMs == 3600000
+                  - verify_pulsars_history.slots | length == 12
+                  - verify_pulsars_history.slots[0].at == verify_pulsars_history.from
+                  - verify_pulsars_failing_slots | length >= 1
+                  - verify_pulsars_history.slots | map(attribute='failed') | sum >= 1
+                  - >-
+                    verify_pulsars_history.slots | map(attribute='succeeded') | sum
+                    >= verify_pulsars_days.pulses | selectattr('status', 'equalto', 'success') | list | length
+                  - verify_pulsars_days.days == 90
+                  - verify_pulsars_days.from + 90 * 86400000 >= verify_pulsars_history.slots[-1].at
+                  - verify_pulsars_days.from + 90 * 86400000 < verify_pulsars_history.slots[-1].at + 2 * 3600000
+                  - verify_pulsars_days.pulses | map(attribute='proto') | unique | list == [verify_pulsar_proto]
+                  - verify_pulsars_test_ids | difference(verify_pulsars_days.pulses | map(attribute='id') | list) == []
+                  - >-
+                    ([verify_pulsar_name, verify_pulsar_claude_name, verify_pulsar_failing_name] + verify_pulsar_queue_names)
+                    | difference(verify_pulsars_days.pulses | map(attribute='pulsar') | list) == []
+                fail_msg: >-
+                  The views of the Pulsars of Equinox misbehave (site.yml --tags nebula_cli,observatory): the test Pulsar
+                  shows {{ verify_pulsars_test.recent | default('nothing') }} as recent Pulses, it ran
+                  {{ verify_pulsars_test_ids }}; the failing one {{ verify_pulsars_failing.recent | default('nothing') }};
+                  by hour, {{ verify_pulsars_history | dict2items | rejectattr('key', 'equalto', 'slots') | items2dict }} and
+                  {{ verify_pulsars_history.slots | default([]) | selectattr('succeeded') | list }}
+                  {{ verify_pulsars_history.slots | default([]) | selectattr('failed') | list }}; over 90 days,
+                  {{ verify_pulsars_days.days | default('') }} days from {{ verify_pulsars_days.from | default('') }}, Pulses of
+                  {{ verify_pulsars_days.pulses | default([]) | map(attribute='pulsar') | unique | list }}
+                quiet: true
 
             - name: From the Mac, read Activity after the Pulsars
               ansible.builtin.uri:
