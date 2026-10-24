@@ -1182,11 +1182,17 @@ const de: Messages = {
     share: "{share} dessen, was ein Aufräumen freigibt",
   },
   login: {
-    title: "Nebula Observatory",
+    title: "Öffne die Kuppel.",
     description: "Gib das Passwort des Observatory ein, um dich anzumelden.",
     password: "Passwort",
     signIn: "Anmelden",
     signingIn: "Anmeldung…",
+    eyebrow: "Observatory",
+    showPassword: "Passwort anzeigen",
+    hidePassword: "Passwort verbergen",
+    wrongPassword: "Das ist nicht das Passwort. Versuch es noch einmal.",
+    private: "Privat · über WireGuard erreichbar",
+    singleOwner: "Ein einziger Besitzer · kein Konto anzulegen",
   },
 };
 
