@@ -7950,9 +7950,10 @@ def show_plugins(proto, config):
                 not isinstance(project, str) or pathlib.Path(project).resolve() != folder.resolve())):
             continue
         skills = plugin_skills(plugin["installPath"]) if plugin.get("installPath") else []
+        name, _, marketplace = plugin["id"].partition("@")
         shown["plugins"].append(described(plugin["id"], {
             "version": plugin.get("version"),
-            "available_version": versions.get(plugin["id"].partition("@")[2], {}).get(plugin["id"].partition("@")[0]),
+            "available_version": versions.get(marketplace, {}).get(name),
             "enabled": bool(plugin.get("enabled")),
             "skills": skills, "duplicates": sorted(copied.intersection(skills))}))
     installed = {plugin["id"] for plugin in shown["plugins"]}
