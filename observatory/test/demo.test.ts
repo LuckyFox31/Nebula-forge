@@ -438,6 +438,8 @@ describe("demo nebula CLI", () => {
     let { env } = await json<{ env: ProtoEnv }>("/api/protos/shop/env");
     expect(env.variables.map((variable) => variable.name)).toContain("DATABASE_URL");
     expect(env.variables.find((variable) => variable.name === "DEBUG")?.empty).toBe(true);
+    // Changed after its containers started, as the mockup of the tab Variables shows it.
+    expect(env.restart_needed).toBe(true);
     expect(JSON.stringify(env)).not.toContain("demo-password");
     const revealed = await request("/api/protos/shop/env/DATABASE_URL/reveal", { method: "POST" });
     expect(((await revealed.json()) as { value: string }).value).toContain("demo-password");

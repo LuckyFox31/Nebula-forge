@@ -21,7 +21,10 @@ export type DemoEnvs = Record<string, DemoEnv>;
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-/** The variables the demo starts with: shop has its database, a key and an empty one; atlas a key. */
+/**
+ * The variables the demo starts with: shop has its database, a key and an empty one, changed after its containers
+ * started (its tab Variables shows Restart needed, as the mockup); atlas a key.
+ */
 export function seedEnv(now: number): DemoEnvs {
   return {
     shop: {
@@ -32,7 +35,7 @@ export function seedEnv(now: number): DemoEnvs {
         ["DEBUG", ""],
       ],
       changed: now - 3 * 24 * 60 * 60 * 1000,
-      restartNeeded: false,
+      restartNeeded: true,
     },
     atlas: {
       variables: [["MAPBOX_TOKEN", "pk.demo.eyJ1IjoibmVidWxhIn0"]],

@@ -1,40 +1,41 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Dices, Eye, EyeOff, Info, LoaderCircle, Pencil, Plus, RefreshCw, RotateCw, Trash2, TriangleAlert } from "@lucide/vue";
+import { Dices, Eye, EyeOff, LoaderCircle, Pencil, RefreshCw, Trash2, TriangleAlert } from "@lucide/vue";
 import { toast } from "vue-sonner";
-import { declaredButUnset } from "../../../shared/blueprint";
 import type { Proto } from "../../../shared/protos";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import TabColumns from "@/components/proto-page/TabColumns.vue";
+import TabSection from "@/components/proto-page/TabSection.vue";
 import BlueprintCard from "@/components/variables/BlueprintCard.vue";
 import VariableDialog from "@/components/variables/VariableDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ICONS } from "@/lib/icons";
 import { errorMessage } from "@/lib/api";
+import { type VariableRow, variableRows } from "@/lib/proto-data-tabs";
 import { useActionsStore } from "@/stores/actions";
 import { useBlueprintStore } from "@/stores/blueprint";
 import { useEnvStore } from "@/stores/env";
 
-// The variables of a Proto, Blueprint or not: its .env, at the root of its folder. The values are hidden, and revealed
-// one at a time, kept by this tab alone until it is left or read again. Add, edit, generate or remove a variable: the
-// containers read it once recreated, so the tab says "Restart needed", and Nebula restarts nothing by itself. Below,
-// the Blueprint of the Proto (ADR 0033): checked, exported from its state, or updated with the names of the .env. The
-// variables it declares that the .env lacks or leaves empty are told here, after a pull maybe: nothing is written
-// by itself.
+// The variables of a Proto, Blueprint or not (spec #195, mockup Proto-variables): its .env, at the root of its folder. The
+// values are hidden, and revealed one at a time, kept by this tab alone until it is left or read again. Each row tells the
+// mode its Blueprint gives it (to provide, generated, default); a variable the Blueprint declares that the .env lacks comes
+// after them, "Missing from .env", to set (after a pull maybe: nothing is written by itself). Add, edit, generate or remove
+// a variable: the containers read it once recreated, so the tab says "Restart needed", and Nebula restarts nothing by
+// itself. Beside them, the Blueprint of the Proto (ADR 0033): checked, exported from its state, or updated with the names
+// of the .env.
 const props = defineProps<{ proto: Proto }>();
 
 const { t } = useI18n();
+const id = useId();
 const store = useEnvStore();
 const blueprints = useBlueprintStore();
 const actions = useActionsStore();
 const name = computed(() => props.proto.name);
 const env = computed(() => store.env(name.value));
 const declared = computed(() => blueprints.blueprint(name.value)?.check?.blueprint ?? null);
-const declaredNames = computed(() => new Set(declared.value?.env.map((variable) => variable.name) ?? []));
-const unset = computed(() => declaredButUnset(declared.value, env.value));
+const rows = computed(() => variableRows(env.value, declared.value));
 const preset = ref<string | undefined>(undefined);
 const busy = computed(() => actions.running(name.value));
 const revealed = ref<Record<string, string>>({});
@@ -45,6 +46,9 @@ const chosen = ref<string | null>(null);
 const generating = ref(false);
 const removing = ref(false);
 const changed = ref(false);
+
+/** The chip of the mode the Blueprint gives a variable. */
+const MODES = { provide: "variables.modeProvide", generate: "variables.modeGenerate", default: "variables.modeDefault" } as const;
 
 async function load() {
   revealed.value = {};
@@ -78,15 +82,15 @@ function add(variable?: string) {
   editing.value = true;
 }
 
-/** Sets a variable the Blueprint declares: adds it when the .env lacks it, else edits its empty value. */
-function setUnset(variable: { name: string; missing: boolean }) {
-  if (variable.missing) add(variable.name);
-  else edit(variable.name);
-}
-
 function edit(variable: string) {
   edited.value = variable;
   editing.value = true;
+}
+
+/** Sets a row: adds a variable the Blueprint declares that the .env lacks, else edits it. */
+function set(row: VariableRow) {
+  if (row.state === "missing") add(row.name);
+  else edit(row.name);
 }
 
 function ask(variable: string, what: "generate" | "remove") {
@@ -108,6 +112,17 @@ async function confirm(action: "env-generate" | "env-remove") {
   }
 }
 
+/** What the value column shows: the value revealed, Empty, "not set", or dots. */
+function shown(row: VariableRow): { text: string; tone: string; label?: string } {
+  if (row.state === "missing") return { text: t("variables.notSet"), tone: "text-warn" };
+  if (row.name in revealed.value) {
+    const value = revealed.value[row.name] ?? "";
+    return value === "" ? { text: t("variables.emptyValue"), tone: "text-faint italic" } : { text: value, tone: "text-ink select-all" };
+  }
+  if (row.state === "empty") return { text: t("variables.emptyValue"), tone: row.mode ? "text-warn" : "text-faint" };
+  return { text: "••••••••••••", tone: "text-faint tracking-widest", label: t("variables.hidden") };
+}
+
 // A value shown before a change is no longer that of the .env.
 watch(editing, (open) => {
   if (!open && edited.value !== null) delete revealed.value[edited.value];
@@ -118,98 +133,100 @@ watch(name, load);
 </script>
 
 <template>
-  <div class="grid gap-4">
-    <div class="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
-      <Info class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <div class="grid gap-1">
-        <p>{{ t("variables.note") }}</p>
-        <p class="text-muted-foreground">{{ t("variables.masked") }}</p>
-      </div>
-    </div>
+  <div>
+    <!-- One root: the tab is the child of a page transition. -->
+    <TabColumns>
+      <TabSection :id="`${id}-variables`" :title="t('variables.title')" count=".env">
+        <template #action>
+          <Button variant="ghost" size="icon" class="max-md:size-11" :aria-label="t('common.refresh')" :title="t('common.refresh')" @click="load"><RefreshCw /></Button>
+          <Button class="max-md:h-11" :disabled="!env || busy" @click="add()">{{ t("variables.add") }}</Button>
+        </template>
 
-    <div v-if="env?.restart_needed" class="flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
-      <TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
-      <p class="min-w-0 flex-1">{{ t("variables.restartNeeded") }}</p>
-      <Button variant="outline" size="sm" :disabled="busy" @click="restart">
-        <RotateCw />{{ t("variables.restart", { name }) }}
-      </Button>
-    </div>
+        <div
+          v-if="env?.restart_needed"
+          class="flex flex-wrap items-center gap-3 rounded-xl bg-warn-soft px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--warn)]"
+          role="status"
+        >
+          <p class="m-0 min-w-0 flex-[1_1_300px] text-[13px] leading-normal">{{ t("variables.restartNeeded") }}</p>
+          <Button variant="outline" size="sm" class="max-md:h-11" :disabled="busy" @click="restart">{{ t("variables.restart", { name }) }}</Button>
+        </div>
 
-    <Card class="gap-2 py-4 card-elevated">
-      <CardHeader class="flex flex-wrap items-start justify-between gap-2">
-        <div class="grid gap-1">
-          <CardTitle class="flex items-center gap-2"><component :is="ICONS.variables" class="size-4" aria-hidden="true" />{{ t("variables.title") }}</CardTitle>
-          <CardDescription v-if="env" class="break-all font-mono text-xs">{{ env.path }}</CardDescription>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" @click="load"><RefreshCw />{{ t("common.refresh") }}</Button>
-          <Button size="sm" :disabled="!env || busy" @click="add()"><Plus />{{ t("variables.add") }}</Button>
-        </div>
-      </CardHeader>
-      <CardContent class="grid gap-3">
-        <p v-if="store.error(name)" class="text-sm text-destructive" role="alert">{{ store.error(name) }}</p>
-        <div v-if="!env && !store.error(name)" class="grid gap-2">
-          <Skeleton v-for="index in 3" :key="index" class="h-12 w-full" />
-        </div>
-        <div v-else-if="env && env.variables.length === 0" class="grid justify-items-center gap-2 py-8 text-center">
-          <component :is="ICONS.variables" class="size-8 text-muted-foreground" aria-hidden="true" />
-          <p class="max-w-md text-sm text-muted-foreground">{{ t("variables.empty") }}</p>
-        </div>
-        <ul v-else-if="env" class="grid gap-2">
-          <li v-for="variable in env.variables" :key="variable.name" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-            <div class="grid min-w-0 flex-1 gap-1">
-              <span class="flex flex-wrap items-center gap-2">
-                <span class="font-mono text-sm font-medium wrap-anywhere">{{ variable.name }}</span>
-                <Badge v-if="declaredNames.has(variable.name)" variant="outline" class="text-muted-foreground">{{ t("variables.inBlueprint") }}</Badge>
+        <p v-if="store.error(name)" class="m-0 text-sm text-bad" role="alert">{{ store.error(name) }}</p>
+        <div v-if="!env && !store.error(name)" class="grid gap-2"><Skeleton v-for="index in 3" :key="index" class="h-13 w-full" /></div>
+        <p v-else-if="env && rows.length === 0" class="m-0 border-y border-line py-4 text-sm text-mute">{{ t("variables.empty") }}</p>
+        <ul v-else-if="env" class="m-0 list-none border-b border-line p-0">
+          <li v-for="row in rows" :key="row.name" class="flex min-h-13 flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-line py-2">
+            <span class="flex min-w-0 flex-[1_1_200px] flex-col gap-1.5">
+              <span class="eq-mono text-sm wrap-anywhere text-ink">{{ row.name }}</span>
+              <span v-if="row.mode || row.state === 'missing'" class="flex flex-wrap gap-1.5">
+                <Badge v-if="row.mode" variant="highlight" class="h-5">{{ t(MODES[row.mode]) }}</Badge>
+                <Badge v-if="row.state === 'missing'" variant="warn" class="h-5">{{ t("variables.missingFromEnv") }}</Badge>
               </span>
-              <span v-if="variable.name in revealed" class="font-mono text-xs wrap-anywhere select-all" :class="revealed[variable.name] === '' ? 'text-muted-foreground italic' : ''">
-                {{ revealed[variable.name] === "" ? t("variables.emptyValue") : revealed[variable.name] }}
-              </span>
-              <Badge v-else-if="variable.empty" variant="outline" class="justify-self-start text-muted-foreground">{{ t("variables.emptyValue") }}</Badge>
-              <span v-else class="font-mono text-xs tracking-widest text-muted-foreground" :aria-label="t('variables.hidden')">••••••••</span>
-            </div>
-            <div class="flex gap-1">
+            </span>
+            <span class="eq-mono min-w-0 flex-[1_1_200px] truncate" :class="shown(row).tone" :aria-label="shown(row).label" :title="row.name in revealed ? shown(row).text : undefined">
+              {{ shown(row).text }}
+            </span>
+            <span class="flex justify-end gap-0.5 md:w-[150px]">
               <Button
-                v-if="!variable.empty"
+                v-if="row.state === 'set'"
                 variant="ghost"
-                size="icon-sm"
-                :disabled="revealing === variable.name"
-                :aria-label="t(variable.name in revealed ? 'variables.hide' : 'variables.reveal', { name: variable.name })"
-                :title="t(variable.name in revealed ? 'variables.hide' : 'variables.reveal', { name: variable.name })"
-                @click="toggle(variable.name)"
+                size="icon"
+                class="max-md:size-11"
+                :disabled="revealing === row.name"
+                :aria-label="t(row.name in revealed ? 'variables.hide' : 'variables.reveal', { name: row.name })"
+                :title="t(row.name in revealed ? 'variables.hide' : 'variables.reveal', { name: row.name })"
+                @click="toggle(row.name)"
               >
-                <LoaderCircle v-if="revealing === variable.name" class="animate-spin" />
-                <EyeOff v-else-if="variable.name in revealed" />
+                <LoaderCircle v-if="revealing === row.name" class="animate-spin" />
+                <EyeOff v-else-if="row.name in revealed" />
                 <Eye v-else />
               </Button>
-              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('variables.edit', { name: variable.name })" :title="t('variables.edit', { name: variable.name })" @click="edit(variable.name)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('variables.generate', { name: variable.name })" :title="t('variables.generate', { name: variable.name })" @click="ask(variable.name, 'generate')"><Dices /></Button>
-              <Button variant="ghost" size="icon-sm" class="text-destructive hover:text-destructive" :disabled="busy" :aria-label="t('variables.remove', { name: variable.name })" @click="ask(variable.name, 'remove')"><Trash2 /></Button>
-            </div>
-          </li>
-        </ul>
-      </CardContent>
-    </Card>
-
-    <Card v-if="unset.length" class="gap-2 border-warning/40 py-4" role="status">
-      <CardHeader>
-        <CardTitle class="flex items-center gap-2"><TriangleAlert class="size-4 text-warning" aria-hidden="true" />{{ t("variables.unsetTitle") }}</CardTitle>
-        <CardDescription>{{ t("variables.unsetDescription") }}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ul class="grid gap-2">
-          <li v-for="variable in unset" :key="variable.name" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-sm font-medium wrap-anywhere">{{ variable.name }}</span>
-              <Badge variant="outline" class="text-warning">{{ variable.missing ? t("variables.missing") : t("variables.emptyValue") }}</Badge>
+              <Button
+                v-if="row.state !== 'missing'"
+                variant="ghost"
+                size="icon"
+                class="max-md:size-11"
+                :disabled="busy"
+                :aria-label="t('variables.generate', { name: row.name })"
+                :title="t('variables.generate', { name: row.name })"
+                @click="ask(row.name, 'generate')"
+              >
+                <Dices />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="max-md:size-11"
+                :disabled="busy"
+                :aria-label="t(row.state === 'missing' ? 'variables.setUnset' : 'variables.edit', { name: row.name })"
+                :title="t(row.state === 'missing' ? 'variables.setUnset' : 'variables.edit', { name: row.name })"
+                @click="set(row)"
+              >
+                <Pencil />
+              </Button>
+              <Button
+                v-if="row.state !== 'missing'"
+                variant="ghost"
+                size="icon"
+                class="hover:text-bad max-md:size-11"
+                :disabled="busy"
+                :aria-label="t('variables.remove', { name: row.name })"
+                :title="t('variables.remove', { name: row.name })"
+                @click="ask(row.name, 'remove')"
+              >
+                <Trash2 />
+              </Button>
             </span>
-            <Button variant="outline" size="sm" :disabled="!env || busy" @click="setUnset(variable)"><Pencil />{{ t("variables.setUnset", { name: variable.name }) }}</Button>
           </li>
         </ul>
-      </CardContent>
-    </Card>
 
-    <BlueprintCard :proto="name" />
+        <p class="m-0 rounded-xl bg-raise-2 px-3.5 py-3 text-[13px] leading-normal text-mute">{{ t("variables.footnote") }}</p>
+      </TabSection>
+
+      <template #aside>
+        <BlueprintCard :proto="name" />
+      </template>
+    </TabColumns>
 
     <VariableDialog v-model:open="editing" :proto="name" :variable="edited" :preset="preset" />
 
@@ -222,7 +239,7 @@ watch(name, load);
       @confirm="confirm('env-generate')"
     >
       <template #icon><Dices /></template>
-      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-bad" role="alert">
         <TriangleAlert class="size-4" aria-hidden="true" />
         {{ t("variables.changed") }}
         <Button type="button" variant="outline" size="sm" @click="load"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
@@ -239,7 +256,7 @@ watch(name, load);
       @confirm="confirm('env-remove')"
     >
       <template #icon><Trash2 /></template>
-      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-bad" role="alert">
         <TriangleAlert class="size-4" aria-hidden="true" />
         {{ t("variables.changed") }}
         <Button type="button" variant="outline" size="sm" @click="load"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>

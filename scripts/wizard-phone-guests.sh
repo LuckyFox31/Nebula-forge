@@ -579,7 +579,7 @@ else
   # ── MFA ────────────────────────────────────────────────────────────────
   stage "A Proto that requires MFA"
   say "In the Observatory, on the page of ${BOLD}$SHARED${RESET}, its tab ${BOLD}Sharing${RESET}:"
-  step "turn on ${BOLD}Require MFA of the Guests${RESET}."
+  step "in the card ${BOLD}Require MFA${RESET}, turn on its switch."
   say ""
   pause "Press Enter once turned on"
   MFA=held
