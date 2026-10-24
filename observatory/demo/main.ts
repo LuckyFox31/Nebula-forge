@@ -9,6 +9,7 @@ import { createServer as createVite } from "vite";
 import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
+import { pastActivity } from "./activity.ts";
 import { DEMO_OWNER, seed, seedGuests } from "./data.ts";
 import { createDemoMetrics } from "./metrics.ts";
 import { readDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
@@ -79,6 +80,8 @@ const past = [
   { at: now - 15 * MINUTE, action: "skill-update", proto: "shop", service: null, skills: ["review-checklist"], result: "succeeded", error: null },
   { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
 ] as const;
+// Before them, a few actions a day over the 90 days kept, for the calendar of the Activity page and its pages.
+for (const entry of pastActivity(now)) activity.record(entry);
 for (const entry of past) {
   activity.record({
     ...entry,
