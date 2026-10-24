@@ -7,6 +7,8 @@ import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { writeDemoState } from "../demo/state.ts";
+import { runDemoCommand } from "../demo/cli.ts";
+import { installDuration, installProgress } from "../demo/repositories.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
@@ -607,6 +609,7 @@ describe("demo nebula CLI", () => {
 
     const { plan } = await json<{ plan: InstallPlan }>("/api/repositories/journal/plan");
     expect(plan.installable).toBe(true);
+    expect((await json<{ install: InstallResult | null }>("/api/repositories/journal/install")).install).toBeNull();
     expect(plan.hooks.length).toBeGreaterThan(0);
     expect(plan.blueprint?.check.valid).toBe(true);
     expect(plan.mcp_tokens.map((token) => token.name)).toEqual(["NEBULA_MCP_LINEAR"]);
@@ -661,9 +664,34 @@ describe("demo nebula CLI", () => {
     const failed = await request("/api/repositories/kanban/install", { method: "POST", body: { password: vector.password } });
     const { result } = (await failed.json()) as { result: InstallResult };
     expect(result.steps.find((step) => step.name === "session")?.status).toBe("failed");
+    // Followed by the review screen as saved after each step (ticket #208).
+    expect((await json<{ install: InstallResult | null }>("/api/repositories/kanban/install")).install).toEqual(result);
     const retried = await request("/api/repositories/kanban/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
     expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
     const after = await json<RepositoryList>("/api/repositories");
     expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
   });
 });
+
+describe("the installation of the demo, followed step by step (ticket #208)", () => {
+  it("shows its steps end one after the other, each a moment after the last, then waits as long before its result", () => {
+    const now = Date.UTC(2026, 9, 24, 12);
+    const state = seed(now);
+    const result = runDemoInstall(state, now);
+    expect(result.complete).toBe(true);
+    expect(installDuration(state, "journal", 100)).toBe(result.steps.length * 100);
+    expect(installProgress(state, "journal", now, 100)?.steps.every((step) => step.status === "pending")).toBe(true);
+    const third = installProgress(state, "journal", now + 250, 100)!;
+    expect(third.steps.map((step) => step.status).slice(0, 4)).toEqual(["done", "done", "pending", "pending"]);
+    expect(third.complete).toBe(false);
+    expect(installProgress(state, "journal", now + 5000, 100)).toEqual(result);
+    expect(installProgress(state, "journal", now, 0)).toEqual(result);
+    expect(installProgress(state, "atlas", now, 100)).toBeNull();
+  });
+});
+
+/** Installs journal in a state of the demo, with what its review needs, as the demo CLI would. */
+function runDemoInstall(state: ReturnType<typeof seed>, now: number): InstallResult {
+  const selection = { env: { SEARCH_API_KEY: "demo-search-key" }, previews: [{ service: "web" }, { service: "api", subdomain: "journal-api" }] };
+  return JSON.parse(runDemoCommand(state, ["proto", "install", "--accept", "--json", "--", "journal"], now, JSON.stringify(selection))) as InstallResult;
+}
