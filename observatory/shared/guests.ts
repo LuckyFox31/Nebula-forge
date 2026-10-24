@@ -3,6 +3,8 @@
 // never writes it. Fields may be added, never renamed nor removed: the nebula CLI rewrites it too, to
 // take a deleted Proto out of the Guests, and keeps what it does not know.
 
+import { instantsOf, wallClock } from "./planning.ts";
+
 /** An email invited on the Previews of some Protos, until a date or for good. */
 export interface Guest {
   /** In lowercase: Cloudflare Access compares them so. */
@@ -41,6 +43,32 @@ export function isActive(guest: Guest, now: number): boolean {
 export const ACCESS_DURATIONS = ["24h", "48h", "1w", "1m", "3m", "permanent"] as const;
 export type AccessDuration = (typeof ACCESS_DURATIONS)[number];
 export const DEFAULT_ACCESS_DURATION: AccessDuration = "1w";
+
+const HOUR = 60 * 60 * 1000;
+const FIXED: Partial<Record<AccessDuration, number>> = { "24h": 24 * HOUR, "48h": 48 * HOUR, "1w": 7 * 24 * HOUR };
+const MONTHS: Partial<Record<AccessDuration, number>> = { "1m": 1, "3m": 3 };
+
+/**
+ * When an access of that length, from now, ends, in milliseconds; null when it is permanent. A month
+ * ends on the same day and time of the wall clock of Nebula, or on the last day of a shorter month.
+ * The server writes this end; the invitation panel tells it before it is confirmed.
+ */
+export function durationEnd(duration: AccessDuration, now: number, timeZone: string): number | null {
+  if (duration === "permanent") return null;
+  const fixed = FIXED[duration];
+  if (fixed !== undefined) return now + fixed;
+  return addMonths(now, MONTHS[duration]!, timeZone);
+}
+
+function addMonths(now: number, months: number, timeZone: string): number {
+  const wall = new Date(wallClock(now, timeZone));
+  const year = wall.getUTCFullYear();
+  const month = wall.getUTCMonth() + months;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const target = Date.UTC(year, month, Math.min(wall.getUTCDate(), lastDay), wall.getUTCHours(), wall.getUTCMinutes(), wall.getUTCSeconds());
+  // A time the clocks skip that day: the same offset as now.
+  return instantsOf(target, timeZone)[0] ?? target - (wall.getTime() - now);
+}
 
 /**
  * How long an access runs: one of ACCESS_DURATIONS, or until a time of the wall clock of Nebula,

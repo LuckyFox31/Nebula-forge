@@ -1,35 +1,37 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { CalendarClock, Ellipsis, ListChecks, RefreshCw, Search, Trash2, UserRoundPlus } from "@lucide/vue";
+import { Plus, Search, Trash2 } from "@lucide/vue";
 import { ALL_GUESTS } from "../../shared/activity";
-import type { Guest } from "../../shared/guests";
+import { type Guest, isActive } from "../../shared/guests";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { MonoLabel, SectionHeader } from "@/components/equinox";
 import ExtendGuestDialog from "@/components/guests/ExtendGuestDialog.vue";
-import GuestProtos from "@/components/guests/GuestProtos.vue";
 import GuestProtosDialog from "@/components/guests/GuestProtosDialog.vue";
+import GuestRow from "@/components/guests/GuestRow.vue";
+import GuestsTimeline from "@/components/guests/GuestsTimeline.vue";
 import InviteGuestDialog from "@/components/guests/InviteGuestDialog.vue";
-import StateBadge from "@/components/StateBadge.vue";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { guestEnd, guestEndRelative, guestStatus } from "@/lib/guests";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { filterCounts, GUEST_FILTERS, type GuestFilter, matchesFilter } from "@/lib/guest-timeline";
 import { ICONS } from "@/lib/icons";
 import { useActionsStore } from "@/stores/actions";
 import { useGuestsStore } from "@/stores/guests";
 import { useSessionStore } from "@/stores/session";
 
-// The Guests: who opens the Previews of which Protos, until when. Invite one, then extend its access,
-// change its Protos or remove it from its row.
+// The Guests (Equinox, Guests): who opens the Previews of which Protos, until when. A headline counts
+// them and those with access; "The next 30 days" draws each access on a timeline, its last day apart;
+// "Every Guest" lists them, filtered by how their access stands and by the search, each with its
+// actions (extend the access, change the Protos, remove). Invite a Guest opens the panel that sums the
+// invitation up before it is sent. Everything is computed from the state file of the Guests.
 const { t } = useI18n();
 const guests = useGuestsStore();
 const actions = useActionsStore();
 const session = useSessionStore();
 const busy = computed(() => actions.running(ALL_GUESTS));
-const filter = ref("");
+const query = ref("");
+const filter = ref<GuestFilter>("all");
 const inviting = ref(false);
 const extending = ref(false);
 const editing = ref(false);
@@ -39,10 +41,30 @@ const chosen = ref<Guest | null>(null);
 const now = ref(Date.now());
 const ticker = setInterval(() => (now.value = Date.now()), 60_000);
 
+const all = computed(() => guests.view?.guests ?? []);
+const withAccess = computed(() => all.value.filter((guest) => isActive(guest, now.value)).length);
+const counts = computed(() => filterCounts(all.value, now.value));
+const zone = computed(() => session.timezone ?? "UTC");
+
+/** The Guests of the list: those of the filter whose email or Protos hold the search. */
 const shown = computed(() => {
-  const needle = filter.value.trim().toLowerCase();
-  return (guests.view?.guests ?? []).filter((guest) => !needle || `${guest.email} ${guest.protos.join(" ")}`.toLowerCase().includes(needle));
+  const needle = query.value.trim().toLowerCase();
+  return all.value.filter(
+    (guest) => matchesFilter(guest, filter.value, now.value) && (!needle || `${guest.email} ${guest.protos.join(" ")}`.toLowerCase().includes(needle)),
+  );
 });
+
+const FILTER_LABELS: Record<GuestFilter, string> = {
+  all: "guestsPage.filterAll",
+  active: "guestsPage.filterActive",
+  soon: "guestsPage.filterSoon",
+  expired: "guestsPage.filterExpired",
+};
+
+/** A segment cannot be unpressed: the filter stays chosen. */
+function chooseFilter(value: unknown) {
+  if (typeof value === "string" && (GUEST_FILTERS as readonly string[]).includes(value)) filter.value = value as GuestFilter;
+}
 
 const dialogs = { extend: extending, edit: editing, remove: removing };
 
@@ -56,120 +78,105 @@ async function remove() {
   if (chosen.value && (await guests.run({ action: "guest-remove", proto: null, guest: chosen.value.email }))) removing.value = false;
 }
 
-async function refresh() {
+onMounted(() => {
   now.value = Date.now();
-  await guests.load();
-}
-
-onMounted(refresh);
+  void guests.load();
+});
 onUnmounted(() => clearInterval(ticker));
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3">
-      <div class="grid max-w-3xl gap-0.5">
-        <h1 class="text-2xl font-semibold tracking-tight">{{ t("guests.title") }}</h1>
-        <p class="text-sm text-muted-foreground">{{ t("guests.description") }}</p>
+  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-6 pb-16 md:gap-9">
+    <header class="flex flex-wrap items-end gap-5">
+      <div class="flex max-w-[780px] min-w-0 flex-col gap-3">
+        <MonoLabel>{{ t("guestsPage.eyebrow") }}</MonoLabel>
+        <h1 class="m-0 font-display text-[38px] leading-none font-semibold tracking-[-0.035em] md:text-[56px]">
+          <template v-if="guests.view === null">{{ t("guests.title") }}</template>
+          <template v-else>
+            {{ t("guestsPage.headlineCount", { n: all.length }, all.length) }}
+            <span v-if="all.length > 0" class="text-highlight">{{ t("guestsPage.headlineAccess", { n: withAccess }, withAccess) }}</span>
+          </template>
+        </h1>
+        <p class="m-0 text-[15px] leading-normal text-mute">{{ t("guests.description") }}</p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <div class="relative">
-          <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input v-model="filter" type="search" :aria-label="t('guests.filter')" :placeholder="t('guests.filter')" class="w-56 pl-8" />
-        </div>
-        <Button variant="outline" :disabled="guests.loading" @click="refresh">
-          <RefreshCw :class="{ 'animate-spin': guests.loading }" />
-          {{ t("common.refresh") }}
-        </Button>
-        <Button :disabled="guests.view === null" @click="inviting = true">
-          <UserRoundPlus />
+      <div class="flex w-full flex-wrap gap-2.5 md:ml-auto md:w-auto">
+        <label class="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-mute shadow-[inset_0_0_0_1px_var(--line)] focus-within:outline-2 focus-within:outline-highlight max-md:h-11 md:min-w-[220px]">
+          <Search class="size-4 shrink-0" aria-hidden="true" />
+          <input
+            v-model="query"
+            type="search"
+            class="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-mute"
+            :placeholder="t('guests.filter')"
+            :aria-label="t('guests.filter')"
+          />
+        </label>
+        <Button class="max-md:h-11" :disabled="guests.view === null" @click="inviting = true">
+          <Plus aria-hidden="true" />
           {{ t("guests.invite") }}
         </Button>
       </div>
-    </div>
-    <p v-if="guests.error" class="text-sm text-destructive" role="alert">{{ guests.error }}</p>
+    </header>
+    <p v-if="guests.error" class="text-sm text-bad" role="alert">{{ guests.error }}</p>
 
-    <Card v-if="guests.view === null && !guests.error" class="gap-3 p-4 card-elevated">
-      <Skeleton v-for="index in 4" :key="index" class="h-9 w-full" />
-    </Card>
-    <Card v-else-if="guests.view?.guests.length === 0" class="items-center gap-3 py-12 text-center card-elevated">
-      <component :is="ICONS.guest" class="size-10 text-muted-foreground" aria-hidden="true" />
-      <p class="max-w-md text-sm text-muted-foreground">{{ t("guests.empty") }}</p>
-      <Button size="sm" @click="inviting = true">
-        <UserRoundPlus />
+    <div v-if="guests.view === null && !guests.error" class="flex flex-col gap-3" aria-hidden="true">
+      <Skeleton v-for="index in 4" :key="index" class="h-14 w-full" />
+    </div>
+
+    <section v-else-if="guests.view && all.length === 0" class="flex flex-col items-center gap-4 rounded-card bg-raise px-5 py-12 text-center">
+      <component :is="ICONS.guest" class="size-10 text-mute" aria-hidden="true" />
+      <p class="max-w-md text-sm text-mute">{{ t("guests.empty") }}</p>
+      <Button @click="inviting = true">
+        <Plus aria-hidden="true" />
         {{ t("guests.invite") }}
       </Button>
-    </Card>
-    <Card v-else-if="guests.view" class="py-2 card-elevated">
-      <CardContent class="px-2">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{{ t("guests.email") }}</TableHead>
-              <TableHead class="hidden md:table-cell">{{ t("guests.protos") }}</TableHead>
-              <TableHead>{{ t("guests.expires") }}</TableHead>
-              <TableHead class="hidden md:table-cell">{{ t("guests.status") }}</TableHead>
-              <TableHead class="w-12"><span class="sr-only">{{ t("common.actions") }}</span></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-if="shown.length === 0">
-              <TableCell colspan="5" class="py-8 text-center text-muted-foreground">{{ t("guests.noMatch") }}</TableCell>
-            </TableRow>
-            <TableRow v-for="guest in shown" :key="guest.email">
-              <!-- On a phone, its Protos and its status go under the email: the row fits the screen. -->
-              <TableCell class="max-w-48 whitespace-normal sm:max-w-none">
-                <p class="font-medium wrap-anywhere">{{ guest.email }}</p>
-                <div class="mt-1.5 flex flex-wrap items-center gap-1 md:hidden">
-                  <StateBadge :state="guestStatus(guest, now)" :label="t(`guests.${guestStatus(guest, now)}`)" />
-                  <GuestProtos :protos="guest.protos" />
-                </div>
-              </TableCell>
-              <TableCell class="hidden whitespace-normal md:table-cell">
-                <div class="flex min-w-32 flex-wrap gap-1">
-                  <GuestProtos :protos="guest.protos" />
-                </div>
-              </TableCell>
-              <TableCell class="align-top tabular-nums whitespace-normal md:align-middle md:whitespace-nowrap">
-                {{ guestEnd(guest, session.timezone) }}
-                <span v-if="guest.expiresAt" class="block text-xs text-muted-foreground">{{ guestEndRelative(guest, now) }}</span>
-              </TableCell>
-              <TableCell class="hidden md:table-cell">
-                <StateBadge :state="guestStatus(guest, now)" :label="t(`guests.${guestStatus(guest, now)}`)" />
-              </TableCell>
-              <TableCell class="text-right">
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button variant="ghost" size="icon-sm" :aria-label="t('guests.actionsFor', { email: guest.email })">
-                      <Ellipsis />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem :disabled="busy" @select="open('extend', guest)">
-                      <CalendarClock />
-                      {{ t("guests.extend") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem :disabled="busy" @select="open('edit', guest)">
-                      <ListChecks />
-                      {{ t("guests.editProtos") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" :disabled="busy" @select="open('remove', guest)">
-                      <Trash2 />
-                      {{ t("guests.remove") }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-    <div v-if="guests.view" class="grid gap-1 text-xs text-muted-foreground sm:flex sm:justify-between">
-      <p>{{ t("guests.owner", { email: guests.view.ownerEmail }) }} {{ t("guests.sync") }}</p>
-      <p class="shrink-0 tabular-nums sm:text-right">{{ t("guests.count", { n: guests.view.guests.length }, guests.view.guests.length) }}</p>
-    </div>
+    </section>
+
+    <template v-else-if="guests.view">
+      <section class="flex flex-col gap-4" aria-labelledby="guests-timeline">
+        <SectionHeader id="guests-timeline" :index="1" :title="t('guestsPage.timeline')">
+          <template #action>
+            <span class="flex flex-wrap gap-3.5 font-mono text-[11px] leading-none font-medium text-faint" aria-hidden="true">
+              <span class="inline-flex items-center gap-1.5"><span class="size-2.5 bg-sky-3" />{{ t("guestsPage.legendAccess") }}</span>
+              <span class="inline-flex items-center gap-1.5"><span class="size-2.5 bg-warn" />{{ t("guestsPage.legendLast") }}</span>
+              <span class="inline-flex items-center gap-1.5"><span class="size-2.5 bg-sky-2 opacity-50" />{{ t("guestsPage.legendPermanent") }}</span>
+            </span>
+          </template>
+        </SectionHeader>
+        <GuestsTimeline :guests="all" :now="now" :time-zone="zone" />
+      </section>
+
+      <section class="flex flex-col gap-4" aria-labelledby="guests-list">
+        <SectionHeader id="guests-list" :index="2" :title="t('guestsPage.list')">
+          <template #action>
+            <ToggleGroup type="single" class="flex-wrap justify-start" :model-value="filter" :aria-label="t('guestsPage.show')" @update:model-value="chooseFilter">
+              <ToggleGroupItem v-for="name in GUEST_FILTERS" :key="name" :value="name" class="max-md:h-11">
+                {{ t(FILTER_LABELS[name]) }}
+                <span class="font-mono text-[11px] opacity-80">{{ counts[name] }}</span>
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </template>
+        </SectionHeader>
+        <ul role="list" class="border-b border-line">
+          <li v-if="shown.length === 0" class="border-t border-line py-8 text-center text-sm text-mute">{{ t("guests.noMatch") }}</li>
+          <GuestRow
+            v-for="guest in shown"
+            :key="guest.email"
+            :guest="guest"
+            :now="now"
+            :time-zone="session.timezone"
+            :mfa="guests.view.protos"
+            :busy="busy"
+            @extend="open('extend', guest)"
+            @edit="open('edit', guest)"
+            @remove="open('remove', guest)"
+          />
+        </ul>
+        <div class="flex flex-wrap justify-between gap-2 text-[13px] text-faint">
+          <p>{{ t("guests.owner", { email: guests.view.ownerEmail }) }} {{ t("guests.sync") }}</p>
+          <p class="eq-mono shrink-0 text-xs">{{ t("guests.count", { n: all.length }, all.length) }}</p>
+        </div>
+      </section>
+    </template>
 
     <InviteGuestDialog v-model:open="inviting" />
     <ExtendGuestDialog v-model:open="extending" :guest="chosen" />
