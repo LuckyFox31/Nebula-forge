@@ -27,6 +27,11 @@ export interface SkySnapshot {
   now: number;
   /** The last sample of the server, its time and the error of Docker if any; null before the first. */
   sample: Sample | null;
+  /**
+   * Milliseconds since the epoch the samples were listened to since; null while they are not. Without
+   * any sample for longer than SIGNAL_LOST_MS since then, the signal is lost all the same.
+   */
+  listening: number | null;
   /** The Protos, live, with their state, their services, their memory and their ceiling. */
   protos: Proto[] | null;
   /** The Pulsars of every Proto with their recent Pulses, and the global pause (GET /api/pulsars). */
@@ -147,9 +152,12 @@ export interface TurbulenceFact {
 export type Headline =
   | {
       state: "signal-lost";
-      /** silent: no sample for more than SIGNAL_LOST_MS; docker: Docker did not answer the last sample. */
-      cause: "silent" | "docker";
-      /** When the last sample was taken, in milliseconds. */
+      /**
+       * silent: no sample for more than SIGNAL_LOST_MS; none: no sample at all, more than SIGNAL_LOST_MS
+       * after the samples were listened to; docker: Docker did not answer the last sample.
+       */
+      cause: "silent" | "none" | "docker";
+      /** When the last sample was taken, in milliseconds; for the cause none, when the listening started. */
       last: number;
       /** What Docker said, for the cause docker. */
       error: string | null;
@@ -192,13 +200,16 @@ export function readSky(snapshot: SkySnapshot): Sky {
 /**
  * The headline of a snapshot: the most serious state that happens (SKY_STATES). The inbox is the one of
  * the same snapshot (readInbox), given to be read once. Without a sample, the states of the metrics are
- * passed over: a fresh server has none yet, which is not a lost signal.
+ * passed over: a fresh server has none yet, which is not a lost signal for SIGNAL_LOST_MS after the
+ * samples were listened to; beyond, it is (spec #195: no sample for more than 3 minutes).
  */
 export function readHeadline(snapshot: SkySnapshot, inbox: InboxItem[] = readInbox(snapshot)): Headline | null {
   const { sample, protos, now } = snapshot;
   if (sample) {
     if (sample.error !== null) return { state: "signal-lost", cause: "docker", last: sample.at, error: sample.error };
     if (now - sample.at > SIGNAL_LOST_MS) return { state: "signal-lost", cause: "silent", last: sample.at, error: null };
+  } else if (snapshot.listening !== null && now - snapshot.listening > SIGNAL_LOST_MS) {
+    return { state: "signal-lost", cause: "none", last: snapshot.listening, error: null };
   }
   const fullest = sample ? fullestMetric(sample) : null;
   if (fullest && fullest.share >= STORM_AT) return { state: "storm", fact: fullest };
@@ -249,7 +260,13 @@ function topProto(sample: Sample, metric: "cpu" | "memory"): MetricFact["top"] {
   return { proto: top.name, share: total > 0 ? top.memory / total : 0, used: top.memory };
 }
 
-/** The states of a container that stopped by itself, or keeps stopping: what was never asked. */
+/**
+ * The states of a container that stopped by itself, or keeps stopping: what was never asked. A service
+ * that exited with code 0 (a one-shot job that finished) counts too: the state of a Proto the Observatory
+ * receives (nebula proto list --json, ProtoService) gives the state and the health of each container but
+ * not its exit code, which docker compose ps has and the CLI does not pass on; the spec does not change
+ * the CLI for Equinox, so an exit can not be told from a crash here.
+ */
 const BROKEN_STATES = ["exited", "dead", "restarting"];
 
 /**
@@ -302,6 +319,11 @@ export function nextPulse(pulsars: PulsarsOverview | null): { proto: string; pul
  * The Pulses skipped since every Pulsar was paused: of each Pulsar, its newest Pulses as long as they
  * were skipped, and since when, the oldest of them. A Pulse a Pulsar of its own pause skipped counts too:
  * it did not run either.
+ *
+ * Limits: the global pause is a file of the CLI whose start nothing serves (PulsarsOverview.paused is a
+ * boolean, and a pause-all over SSH writes no Activity), so "since" is the first Pulse it skipped, null
+ * until a timer comes; and GET /api/pulsars keeps MAX_RECENT_PULSES Pulses of each Pulsar, so a pause
+ * longer than that many Pulses of a Pulsar counts that many of it, and "since" is the oldest kept.
  */
 export function pausedPulses(pulsars: PulsarsOverview): { skipped: number; since: number | null } {
   let skipped = 0;

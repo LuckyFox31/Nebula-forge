@@ -3,7 +3,7 @@ import type { Guest } from "../shared/guests.ts";
 import type { Proto, ProtoMemory } from "../shared/protos.ts";
 import type { PulsarsOverview, PulseStatus, PulseSummary, RecentPulsar } from "../shared/pulsars.ts";
 import type { Sample, ServerMetrics } from "../shared/metrics.ts";
-import { failureStreak, nextPulse, readHeadline, readInbox, readSky, SKY_STATES, type SkySnapshot, type SkyState } from "../src/lib/sky.ts";
+import { failureStreak, nextPulse, pausedPulses, readHeadline, readInbox, readSky, SKY_STATES, type SkySnapshot, type SkyState } from "../src/lib/sky.ts";
 
 // The Inbox of the sky (spec #195): each kind of item, their order, the thresholds, and an item that
 // leaves with its cause. Then the headline (#201): a snapshot for each state, their order of gravity
@@ -79,7 +79,7 @@ function pulsars(list: RecentPulsar[], paused = false): PulsarsOverview {
 }
 
 function snapshot(fields: Partial<SkySnapshot> = {}): SkySnapshot {
-  return { now: NOW, sample: null, protos: [], pulsars: pulsars([]), guests: [], ...fields };
+  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], ...fields };
 }
 
 const kinds = (shot: SkySnapshot) => readInbox(shot).map((item) => item.id);
@@ -378,8 +378,21 @@ describe("headline", () => {
     });
   });
 
-  it("is not a lost signal without any sample yet: a fresh server is still collecting", () => {
-    expect(state(calm({ sample: null }))).toBe("clear");
+  it("is not a lost signal without any sample within 3 minutes of listening: a fresh server is still collecting", () => {
+    expect(state(calm({ sample: null, listening: NOW }))).toBe("clear");
+    expect(state(calm({ sample: null, listening: NOW - 3 * MINUTE }))).toBe("clear");
+    expect(state(calm({ sample: null, listening: null }))).toBe("clear");
+  });
+
+  it("tells a lost signal without any sample more than 3 minutes after listening started", () => {
+    expect(readHeadline(calm({ sample: null, listening: NOW - 3 * MINUTE - 1 }))).toEqual({
+      state: "signal-lost",
+      cause: "none",
+      last: NOW - 3 * MINUTE - 1,
+      error: null,
+    });
+    // A sample, however old the listening, tells the signal by its own age.
+    expect(state(calm({ sample: sample(), listening: NOW - 60 * MINUTE }))).toBe("clear");
   });
 
   it("tells heavy weather from 85 % of a metric on, a storm from 95 %, not just below", () => {
@@ -430,6 +443,32 @@ describe("headline", () => {
         }),
       ),
     ).toBe("clear");
+  });
+
+  it("tells turbulence for any service of a running Proto that exited: the exit code is not known", () => {
+    // nebula proto list --json gives the state of a container, not its exit code: a job that ended with 0 counts.
+    const job = proto("shop", { status: "partial", services: [{ name: "web", state: "running", health: null }, { name: "migrate", state: "exited", health: null }] });
+    expect(readHeadline(calm({ protos: [job] }))).toEqual({ state: "turbulence", fact: { proto: "shop", services: ["migrate"], kills: 0, others: 0 } });
+    const sick = proto("shop", { status: "running", services: [{ name: "web", state: "running", health: "unhealthy" }] });
+    expect(state(calm({ protos: [sick] }))).toBe("turbulence");
+  });
+
+  it("counts the Pulses skipped while on hold, of each Pulsar until one that ran, since the oldest of them", () => {
+    const skipped = (minutesAgo: number, started?: string) => pulse("skipped", minutesAgo, started ? { started } : {});
+    expect(
+      pausedPulses(
+        pulsars(
+          [
+            pulsar([skipped(5), skipped(65), skipped(125, "not a date"), pulse("success", 185), skipped(245)]),
+            pulsar([skipped(30)], { name: "nightly" }),
+            pulsar([], { name: "never" }),
+          ],
+          true,
+        ),
+      ),
+    ).toEqual({ skipped: 4, since: NOW - 65 * MINUTE });
+    // Nothing skipped yet: no time to tell.
+    expect(pausedPulses(pulsars([pulsar([pulse("failure", 10)])], true))).toEqual({ skipped: 0, since: null });
   });
 
   it("waits for the Protos before telling a state that needs them", () => {

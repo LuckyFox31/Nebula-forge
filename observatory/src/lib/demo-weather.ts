@@ -111,7 +111,12 @@ export function demoWeather(snapshot: SkySnapshot, state: SkyState): SkySnapshot
 
   switch (state) {
     case "signal-lost":
-      return { ...snapshot, sample: snapshot.sample && { ...snapshot.sample, at: now - SIGNAL_LOST_MS - 8 * MINUTE } };
+      // The last sample long ago, or, before any, the samples listened to long ago without one.
+      return {
+        ...snapshot,
+        sample: snapshot.sample && { ...snapshot.sample, at: now - SIGNAL_LOST_MS - 8 * MINUTE },
+        listening: now - SIGNAL_LOST_MS - 8 * MINUTE,
+      };
     case "storm":
       return withSample((fresh) => ({ ...fresh, server: { ...fresh.server, diskUsed: Math.round(fresh.server.diskTotal * (STORM_AT + 0.01)) } }));
     case "turbulence": {

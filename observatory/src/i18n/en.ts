@@ -210,8 +210,10 @@ const en = {
     signalLost: {
       title: "Signal lost.",
       silent: "The samples stopped.",
+      none: "No sample came.",
       docker: "Docker isn’t answering.",
       text: "The last sample is from {time}, {ago}. The Protos may still be running; the Observatory cannot tell.",
+      noneText: "No sample came since {time}, {ago}. The Protos may still be running; the Observatory cannot tell.",
       dockerText: "Docker said at {time}: {error}. The Protos may still be running; the Observatory cannot tell.",
       retry: "Try again",
       check: "What to check",

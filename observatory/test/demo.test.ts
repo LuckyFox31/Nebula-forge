@@ -157,7 +157,7 @@ describe("demo nebula CLI", () => {
     const pulsars = await json<PulsarsOverview>("/api/pulsars");
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
-    const inbox = readInbox({ now: Date.now(), sample: null, protos, pulsars, guests });
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests });
     expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS));
     // The failures of health-check go through a skipped Pulse.
     const failing = inbox.find((item) => item.kind === "pulsar-failing");
@@ -176,7 +176,7 @@ describe("demo nebula CLI", () => {
     metrics.stop();
     // The server of the demo booted 12 days before it started.
     expect(seen.sample?.uptime).toBeGreaterThan(12 * 86_400);
-    const snapshot = { now: Date.now(), sample: seen.sample, protos, pulsars, guests };
+    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests };
     // The demo data break atlas: turbulence, until the switch changes the weather.
     expect(readHeadline(snapshot)?.state).toBe("turbulence");
     for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);

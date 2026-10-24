@@ -208,8 +208,10 @@ const de: Messages = {
     signalLost: {
       title: "Signal verloren.",
       silent: "Die Messungen haben aufgehört.",
+      none: "Keine Messung ist angekommen.",
       docker: "Docker antwortet nicht.",
       text: "Die letzte Messung ist von {time}, {ago}. Die Protos laufen vielleicht noch; das Observatory kann es nicht sagen.",
+      noneText: "Seit {time}, {ago}, ist keine Messung angekommen. Die Protos laufen vielleicht noch; das Observatory kann es nicht sagen.",
       dockerText: "Docker sagte um {time}: {error}. Die Protos laufen vielleicht noch; das Observatory kann es nicht sagen.",
       retry: "Erneut versuchen",
       check: "Was prüfen",

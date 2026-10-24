@@ -67,6 +67,7 @@ const health: RecentPulsar = {
 /** The demo as it starts: a Proto killed by its ceiling and near it, a request, a failing Pulsar, a lost Guest. */
 const demo: SkySnapshot = {
   now: NOW,
+  listening: NOW - 30 * 60_000,
   sample: {
     at: NOW - 5_000,
     server: { cpu: 0.2, memoryUsed: 6.4e9, memoryTotal: 16e9, diskUsed: 62e9, diskTotal: 160e9, networkReceived: 2e5, networkSent: 1e5 },

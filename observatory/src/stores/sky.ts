@@ -37,6 +37,8 @@ export const useSkyStore = defineStore("sky", () => {
   const pulsars = ref<PulsarsOverview | null>(null);
   const pulsarsError = ref("");
   const now = ref(Date.now());
+  /** When the samples were listened to since, for a signal lost without any sample; null while they are not. */
+  const listening = ref<number | null>(null);
   /** Set by the demo mode only (components/overview/DemoWeather.vue): never on a real Nebula. */
   const override = shallowRef<SnapshotOverride | null>(null);
   let users = 0;
@@ -62,6 +64,7 @@ export const useSkyStore = defineStore("sky", () => {
     const read: SkySnapshot = {
       now: now.value,
       sample: metrics.latest,
+      listening: listening.value,
       protos: protos.protos,
       pulsars: pulsars.value,
       guests: guests.view?.guests ?? null,
@@ -104,6 +107,7 @@ export const useSkyStore = defineStore("sky", () => {
       void loadPulsars();
       if (guests.view === null) void guests.load();
       metrics.listenSamples();
+      listening.value = Date.now();
       poller = setInterval(() => void loadPulsars(), REFRESH_MS);
       clock = setInterval(() => (now.value = Date.now()), CLOCK_MS);
     }
@@ -116,9 +120,10 @@ export const useSkyStore = defineStore("sky", () => {
         clearInterval(poller);
         clearInterval(clock);
         metrics.stopSamples();
+        listening.value = null;
       }
     };
   }
 
-  return { pulsars, pulsarsError, now, snapshot, sky, inbox, headline, ready, override, start, loadPulsars };
+  return { pulsars, pulsarsError, now, listening, snapshot, sky, inbox, headline, ready, override, start, loadPulsars };
 });
