@@ -7,6 +7,11 @@ import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import {
   ALL_GUESTS,
+  ACTIVITY_ACTIONS,
+  ACTIVITY_MAX_PAGE,
+  ACTIVITY_ORDERS,
+  ACTIVITY_ORIGINS,
+  ACTIVITY_RESULTS,
   ALL_PULSARS,
   type ActionTarget,
   actionKey,
@@ -36,7 +41,7 @@ import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } f
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
-import type { ActivityStore } from "./activity.ts";
+import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
 import {
   checkEmail,
   checkProtos,
@@ -1138,7 +1143,31 @@ export function createApp({
     );
   }
 
-  api.get("/activity", (c) => c.json({ entries: activity.list(now()) }));
+  /**
+   * The journal, a page at a time (spec #195): limit entries (ACTIVITY_MAX_PAGE at most; without it, the newest 1000 as
+   * the journal always gave them), after the cursor next of the page before, newest or oldest first, filtered by Proto
+   * (NURSERY, NO_PROTO), origin, action and result, with the counts of each result and what the filters may offer.
+   */
+  api.get("/activity", (c) => {
+    const query = c.req.query();
+    const limit = query.limit === undefined ? 1000 : Number(query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || (query.limit !== undefined && limit > ACTIVITY_MAX_PAGE)) {
+      return c.json({ error: `Give limit as a whole number from 1 to ${ACTIVITY_MAX_PAGE}.` }, 400);
+    }
+    const after = query.after === undefined ? null : parseCursor(query.after);
+    if (query.after !== undefined && after === null) return c.json({ error: "Give after as the next of the page before." }, 400);
+    const order = query.order ?? "newest";
+    if (!(ACTIVITY_ORDERS as readonly string[]).includes(order)) return c.json({ error: "Give order as newest or oldest." }, 400);
+    const { proto, origin, action, result } = query;
+    if (proto !== undefined && (proto === "" || proto.length > 100)) return c.json({ error: "Give proto as the name of a Proto." }, 400);
+    if (origin !== undefined && !(ACTIVITY_ORIGINS as readonly string[]).includes(origin)) return c.json({ error: "Unknown origin." }, 400);
+    if (action !== undefined && !(ACTIVITY_ACTIONS as readonly string[]).includes(action)) return c.json({ error: "Unknown action." }, 400);
+    if (result !== undefined && !(ACTIVITY_RESULTS as readonly string[]).includes(result)) return c.json({ error: "Give result as succeeded, failed or refused." }, 400);
+    return c.json(activity.page(now(), { order, after, limit, proto, origin, action, result } as ActivityPageQuery));
+  });
+
+  /** The entries per day over the retention of 90 days, in the time zone of the server, refusals counted apart. */
+  api.get("/activity/days", (c) => c.json(activity.days(now(), timezone)));
 
   /** The flag of nebula skill list that checks the newer commits of the sources, when asked. */
   function checkFlag(c: Context<Env>): string[] {
