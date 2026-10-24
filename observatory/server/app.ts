@@ -550,6 +550,14 @@ export function createApp({
     return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
   });
 
+  // The installation of a repository as saved after each step (nebula proto install --progress): the review screen
+  // follows it while it runs, step by step. Read on the server alone, never on GitHub; null before the folder of the
+  // Proto exists, or without an installation. It only reads.
+  api.get("/repositories/:name/install", async (c) => {
+    const name = c.req.param("name");
+    return c.json({ install: await readJson<InstallResult | null>(["proto", "install", "--progress", "--json", "--", name]) });
+  });
+
   // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
   // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
   api.post("/repositories/:name/check", async (c) => {

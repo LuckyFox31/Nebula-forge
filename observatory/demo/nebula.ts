@@ -6,6 +6,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { type UnreadableChart, unreadableMessage } from "./charts.ts";
 import { DemoError, readsOnly, runDemoCommand } from "./cli.ts";
+import { demoStepMs, installDuration } from "./repositories.ts";
 import { readDemoState, unshareDemoProto, updateDemoState, writeDemoGuests } from "./state.ts";
 
 const args = process.argv.slice(2);
@@ -35,6 +36,10 @@ try {
     const output = readsOnly(args)
       ? runDemoCommand(readDemoState(statePath), args, Date.now(), input)
       : updateDemoState(statePath, (state) => runDemoCommand(state, args, Date.now(), input));
+    // An installation seems to run its steps one after the other, as --progress shows them meanwhile.
+    if (args[0] === "proto" && args[1] === "install" && args.includes("--accept")) {
+      await sleep(installDuration(readDemoState(statePath), args[args.length - 1]!, demoStepMs()));
+    }
     process.stdout.write(output);
     if (args[0] === "proto" && args[1] === "delete") unshareDemoProto(args[args.length - 1]!);
     // An unreadable Chart is printed all the same, then refused with the exit status 8, as on Nebula.

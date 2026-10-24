@@ -588,9 +588,11 @@ for name in "$FULL" "$BARE"; do
     || LISTED=failed
 done
 say "On your phone, WireGuard on, in the Observatory:"
-step "open ${BOLD}Repositories${RESET}, in the side bar;"
-step "${BOLD}$FULL${RESET} and ${BOLD}$BARE${RESET} show, each ${BOLD}Installable${RESET}, with a Review button;"
-step "your other repositories show too: those already Protos as ${BOLD}Already a Proto${RESET}."
+step "open ${BOLD}Repositories${RESET} (in the side bar, or ${BOLD}More${RESET} on the phone);"
+step "under ${BOLD}Ready to install${RESET}, ${BOLD}$FULL${RESET} and ${BOLD}$BARE${RESET} show, each ${BOLD}Installable${RESET}, with a ${BOLD}Review →${RESET} button,"
+say "    their name and description alone: nothing of what they hold is read before the review;"
+step "under ${BOLD}Every repository${RESET}, your other repositories show too: those already Protos as"
+say "    ${BOLD}Already a Proto${RESET}, with the ${BOLD}Protos${RESET} filter."
 say ""
 confirm "Do $FULL and $BARE show as installable?" || LISTED=failed
 result "The page of the repositories lists both test repositories, installable" "$LISTED"
@@ -598,23 +600,25 @@ pause "Press Enter to continue"
 
 # ── The review, then the installation with a Blueprint ──────────────────
 stage "Review $FULL, then install it"
-say "On your phone, on the page of the repositories, ${BOLD}Review${RESET} $FULL. The review screen shows, before"
-say "anything is created:"
-step "its Blueprint, valid, with a link to read it on GitHub;"
-step "${BOLD}Variables${RESET}: $GENERATED, generated; $PROVIDED, to provide: type ${BOLD}$TYPED${RESET}"
-step "${BOLD}Previews${RESET}: web, port 80, on the subdomain ${BOLD}$FULL${RESET}: keep it;"
-step "${BOLD}Pulsars${RESET}: $PULSAR, shell, every day at 04:00 in the time zone of this Nebula, with its"
+say "On your phone, on the page of the repositories, ${BOLD}Review →${RESET} $FULL. The review screen shows, before"
+say "anything is created, in numbered sections:"
+step "${BOLD}01 Blueprint${RESET}: valid, with a link to read it on GitHub;"
+step "${BOLD}02 Values${RESET}: $GENERATED, generated; $PROVIDED, to provide: type ${BOLD}$TYPED${RESET}"
+step "${BOLD}03 Previews and memory${RESET}: web, port 80, on the subdomain ${BOLD}$FULL${RESET}: keep it;"
+step "${BOLD}04 Pulsars${RESET}: $PULSAR, shell, every day at 04:00 in the time zone of this Nebula, with its"
 say "    command: leave ${BOLD}Enable it now${RESET} unticked;"
-step "type the password of the Observatory, then ${BOLD}Install${RESET}."
-note "Each step then runs without asking again: clone, folder, session, .env, compose file, Preview,"
-note "Pulsar. The result lists them, each Done."
+step "in the panel ${BOLD}Install plan${RESET} (under the sections on the phone), type the password of the"
+say "    Observatory, then ${BOLD}Install $FULL${RESET}."
+note "Each step then runs without asking again, the panel following it: clone, folder, session, .env,"
+note "compose file, Preview, Pulsar. The panel turns to ${BOLD}Installed${RESET}, each step done."
 say ""
 SINCE=$("${SSH[@]}" "$SERVER" date +%s)
 pause "Press Enter once the review screen says $FULL is installed"
 INSTALLED=held
 until listed "$FULL" 'r["status"] == "proto" and r["install"]["complete"]' >/dev/null; do
   warn "The installation of $FULL is not complete yet."
-  note "A step that failed shows on the review screen, with why: fix the cause, then Run again."
+  note "A step that failed shows in the panel, with why: fix the cause, then Run again; the page of the"
+  note "repositories offers Resume on it."
   if ! confirm "Check again?"; then INSTALLED=failed; break; fi
 done
 if [[ "$INSTALLED" == held ]]; then
@@ -683,10 +687,10 @@ pause "Press Enter to continue"
 
 # ── The repository without a Blueprint ───────────────────────────────────
 stage "Install $BARE, bare"
-say "On your phone, back on the page of the repositories, ${BOLD}Review${RESET} $BARE:"
+say "On your phone, back on the page of the repositories, ${BOLD}Review →${RESET} $BARE:"
 step "${BOLD}No Blueprint: the Proto is installed bare.${RESET} No variable, Preview nor Pulsar to review;"
-step "its CLAUDE.md, with a link to read it on GitHub;"
-step "type the password of the Observatory, then ${BOLD}Install${RESET}."
+step "${BOLD}07 Skills and instructions${RESET}: its CLAUDE.md, with a link to read it on GitHub;"
+step "type the password of the Observatory, then ${BOLD}Install $BARE${RESET}."
 say ""
 pause "Press Enter once the review screen says $BARE is installed"
 BARED=held

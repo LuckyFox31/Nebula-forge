@@ -28,6 +28,7 @@ import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, t
 // FAKE_NEBULA_INSTALL_WRITTEN for proto install --accept, then prints the result of FAKE_NEBULA_INSTALL, and fails with
 // the exit status 7 and the message of FAKE_NEBULA_INSTALL_INCOMPLETE when it is set, as when a step failed; writes its
 // input in FAKE_NEBULA_CHECK_WRITTEN for proto install --check, then prints the JSON of FAKE_NEBULA_CHECK; prints the
+// JSON of FAKE_NEBULA_PROGRESS for proto install --progress; prints the
 // JSON of FAKE_NEBULA_BLUEPRINT for proto blueprint show; writes its input in FAKE_NEBULA_BLUEPRINT_WRITTEN for proto
 // blueprint declare --mode=default; prints the JSON of FAKE_NEBULA_CHARTS for chart list, that of FAKE_NEBULA_CHART for chart
 // show, then fails with the exit status 8 and the message of FAKE_NEBULA_CHART_UNREADABLE when it is set, as for an
@@ -60,6 +61,8 @@ elif [ "$1 $2" = "proto repositories" ]; then
   cat "$FAKE_NEBULA_REPOSITORIES"
 elif [ "$1 $2 $3" = "proto install --plan" ]; then
   cat "$FAKE_NEBULA_PLAN"
+elif [ "$1 $2 $3" = "proto install --progress" ]; then
+  cat "$FAKE_NEBULA_PROGRESS"
 elif [ "$1 $2 $3" = "proto install --check" ]; then
   cat > "$FAKE_NEBULA_CHECK_WRITTEN"
   cat "$FAKE_NEBULA_CHECK"
@@ -532,6 +535,7 @@ export function installFakeNebula(directory: string) {
     install: join(directory, "install.json"),
     installWritten: join(directory, "install-written"),
     installIncomplete: join(directory, "install-incomplete"),
+    progress: join(directory, "progress.json"),
     check: join(directory, "check.json"),
     checkWritten: join(directory, "check-written"),
     blueprint: join(directory, "blueprint.json"),
@@ -574,6 +578,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_INSTALL = files.install;
   process.env.FAKE_NEBULA_INSTALL_WRITTEN = files.installWritten;
   process.env.FAKE_NEBULA_INSTALL_INCOMPLETE = files.installIncomplete;
+  process.env.FAKE_NEBULA_PROGRESS = files.progress;
   process.env.FAKE_NEBULA_CHECK = files.check;
   process.env.FAKE_NEBULA_CHECK_WRITTEN = files.checkWritten;
   process.env.FAKE_NEBULA_BLUEPRINT = files.blueprint;
@@ -698,6 +703,10 @@ export function installFakeNebula(directory: string) {
       writeFileSync(files.install, JSON.stringify(result));
       writeFileSync(files.installIncomplete, incomplete);
     },
+    /** What proto install --progress --json prints: the installation as saved, or null. */
+    setProgress(result: InstallResult | null) {
+      writeFileSync(files.progress, JSON.stringify(result));
+    },
     /** What proto install --check --json prints. */
     setCheck(check: SelectionCheck) {
       writeFileSync(files.check, JSON.stringify(check));
@@ -797,6 +806,7 @@ export function installFakeNebula(directory: string) {
   fake.setRepositories([repository()]);
   fake.setPlan(installPlan());
   fake.setInstall(installResult());
+  fake.setProgress(null);
   fake.setCheck({ proto: "notes", previews: [], memory_max_error: null });
   fake.setBlueprint(protoBlueprint());
   fake.setCharts(chartList());

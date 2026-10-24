@@ -99,6 +99,21 @@ describe("the repositories of the organization", () => {
     expect(fake.calls()).toContain("proto install --plan --json -- notes");
   });
 
+  it("gives the installation as saved after each step, read on the server alone, writing nothing in Activity (ticket #208)", async () => {
+    const session = await signIn();
+    const none = await request("/api/repositories/notes/install", { session });
+    expect(none.status).toBe(200);
+    expect(await none.json()).toEqual({ install: null });
+    const running = installResult({ complete: false, steps: installResult().steps.map((step, index) => (index < 3 ? step : { ...step, status: "pending", message: null })) });
+    fake.setProgress(running);
+    const response = await request("/api/repositories/notes/install", { session });
+    expect(((await response.json()) as { install: unknown }).install).toEqual(running);
+    expect(fake.calls()).toContain("proto install --progress --json -- notes");
+    expect(fake.calls().some((call) => call.startsWith("proto repositories"))).toBe(false);
+    expect(activity.list(Date.now())).toEqual([]);
+    expect((await request("/api/repositories/notes/install", {})).status).toBe(401);
+  });
+
   it("gives the refusal of the CLI as is", async () => {
     fake.setFailure("the GitHub App reaches no repository my-protos/ghost");
     const session = await signIn();

@@ -91,6 +91,9 @@
                                  blueprint (spec #174)
     nebula proto install <name> --accept --retry <step> [--json]
                                  run a failed step of the installation again, then those that waited for it
+    nebula proto install <name> --progress [--json]
+                                 print the installation of the Proto of that name as saved after each step, while
+                                 it runs or once it stopped, or none; reads nothing on GitHub, changes nothing
     nebula proto install <name> --check [--json]
                                  check the subdomains and the ceiling of memory of the selection read in JSON on
                                  stdin against the state of Nebula, as the review does; changes nothing
@@ -9112,6 +9115,23 @@ def check_install(name, text, as_json, config):
         print(f"Ceiling of memory {selection['memory_max']}: {memory or 'accepted'}")
 
 
+def show_install_progress(name, as_json, config):
+    """nebula proto install --progress: the installation of a Proto as --accept saves it after each step, for the
+    Observatory to follow it while it runs. It takes no lock and reads nothing on GitHub: before the folder of the Proto
+    exists, or without an installation, there is none (null in JSON). Its format is that of the result of --accept."""
+    check_label(name)
+    record = read_install(name, config)
+    result = install_result(record) if record else None
+    if as_json:
+        print(json.dumps(result, indent=2))
+    elif result is None:
+        print(f"No installation of {name}.")
+    else:
+        print(f"Installation of {result['repository']} as the Proto {name}:")
+        print_table([("STEP", "STATUS", "")] + [(step["name"], step["status"], step["message"] or step["error"] or "")
+                                                 for step in result["steps"]])
+
+
 def saved_selection(selection):
     return {key: value for key, value in selection.items() if key not in SECRET_SELECTION_KEYS}
 
@@ -9397,6 +9417,9 @@ def parse_arguments():
                               help="change nothing: read the repository and print what installing it would bring")
     install_mode.add_argument("--accept", action="store_true",
                               help="install it with the selection read in JSON on stdin: format below")
+    install_mode.add_argument("--progress", action="store_true",
+                              help="change nothing: print the installation of the Proto as saved after each step, "
+                                   "while it runs or once it stopped (null in JSON without one)")
     install_mode.add_argument("--check", action="store_true",
                               help="change nothing: check the subdomains and the ceiling of memory of the selection "
                                    "read in JSON on stdin against the state of Nebula")
@@ -9968,6 +9991,10 @@ def main():
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
             plan_install(arguments.name, arguments.json, config)
+        elif arguments.command == "proto" and arguments.action == "install" and arguments.progress:
+            if arguments.retry:
+                raise NebulaError("--retry goes with --accept")
+            show_install_progress(arguments.name, arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install" and arguments.check:
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
