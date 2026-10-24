@@ -1,128 +1,83 @@
 <script setup lang="ts">
-import { computed, watch } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
-import { ChevronRight } from "@lucide/vue";
-import LiveDot from "@/components/LiveDot.vue";
+import { Moon, Sun } from "@lucide/vue";
 import NebulaMark from "@/components/brand/NebulaMark.vue";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuAction,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
-  SidebarRail,
-  useSidebar,
-} from "@/components/ui/sidebar";
-import { ICONS } from "@/lib/icons";
-import { SECTIONS } from "@/lib/navigation";
-import { useProtosStore } from "@/stores/protos";
+import NavCountTag from "@/components/shell/NavCountTag.vue";
+import NurseryPanel from "@/components/shell/NurseryPanel.vue";
+import { SECTIONS, sectionOf } from "@/lib/navigation";
+import { useTheme } from "@/lib/theme";
+import { useAccountStore } from "@/stores/account";
+import { useNavCountsStore } from "@/stores/nav-counts";
 
-// The sidebar: the logo, then every section, the Protos unfolded with their status. It folds to its
-// icons on a computer, kept on the Device; on a phone it is a drawer, closed at each page.
+// The sidebar of a computer, as the mockup draws it: the logo, every section with its count (the
+// current one marked aria-current), the Nursery, then the account of the owner, which opens the page
+// Account, and the button that switches between light and dark (Auto is on the page Account). It has no
+// place on a phone, where the tab bar and the shared menu take its role.
 const { t } = useI18n();
 const route = useRoute();
-const protos = useProtosStore();
-const { isMobile, setOpenMobile } = useSidebar();
+const navCounts = useNavCountsStore();
+const account = useAccountStore();
+const { state: resolvedTheme, store: theme } = useTheme();
+const current = computed(() => sectionOf(route.name));
+const dark = computed(() => resolvedTheme.value === "dark");
 
-const overview = SECTIONS[0]!;
-const others = SECTIONS.filter((section) => section.route !== "overview" && section.route !== "protos");
-const currentProto = computed(() => (typeof route.params.name === "string" ? route.params.name : null));
-const onProtos = computed(() => route.name === "protos" || currentProto.value !== null);
-
-watch(
-  () => route.fullPath,
-  () => {
-    if (isMobile.value) setOpenMobile(false);
-  },
-);
+function switchTheme() {
+  theme.value = dark.value ? "light" : "dark";
+}
 </script>
 
 <template>
-  <Sidebar collapsible="icon">
-    <SidebarHeader class="starfield">
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton size="lg" as-child class="hover:bg-transparent">
-            <RouterLink :to="{ name: 'overview' }">
-              <span class="flex size-8 shrink-0 items-center justify-center">
-                <NebulaMark class="size-8" />
-              </span>
-              <span class="grid leading-tight">
-                <span class="text-base font-semibold tracking-tight text-sidebar-foreground">{{ t("app.nebula") }}</span>
-                <span class="text-xs text-sidebar-muted">{{ t("app.name") }}</span>
-              </span>
-            </RouterLink>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      </SidebarMenu>
-    </SidebarHeader>
+  <aside class="sticky top-0 hidden h-dvh w-[248px] shrink-0 flex-col gap-7 overflow-y-auto border-r border-line bg-side px-[18px] py-7 md:flex">
+    <RouterLink :to="{ name: 'overview' }" class="flex items-center gap-2.5 rounded-md px-2 no-underline focus-visible:outline-2 focus-visible:outline-highlight">
+      <NebulaMark class="size-[34px]" />
+      <span class="nebula-text font-display text-[22px] leading-none font-semibold tracking-[-0.01em]">{{ t("app.nebula") }}</span>
+      <span class="sr-only">{{ t("app.name") }}</span>
+    </RouterLink>
 
-    <SidebarContent>
-      <SidebarGroup>
-        <SidebarGroupLabel class="text-sidebar-muted">{{ t("nav.navigation") }}</SidebarGroupLabel>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton as-child :is-active="route.name === 'overview'" :tooltip="t(overview.label)">
-              <RouterLink :to="{ name: 'overview' }">
-                <component :is="overview.icon" />
-                <span>{{ t(overview.label) }}</span>
-              </RouterLink>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+    <nav :aria-label="t('nav.navigation')" class="flex flex-col gap-0.5">
+      <RouterLink
+        v-for="section in SECTIONS"
+        :key="section.route"
+        :to="{ name: section.route }"
+        :aria-current="current === section.route ? 'page' : undefined"
+        class="flex h-10 items-center gap-3 rounded-lg px-3 text-sm leading-none font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-highlight"
+        :class="current === section.route ? 'bg-nav-on text-ink' : 'text-mute hover:bg-nav-hover hover:text-ink'"
+      >
+        <component :is="section.icon" class="size-[18px] shrink-0" stroke-width="1.75" aria-hidden="true" />
+        {{ t(section.label) }}
+        <NavCountTag v-if="navCounts.counts[section.route]" :count="navCounts.counts[section.route]!" />
+      </RouterLink>
+    </nav>
 
-          <Collapsible as-child default-open class="group/collapsible">
-            <SidebarMenuItem>
-              <SidebarMenuButton as-child :tooltip="t('nav.protos')" :is-active="onProtos">
-                <RouterLink :to="{ name: 'protos' }">
-                  <component :is="ICONS.proto" />
-                  <span>{{ t("nav.protos") }}</span>
-                </RouterLink>
-              </SidebarMenuButton>
-              <CollapsibleTrigger as-child>
-                <SidebarMenuAction class="data-[state=open]:rotate-90" :aria-label="t('nav.protos')">
-                  <ChevronRight />
-                </SidebarMenuAction>
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <!-- Over the whole width on the right: each dot under the chevron that folds the list. -->
-                <SidebarMenuSub class="mr-0 pr-0">
-                  <SidebarMenuSubItem v-if="protos.protos?.length === 0">
-                    <span class="px-2 py-1 text-xs text-sidebar-muted">{{ t("nav.noProtos") }}</span>
-                  </SidebarMenuSubItem>
-                  <SidebarMenuSubItem v-for="proto in protos.protos ?? []" :key="proto.name">
-                    <SidebarMenuSubButton as-child :is-active="currentProto === proto.name" class="pr-2.5">
-                      <RouterLink :to="{ name: 'proto', params: { name: proto.name } }">
-                        <span>{{ proto.name }}</span>
-                        <LiveDot :state="proto.error ? 'unreadable' : proto.status" class="ml-auto" />
-                        <span class="sr-only">{{ t(`status.${proto.error ? "unreadable" : proto.status}`) }}</span>
-                      </RouterLink>
-                    </SidebarMenuSubButton>
-                  </SidebarMenuSubItem>
-                </SidebarMenuSub>
-              </CollapsibleContent>
-            </SidebarMenuItem>
-          </Collapsible>
-
-          <SidebarMenuItem v-for="section in others" :key="section.route">
-            <SidebarMenuButton as-child :is-active="route.name === section.route || String(route.name).startsWith(`${section.route}-`)" :tooltip="t(section.label)">
-              <RouterLink :to="{ name: section.route }">
-                <component :is="section.icon" />
-                <span>{{ t(section.label) }}</span>
-              </RouterLink>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarGroup>
-    </SidebarContent>
-    <SidebarRail />
-  </Sidebar>
+    <div class="mt-auto flex flex-col gap-4">
+      <NurseryPanel />
+      <div class="flex items-center gap-2">
+        <RouterLink
+          :to="{ name: 'account' }"
+          :aria-current="current === 'account' ? 'page' : undefined"
+          class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 no-underline transition-colors hover:bg-nav-hover focus-visible:outline-2 focus-visible:outline-highlight"
+          :class="{ 'bg-nav-on': current === 'account' }"
+        >
+          <span class="grid size-8 shrink-0 place-items-center rounded-full bg-nav-on font-display text-[13px] font-semibold text-ink" aria-hidden="true">
+            {{ account.initial }}
+          </span>
+          <span class="grid min-w-0 leading-tight">
+            <span class="truncate text-[13px] text-mute">{{ account.email ?? t("shell.owner") }}</span>
+            <span class="sr-only">{{ t("account.label") }}</span>
+          </span>
+        </RouterLink>
+        <button
+          type="button"
+          class="grid size-9 shrink-0 place-items-center rounded-md text-mute transition-colors hover:bg-nav-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-highlight"
+          :aria-label="dark ? t('shell.themeToLight') : t('shell.themeToDark')"
+          @click="switchTheme"
+        >
+          <Sun v-if="dark" class="size-[18px]" stroke-width="1.75" aria-hidden="true" />
+          <Moon v-else class="size-[18px]" stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  </aside>
 </template>

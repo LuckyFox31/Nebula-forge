@@ -17,8 +17,6 @@ const de: Messages = {
     guests: "Gäste",
     configurations: "Konfigurationen",
     navigation: "Navigation",
-    noProtos: "Noch keine Protos",
-    toggleSidebar: "Seitenleiste ein- oder ausblenden",
     breadcrumb: "Brotkrümelnavigation",
     services: "Dienste und Logs",
     pulsars: "Pulsars",
@@ -29,7 +27,7 @@ const de: Messages = {
     label: "Design",
     light: "Hell",
     dark: "Dunkel",
-    auto: "Automatisch",
+    auto: "Auto",
   },
   language: {
     label: "Sprache",
@@ -1193,6 +1191,29 @@ const de: Messages = {
     wrongPassword: "Das ist nicht das Passwort. Versuch es noch einmal.",
     private: "Privat · über WireGuard erreichbar",
     singleOwner: "Ein einziger Besitzer · kein Konto anzulegen",
+  },
+  shell: {
+    search: "Suchen oder Befehl ausführen",
+    owner: "Eigentümer",
+    themeToLight: "Zum hellen Design wechseln",
+    themeToDark: "Zum dunklen Design wechseln",
+    tabs: "Hauptnavigation",
+    menu: "Menü",
+    menuDescription: "Jede Seite mit ihrem Zähler, das Konto und das Design.",
+    nursery: {
+      live: "Live",
+      description: "Bitte sie in der Claude-App auf deinem Telefon um einen neuen Proto.",
+      copy: "Eine Anfrage kopieren",
+      copyFailed: "Der Browser hat die Zwischenablage verweigert: Kopiere eine Anfrage in der Übersicht.",
+    },
+  },
+  accountPage: {
+    owner: "Eigentümer",
+    noEmail: "Unbekannt",
+    ownerHint: "Die bei der Installation angegebene E-Mail. Sie und das Passwort des Observatory werden mit dem Assistenten geändert, von deinem Mac aus.",
+    device: "Dieses Device",
+    deviceHint: "Sprache und Design werden nur auf diesem Device gespeichert: Jedes Device hat seine eigenen.",
+    signOutHint: "Melde dieses Device ab, oder jedes beim Observatory angemeldete Device, zum Beispiel ein verlorenes Telefon.",
   },
 };
 

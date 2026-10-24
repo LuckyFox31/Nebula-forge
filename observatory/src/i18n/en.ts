@@ -19,8 +19,6 @@ const en = {
     guests: "Guests",
     configurations: "Configurations",
     navigation: "Navigation",
-    noProtos: "No Protos yet",
-    toggleSidebar: "Toggle the sidebar",
     breadcrumb: "Breadcrumb",
     services: "Services and logs",
     pulsars: "Pulsars",
@@ -31,7 +29,7 @@ const en = {
     label: "Theme",
     light: "Light",
     dark: "Dark",
-    auto: "Automatic",
+    auto: "Auto",
   },
   language: {
     label: "Language",
@@ -1195,6 +1193,29 @@ const en = {
     wrongPassword: "That is not the password. Try again.",
     private: "Private · reached through WireGuard",
     singleOwner: "A single owner · no account to create",
+  },
+  shell: {
+    search: "Search or run a command",
+    owner: "Owner",
+    themeToLight: "Switch to the light theme",
+    themeToDark: "Switch to the dark theme",
+    tabs: "Main navigation",
+    menu: "Menu",
+    menuDescription: "Every page with its count, the account and the theme.",
+    nursery: {
+      live: "Live",
+      description: "Ask it for a new Proto from the Claude app on your phone.",
+      copy: "Copy a request",
+      copyFailed: "The browser refused the clipboard: copy a request from the Overview.",
+    },
+  },
+  accountPage: {
+    owner: "Owner",
+    noEmail: "Unknown",
+    ownerHint: "The email given at installation. It and the password of the Observatory are changed by the wizard, from your Mac.",
+    device: "This Device",
+    deviceHint: "The language and the theme are kept on this Device only: each Device has its own.",
+    signOutHint: "Sign out this Device, or every Device signed in to the Observatory, a lost phone for instance.",
   },
 };
 

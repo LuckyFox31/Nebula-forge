@@ -56,7 +56,6 @@ onUnmounted(() => {
           <span v-if="metrics.latest" class="tabular-nums">· {{ t("overview.sampledAt", { time: formatClock(metrics.latest.at) }) }}</span>
         </p>
       </div>
-      <NewProtoDialog />
     </div>
 
     <p v-if="!metrics.latest && metrics.connected" class="text-sm text-muted-foreground" role="status">{{ t("overview.collecting") }}</p>

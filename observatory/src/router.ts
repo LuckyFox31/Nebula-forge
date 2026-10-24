@@ -55,6 +55,8 @@ export const router = createRouter({
     { path: "/volumes", name: "volumes", component: () => import("@/pages/VolumesPage.vue") },
     { path: "/clean", name: "clean", component: () => import("@/pages/CleanPage.vue") },
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
+    // The account of the owner: their email, the language and the theme of the Device, and signing out.
+    { path: "/account", name: "account", component: () => import("@/pages/AccountPage.vue") },
     { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],
