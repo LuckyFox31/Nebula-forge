@@ -17,6 +17,7 @@ import { api, errorMessage } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { ICONS } from "@/lib/icons";
 import { useActionsStore } from "@/stores/actions";
+import { useProtoCountsStore } from "@/stores/proto-counts";
 
 // The Charts of a Proto (ADR 0034): drawings of Excalidraw in .nebula/charts of its folder, versioned with its code,
 // that Nebula never commits. Each opens full screen; an unreadable one (invalid JSON, conflict markers of git) is told
@@ -35,6 +36,7 @@ const newName = ref("");
 const creating = ref(false);
 const createError = ref<string | null>(null);
 const actions = useActionsStore();
+const counts = useProtoCountsStore();
 const chosen = ref<ChartSummary | null>(null);
 const renaming = ref(false);
 const removing = ref(false);
@@ -60,6 +62,8 @@ async function load() {
   error.value = null;
   try {
     list.value = (await api<{ charts: ChartList }>(chartsPath(name.value))).charts;
+    // The count beside the tab follows the list.
+    counts.noteCharts(name.value, list.value.charts.length);
   } catch (caught) {
     error.value = errorMessage(caught);
   }

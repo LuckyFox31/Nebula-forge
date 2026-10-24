@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, type Component } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -17,6 +17,7 @@ import {
 import { LOCALE_NAMES, LOCALES, setLocale } from "@/i18n";
 import { ICONS } from "@/lib/icons";
 import { SECTIONS } from "@/lib/navigation";
+import { PROTO_TABS, type ProtoTabId } from "@/lib/proto-tabs";
 import { THEMES, useTheme } from "@/lib/theme";
 import { useProtosStore } from "@/stores/protos";
 
@@ -29,13 +30,19 @@ const router = useRouter();
 const route = useRoute();
 // The tabs of the Proto open, to go from one to the other.
 const currentProto = computed(() => (typeof route.params.name === "string" ? route.params.name : null));
-const TABS = [
-  { route: "proto", label: "proto.tabs.overview", icon: ICONS.overview },
-  { route: "proto-services", label: "proto.tabs.services", icon: ICONS.logs },
-  { route: "proto-previews", label: "proto.tabs.previews", icon: ICONS.preview },
-  { route: "proto-pulsars", label: "proto.tabs.pulsars", icon: ICONS.pulsar },
-  { route: "proto-volumes", label: "proto.tabs.volumes", icon: ICONS.volume },
-];
+/** The icon of each tab of a Proto, in the palette alone (the tabs of the page have none). */
+const TAB_ICONS: Record<ProtoTabId, Component> = {
+  overview: ICONS.overview,
+  services: ICONS.logs,
+  previews: ICONS.preview,
+  pulsars: ICONS.pulsar,
+  volumes: ICONS.volume,
+  sharing: ICONS.sharing,
+  variables: ICONS.variables,
+  charts: ICONS.charts,
+  configurations: ICONS.configurations,
+};
+const TABS = PROTO_TABS.map((tab) => ({ route: tab.route, label: `proto.tabs.${tab.id}`, icon: TAB_ICONS[tab.id] }));
 const protos = useProtosStore();
 const { store: theme } = useTheme();
 const themeIcons = { light: Sun, dark: Moon, auto: Monitor };

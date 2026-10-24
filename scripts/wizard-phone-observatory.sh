@@ -436,7 +436,7 @@ until activity create && [[ "$(proto session)" == active ]]; do
 done
 printf '  %s✓%s %s is created, with its Claude session active.\n' "$GREEN" "$RESET" "$PROTO"
 say ""
-step "on the page of $PROTO, ${BOLD}stop${RESET} its Claude session."
+step "on the page of $PROTO, in its ${BOLD}Overview${RESET}, under ${BOLD}Claude session${RESET}: ${BOLD}Stop${RESET}."
 pause "Press Enter once it is stopped"
 until_activity session-stop "" "stop it" || SESSION=failed
 [[ "$SESSION" == held && "$(proto session)" != active ]] || SESSION=failed
@@ -459,8 +459,8 @@ say ""
 pause "Press Enter once Claude says the stack is ready"
 say ""
 say "Back in the Observatory, on the page of $PROTO:"
-step "${BOLD}start${RESET} the Proto;"
-step "on the service of the page, ${BOLD}expose${RESET} a Preview, with what the Observatory proposes."
+step "${BOLD}Start${RESET} the Proto, at the top of its page;"
+step "in its tab ${BOLD}Previews${RESET}, under ${BOLD}Expose a service${RESET}: the service of the page, then ${BOLD}Expose${RESET}, with what the Observatory proposes."
 say ""
 pause "Press Enter once the Preview is exposed"
 PREVIEW=held
@@ -500,10 +500,10 @@ result "A stack set up by Claude, started and exposed from the Observatory, open
 # ── Logs, one service, code-server ───────────────────────────────────────
 stage "Follow the logs, restart one service, open code-server"
 say "In the Observatory, on the page of $PROTO:"
-step "open the ${BOLD}logs${RESET} of the service of the page, then reload the Preview in another tab:"
+step "in its tab ${BOLD}Services and logs${RESET}, pick the service of the page, ${BOLD}Follow${RESET} on, then reload the Preview in another tab:"
 say "    its requests show up in the logs, live;"
-step "${BOLD}restart${RESET} that service alone, not the whole Proto;"
-step "open ${BOLD}code-server${RESET} from the page of $PROTO: it opens on the folder $PROTOS_DIR/$PROTO;"
+step "${BOLD}restart${RESET} that service alone, with the round arrow beside it, not the whole Proto;"
+step "tap ${BOLD}Open code${RESET} at the top of the page of $PROTO: code-server opens on the folder $PROTOS_DIR/$PROTO;"
 step "on the overview, under ${BOLD}Protos${RESET}, $PROTO shows its memory against its ceiling."
 note "code-server asks for its own password, the first time on the phone."
 say ""
@@ -557,7 +557,7 @@ pause "Press Enter to continue"
 # ── Clean up ─────────────────────────────────────────────────────────────
 stage "Remove the Preview, clean Docker, delete a volume, then the Proto"
 say "In the Observatory, in this order:"
-step "on the page of $PROTO, ${BOLD}remove${RESET} its Preview, then ${BOLD}stop${RESET} the Proto;"
+step "on the page of $PROTO, tab ${BOLD}Previews${RESET}: ${BOLD}Unexpose${RESET}, then ${BOLD}Stop${RESET} the Proto at the top;"
 step "on the page ${BOLD}Clean up${RESET}: read ${BOLD}What a clean frees${RESET} and ${BOLD}The disk of the server${RESET}, then ${BOLD}Clean, free …${RESET} and confirm; ${BOLD}Last cleans${RESET} shows the bytes it freed;"
 step "on the page ${BOLD}Volumes${RESET}, under ${BOLD}Every volume${RESET}: delete the volume of $PROTO with its bin button, typing its name;"
 step "on the page ${BOLD}Protos${RESET}, under ${BOLD}Stopped${RESET}, the menu ${BOLD}…${RESET} of $PROTO: ${BOLD}Delete $PROTO…${RESET}, typing its name;"

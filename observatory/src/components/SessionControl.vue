@@ -27,11 +27,11 @@ const label = computed(() => `${t("session.label")} · ${t(`session.${props.sess
 
 <template>
   <div class="grid gap-2">
-    <p v-if="restartNeeded" class="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400" role="status">
+    <p v-if="restartNeeded" class="flex items-start gap-1.5 text-sm text-warn" role="status">
       <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       {{ t("session.restartNeeded") }}
     </p>
-    <div :class="full ? 'grid auto-cols-fr grid-flow-col gap-2' : 'flex flex-wrap items-center gap-2'">
+    <div :class="full ? 'grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2' : 'flex flex-wrap items-center gap-2'">
       <StateBadge v-if="badge" :state="session" :label="label" />
       <LoaderCircle v-if="busy && !full" class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
       <!-- The Nursery always runs: its Start shows only should it not. -->

@@ -683,7 +683,7 @@ pause "Press Enter to continue"
 # ── code-server ──────────────────────────────────────────────────────────
 stage "Open code-server on $A"
 say "On your phone, WireGuard on, in the Observatory, on the page of $A:"
-step "open its ${BOLD}code-server${RESET}: the Observatory starts it in a container of $A;"
+step "tap ${BOLD}Open code${RESET}: the Observatory starts its code-server in a container of $A;"
 step "it opens on ${BOLD}https://code.$DOMAIN/$A/${RESET}: type the password of code-server;"
 step "in its terminal, run ${BOLD}ls $PROTOS_DIR${RESET}: it lists ${BOLD}$A${RESET} alone."
 note "It stops by itself once no Device is on it for a while; the Observatory stops it too."

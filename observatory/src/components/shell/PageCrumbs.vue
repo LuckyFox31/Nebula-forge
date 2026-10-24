@@ -42,7 +42,7 @@ const crumbs = computed<Crumb[]>(() => {
     case "proto-variables":
       return tab(t("proto.tabs.variables"));
     case "proto-charts":
-      return tab(t("charts.title"));
+      return tab(t("proto.tabs.charts"));
     case "proto-configurations-skills":
     case "proto-configurations-claude":
     case "proto-configurations-mcp":

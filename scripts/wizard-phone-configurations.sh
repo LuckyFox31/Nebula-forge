@@ -788,7 +788,7 @@ else
   MCP_HELD=failed
 fi
 say ""
-say "On the page of ${BOLD}$ONE${RESET}, its Claude session shows ${BOLD}Restart needed${RESET}: nothing restarts by itself."
+say "On the page of ${BOLD}$ONE${RESET}, in its ${BOLD}Overview${RESET}, the card ${BOLD}Claude session${RESET} shows ${BOLD}Restart needed${RESET}: nothing restarts by itself."
 step "tap ${BOLD}Restart${RESET} on it."
 say ""
 pause "Press Enter once restarted"

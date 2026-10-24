@@ -7,10 +7,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Skeleton } from "@/components/ui/skeleton";
 import VolumesTable from "@/components/volumes/VolumesTable.vue";
 import { api, errorMessage } from "@/lib/api";
+import { useProtoCountsStore } from "@/stores/proto-counts";
 
 // The volumes of a Proto: those of its compose project, read through the route of all the volumes.
 const props = defineProps<{ proto: Proto }>();
 const { t } = useI18n();
+const counts = useProtoCountsStore();
 const volumes = ref<Volume[] | null>(null);
 const error = ref("");
 const mine = computed(() => volumes.value?.filter((volume) => volume.proto === props.proto.name) ?? null);
@@ -18,6 +20,8 @@ const mine = computed(() => volumes.value?.filter((volume) => volume.proto === p
 async function load() {
   try {
     volumes.value = (await api<{ volumes: Volume[] }>("/volumes")).volumes;
+    // The count beside the tab follows the list.
+    counts.noteVolumes(volumes.value);
     error.value = "";
   } catch (caught) {
     error.value = errorMessage(caught);
