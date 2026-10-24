@@ -559,7 +559,7 @@ step "on the page of $PROTO, ${BOLD}remove${RESET} its Preview, then ${BOLD}stop
 step "on the page ${BOLD}Clean${RESET}: read the space it would free, then clean Docker;"
 step "on the page ${BOLD}Volumes${RESET}: delete the volume of $PROTO, typing its name;"
 step "on the page of $PROTO: ${BOLD}delete${RESET} it, typing its name;"
-step "on the page ${BOLD}Activity${RESET}: every action of this run is there."
+step "on the page ${BOLD}Activity${RESET} (under ${BOLD}More${RESET} on the phone): every action of this run is in its ${BOLD}Journal${RESET}."
 note "A volume in use is refused, with a message that says to stop the Proto first."
 say ""
 pause "Press Enter once done"

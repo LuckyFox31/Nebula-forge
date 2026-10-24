@@ -1237,6 +1237,7 @@ const es: Messages = {
     why: "¿Por qué?",
     hide: "Ocultar",
     loadMore: "Cargar {n} más",
+    countMore: "{n}+ entradas",
     noValues: "Los valores de las variables y de los tokens nunca se escriben aquí: solo sus nombres.",
     origins: {
       observatory: "Observatory",

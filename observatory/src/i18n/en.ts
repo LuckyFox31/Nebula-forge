@@ -1239,6 +1239,7 @@ const en = {
     why: "Why?",
     hide: "Hide",
     loadMore: "Load {n} more",
+    countMore: "{n}+ entries",
     noValues: "Values of variables and tokens are never written here: only their names.",
     origins: {
       observatory: "Observatory",

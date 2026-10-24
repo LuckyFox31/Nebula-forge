@@ -72,7 +72,7 @@ const errorId = computed(() => `activity-error-${props.entry.id}`);
       <button
         v-if="props.entry.error"
         type="button"
-        class="inline-flex h-11 items-center rounded-lg px-2 text-xs font-medium text-mute outline-none hover:bg-raise-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-highlight md:h-7"
+        class="inline-flex h-8 items-center rounded-lg px-2 text-xs font-medium text-mute outline-none hover:bg-raise-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-highlight md:h-7"
         :aria-expanded="open"
         :aria-controls="open ? errorId : undefined"
         @click="open = !open"

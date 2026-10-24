@@ -116,6 +116,17 @@ function dayLabel(day: string): string {
   return format({ weekday: "long", day: "numeric", month: "long" });
 }
 
+/**
+ * How many entries a day of the journal holds: the count of the server without a filter; under one, those loaded, the
+ * last day loaded perhaps cut by the page ("12+ entries").
+ */
+function dayCount(day: string, loaded: number, last: boolean): string {
+  const counted = filtered.value ? undefined : days.value?.days.find((candidate) => candidate.day === day)?.count;
+  if (counted !== undefined && counted >= loaded) return t("activity.count", { n: counted }, counted);
+  if (last && next.value) return t("activityPage.countMore", { n: loaded });
+  return t("activity.count", { n: loaded }, loaded);
+}
+
 /** The segments of the result, each with how many entries it keeps under the other filters. */
 const results = computed(() => [
   { value: "all", label: t("activityPage.resultAll"), n: counts.value?.all },
@@ -170,9 +181,9 @@ function actionOption(name: ActivityAction): string {
 }
 
 const selectClass =
-  "h-11 min-w-0 rounded-lg border-0 bg-transparent px-3 text-[13px] font-medium text-ink shadow-[inset_0_0_0_1px_var(--line)] outline-none focus-visible:ring-2 focus-visible:ring-highlight md:h-10";
+  "h-10 min-w-0 rounded-lg border-0 bg-transparent px-3 text-[13px] font-medium text-ink shadow-[inset_0_0_0_1px_var(--line)] outline-none focus-visible:ring-2 focus-visible:ring-highlight";
 const pillClass =
-  "h-11 gap-2 rounded-full px-3 text-[13px] font-medium text-mute shadow-[inset_0_0_0_1px_var(--line)] data-[state=on]:bg-strong data-[state=on]:text-on-strong data-[state=on]:shadow-none md:h-[34px]";
+  "h-[34px] gap-2 rounded-full px-3 text-[13px] font-medium text-mute shadow-[inset_0_0_0_1px_var(--line)] data-[state=on]:bg-strong data-[state=on]:text-on-strong data-[state=on]:shadow-none";
 </script>
 
 <template>
@@ -200,18 +211,18 @@ const pillClass =
 
     <section class="flex flex-col gap-1.5" aria-labelledby="activity-journal">
       <div class="flex flex-wrap items-center gap-2.5 pb-2.5">
-        <SectionHeader id="activity-journal" :index="2" :title="t('activityPage.journal')" class="mr-2" />
-        <select v-model="proto" :class="selectClass" class="flex-1 sm:flex-none" :aria-label="t('activity.filterProto')">
+        <SectionHeader id="activity-journal" :index="2" :title="t('activityPage.journal')" class="mr-2 basis-full sm:basis-auto" />
+        <select v-model="proto" :class="selectClass" class="min-w-[calc(50%-5px)] flex-1 sm:min-w-0 sm:flex-none" :aria-label="t('activity.filterProto')">
           <option value="">{{ t("activityPage.everyProto") }}</option>
           <option v-for="option in protoOptions" :key="option" :value="option">{{ protoName(option) }}</option>
         </select>
-        <select v-model="action" :class="selectClass" class="flex-1 sm:max-w-64 sm:flex-none" :aria-label="t('activity.filterAction')">
+        <select v-model="action" :class="selectClass" class="min-w-[calc(50%-5px)] flex-1 sm:max-w-64 sm:min-w-0 sm:flex-none" :aria-label="t('activity.filterAction')">
           <option value="">{{ t("activityPage.everyAction") }}</option>
           <option v-for="option in actionOptions" :key="option" :value="option">{{ actionOption(option) }}</option>
         </select>
         <Button
           variant="outline"
-          class="h-11 md:ml-auto md:h-10"
+          class="ml-auto"
           :aria-label="t('activityPage.sortLabel', { order: order === 'newest' ? t('activityPage.newestFirst') : t('activityPage.oldestFirst') })"
           @click="order = order === 'newest' ? 'oldest' : 'newest'"
         >
@@ -255,10 +266,10 @@ const pillClass =
       </div>
       <p v-else-if="entries?.length === 0" class="border-y border-line py-10 text-center text-sm text-mute">{{ t("activity.noMatch") }}</p>
       <div v-else-if="entries" class="border-b border-line" :aria-busy="loading">
-        <section v-for="group in groups" :key="group.day" :aria-labelledby="`activity-day-${group.day}`">
+        <section v-for="(group, index) in groups" :key="group.day" :aria-labelledby="`activity-day-${group.day}`">
           <div class="flex items-baseline gap-3 pt-[22px] pb-2">
             <h3 :id="`activity-day-${group.day}`" class="m-0 font-display text-lg leading-none font-semibold first-letter:uppercase">{{ dayLabel(group.day) }}</h3>
-            <span class="eq-mono text-xs text-faint">{{ t("activity.count", { n: group.entries.length }, group.entries.length) }}</span>
+            <span class="eq-mono text-xs text-faint">{{ dayCount(group.day, group.entries.length, index === groups.length - 1) }}</span>
           </div>
           <ul role="list" class="m-0 list-none p-0">
             <JournalEntry v-for="entry in group.entries" :key="entry.id" :entry="entry" :timezone="timezone" />
@@ -268,7 +279,7 @@ const pillClass =
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-2 text-[13px] text-faint">
         <span>{{ t("activityPage.noValues") }}</span>
-        <Button v-if="next" variant="outline" class="h-11 md:h-[34px]" :disabled="loading" @click="load(true)">
+        <Button v-if="next" variant="outline" class="h-[34px]" :disabled="loading" @click="load(true)">
           {{ t("activityPage.loadMore", { n: ACTIVITY_PAGE_SIZE }) }}
         </Button>
       </div>
