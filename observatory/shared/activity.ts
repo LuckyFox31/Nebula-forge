@@ -356,3 +356,98 @@ export interface ActivityEntry extends ActionTarget {
   /** The message of the CLI when it failed; null otherwise. */
   error: string | null;
 }
+
+/** The entries the journal of the Activity page loads at once (spec #195): the page stays quick with thousands of them. */
+export const ACTIVITY_PAGE_SIZE = 30;
+
+/** The most entries a page of the journal may ask for at once. */
+export const ACTIVITY_MAX_PAGE = 100;
+
+/** The Proto filter for the entries on no Proto: never the name of a Proto, which has no colon. */
+export const NO_PROTO = ":none";
+
+/**
+ * What a filter on the result keeps: the actions that succeeded, those that failed (refusals included), or the
+ * refusals alone (isRefusal).
+ */
+export const ACTIVITY_RESULTS = ["succeeded", "failed", "refused"] as const;
+export type ActivityResultFilter = (typeof ACTIVITY_RESULTS)[number];
+
+/** The order of the journal: newest first, as it always was, or oldest first. */
+export const ACTIVITY_ORDERS = ["newest", "oldest"] as const;
+export type ActivityOrder = (typeof ACTIVITY_ORDERS)[number];
+
+/** The actions on a compose file the guard of the CLI checks, and refuses with the exit status 5 (ADR 0025). */
+const GUARDED_ACTIONS: readonly string[] = [...PROTO_ACTIONS, ...PREVIEW_ACTIONS];
+
+/**
+ * Whether a failed entry is a refusal of the platform rather than a failure: a request of a Proto to its Docker the warden
+ * refused (docker), a command an enclosure asked for and the warden refused (nebula), or a compose file the guard of the
+ * CLI refused, asked from anywhere but the Observatory. The Observatory writes the failures of its own actions, the
+ * guard's included, as failures: they stay failures here. The server counts them by the same rule, in SQL (REFUSAL_SQL).
+ */
+export function isRefusal(entry: Pick<ActivityEntry, "action" | "origin" | "result">): boolean {
+  if (entry.result !== "failed") return false;
+  if (entry.action === "docker" || entry.action === "nebula") return true;
+  return GUARDED_ACTIONS.includes(entry.action) && entry.origin !== "observatory";
+}
+
+/** The SQL twin of isRefusal, on the columns of the table activity: an origin absent is the Observatory's. */
+export const REFUSAL_SQL = `(result = 'failed' AND (action IN ('docker', 'nebula') OR (action IN (${GUARDED_ACTIONS.map((action) => `'${action}'`).join(", ")}) AND COALESCE(origin, 'observatory') <> 'observatory')))`;
+
+/**
+ * The filters of the journal, each absent for all: a Proto by its name, NURSERY for the Nursery (its session and the
+ * commands it asked for, on no Proto) or NO_PROTO for the other entries on no Proto; who asked; the action; the result.
+ */
+export interface ActivityFilters {
+  proto?: string;
+  origin?: ActivityOrigin;
+  action?: ActivityAction;
+  result?: ActivityResultFilter;
+}
+
+/** How many entries match the filters but that of the result: all, succeeded, failed (refusals included), refused. */
+export interface ActivityCounts {
+  all: number;
+  succeeded: number;
+  failed: number;
+  refused: number;
+}
+
+/** What the journal holds over the retention, to offer as filters: never more than what is in it. */
+export interface ActivityFacets {
+  /** The Protos of its entries, NURSERY included, sorted; NO_PROTO last when some entry is on no Proto. */
+  protos: string[];
+  /** Its actions, in the order of ACTIVITY_ACTIONS. */
+  actions: ActivityAction[];
+  /** Who asked, in the order of ACTIVITY_ORIGINS. */
+  origins: ActivityOrigin[];
+}
+
+/** A page of the journal: GET /api/activity?limit=30&after=<next>, with the filters and the order. */
+export interface ActivityPage {
+  entries: ActivityEntry[];
+  /** The cursor of the next page, for after; null on the last one. */
+  next: string | null;
+  counts: ActivityCounts;
+  facets: ActivityFacets;
+}
+
+/** A day of the journal, in the time zone of the server: how many entries it holds, and how many are refusals. */
+export interface ActivityDay {
+  /** YYYY-MM-DD. */
+  day: string;
+  count: number;
+  refusals: number;
+}
+
+/** The entries per day over the retention: GET /api/activity/days. Days without an entry are left out. */
+export interface ActivityDays {
+  /** Today, YYYY-MM-DD, in the time zone of the server. */
+  today: string;
+  /** The oldest day the retention still keeps, partly: those before it are purged. */
+  kept: string;
+  /** The time zone the days are counted in: that of the server. */
+  timezone: string;
+  days: ActivityDay[];
+}

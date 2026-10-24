@@ -21,7 +21,7 @@ const now = ref(Date.now());
 
 async function load() {
   try {
-    entries.value = (await api<{ entries: ActivityEntry[] }>("/activity")).entries.slice(0, 5);
+    entries.value = (await api<{ entries: ActivityEntry[] }>("/activity?limit=5")).entries;
     error.value = "";
   } catch (caught) {
     error.value = errorMessage(caught);

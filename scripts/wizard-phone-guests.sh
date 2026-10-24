@@ -668,7 +668,7 @@ pause "Press Enter to continue"
 stage "Remove the Guest, then the test Protos"
 say "In the Observatory, on the page ${BOLD}Guests${RESET}:"
 step "${BOLD}Remove${RESET} $GUEST;"
-step "on the page ${BOLD}Activity${RESET}: its invitation, the MFA of $SHARED, its end and its removal are there."
+step "on the page ${BOLD}Activity${RESET} (under ${BOLD}More${RESET} on the phone), in its ${BOLD}Journal${RESET}: its invitation, the MFA of $SHARED, its end and its removal."
 say ""
 pause "Press Enter once removed"
 CLEANED=held

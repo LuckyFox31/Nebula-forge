@@ -150,7 +150,7 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "the Chart architecture of shop", "the Chart flow of shop to architecture", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
-function subject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed }: ActionTarget): string {
+export function actionSubject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed }: ActionTarget): string {
   if (action === "chart-rename") return t("activity.subjects.chartRenamed", { chart, proto, renamed });
   if (isChartAction(action)) return t("activity.subjects.chart", { chart, proto });
   if (isEnvAction(action)) return t("activity.subjects.variable", { variable, proto });
@@ -204,7 +204,7 @@ export function actionVerb(action: ActivityAction): string {
 
 /** The action, as Activity lists it: "Restart web of shop". */
 export function actionLabel(target: ActionTarget): string {
-  return t("activity.label", { verb: actionVerb(target.action), subject: subject(target) });
+  return t("activity.label", { verb: actionVerb(target.action), subject: actionSubject(target) });
 }
 
 /** While it runs: "Restart web of shop…". */

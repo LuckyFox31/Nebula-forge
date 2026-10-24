@@ -8,6 +8,7 @@ import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { writeDemoState } from "../demo/state.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
+import { pastActivity } from "../demo/activity.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
@@ -679,5 +680,18 @@ describe("demo nebula CLI", () => {
     expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
     const after = await json<RepositoryList>("/api/repositories");
     expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
+  });
+});
+
+describe("the Activity of the demo", () => {
+  it("fills the calendar over the 90 days kept, with refusals, and the journal with pages to load", () => {
+    const now = Date.now();
+    const journal = openActivityStore(":memory:");
+    for (const entry of pastActivity(now)) journal.record(entry);
+    const { days } = journal.days(now, "Europe/Paris");
+    expect(days.length).toBeGreaterThan(80);
+    expect(days.filter((day) => day.refusals > 0).length).toBeGreaterThan(3);
+    expect(journal.page(now, { order: "newest", after: null, limit: 30 }).next).not.toBeNull();
+    journal.close();
   });
 });
