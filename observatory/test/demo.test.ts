@@ -154,7 +154,7 @@ describe("demo nebula CLI", () => {
     const { protos } = await json<ProtosState>("/api/protos");
     const pulsars = await json<PulsarsOverview>("/api/pulsars");
     const { guests } = await json<GuestsView>("/api/guests");
-    const metrics = createDemoMetrics(() => protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name), 60_000);
+    const metrics = createDemoMetrics(() => protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name), () => 0, 60_000);
     const seen: { sample: Sample | null } = { sample: null };
     const unsubscribe = metrics.subscribe((sent) => (seen.sample = sent));
     unsubscribe();
