@@ -164,6 +164,14 @@ const fr: Messages = {
     codeHint: "code-server démarre à la demande, dans l'enceinte du Proto, et s'arrête de lui-même une fois inactif.",
     github: "GitHub",
   },
+  codeServer: {
+    starting: "Démarrage du code-server de {name}…",
+    hint: "Cet onglet l'ouvre dès qu'il est servi.",
+    failed: "Le code-server de {name} n'a pas pu démarrer.",
+    retry: "Réessayer",
+    back: "Retour à {name}",
+    unknown: "Aucun Proto ne s'appelle {name}.",
+  },
   errors: {
     noAnswer: "L'Observatory ne répond pas. Le tunnel WireGuard est-il actif ?",
     unexpected: "Réponse inattendue ({status}).",

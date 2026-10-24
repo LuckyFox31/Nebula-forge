@@ -166,6 +166,14 @@ const en = {
     codeHint: "code-server starts on demand, in the enclosure of the Proto, and stops itself once idle.",
     github: "GitHub",
   },
+  codeServer: {
+    starting: "Starting the code-server of {name}…",
+    hint: "This tab opens it as soon as it is served.",
+    failed: "The code-server of {name} could not start.",
+    retry: "Try again",
+    back: "Back to {name}",
+    unknown: "No Proto is named {name}.",
+  },
   errors: {
     noAnswer: "The Observatory does not answer. Is the WireGuard tunnel on?",
     unexpected: "Unexpected answer ({status}).",

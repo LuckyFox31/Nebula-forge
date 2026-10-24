@@ -34,6 +34,8 @@ export const router = createRouter({
         },
       ],
     },
+    // The tab "Open code" opens on: it starts the code-server of the Proto, then goes to it once served (ADR 0031).
+    { path: "/protos/:name/code-server", name: "code-server", component: () => import("@/pages/CodeServerPage.vue"), meta: { fullscreen: true } },
     // A Chart, full screen, out of the frame of the Observatory: its editor, React and Excalidraw, loads with it (ADR 0034).
     { path: "/protos/:name/charts/:chart", name: "chart", component: () => import("@/pages/ChartPage.vue"), meta: { fullscreen: true } },
     // The repositories of the organization, and the review screen of one: never :name, the parameter of a Proto.
