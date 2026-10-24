@@ -29,7 +29,7 @@ import {
 import type { Account } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { type CleanEstimate, type CleanResult, type CleanView, type DiskUse, LAST_CLEANS, type Volume } from "../shared/docker.ts";
-import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
+import { readHistoryQuery } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { SKILL_MODIFIED_STATUS, type SkillList, type SkillSource } from "../shared/skills.ts";
@@ -65,7 +65,7 @@ import { type Metrics, readDisk } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
-import { pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
+import { pulseHistory, pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -832,6 +832,15 @@ export function createApp({
     return c.json(withRecentPulses(listed, pulses));
   });
 
+  // The Pulses of every Proto counted by period, passed and failed: the Pulses of the sky, by hour over
+  // 12 hours by default, by half hour over 24 for its matrix (?range=24h&step=30m). Read only.
+  api.get("/pulses/history", async (c) => {
+    const query = readHistoryQuery(c.req.query("range") ?? "12h", c.req.query("step") ?? "1h", "12h");
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    const { pulses } = await readJson<PulseList>(["pulse", "list", "--json"]);
+    return c.json(pulseHistory(pulses, query.range, query.step!, now()));
+  });
+
   // The Pulses of a Pulsar, newest first, kept 90 days.
   api.get("/protos/:name/pulsars/:pulsar/pulses", async (c) => {
     const { name: proto, pulsar } = c.req.param();
@@ -1396,12 +1405,12 @@ export function createApp({
     }
   }
 
+  // The history of the metrics of the server and of each Proto, the average and the maximum of each
+  // period: by automatic buckets of the range, or by steps (?step=1h for the sky, 30m for its matrix).
   api.get("/metrics/history", (c) => {
-    const range = c.req.query("range") ?? "24h";
-    if (!Object.hasOwn(HISTORY_RANGES, range)) {
-      return c.json({ error: `Unknown range ${range}: ask for ${Object.keys(HISTORY_RANGES).join(", ")}.` }, 400);
-    }
-    return c.json(metrics.history(range as HistoryRange));
+    const query = readHistoryQuery(c.req.query("range"), c.req.query("step"), "24h");
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    return c.json(metrics.history(query.range, query.step));
   });
 
   // The metrics, live: the last sample at once, then each new one, once a minute.

@@ -25,8 +25,16 @@ function wave(at: number, period: number, phase = 0) {
   return Math.sin((2 * Math.PI * at) / period + phase);
 }
 
+/** How often the CPU of the demo peaks for a few minutes (a build, say): its hour turns red in the sky while its average stays low. */
+const PEAK_EVERY = 6 * 60 * MINUTE;
+const PEAK_LENGTH = 5 * MINUTE;
+/** When the demo started: its history before, its live samples after. */
+const STARTED = Date.now();
+
 function server(at: number, jitter: number): ServerMetrics {
-  const busy = 0.16 + 0.09 * wave(at, DAY) + 0.05 * wave(at, 37 * MINUTE, 1) + jitter * 0.04;
+  // Only in the past filled at the start: a live peak would turn the headline to Storm warning.
+  const peaking = at < STARTED && at % PEAK_EVERY < PEAK_LENGTH;
+  const busy = peaking ? 0.97 : 0.16 + 0.09 * wave(at, DAY) + 0.05 * wave(at, 37 * MINUTE, 1) + jitter * 0.04;
   return {
     cpu: Math.min(0.97, Math.max(0.02, busy)),
     memoryUsed: Math.round((6.4 + 0.9 * wave(at, DAY, 0.6) + 0.3 * wave(at, 53 * MINUTE) + jitter * 0.1) * GB),
@@ -51,6 +59,10 @@ function protos(at: number, running: string[], jitter: number): ProtoMetrics[] {
       };
     });
 }
+
+/** The hour without a sample of the demo: from 9 hours before it started, so that a whole hour of the sky is empty. */
+const GAP_FROM = 9 * 60 * MINUTE;
+const GAP_LENGTH = 75 * MINUTE;
 
 /** When the server of the demo booted: 12 days before the demo started, as in the mockup. */
 const BOOTED = Date.now() - 12 * DAY - 5 * 60 * MINUTE;
@@ -77,7 +89,11 @@ export function createDemoMetrics(running: () => string[], freed: () => number =
   const store = openMetricsStore(":memory:");
   const now = Date.now();
   const already = running();
-  for (let at = now - 7 * DAY; at < now; at += 5 * MINUTE) store.record(sample(at, already));
+  for (let at = now - 7 * DAY; at < now; at += 5 * MINUTE) {
+    // The Observatory of the demo was stopped for an hour, 9 hours ago: an hour without data, hatched in the sky.
+    if (at >= now - GAP_FROM && at < now - GAP_FROM + GAP_LENGTH) continue;
+    store.record(sample(at, already));
+  }
   const listeners = new Set<(sample: Sample) => void>();
   let last = sample(now, already);
   store.record(last);
@@ -93,7 +109,7 @@ export function createDemoMetrics(running: () => string[], freed: () => number =
       listener(last);
       return () => listeners.delete(listener);
     },
-    history: (range) => store.history(range, Date.now()),
+    history: (range, step) => store.history(range, Date.now(), step),
     disk() {
       const { diskUsed, diskTotal } = server(Date.now(), 0);
       return { used: Math.max(0, diskUsed - freed()), total: diskTotal };

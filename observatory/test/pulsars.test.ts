@@ -7,6 +7,7 @@ import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { installFakeNebula, pulsar, pulse, report } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
+import type { PulseHistory, PulseStatus } from "../shared/pulsars.ts";
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
   password: string;
@@ -14,6 +15,9 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
 };
 
 const HOST = "nebula.example.com";
+/** The time of the server in these tests: 12:30 UTC, half way through an hour. */
+const NOW = Date.UTC(2026, 9, 2, 12, 30);
+const HOUR = 60 * 60 * 1000;
 
 let directory: string;
 let store: Store;
@@ -35,6 +39,7 @@ beforeEach(() => {
     remoteAddress: () => "172.18.0.2",
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
+    now: () => NOW,
   });
 });
 
@@ -245,5 +250,83 @@ describe("Pulsars of every Proto", () => {
       pulsars: [{ ...pulsar(), lastPulse: null, recent: [] }],
       paused: false,
     });
+  });
+});
+
+describe("Pulses of every Proto by hour (the sky)", () => {
+  /** A Pulse of a Pulsar that started at a time, in UTC, with a status. */
+  const at = (time: number, status: PulseStatus, proto = "atlas", name = "health") =>
+    pulse({ id: `${proto}.${name}.${time}`, proto, pulsar: name, status, started: new Date(time).toISOString() });
+
+  it("needs a session", async () => {
+    expect((await request("/api/pulses/history")).status).toBe(401);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  it("counts the Pulses of the last 12 hours by hour, passed and failed, every hour there", async () => {
+    const cookie = await signIn();
+    // 12:30: the hours are 01:00 … 12:00, the last one under way.
+    const noon = NOW - HOUR / 2;
+    fake.setPulses([
+      at(noon + 10 * 60_000, "success"),
+      at(noon - HOUR + 15 * 60_000, "failure"),
+      at(noon - HOUR + 16 * 60_000, "timeout", "shop", "nightly"),
+      at(noon - HOUR + 40 * 60_000, "failure"),
+      at(noon - HOUR + 45 * 60_000, "success", "shop", "nightly"),
+      // Neither counts: skipped during the pause, stopped by the quota of Claude.
+      at(noon - 2 * HOUR, "skipped"),
+      at(noon - 2 * HOUR + 60_000, "quota"),
+      // Before the first hour, and an unreadable start: left out.
+      at(noon - 12 * HOUR + 59 * 60_000, "failure"),
+      pulse({ id: "bad", status: "failure", started: "yesterday" }),
+    ]);
+
+    const response = await request("/api/pulses/history", { cookie });
+    expect(response.status).toBe(200);
+    const history = (await response.json()) as PulseHistory;
+    expect(history).toMatchObject({ range: "12h", step: "1h", bucketMs: HOUR, from: noon - 11 * HOUR });
+    expect(history.slots).toHaveLength(12);
+    expect(history.slots.map((slot) => slot.at)).toEqual(Array.from({ length: 12 }, (_, index) => noon - (11 - index) * HOUR));
+    expect(history.slots[11]).toEqual({ at: noon, succeeded: 1, failed: 0, failing: [] });
+    expect(history.slots[10]).toEqual({
+      at: noon - HOUR,
+      succeeded: 1,
+      failed: 3,
+      failing: [
+        { proto: "atlas", pulsar: "health" },
+        { proto: "shop", pulsar: "nightly" },
+      ],
+    });
+    expect(history.slots[9]).toEqual({ at: noon - 2 * HOUR, succeeded: 0, failed: 0, failing: [] });
+    expect(history.slots.slice(0, 9).every((slot) => slot.succeeded + slot.failed === 0)).toBe(true);
+    // Every Proto, read only.
+    expect(fake.calls()).toEqual(["pulse list --json"]);
+    expect(((await (await request("/api/activity", { cookie })).json()) as { entries: unknown[] }).entries).toEqual([]);
+  });
+
+  it("counts them by half hour over 24 hours for the matrix", async () => {
+    const cookie = await signIn();
+    fake.setPulses([at(NOW + 60_000, "success"), at(NOW - 60_000, "failure"), at(NOW - 24 * HOUR + 31 * 60_000, "success")]);
+    const history = (await (await request("/api/pulses/history?range=24h&step=30m", { cookie })).json()) as PulseHistory;
+    expect(history).toMatchObject({ range: "24h", step: "30m", bucketMs: HOUR / 2, from: NOW - 24 * HOUR + HOUR / 2 });
+    expect(history.slots).toHaveLength(48);
+    expect(history.slots[47]).toMatchObject({ at: NOW, succeeded: 1, failed: 0 });
+    expect(history.slots[46]).toMatchObject({ at: NOW - HOUR / 2, succeeded: 0, failed: 1 });
+    expect(history.slots[0]).toMatchObject({ at: NOW - 24 * HOUR + HOUR / 2, succeeded: 1 });
+  });
+
+  it("refuses an unknown range or step", async () => {
+    const cookie = await signIn();
+    expect((await request("/api/pulses/history?range=1y", { cookie })).status).toBe(400);
+    expect((await request("/api/pulses/history?step=2h", { cookie })).status).toBe(400);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  it("gives the message of the CLI when it fails", async () => {
+    const cookie = await signIn();
+    fake.setFailure("nebula: cannot read the reports of the Pulses");
+    const response = await request("/api/pulses/history", { cookie });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "nebula: cannot read the reports of the Pulses" });
   });
 });

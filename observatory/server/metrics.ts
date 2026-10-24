@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile, statfs } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { History, HistoryRange, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
+import type { History, HistoryRange, HistoryStep, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
 import type { MetricsStore } from "./metrics-store.ts";
 import type { DiskUse } from "../shared/docker.ts";
 
@@ -19,7 +19,8 @@ const VIRTUAL_INTERFACES = /^(lo|docker\d*|br-|veth|wg)/;
 export interface Metrics {
   /** Calls the listener with the last sample at once, if any, then with each new one, until unsubscribed. */
   subscribe(listener: (sample: Sample) => void): () => void;
-  history(range: HistoryRange): History;
+  /** The history of a range up to now; by steps aligned on the clock when a step is given. */
+  history(range: HistoryRange, step?: HistoryStep | null): History;
 }
 
 export interface Sampler extends Metrics {
@@ -131,8 +132,8 @@ export function createSampler({
       if (last) listener(last);
       return () => listeners.delete(listener);
     },
-    history(range) {
-      return store.history(range, now());
+    history(range, step) {
+      return store.history(range, now(), step);
     },
   };
 }

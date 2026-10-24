@@ -334,6 +334,11 @@
   line-height: 1.3;
 }
 
+/* A period without data in the sky and its matrix (#202): diagonal stripes of the empty cell, as in the mockup. */
+@utility sky-hatch {
+  background-image: repeating-linear-gradient(135deg, var(--sky-empty) 0 3px, transparent 3px 6px);
+}
+
 /* The name of Nebula beside its mark: the gradient of the logo on the letters. */
 @utility nebula-text {
   background-image: linear-gradient(90deg, var(--logo-from), var(--logo-to));
