@@ -1,23 +1,31 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowUpCircle, CloudDownload, GitCommitHorizontal, Info, Plug, Plus, RefreshCw, Search, Store, Trash2, TriangleAlert } from "@lucide/vue";
+import { LoaderCircle, Search, Trash2, TriangleAlert, X } from "@lucide/vue";
 import { actionKey } from "../../../shared/activity";
-import type { AvailablePlugin, InstalledPlugin, Marketplace } from "../../../shared/plugins";
+import { type AvailablePlugin, type InstalledPlugin, type Marketplace, newerVersion } from "../../../shared/plugins";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ListPager from "@/components/ListPager.vue";
+import { MonoLabel } from "@/components/equinox";
+import SideCard from "@/components/proto-page/SideCard.vue";
+import TabColumns from "@/components/proto-page/TabColumns.vue";
+import TabSection from "@/components/proto-page/TabSection.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useActionsStore } from "@/stores/actions";
+import { updatablePlugins } from "@/lib/configurations";
 import { matches, paginate } from "@/lib/search";
 import { usePluginsStore } from "@/stores/plugins";
 
-// The marketplaces and plugins of a level, through claude plugin: add a marketplace (a repository of GitHub,
+// The marketplaces and plugins of a level (spec #195, mockup Config-mcp and Proto-mcp), section 02 of the tab
+// MCP & Plugins: the installed plugins, then the available ones in cards with a search, the marketplaces in
+// a card beside them. An installed plugin shows its version and marketplace, and the version its marketplace
+// offers when it differs ("1.3.1 AVAILABLE", read in the clone of the marketplace on the server, never on
+// GitHub; an update installs it). Through claude plugin: add a marketplace (a repository of GitHub,
 // maybe pinned on a ref) or remove one with its plugins; install, enable, disable, update or uninstall a
 // plugin. A plugin whose Skills are also copied as Skills warns that Claude would show them twice. Global:
 // at the scope user, for every session, the Pulsars included. Of a Proto: declared in its
@@ -80,6 +88,9 @@ const matching = computed(() =>
 const visible = computed(() => paginate(matching.value, page.value, PAGE_SIZE));
 watch(query, () => (page.value = 1));
 
+/** The installed plugins an update would change. */
+const updates = computed(() => updatablePlugins(config.value?.plugins ?? []).length);
+
 /** Whether the Proto declares any marketplace or plugin, in a file it may commit. */
 const declares = computed(() => (config.value?.marketplaces.length ?? 0) + (config.value?.plugins.length ?? 0) > 0);
 
@@ -87,171 +98,201 @@ onMounted(() => store.load(props.proto));
 </script>
 
 <template>
-  <div class="grid gap-4">
-    <div class="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
-      <Info class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <p>{{ t(proto === null ? "plugins.everywhere" : "plugins.onProto") }}</p>
-    </div>
+  <TabSection :id="id">
+    <template #title><span class="mr-3 eq-label align-middle" aria-hidden="true">02</span>{{ t("plugins.title") }}</template>
+    <template #meta>
+      <span v-if="config" class="normal-case tracking-normal wrap-anywhere max-md:hidden">{{ proto === null ? "~/.claude/settings.json" : ".claude/settings.json" }}</span>
+    </template>
+    <template #action>
+      <Badge v-if="config && config.committed !== null && declares" :variant="config.committed ? 'outline' : 'warn'">
+        {{ t(config.committed ? "claudeConfig.committed" : "claudeConfig.notCommittedShort") }}
+      </Badge>
+    </template>
 
-    <p v-if="store.error(proto)" class="text-sm text-destructive" role="alert">{{ store.error(proto) }}</p>
-    <p v-if="config?.error" class="flex items-start gap-2 text-sm text-destructive" role="alert">
+    <p v-if="store.error(proto)" class="m-0 text-sm text-bad" role="alert">{{ store.error(proto) }}</p>
+    <p v-if="config?.error" class="m-0 flex items-start gap-2 text-sm text-bad" role="alert">
       <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span class="wrap-anywhere">{{ t("plugins.unreadable", { error: config.error }) }}</span>
     </p>
 
-    <Card class="gap-2 py-4 card-elevated">
-      <CardHeader class="flex flex-wrap items-start justify-between gap-2">
-        <div class="grid gap-1">
-          <CardTitle class="flex items-center gap-2"><Store class="size-4" aria-hidden="true" />{{ t("plugins.marketplaces") }}</CardTitle>
-          <CardDescription v-if="config" class="break-all font-mono text-xs">{{ config.settings }}</CardDescription>
+    <TabColumns>
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-wrap items-baseline gap-3">
+          <MonoLabel as="h3" class="m-0">{{ t("plugins.installed") }}</MonoLabel>
+          <span v-if="updates" class="font-mono text-xs text-highlight">{{ t("plugins.updates", { n: updates }, updates) }}</span>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Badge v-if="config && config.committed !== null && declares" variant="outline" class="gap-1" :class="config.committed ? 'text-muted-foreground' : 'border-warning/40 text-warning'">
-            <GitCommitHorizontal aria-hidden="true" />
-            {{ t(config.committed ? "claudeConfig.committed" : "claudeConfig.notCommitted") }}
-          </Badge>
-          <Button variant="outline" size="sm" :disabled="store.loading(proto)" @click="store.load(proto)">
-            <RefreshCw :class="{ 'animate-spin': store.loading(proto) }" />{{ t("common.refresh") }}
-          </Button>
+        <div v-if="!config && !store.error(proto)" class="flex flex-col gap-2">
+          <Skeleton v-for="index in 2" :key="index" class="h-15 w-full" />
         </div>
-      </CardHeader>
-      <CardContent class="grid gap-3">
-        <form class="grid gap-2 sm:grid-cols-[1fr_10rem_auto] sm:items-end" @submit.prevent="addMarketplace">
-          <div class="grid gap-1">
-            <Label :for="`${id}-address`">{{ t("plugins.address") }}</Label>
-            <Input :id="`${id}-address`" v-model="address" type="text" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" :placeholder="t('plugins.addressPlaceholder')" />
-          </div>
-          <div class="grid gap-1">
-            <Label :for="`${id}-ref`">{{ t("plugins.ref") }}</Label>
-            <Input :id="`${id}-ref`" v-model="pinned" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" :placeholder="t('plugins.refPlaceholder')" />
-          </div>
-          <Button type="submit" :disabled="busy || address.trim() === ''"><Plus />{{ t("plugins.addMarketplace") }}</Button>
-        </form>
-        <p class="text-xs text-muted-foreground">{{ t("plugins.addressHint") }}</p>
-
-        <div v-if="!config && !store.error(proto)" class="grid gap-2">
-          <Skeleton class="h-12 w-full" />
-        </div>
-        <p v-else-if="config && config.marketplaces.length === 0" class="text-sm text-muted-foreground">
-          {{ t(proto === null ? "plugins.noMarketplace" : "plugins.protoNoMarketplace") }}
-        </p>
-        <ul v-else-if="config" class="grid gap-2">
-          <li v-for="marketplace in config.marketplaces" :key="marketplace.name" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-            <div class="grid min-w-0 flex-1 gap-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono text-sm font-medium wrap-anywhere">{{ marketplace.name }}</span>
-                <Badge v-if="marketplace.ref" variant="secondary">{{ t("plugins.pinnedOn", { ref: marketplace.ref }) }}</Badge>
-              </div>
-              <p class="font-mono text-xs text-muted-foreground wrap-anywhere">{{ origin(marketplace) }}</p>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="text-destructive hover:text-destructive"
-              :disabled="busy"
-              :aria-label="t('plugins.removeMarketplaceOne', { name: marketplace.name })"
-              @click="removingMarketplace = marketplace"
-            >
-              <Trash2 />
-            </Button>
-          </li>
-        </ul>
-      </CardContent>
-    </Card>
-
-    <Card class="gap-2 py-4 card-elevated">
-      <CardHeader>
-        <CardTitle class="flex items-center gap-2"><Plug class="size-4" aria-hidden="true" />{{ t("plugins.title") }}</CardTitle>
-      </CardHeader>
-      <CardContent class="grid gap-3">
-        <div v-if="!config && !store.error(proto)" class="grid gap-2">
-          <Skeleton v-for="index in 2" :key="index" class="h-16 w-full" />
-        </div>
-        <p v-else-if="config && config.plugins.length === 0" class="text-sm text-muted-foreground">
+        <p v-else-if="config && config.plugins.length === 0" class="m-0 border-y border-line py-4 text-sm text-mute">
           {{ t(proto === null ? "plugins.empty" : "plugins.protoEmpty") }}
         </p>
-        <ul v-else-if="config" class="grid gap-2">
-          <li v-for="plugin in config.plugins" :key="plugin.id" class="grid gap-2 rounded-lg border p-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="grid min-w-0 flex-1 gap-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-mono text-sm font-medium wrap-anywhere">{{ plugin.name }}</span>
-                  <Badge variant="outline" class="text-muted-foreground">{{ plugin.marketplace }}</Badge>
-                  <Badge v-if="plugin.version" variant="secondary">{{ plugin.version }}</Badge>
-                  <Badge v-if="!plugin.enabled" variant="outline" class="text-muted-foreground">{{ t("plugins.disabled") }}</Badge>
-                </div>
-                <p v-if="plugin.skills.length" class="text-xs text-muted-foreground wrap-anywhere">
-                  {{ t("plugins.skills", { skills: plugin.skills.join(", ") }, plugin.skills.length) }}
-                </p>
-              </div>
-              <div class="flex items-center gap-1">
-                <Switch
-                  :model-value="plugin.enabled"
-                  :disabled="busy"
-                  :aria-label="t(plugin.enabled ? 'plugins.disableOne' : 'plugins.enableOne', { name: plugin.id })"
-                  :title="t(plugin.enabled ? 'plugins.disable' : 'plugins.enable')"
-                  @update:model-value="(enabled: boolean) => setEnabled(plugin, enabled)"
-                />
-                <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('plugins.updateOne', { name: plugin.id })" :title="t('plugins.update')" @click="store.act(proto, 'config-plugin-update', plugin.id)">
-                  <ArrowUpCircle />
-                </Button>
-                <Button variant="ghost" size="icon-sm" class="text-destructive hover:text-destructive" :disabled="busy" :aria-label="t('plugins.uninstallOne', { name: plugin.id })" @click="uninstalling = plugin">
-                  <Trash2 />
-                </Button>
-              </div>
-            </div>
-            <p v-if="plugin.duplicates.length" class="flex items-start gap-2 text-xs text-warning" role="note">
-              <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-              {{ t("plugins.duplicates", { skills: plugin.duplicates.join(", ") }, plugin.duplicates.length) }}
-            </p>
+        <ul v-else-if="config" class="m-0 list-none border-b border-line p-0">
+          <li v-for="plugin in config.plugins" :key="plugin.id" class="flex min-h-15 flex-wrap items-center gap-x-4 gap-y-3 border-t border-line py-2.5">
+            <span class="flex min-w-0 flex-[1_1_300px] flex-col gap-1.5">
+              <span class="flex flex-wrap items-center gap-2">
+                <span class="font-display text-[15px] leading-none font-semibold wrap-anywhere" :class="plugin.enabled ? '' : 'text-mute'">{{ plugin.name }}</span>
+                <span class="font-mono text-xs text-faint">{{ plugin.version ? `${plugin.version} · ` : "" }}{{ plugin.marketplace }}</span>
+                <Badge v-if="newerVersion(plugin)" variant="highlight" :title="t('plugins.availableHint', { version: newerVersion(plugin) })">
+                  {{ t("plugins.availableVersion", { version: newerVersion(plugin) }) }}
+                </Badge>
+                <Badge v-if="!plugin.enabled" variant="outline">{{ t("plugins.disabled") }}</Badge>
+              </span>
+              <span v-if="plugin.skills.length" class="text-[13px] text-mute wrap-anywhere">
+                {{ t("plugins.skills", { skills: plugin.skills.join(", ") }, plugin.skills.length) }}
+              </span>
+              <span v-if="plugin.duplicates.length" class="text-xs text-warn" role="note">
+                {{ t("plugins.duplicates", { skills: plugin.duplicates.join(", ") }, plugin.duplicates.length) }}
+              </span>
+            </span>
+            <span class="flex items-center gap-2 max-md:ml-auto">
+              <Button
+                v-if="newerVersion(plugin)"
+                variant="outline"
+                size="sm"
+                class="h-8 max-md:h-11"
+                :disabled="busy"
+                :aria-label="t('plugins.updateOne', { name: plugin.id })"
+                @click="store.act(proto, 'config-plugin-update', plugin.id)"
+              >
+                {{ t("plugins.update") }}
+              </Button>
+              <Switch
+                :model-value="plugin.enabled"
+                :disabled="busy"
+                :aria-label="t(plugin.enabled ? 'plugins.disableOne' : 'plugins.enableOne', { name: plugin.id })"
+                @update:model-value="(enabled: boolean) => setEnabled(plugin, enabled)"
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                class="max-md:size-11"
+                :disabled="busy"
+                :aria-label="t('plugins.uninstallOne', { name: plugin.id })"
+                @click="uninstalling = plugin"
+              >
+                <Trash2 />
+              </Button>
+            </span>
           </li>
         </ul>
 
-        <section v-if="config && config.available.length" class="grid gap-3 pt-2" :aria-labelledby="`${id}-available`">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 :id="`${id}-available`" class="text-sm font-medium">{{ t("plugins.available") }}</h3>
-            <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ t("plugins.results", { n: matching.length }, matching.length) }}</p>
+        <section v-if="config && config.available.length" class="mt-3 flex flex-col gap-3" :aria-labelledby="`${id}-available`">
+          <div class="flex flex-wrap items-center gap-3">
+            <MonoLabel :id="`${id}-available`" as="h3" class="m-0">{{ t("plugins.available") }}</MonoLabel>
+            <span class="font-mono text-xs text-faint tabular-nums" aria-live="polite">
+              {{ t("plugins.availableCount", { shown: matching.length, total: config.available.length }) }}
+            </span>
+            <div class="relative w-full sm:ml-auto sm:max-w-[300px]">
+              <Label :for="`${id}-search`" class="sr-only">{{ t("plugins.search") }}</Label>
+              <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-faint" aria-hidden="true" />
+              <Input
+                :id="`${id}-search`"
+                v-model="query"
+                type="search"
+                class="pl-9 max-md:h-11"
+                autocapitalize="none"
+                autocomplete="off"
+                spellcheck="false"
+                :placeholder="t('plugins.searchPlaceholder')"
+              />
+            </div>
           </div>
-          <div class="relative">
-            <Label :for="`${id}-search`" class="sr-only">{{ t("plugins.search") }}</Label>
-            <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input
-              :id="`${id}-search`"
-              v-model="query"
-              type="search"
-              class="pl-8"
-              autocapitalize="none"
-              autocomplete="off"
-              spellcheck="false"
-              :placeholder="t('plugins.searchPlaceholder')"
-            />
-          </div>
-          <p v-if="matching.length === 0" class="text-sm text-muted-foreground">{{ t("plugins.noMatch", { query: query.trim() }) }}</p>
-          <ul v-else class="grid gap-2">
-            <li v-for="plugin in visible.items" :key="plugin.id" class="grid gap-2 rounded-lg border border-dashed p-3">
-              <div class="flex flex-wrap items-start justify-between gap-2">
-                <div class="grid min-w-0 flex-1 gap-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="font-mono text-sm font-medium wrap-anywhere">{{ plugin.name }}</span>
-                    <Badge variant="outline" class="text-muted-foreground">{{ plugin.marketplace }}</Badge>
-                  </div>
-                  <p v-if="plugin.description" class="text-xs text-muted-foreground wrap-anywhere">{{ plugin.description }}</p>
-                </div>
-                <Button size="sm" variant="outline" :disabled="busy" :aria-label="t('plugins.installOne', { name: plugin.id })" @click="install(plugin)">
-                  <CloudDownload />{{ t("plugins.install") }}
-                </Button>
-              </div>
-              <p v-if="plugin.duplicates.length" class="flex items-start gap-2 text-xs text-warning" role="note">
-                <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <p v-if="matching.length === 0" class="m-0 text-sm text-mute">{{ t("plugins.noMatch", { query: query.trim() }) }}</p>
+          <ul v-else class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3 p-0">
+            <li v-for="plugin in visible.items" :key="plugin.id" class="flex flex-col gap-2 rounded-[14px] bg-raise p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
+              <span class="flex items-center gap-2">
+                <span class="min-w-0 font-display text-sm leading-tight font-semibold wrap-anywhere">{{ plugin.name }}</span>
+                <span v-if="plugin.version" class="ml-auto font-mono text-[11px] text-faint">{{ plugin.version }}</span>
+              </span>
+              <span class="font-mono text-[11px] text-faint wrap-anywhere">{{ plugin.marketplace }}</span>
+              <span class="flex-1 text-[13px] leading-snug text-mute wrap-anywhere">{{ plugin.description }}</span>
+              <span v-if="plugin.duplicates.length" class="text-xs text-warn" role="note">
                 {{ t("plugins.duplicates", { skills: plugin.duplicates.join(", ") }, plugin.duplicates.length) }}
-              </p>
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                class="h-8 self-start max-md:h-11"
+                :disabled="busy"
+                :aria-label="t('plugins.installOne', { name: plugin.id })"
+                @click="install(plugin)"
+              >
+                {{ t("plugins.install") }}
+              </Button>
             </li>
           </ul>
           <ListPager :page="visible.page" :pages="visible.pages" @update:page="(next: number) => (page = next)" />
         </section>
-        <p v-else-if="config && config.marketplaces.length" class="text-xs text-muted-foreground">{{ t("plugins.noneAvailable") }}</p>
-      </CardContent>
-    </Card>
+        <p v-else-if="config && config.marketplaces.length" class="m-0 text-xs text-mute">{{ t("plugins.noneAvailable") }}</p>
+      </div>
+
+      <template #aside>
+        <SideCard :id="`${id}-marketplaces`" :title="t('plugins.marketplaces')">
+          <template #aside>
+            <LoaderCircle v-if="store.loading(proto)" class="size-4 animate-spin text-faint" aria-hidden="true" />
+          </template>
+          <p v-if="config && config.marketplaces.length === 0" class="m-0 text-[13px] text-mute">
+            {{ t(proto === null ? "plugins.noMarketplace" : "plugins.protoNoMarketplace") }}
+          </p>
+          <ul v-else-if="config" class="m-0 list-none p-0">
+            <li
+              v-for="(marketplace, index) in config.marketplaces"
+              :key="marketplace.name"
+              class="flex min-h-13 items-center gap-3 py-2"
+              :class="{ 'border-t border-line': index > 0 }"
+            >
+              <span class="flex min-w-0 flex-1 flex-col gap-1">
+                <span class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-medium wrap-anywhere">{{ marketplace.name }}</span>
+                  <Badge v-if="marketplace.ref" variant="outline" class="normal-case">{{ t("plugins.pinnedOn", { ref: marketplace.ref }) }}</Badge>
+                </span>
+                <span class="font-mono text-xs text-faint wrap-anywhere">{{ origin(marketplace) }}</span>
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="max-md:size-11"
+                :disabled="busy"
+                :aria-label="t('plugins.removeMarketplaceOne', { name: marketplace.name })"
+                @click="removingMarketplace = marketplace"
+              >
+                <X />
+              </Button>
+            </li>
+          </ul>
+          <form class="flex flex-col gap-3.5" @submit.prevent="addMarketplace">
+            <MonoLabel as="label" :for="`${id}-address`">{{ t("plugins.address") }}</MonoLabel>
+            <Input
+              :id="`${id}-address`"
+              v-model="address"
+              type="text"
+              inputmode="url"
+              autocapitalize="none"
+              autocomplete="off"
+              spellcheck="false"
+              class="max-md:h-11"
+              :placeholder="t('plugins.addressPlaceholder')"
+            />
+            <div class="flex gap-2">
+              <Label :for="`${id}-ref`" class="sr-only">{{ t("plugins.ref") }}</Label>
+              <Input
+                :id="`${id}-ref`"
+                v-model="pinned"
+                type="text"
+                autocapitalize="none"
+                autocomplete="off"
+                spellcheck="false"
+                class="min-w-0 flex-1 max-md:h-11"
+                :placeholder="t('plugins.refPlaceholder')"
+              />
+              <Button type="submit" variant="outline" class="max-md:h-11" :disabled="busy || address.trim() === ''">{{ t("plugins.addMarketplace") }}</Button>
+            </div>
+          </form>
+          <p class="m-0 text-xs leading-normal text-faint">{{ t("plugins.addressHint") }}</p>
+        </SideCard>
+      </template>
+    </TabColumns>
 
     <ConfirmDialog
       :open="removingMarketplace !== null"
@@ -278,5 +319,5 @@ onMounted(() => store.load(props.proto));
     >
       <template #icon><Trash2 /></template>
     </ConfirmDialog>
-  </div>
+  </TabSection>
 </template>

@@ -44,6 +44,12 @@ export const usePluginsStore = defineStore("plugins", () => {
     loadings.value[key] = false;
   }
 
+  /** Reads a level never read nor being read: the counts of a page, beside the panel that reads it itself. */
+  function ensure(proto: string | null) {
+    const key = levelKey(proto);
+    if (!(key in configs.value) && !loadings.value[key]) void load(proto);
+  }
+
   /** Adds a marketplace to a level, maybe pinned on a ref, then reads the level again. Tells whether it succeeded. */
   async function addMarketplace(proto: string | null, address: string, ref: string | null): Promise<boolean> {
     const succeeded = await actions.runOnPlugins({ action: "config-marketplace-add", proto, marketplace: marketplaceLabel(address, ref) }, { address, ref });
@@ -59,5 +65,5 @@ export const usePluginsStore = defineStore("plugins", () => {
     return succeeded;
   }
 
-  return { config, error, loading, load, addMarketplace, act };
+  return { config, error, loading, load, ensure, addMarketplace, act };
 });

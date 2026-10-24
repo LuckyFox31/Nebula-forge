@@ -6,7 +6,7 @@ import PluginsPanel from "@/components/configurations/PluginsPanel.vue";
 </script>
 
 <template>
-  <div class="grid gap-8">
+  <div class="flex flex-col gap-10">
     <McpPanel :proto="null" />
     <PluginsPanel :proto="null" />
   </div>

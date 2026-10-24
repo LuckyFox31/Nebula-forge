@@ -18,6 +18,7 @@ export const useMcpStore = defineStore("mcp", () => {
   // Absent until first read.
   const configs = ref<Record<string, McpConfig>>({});
   const errors = ref<Record<string, string>>({});
+  const loadings = ref<Record<string, boolean>>({});
   const actions = useActionsStore();
 
   /** The servers of a level; null until first read. */
@@ -31,12 +32,20 @@ export const useMcpStore = defineStore("mcp", () => {
 
   async function load(proto: string | null) {
     const key = levelKey(proto);
+    loadings.value[key] = true;
     try {
       configs.value[key] = (await api<{ mcp: McpConfig }>(mcpPath(proto))).mcp;
       errors.value[key] = "";
     } catch (caught) {
       errors.value[key] = errorMessage(caught);
     }
+    loadings.value[key] = false;
+  }
+
+  /** Reads a level never read nor being read: the counts of a page, beside the panel that reads it itself. */
+  function ensure(proto: string | null) {
+    const key = levelKey(proto);
+    if (!(key in configs.value) && !loadings.value[key]) void load(proto);
   }
 
   /**
@@ -55,5 +64,5 @@ export const useMcpStore = defineStore("mcp", () => {
     return actions.states[actionKey({ action, proto, service: null })]?.changed ? "changed" : "failed";
   }
 
-  return { config, error, load, change };
+  return { config, error, load, ensure, change };
 });

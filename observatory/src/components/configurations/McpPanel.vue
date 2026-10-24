@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { GitCommitHorizontal, Info, KeyRound, Pencil, Plus, RefreshCw, Server, Trash2, TriangleAlert } from "@lucide/vue";
+import { Lock, RefreshCw, Trash2, TriangleAlert } from "@lucide/vue";
 import { actionKey } from "../../../shared/activity";
 import { type McpServer, serverType, TOKEN_EXAMPLE } from "../../../shared/mcp";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import McpServerDialog from "@/components/configurations/McpServerDialog.vue";
+import SideCard from "@/components/proto-page/SideCard.vue";
+import TabColumns from "@/components/proto-page/TabColumns.vue";
+import TabSection from "@/components/proto-page/TabSection.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { tokenState } from "@/lib/configurations";
 import { useActionsStore } from "@/stores/actions";
 import { useMcpStore } from "@/stores/mcp";
 
-// The MCP servers of a level (ADR 0022): add, edit or remove one; its tokens are typed in its form and
+// The MCP servers of a level (ADR 0022, spec #195, mockup Config-mcp and Proto-mcp), section 01 of the tab
+// MCP & Plugins, with "Tokens stay apart" beside it: add, edit or remove one; its tokens are typed in its form and
 // never shown again, only whether each one is there, and "Token missing" when one has no value, as after
 // a restore. Global: in ~/.claude.json, for every session, the Pulsars included. Of a Proto: its
 // .mcp.json, never committed by Nebula. A session reads a change once restarted: each one concerned
@@ -63,84 +67,97 @@ function target(server: McpServer): string {
   return serverType(server.config) === "stdio" ? [command, ...args].join(" ") : (url ?? "");
 }
 
-/** Its tokens of Nebula, and how many have a value. */
-function tokenCount(server: McpServer) {
-  const tokens = server.variables.filter((variable) => variable.token);
-  return { total: tokens.length, present: tokens.filter((variable) => variable.present).length };
+/** On a Proto, the global servers: its session reads them too, edited on the page Configurations. */
+const globals = computed(() => (props.proto === null ? [] : (store.config(null)?.servers ?? [])));
+
+/** The tokens of a server as one chip: missing, n set, or none; the count of a set one. */
+function tokens(server: McpServer) {
+  const state = tokenState(server);
+  return { kind: state.kind, count: state.kind === "none" ? 0 : state.count };
 }
 
-onMounted(() => store.load(props.proto));
+onMounted(() => {
+  void store.load(props.proto);
+  if (props.proto !== null) store.ensure(null);
+});
 </script>
 
 <template>
-  <div class="grid gap-4">
-    <div class="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
-      <Info class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <div class="grid gap-1">
-        <p>{{ t(proto === null ? "mcp.everywhere" : "mcp.onProto") }}</p>
-        <p class="text-muted-foreground">{{ t("mcp.tokensApart", { example: TOKEN_EXAMPLE }) }}</p>
-        <p class="text-muted-foreground">{{ t(proto === null ? "mcp.tokensGlobal" : "mcp.tokensProto") }}</p>
-      </div>
-    </div>
+  <TabColumns>
+    <TabSection :id="`mcp-${proto ?? 'global'}`">
+      <template #title><span class="mr-3 eq-label align-middle" aria-hidden="true">01</span>{{ t("mcp.title") }}</template>
+      <template #meta>
+        <span v-if="config" class="normal-case tracking-normal wrap-anywhere max-md:hidden">{{ proto === null ? "~/.claude.json" : ".mcp.json" }}</span>
+      </template>
+      <template #action>
+        <Badge v-if="config && config.committed !== null && config.sha256 !== 'none'" :variant="config.committed ? 'outline' : 'warn'">
+          {{ t(config.committed ? "claudeConfig.committed" : "claudeConfig.notCommittedShort") }}
+        </Badge>
+        <Button class="max-md:h-11" :disabled="!config || config.error !== null" @click="add">{{ t("mcp.add") }}</Button>
+      </template>
 
-    <Card class="gap-2 py-4 card-elevated">
-      <CardHeader class="flex flex-wrap items-start justify-between gap-2">
-        <div class="grid gap-1">
-          <CardTitle class="flex items-center gap-2"><Server class="size-4" aria-hidden="true" />{{ t("mcp.title") }}</CardTitle>
-          <CardDescription v-if="config" class="break-all font-mono text-xs">{{ config.path }}</CardDescription>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Badge v-if="config && config.committed !== null && config.sha256 !== 'none'" variant="outline" class="gap-1" :class="config.committed ? 'text-muted-foreground' : 'border-warning/40 text-warning'">
-            <GitCommitHorizontal aria-hidden="true" />
-            {{ t(config.committed ? "claudeConfig.committed" : "claudeConfig.notCommitted") }}
-          </Badge>
-          <Button variant="outline" size="sm" @click="store.load(proto)"><RefreshCw />{{ t("common.refresh") }}</Button>
-          <Button size="sm" :disabled="!config || config.error !== null" @click="add"><Plus />{{ t("mcp.add") }}</Button>
-        </div>
-      </CardHeader>
-      <CardContent class="grid gap-3">
-        <p v-if="store.error(proto)" class="text-sm text-destructive" role="alert">{{ store.error(proto) }}</p>
-        <p v-if="config?.error" class="flex items-start gap-2 text-sm text-destructive" role="alert">
-          <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          {{ t("mcp.unreadable", { error: config.error }) }}
+      <p v-if="store.error(proto)" class="m-0 text-sm text-bad" role="alert">{{ store.error(proto) }}</p>
+      <p v-if="config?.error" class="m-0 flex items-start gap-2 text-sm text-bad" role="alert">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        {{ t("mcp.unreadable", { error: config.error }) }}
+      </p>
+      <div v-if="!config && !store.error(proto)" class="flex flex-col gap-2">
+        <Skeleton v-for="index in 2" :key="index" class="h-14 w-full" />
+      </div>
+      <template v-else-if="config">
+        <p v-if="config.servers.length === 0 && !config.error && globals.length === 0" class="m-0 border-y border-line py-4 text-sm text-mute">
+          {{ t(proto === null ? "mcp.empty" : "mcp.protoEmpty") }}
         </p>
-        <div v-if="!config && !store.error(proto)" class="grid gap-2">
-          <Skeleton v-for="index in 2" :key="index" class="h-16 w-full" />
-        </div>
-        <div v-else-if="config && config.servers.length === 0 && !config.error" class="grid justify-items-center gap-2 py-8 text-center">
-          <Server class="size-8 text-muted-foreground" aria-hidden="true" />
-          <p class="max-w-md text-sm text-muted-foreground">{{ t(proto === null ? "mcp.empty" : "mcp.protoEmpty") }}</p>
-        </div>
-        <ul v-else-if="config" class="grid gap-2">
-          <li v-for="server in config.servers" :key="server.name" class="flex flex-wrap items-start justify-between gap-2 rounded-lg border p-3">
-            <div class="grid min-w-0 flex-1 gap-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono text-sm font-medium wrap-anywhere">{{ server.name }}</span>
-                <Badge variant="secondary">{{ t(`mcp.types.${serverType(server.config)}`, serverType(server.config)) }}</Badge>
-                <Badge v-if="server.missing" variant="outline" class="gap-1 border-destructive/40 text-destructive" :title="t('mcp.missingHint')">
-                  <TriangleAlert aria-hidden="true" />
-                  {{ t("mcp.tokenMissing") }}
-                </Badge>
-                <Badge v-else-if="tokenCount(server).total" variant="outline" class="gap-1 text-muted-foreground">
-                  <KeyRound aria-hidden="true" />
-                  {{ t("mcp.tokensSet", { n: tokenCount(server).total }, tokenCount(server).total) }}
-                </Badge>
-              </div>
-              <p class="font-mono text-xs text-muted-foreground wrap-anywhere">{{ target(server) }}</p>
-              <p v-for="variable in server.variables.filter((entry) => !entry.present)" :key="variable.name" class="text-xs text-destructive">
+        <ul v-else class="m-0 list-none border-b border-line p-0">
+          <li v-for="server in config.servers" :key="server.name" class="flex min-h-15 flex-wrap items-center gap-x-4 gap-y-3 border-t border-line py-2.5">
+            <span class="flex min-w-0 flex-[1_1_260px] flex-col gap-1.5">
+              <span class="flex flex-wrap items-center gap-2">
+                <span class="font-display text-[15px] leading-none font-semibold wrap-anywhere">{{ server.name }}</span>
+                <Badge variant="outline">{{ t(`mcp.types.${serverType(server.config)}`, serverType(server.config)) }}</Badge>
+              </span>
+              <span v-if="!server.missing" class="truncate font-mono text-xs text-faint" :title="target(server)">{{ target(server) }}</span>
+              <span v-for="variable in server.variables.filter((entry) => !entry.present)" :key="variable.name" class="text-xs text-warn">
                 {{ t(variable.token ? "mcp.variableMissing" : "mcp.environmentMissing", { name: variable.name }) }}
-              </p>
-            </div>
-            <div class="flex gap-1">
-              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('mcp.editOne', { name: server.name })" :title="t('mcp.edit')" @click="edit(server)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" class="text-destructive hover:text-destructive" :disabled="busy" :aria-label="t('mcp.removeOne', { name: server.name })" @click="askRemove(server)"><Trash2 /></Button>
-            </div>
+              </span>
+            </span>
+            <Badge v-if="tokens(server).kind === 'missing'" variant="warn" :title="t('mcp.missingHint')">{{ t("mcp.tokenMissing") }}</Badge>
+            <Badge v-else-if="tokens(server).kind === 'set'" variant="ok">{{ t("mcp.tokensSet", { n: tokens(server).count }, tokens(server).count) }}</Badge>
+            <Badge v-else variant="outline">{{ t("mcp.noToken") }}</Badge>
+            <span class="flex items-center gap-1 max-md:ml-auto">
+              <Button
+                :variant="server.missing ? 'default' : 'outline'"
+                size="sm"
+                class="h-8 max-md:h-11"
+                :disabled="busy"
+                :aria-label="t('mcp.editOne', { name: server.name })"
+                @click="edit(server)"
+              >
+                {{ server.missing ? t("mcp.tokenType") : t("mcp.edit") }}
+              </Button>
+              <Button variant="ghost" size="icon" class="max-md:size-11" :disabled="busy" :aria-label="t('mcp.removeOne', { name: server.name })" @click="askRemove(server)">
+                <Trash2 />
+              </Button>
+            </span>
+          </li>
+          <!-- On a Proto, the global servers its session reads too, dimmed: edited on the page Configurations. -->
+          <li v-for="server in globals" :key="`global-${server.name}`" class="flex min-h-15 flex-wrap items-center gap-x-4 gap-y-3 border-t border-line py-2.5">
+            <span class="flex min-w-0 flex-[1_1_260px] flex-col gap-1.5">
+              <span class="font-display text-[15px] leading-none font-semibold text-mute wrap-anywhere">{{ server.name }}</span>
+              <span class="font-mono text-xs text-faint">{{ t("mcp.globalReach") }}</span>
+            </span>
+            <Badge variant="outline">{{ t("mcp.global") }}</Badge>
           </li>
         </ul>
-      </CardContent>
-    </Card>
+      </template>
+    </TabSection>
 
-    <p class="text-xs text-muted-foreground">{{ t("claudeConfig.restartHint") }}</p>
+    <template #aside>
+      <SideCard :id="`mcp-tokens-${proto ?? 'global'}`" :title="t('mcp.tokensApartTitle')">
+        <template #icon><Lock class="size-4.5 text-highlight" aria-hidden="true" /></template>
+        <p class="m-0 text-[13px] leading-relaxed text-mute">{{ t("mcp.tokensApart", { example: TOKEN_EXAMPLE }) }}</p>
+        <p class="m-0 text-[13px] leading-relaxed text-mute">{{ t(proto === null ? "mcp.tokensGlobal" : "mcp.tokensProto") }}</p>
+      </SideCard>
+    </template>
 
     <McpServerDialog v-model:open="editing" :proto="proto" :server="edited" />
 
@@ -154,11 +171,11 @@ onMounted(() => store.load(props.proto));
       @confirm="remove"
     >
       <template #icon><Trash2 /></template>
-      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+      <div v-if="changed" class="flex flex-wrap items-center gap-2 text-sm text-bad" role="alert">
         <TriangleAlert class="size-4" aria-hidden="true" />
         {{ t("mcp.changed") }}
         <Button type="button" variant="outline" size="sm" @click="store.load(proto)"><RefreshCw />{{ t("claudeConfig.reload") }}</Button>
       </div>
     </ConfirmDialog>
-  </div>
+  </TabColumns>
 </template>

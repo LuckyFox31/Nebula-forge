@@ -7791,12 +7791,17 @@ nor removed:
      "name": "mattpocock-skills",
      "marketplace": "mattpocock",
      "version": "1.3.0",
+     "available_version": "1.3.1",    the version its marketplace, as last cloned, offers (its
+                                       marketplace.json, else the plugin.json of the plugin in it); null
+                                       when unknown. Newer when it differs from version: claude plugin
+                                       update installs it
      "enabled": true,
      "skills": ["grilling", "tdd"],    the names of its Skills, sorted
      "duplicates": ["tdd"]}],          those also copied as Skills the sessions of the level see (nebula
                                        skill): Claude would show them twice
    "available": [{                     those of the marketplaces Claude knows, not installed at the level
      "id": "lint@acme", "name": "lint", "marketplace": "acme", "description": "Lints",
+     "version": "0.1.0",               as its marketplace offers it; null when unknown
      "skills": [], "duplicates": []}]}
 """
 
@@ -7883,6 +7888,36 @@ def declared_marketplaces(settings_path):
     return marketplaces
 
 
+def marketplace_versions(location):
+    """The version of each plugin of a marketplace, by name, as its clone on the server offers it: the version
+    its .claude-plugin/marketplace.json gives, else the one of the plugin.json of the plugin, when the plugin
+    lies in the marketplace. A plugin of unknown version is left out; nothing is fetched from GitHub, so a
+    version is as new as the last clone of the marketplace."""
+    if not location:
+        return {}
+    root = pathlib.Path(location)
+    try:
+        catalog = json.loads((root / ".claude-plugin/marketplace.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    entries = catalog.get("plugins") if isinstance(catalog, dict) else None
+    versions = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        version, source = entry.get("version"), entry.get("source")
+        if not isinstance(version, str) and isinstance(source, str):
+            folder = (root / source).resolve()
+            try:
+                manifest = json.loads((folder / ".claude-plugin/plugin.json").read_text()) if folder.is_relative_to(root.resolve()) else {}
+            except (OSError, ValueError):
+                manifest = {}
+            version = manifest.get("version") if isinstance(manifest, dict) else None
+        if isinstance(version, str) and version.strip():
+            versions[entry["name"]] = version.strip()
+    return versions
+
+
 def show_plugins(proto, config):
     path = plugin_settings(proto, config)
     folder = config_dir(proto, config)
@@ -7903,6 +7938,7 @@ def show_plugins(proto, config):
         print(json.dumps(shown, indent=2))
         return
     copied = copied_skills(proto, config)
+    versions = {name: marketplace_versions(location) for name, location in locations.items()}
 
     def described(identifier, extra):
         name, _, marketplace = identifier.partition("@")
@@ -7915,7 +7951,9 @@ def show_plugins(proto, config):
             continue
         skills = plugin_skills(plugin["installPath"]) if plugin.get("installPath") else []
         shown["plugins"].append(described(plugin["id"], {
-            "version": plugin.get("version"), "enabled": bool(plugin.get("enabled")),
+            "version": plugin.get("version"),
+            "available_version": versions.get(plugin["id"].partition("@")[2], {}).get(plugin["id"].partition("@")[0]),
+            "enabled": bool(plugin.get("enabled")),
             "skills": skills, "duplicates": sorted(copied.intersection(skills))}))
     installed = {plugin["id"] for plugin in shown["plugins"]}
     for plugin in listed.get("available", []):
@@ -7926,7 +7964,8 @@ def show_plugins(proto, config):
         location, source = locations.get(plugin.get("marketplaceName")), plugin.get("source")
         skills = plugin_skills(pathlib.Path(location) / source) if location and isinstance(source, str) else []
         shown["available"].append(described(identifier, {
-            "description": plugin.get("description", ""), "skills": skills,
+            "description": plugin.get("description", ""),
+            "version": versions.get(plugin.get("marketplaceName"), {}).get(identifier.partition("@")[0]), "skills": skills,
             "duplicates": sorted(copied.intersection(skills))}))
     shown["plugins"].sort(key=lambda plugin: plugin["id"])
     shown["available"].sort(key=lambda plugin: plugin["id"])

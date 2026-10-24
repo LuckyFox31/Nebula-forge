@@ -20,6 +20,11 @@ export interface InstalledPlugin {
   name: string;
   marketplace: string;
   version: string | null;
+  /**
+   * The version its marketplace offers, as last cloned on the server (its marketplace.json, else the plugin.json
+   * of the plugin); null when unknown. Newer when it differs from version: an update installs it.
+   */
+  available_version: string | null;
   enabled: boolean;
   /** The names of its Skills, sorted. */
   skills: string[];
@@ -33,6 +38,8 @@ export interface AvailablePlugin {
   name: string;
   marketplace: string;
   description: string;
+  /** As its marketplace offers it; null when unknown. */
+  version: string | null;
   skills: string[];
   duplicates: string[];
 }
@@ -64,4 +71,13 @@ export function pluginsPath(proto: string | null): string {
 /** What Activity notes of a marketplace that is added: its address, and the ref it is pinned on. */
 export function marketplaceLabel(address: string, ref: string | null): string {
   return ref ? `${address}#${ref}` : address;
+}
+
+/**
+ * The version an update would install, when its marketplace offers another one than the plugin has; null
+ * otherwise. Claude Code installs what the marketplace gives, so "another" is enough: no order of versions.
+ */
+export function newerVersion(plugin: Pick<InstalledPlugin, "version" | "available_version">): string | null {
+  const offered = plugin.available_version;
+  return offered !== null && offered !== plugin.version ? offered : null;
 }

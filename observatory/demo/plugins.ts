@@ -118,7 +118,8 @@ export function showPlugins(state: DemoState, proto: string | null): PluginConfi
       .map(([id, { enabled, version }]) => {
         const { name, marketplace, details } = offered(id);
         const skills = [...(details?.skills ?? [])].sort();
-        return { id, name, marketplace, version, enabled, skills, duplicates: duplicates(skills) };
+        // The version its marketplace offers, as the clone gives it: newer than the installed one for mattpocock-skills.
+        return { id, name, marketplace, version, available_version: details?.version ?? null, enabled, skills, duplicates: duplicates(skills) };
       }),
     available: Object.entries(known)
       .flatMap(([marketplace, { repository }]) =>
@@ -128,7 +129,7 @@ export function showPlugins(state: DemoState, proto: string | null): PluginConfi
       .sort((a, b) => a.id.localeCompare(b.id))
       .map(({ id, name, marketplace, details }) => {
         const skills = [...details.skills].sort();
-        return { id, name, marketplace, description: details.description, skills, duplicates: duplicates(skills) };
+        return { id, name, marketplace, description: details.description, version: details.version, skills, duplicates: duplicates(skills) };
       }),
   };
 }
@@ -185,6 +186,11 @@ export function changePlugin(state: DemoState, proto: string | null, verb: Plugi
     if (!plugin) throw new DemoError(`claude plugin ${verb} failed: ✘ Plugin "${id}" is not installed at ${scope} scope`);
     if (verb === "enable" || verb === "disable") plugin.enabled = verb === "enable";
     if (verb === "uninstall") delete installed[id];
+    if (verb === "update") {
+      // claude plugin update installs the version its marketplace offers.
+      const offered = showPlugins(state, proto).plugins.find((candidate) => candidate.id === id)?.available_version;
+      if (offered) plugin.version = offered;
+    }
   }
   const verbs: Record<PluginVerb, string> = { install: "Installed", enable: "Enabled", disable: "Disabled", update: "Updated", uninstall: "Uninstalled" };
   return done(`${verbs[verb]} the plugin ${id}`, proto);
