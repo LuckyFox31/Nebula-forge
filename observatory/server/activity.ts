@@ -60,15 +60,16 @@ export interface ActivityStore {
 
 /** The columns of an entry. */
 const COLUMNS =
-  "id, at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, result, error";
+  "id, at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, result, error, freed";
 
 /** An entry as the table holds it: its lists in JSON, each column an action has not null. */
-type Row = Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skills" | "source" | "mcp" | "plugin" | "marketplace" | "origin" | "reason" | "variable" | "chart" | "renamed"> & {
+type Row = Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skills" | "source" | "mcp" | "plugin" | "marketplace" | "origin" | "reason" | "variable" | "chart" | "renamed" | "freed"> & {
   origin: ActivityOrigin | null;
   reason: string | null;
   variable: string | null;
   chart: string | null;
   renamed: string | null;
+  freed: string | number | null;
   volumes: string | null;
   pulsar: string | null;
   guest: string | null;
@@ -81,7 +82,7 @@ type Row = Omit<ActivityEntry, "volumes" | "pulsar" | "guest" | "protos" | "skil
 };
 
 /** An entry as the interface reads it: each column absent when the action has none, as ActionTarget has it. */
-function entryOf({ volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, ...entry }: Row): ActivityEntry {
+function entryOf({ volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, freed, ...entry }: Row): ActivityEntry {
   return {
     ...entry,
     origin: origin ?? "observatory",
@@ -98,6 +99,7 @@ function entryOf({ volumes, pulsar, guest, protos, skills, source, mcp, plugin, 
     ...(variable === null ? {} : { variable }),
     ...(chart === null ? {} : { chart }),
     ...(renamed === null ? {} : { renamed }),
+    ...(freed === null ? {} : { freed: Number(freed) }),
   };
 }
 
@@ -160,14 +162,15 @@ export function openActivityStore(path: string): ActivityStore {
   // server of an action on one, the plugin or the marketplace of an action on one, who asked for it
   // (ActivityOrigin), the reason of a request for a Privileged Proto, the variable of the .env of an action on one,
   // never its value, and the Chart of an action on one, with its new name when renamed: the nebula CLI and the
-  // warden write in this journal too, these columns only, once the Observatory created them.
+  // warden write in this journal too, these columns only, once the Observatory created them. The bytes a clean of
+// Docker freed (freed), a number kept as text like the rest, are written by the Observatory alone.
   const columns = db.prepare("SELECT name FROM pragma_table_info('activity')").all() as { name: string }[];
-  for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source", "mcp", "plugin", "marketplace", "origin", "reason", "variable", "chart", "renamed"]) {
+  for (const column of ["volumes", "pulsar", "guest", "protos", "skills", "source", "mcp", "plugin", "marketplace", "origin", "reason", "variable", "chart", "renamed", "freed"]) {
     if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE activity ADD COLUMN ${column} TEXT`);
   }
 
   const insert = db.prepare(
-    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO activity (at, action, proto, service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, result, error, freed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
   const purge = db.prepare("DELETE FROM activity WHERE at < ?");
   const select = db.prepare(`SELECT ${COLUMNS} FROM activity ORDER BY at DESC, id DESC LIMIT ?`);
@@ -215,7 +218,8 @@ export function openActivityStore(path: string): ActivityStore {
       const variable = entry.variable ?? null;
       const chart = entry.chart ?? null;
       const renamed = entry.renamed ?? null;
-      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, entry.result, entry.error) as {
+      const freed = entry.freed ?? null;
+      const { id } = insert.get(entry.at, entry.action, entry.proto, entry.service, volumes, pulsar, guest, protos, skills, source, mcp, plugin, marketplace, origin, reason, variable, chart, renamed, entry.result, entry.error, freed) as {
         id: number;
       };
       return { id, ...entry, origin };

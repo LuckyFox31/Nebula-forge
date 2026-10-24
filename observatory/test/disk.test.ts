@@ -7,7 +7,8 @@ import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { ActivityEntry } from "../shared/activity.ts";
-import { estimate, installFakeNebula, volume } from "./fake-nebula.ts";
+import type { DiskUse } from "../shared/docker.ts";
+import { cleaned, estimate, installFakeNebula, volume } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
@@ -23,6 +24,9 @@ let activity: ActivityStore;
 let app: ReturnType<typeof createApp>;
 let savedEnv: NodeJS.ProcessEnv;
 let fake: ReturnType<typeof installFakeNebula>;
+/** The disk of the server the app reads, before and after a clean; reading it fails while null. */
+let disk: DiskUse | null;
+let clock: number;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "observatory-disk-"));
@@ -30,6 +34,8 @@ beforeEach(() => {
   fake = installFakeNebula(directory);
   store = openStore(join(directory, "observatory.db"));
   activity = openActivityStore(join(directory, "activity.db"));
+  disk = { used: 112_000_000_000, total: 240_000_000_000 };
+  clock = Date.parse("2026-10-23T21:43:00Z");
   app = createApp({
     store,
     activity,
@@ -37,6 +43,11 @@ beforeEach(() => {
     remoteAddress: () => "172.18.0.2",
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
+    now: () => clock,
+    disk: async () => {
+      if (disk === null) throw new Error("statfs failed");
+      return disk;
+    },
   });
 });
 
@@ -78,13 +89,21 @@ async function entries(session: Session) {
 }
 
 describe("cleaning Docker", () => {
-  it("gives the space a clean would free, from nebula docker clean --dry-run, without writing in Activity", async () => {
+  it("gives the space a clean would free, from nebula docker clean --dry-run, and the disk now, without writing in Activity", async () => {
     const session = await signIn();
     const response = await request("/api/docker/clean", { cookie: session.cookie });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ estimate: estimate() });
+    expect(await response.json()).toEqual({ estimate: estimate(), disk: { used: 112_000_000_000, total: 240_000_000_000 }, cleans: [] });
     expect(fake.calls()).toEqual(["docker clean --dry-run"]);
     expect(await entries(session)).toEqual([]);
+  });
+
+  it("still gives the estimate when the disk cannot be read", async () => {
+    const session = await signIn();
+    disk = null;
+    const response = await request("/api/docker/clean", { cookie: session.cookie });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ estimate: estimate(), disk: null });
   });
 
   it("needs a session to read the estimate", async () => {
@@ -107,15 +126,47 @@ describe("cleaning Docker", () => {
     expect(fake.calls()).toEqual([]);
   });
 
-  it("runs nebula docker clean, and writes it in Activity", async () => {
+  it("runs nebula docker clean, writes the bytes it freed in Activity, and gives the disk after", async () => {
     const session = await signIn();
-    const response = await post(session, "/api/docker/clean");
+    // What Docker freed shows on the disk once the clean ran.
+    fake.setDelay(0.05);
+    const pending = post(session, "/api/docker/clean");
+    disk = { used: 109_987_987_500, total: 240_000_000_000 };
+    const response = await pending;
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      entry: { action: "docker-clean", proto: null, service: null, result: "succeeded", error: null },
+      entry: { action: "docker-clean", proto: null, service: null, result: "succeeded", error: null, freed: 2_012_012_500 },
+      freed: 2_012_012_500,
+      disk: { used: 109_987_987_500, total: 240_000_000_000 },
     });
-    expect(fake.calls()).toEqual(["docker clean"]);
-    expect((await entries(session)).map((entry) => entry.action)).toEqual(["docker-clean"]);
+    expect(fake.calls()).toEqual(["docker clean --json"]);
+    expect(await entries(session)).toMatchObject([{ action: "docker-clean", result: "succeeded", freed: 2_012_012_500 }]);
+  });
+
+  it("lists the last cleans that succeeded, newest first, with the bytes each freed", async () => {
+    const session = await signIn();
+    for (const freed of [900_000_000, 4_800_000_000, 2_100_000_000, 5_300_000_000]) {
+      fake.setCleaned(cleaned({ freed }));
+      expect((await post(session, "/api/docker/clean")).status).toBe(200);
+      clock += 60_000;
+    }
+    fake.setFailure("could not remove the stopped containers: Cannot connect to the Docker daemon");
+    expect((await post(session, "/api/docker/clean")).status).toBe(502);
+    fake.setFailure("");
+    // An entry of a journal of before the column: a clean with no bytes.
+    activity.record({ at: clock - 10 * 24 * 60 * 60 * 1000, action: "docker-clean", proto: null, service: null, result: "succeeded", error: null });
+    const { cleans } = (await (await request("/api/docker/clean", { cookie: session.cookie })).json()) as { cleans: ActivityEntry[] };
+    expect(cleans.map((entry) => entry.freed)).toEqual([5_300_000_000, 2_100_000_000, 4_800_000_000]);
+    expect(cleans.every((entry) => entry.result === "succeeded")).toBe(true);
+  });
+
+  it("fails clearly when the clean prints no JSON, and writes the failure in Activity", async () => {
+    const session = await signIn();
+    fake.setCleaned("Removed the images no container uses");
+    const response = await post(session, "/api/docker/clean");
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: expect.stringMatching(/printed no JSON/), entry: { action: "docker-clean", result: "failed" } });
+    expect((await entries(session))[0]).not.toHaveProperty("freed");
   });
 
   it("gives the message of the CLI as is when the clean fails, and writes the failure in Activity", async () => {
@@ -138,7 +189,7 @@ describe("cleaning Docker", () => {
     ]);
     expect(clean.status).toBe(200);
     expect(deletion.status).toBe(409);
-    expect(fake.calls()).toEqual(["docker clean"]);
+    expect(fake.calls()).toEqual(["docker clean --json"]);
   });
 });
 

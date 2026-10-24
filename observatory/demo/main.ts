@@ -26,6 +26,7 @@ const PORT = 5173;
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 const directory = mkdtempSync(join(tmpdir(), "nebula-demo-"));
 const statePath = join(directory, "state.json");
@@ -48,6 +49,10 @@ const activity = openActivityStore(join(directory, "activity.db"));
 // Some past actions, failed ones among them, one asked from the CLI, so that Activity is not empty.
 const now = Date.now();
 const past = [
+  // The last cleans of Docker, with the bytes each freed: the page Clean up lists them.
+  { at: now - 26 * DAY, action: "docker-clean", proto: null, service: null, freed: 900_000_000, result: "succeeded", error: null },
+  { at: now - 12 * DAY, action: "docker-clean", proto: null, service: null, freed: 4_800_000_000, result: "succeeded", error: null },
+  { at: now - 27 * HOUR, action: "docker-clean", proto: null, service: null, freed: 2_100_000_000, result: "succeeded", error: null },
   { at: now - 26 * HOUR, action: "create", proto: "notes", service: null, result: "succeeded", error: null },
   // notes asked from its Claude session to become a Privileged Proto (the warden wrote it), and the owner approved it.
   { at: now - 25 * HOUR, action: "privileged-request", proto: "notes", service: null, origin: "session", reason: "its app runs the code of its users in containers of their own: Docker in Docker", result: "succeeded", error: null },
@@ -91,8 +96,9 @@ for (const entry of past) {
   });
 }
 
-const metrics = createDemoMetrics(() =>
-  readDemoState(statePath).protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name),
+const metrics = createDemoMetrics(
+  () => readDemoState(statePath).protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name),
+  () => readDemoState(statePath).freed ?? 0,
 );
 const app = createApp({
   store,
@@ -106,6 +112,8 @@ const app = createApp({
   timezone: DEMO_TIMEZONE,
   // No Cloudflare in the demo: the sync has nothing to start.
   guests: { file: guestsPath, ownerEmail: DEMO_OWNER, startSync: async () => {} },
+  // The disk of the demo, less what its cleans freed: before and after a clean.
+  disk: async () => metrics.disk(),
 });
 
 // The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:

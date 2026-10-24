@@ -1,6 +1,6 @@
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { CleanEstimate, CleanResult, Volume } from "../shared/docker.ts";
 import type { CliProto, PreviewProposal } from "../shared/protos.ts";
 import type { CliPulsar, PulseReport, PulseSummary } from "../shared/pulsars.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
@@ -16,7 +16,7 @@ import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, t
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
 // real one, with the exit status of FAKE_NEBULA_FAILS_STATUS (1 when empty), or with the error output of FAKE_NEBULA_RAW_FAILS as is, like argparse; or prints the
 // JSON of FAKE_NEBULA_PROTOS for proto list (the Protos and the Nursery), that of FAKE_NEBULA_PROPOSAL for proto expose --propose, that of FAKE_NEBULA_CLEAN for docker clean
-// --dry-run, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
+// --dry-run, that of FAKE_NEBULA_CLEANED for docker clean --json, that of FAKE_NEBULA_VOLUMES for volume list, that of FAKE_NEBULA_PULSARS for pulsar
 // list, that of FAKE_NEBULA_PULSES for pulse list, that of FAKE_NEBULA_REPORT for pulse show; writes
 // its input in FAKE_NEBULA_GUESTS for guests write, whatever it expects; prints the JSON of
 // FAKE_NEBULA_SKILLS for skill list, that of FAKE_NEBULA_SKILL_SOURCE for skill inspect, that of FAKE_NEBULA_CONFIG for
@@ -76,6 +76,8 @@ elif [ "$1 $2 $3" = "proto expose --propose" ]; then
   cat "$FAKE_NEBULA_PROPOSAL"
 elif [ "$1 $2 $3" = "docker clean --dry-run" ]; then
   cat "$FAKE_NEBULA_CLEAN"
+elif [ "$1 $2 $3" = "docker clean --json" ]; then
+  cat "$FAKE_NEBULA_CLEANED"
 elif [ "$1 $2" = "volume list" ]; then
   cat "$FAKE_NEBULA_VOLUMES"
 elif [ "$1 $2" = "pulsar list" ]; then
@@ -170,6 +172,11 @@ export function estimate(fields: Partial<CleanEstimate> = {}): CleanEstimate {
     total: 1_746_012_500,
     ...fields,
   };
+}
+
+/** The bytes a clean freed, as nebula docker clean --json gives them. */
+export function cleaned(fields: Partial<CleanResult> = {}): CleanResult {
+  return { images: 1_500_000_000, containers: 12_500, build_cache: 512_000_000, freed: 2_012_012_500, ...fields };
 }
 
 /** A volume as nebula volume list --json gives it. */
@@ -505,6 +512,7 @@ export function installFakeNebula(directory: string) {
     protos: join(directory, "protos.json"),
     proposal: join(directory, "proposal.json"),
     clean: join(directory, "clean.json"),
+    cleaned: join(directory, "cleaned.json"),
     volumes: join(directory, "volumes.json"),
     pulsars: join(directory, "pulsars.json"),
     pulses: join(directory, "pulses.json"),
@@ -546,6 +554,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_PROTOS = files.protos;
   process.env.FAKE_NEBULA_PROPOSAL = files.proposal;
   process.env.FAKE_NEBULA_CLEAN = files.clean;
+  process.env.FAKE_NEBULA_CLEANED = files.cleaned;
   process.env.FAKE_NEBULA_VOLUMES = files.volumes;
   process.env.FAKE_NEBULA_PULSARS = files.pulsars;
   process.env.FAKE_NEBULA_PULSES = files.pulses;
@@ -604,6 +613,10 @@ export function installFakeNebula(directory: string) {
     /** What docker clean --dry-run prints: its JSON, or any text. */
     setEstimate(estimate: CleanEstimate | string) {
       writeFileSync(files.clean, typeof estimate === "string" ? estimate : JSON.stringify(estimate));
+    },
+    /** What docker clean --json prints once it cleaned: its JSON, or any text. */
+    setCleaned(result: CleanResult | string) {
+      writeFileSync(files.cleaned, typeof result === "string" ? result : JSON.stringify(result));
     },
     setVolumes(volumes: Volume[]) {
       writeFileSync(files.volumes, JSON.stringify({ volumes }));
@@ -768,6 +781,7 @@ export function installFakeNebula(directory: string) {
   writeProtos();
   fake.setProposal(proposal());
   fake.setEstimate(estimate());
+  fake.setCleaned(cleaned());
   fake.setVolumes([volume()]);
   fake.setPulsars([pulsar()]);
   fake.setPulses([pulse()]);

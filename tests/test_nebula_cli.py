@@ -355,8 +355,10 @@ case "$1 $2" in
       echo "$FAKE_DOCKER_RM_FAILS" >&2
       exit 1
     fi
-    case "$2" in
-      prune) echo "Total reclaimed space: 1.5GB" ;;
+    case "$1 $2" in
+      "image prune") printf 'Deleted Images:\nuntagged: shop-web:latest\n\nTotal reclaimed space: 1.5GB\n' ;;
+      "container prune") printf 'Deleted Containers:\n4f9c1e0b7a2d\n\nTotal reclaimed space: 12.5kB\n' ;;
+      "builder prune") printf 'ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\nq1w2e3\ttrue\t512MB\t2 days ago\nTotal:\t512MB\n' ;;
     esac
     exit 0 ;;
 esac
@@ -4094,8 +4096,21 @@ class NebulaCliTest(unittest.TestCase):
             "docker container prune --force",
             "docker builder prune --all --force",
         ])
-        self.assertIn("1.5GB", result.stdout)
+        self.assertIn("1.5 GB", result.stdout)
+        self.assertIn("Freed 2.0 GB in all", result.stdout)
         self.assertIn("No volume was touched", result.stdout)
+
+    def test_gives_in_json_the_bytes_docker_truly_freed(self):
+        result = self.nebula("docker", "clean", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # As each prune says it: "Total reclaimed space" of the images and the containers, "Total" of the build cache.
+        self.assertEqual(json.loads(result.stdout), {
+            "images": 1_500_000_000,
+            "containers": 12_500,
+            "build_cache": 512_000_000,
+            "freed": 2_012_012_500,
+        })
+        self.assertEqual(len(self.docker_calls()), 3)
 
     def test_gives_the_message_of_docker_when_a_clean_fails(self):
         failure = "Cannot connect to the Docker daemon"

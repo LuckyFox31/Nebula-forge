@@ -1,5 +1,6 @@
 import type { Metrics } from "../server/metrics.ts";
 import { openMetricsStore } from "../server/metrics-store.ts";
+import type { DiskUse } from "../shared/docker.ts";
 import type { ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
 
 // The metrics of the demo mode: values that move, a sample every few seconds, and a history of 7
@@ -51,16 +52,19 @@ function protos(at: number, running: string[], jitter: number): ProtoMetrics[] {
     });
 }
 
-function sample(at: number, running: string[]): Sample {
+/** A sample, the disk less what the cleans of the demo freed (freed). */
+function sample(at: number, running: string[], freed = 0): Sample {
   const jitter = Math.random() * 2 - 1;
-  return { at, server: server(at, jitter), protos: protos(at, running, jitter), error: null };
+  const metrics = server(at, jitter);
+  return { at, server: { ...metrics, diskUsed: Math.max(0, metrics.diskUsed - freed) }, protos: protos(at, running, jitter), error: null };
 }
 
 /**
  * The metrics of the demo: the Protos that run are read from the state of the demo at each sample,
- * so that a Proto started from the Observatory shows in the charts.
+ * so that a Proto started from the Observatory shows in the charts, and the bytes its cleans freed
+ * (freed) are taken off its disk, which disk() reads at once for the page Clean up.
  */
-export function createDemoMetrics(running: () => string[], intervalMs = 5000): Metrics & { stop(): void } {
+export function createDemoMetrics(running: () => string[], freed: () => number = () => 0, intervalMs = 5000): Metrics & { stop(): void; disk(): DiskUse } {
   const store = openMetricsStore(":memory:");
   const now = Date.now();
   const already = running();
@@ -69,7 +73,7 @@ export function createDemoMetrics(running: () => string[], intervalMs = 5000): M
   let last = sample(now, already);
   store.record(last);
   const timer = setInterval(() => {
-    last = sample(Date.now(), running());
+    last = sample(Date.now(), running(), freed());
     store.record(last);
     for (const listener of listeners) listener(last);
   }, intervalMs);
@@ -81,6 +85,10 @@ export function createDemoMetrics(running: () => string[], intervalMs = 5000): M
       return () => listeners.delete(listener);
     },
     history: (range) => store.history(range, Date.now()),
+    disk() {
+      const { diskUsed, diskTotal } = server(Date.now(), 0);
+      return { used: Math.max(0, diskUsed - freed()), total: diskTotal };
+    },
     stop() {
       clearInterval(timer);
       store.close();
