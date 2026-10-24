@@ -13,7 +13,10 @@ import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsOverview, PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
-import { INBOX_KINDS, readInbox } from "../src/lib/sky.ts";
+import { INBOX_KINDS, readHeadline, readInbox, SKY_STATES } from "../src/lib/sky.ts";
+import { demoWeather } from "../src/lib/demo-weather.ts";
+import { createDemoMetrics } from "../demo/metrics.ts";
+import type { Sample } from "../shared/metrics.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
@@ -145,6 +148,23 @@ describe("demo nebula CLI", () => {
     const failing = inbox.find((item) => item.kind === "pulsar-failing");
     expect(failing).toMatchObject({ proto: "atlas", pulsar: "health-check", failures: 3 });
     expect((failing as unknown as { last: { status: string } }).last.status).toBe("failure");
+  });
+
+  it("gives every weather of the headline through the switch of the demo, from its own data and samples", async () => {
+    const { protos } = await json<ProtosState>("/api/protos");
+    const pulsars = await json<PulsarsOverview>("/api/pulsars");
+    const { guests } = await json<GuestsView>("/api/guests");
+    const metrics = createDemoMetrics(() => protos.filter((proto) => proto.status !== "stopped").map((proto) => proto.name), 60_000);
+    const seen: { sample: Sample | null } = { sample: null };
+    const unsubscribe = metrics.subscribe((sent) => (seen.sample = sent));
+    unsubscribe();
+    metrics.stop();
+    // The server of the demo booted 12 days before it started.
+    expect(seen.sample?.uptime).toBeGreaterThan(12 * 86_400);
+    const snapshot = { now: Date.now(), sample: seen.sample, protos, pulsars, guests };
+    // The demo data break atlas: turbulence, until the switch changes the weather.
+    expect(readHeadline(snapshot)?.state).toBe("turbulence");
+    for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);
   });
 
   it("gives the report of a Pulse", async () => {

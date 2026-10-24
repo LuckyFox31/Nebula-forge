@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Guest } from "../shared/guests.ts";
 import type { Proto, ProtoMemory } from "../shared/protos.ts";
 import type { PulsarsOverview, PulseStatus, PulseSummary, RecentPulsar } from "../shared/pulsars.ts";
-import { failureStreak, readInbox, readSky, type SkySnapshot } from "../src/lib/sky.ts";
+import type { Sample, ServerMetrics } from "../shared/metrics.ts";
+import { failureStreak, nextPulse, readHeadline, readInbox, readSky, SKY_STATES, type SkySnapshot, type SkyState } from "../src/lib/sky.ts";
 
 // The Inbox of the sky (spec #195): each kind of item, their order, the thresholds, and an item that
-// leaves with its cause. The snapshots are built by hand: the module reads nothing else.
+// leaves with its cause. Then the headline (#201): a snapshot for each state, their order of gravity
+// when situations add up, the thresholds just below and just above. The snapshots are built by hand:
+// the module reads nothing else.
 
 const NOW = Date.parse("2026-10-24T21:42:00Z");
 const MINUTE = 60_000;
@@ -85,7 +88,7 @@ describe("Inbox", () => {
   it("is empty when nothing waits, and while nothing is read yet", () => {
     expect(readInbox(snapshot({ protos: [proto("shop")] }))).toEqual([]);
     expect(readInbox(snapshot({ protos: null, pulsars: null, guests: null }))).toEqual([]);
-    expect(readSky(snapshot())).toEqual({ inbox: [] });
+    expect(readSky(snapshot()).inbox).toEqual([]);
   });
 
   it("lists a request for a Privileged Proto, with its reason, its origin and since when", () => {
@@ -197,5 +200,262 @@ describe("Inbox", () => {
     const guest: Guest = { email: "dan@agency.example", protos: ["first-light"], expiresAt: new Date(NOW + MINUTE).toISOString() };
     expect(readInbox(snapshot({ guests: [guest] }))).toEqual([]);
     expect(kinds(snapshot({ guests: [guest], now: NOW + 2 * MINUTE }))).toEqual(["guest-lost:dan@agency.example"]);
+  });
+});
+
+const GB = 1e9;
+
+/** A server of 8 cores, 16 GB and 240 GB, quiet unless told otherwise. */
+function server(fields: Partial<ServerMetrics> = {}): ServerMetrics {
+  return {
+    cpu: 0.2,
+    memoryUsed: 7 * GB,
+    memoryTotal: 16 * GB,
+    diskUsed: 90 * GB,
+    diskTotal: 240 * GB,
+    networkReceived: 1e6,
+    networkSent: 2e5,
+    ...fields,
+  };
+}
+
+function sample(fields: Partial<Sample> = {}): Sample {
+  return { at: NOW - 30_000, server: server(), protos: [], error: null, uptime: 12 * 86_400, ...fields };
+}
+
+/** A calm Nebula: a fresh sample, two Protos that run, nothing waiting. */
+function calm(fields: Partial<SkySnapshot> = {}): SkySnapshot {
+  return snapshot({ sample: sample(), protos: [proto("shop"), proto("blog")], ...fields });
+}
+
+const state = (shot: SkySnapshot) => readHeadline(shot)?.state ?? null;
+
+/**
+ * Every cause at once, but those of the states given: the most serious left must win. Dawn (no Proto)
+ * and night (none running) cannot hold with a broken Proto: the Protos of the snapshot are the cause of
+ * the most serious of the three that is left. The Inbox waits on a Guest, which needs no Proto.
+ */
+function everything(without: SkyState[] = []): SkySnapshot {
+  const has = (sky: SkyState) => !without.includes(sky);
+  const memoryUsed = has("heavy") ? 0.9 * 16 * GB : 7 * GB;
+  const diskUsed = has("storm") ? 0.97 * 240 * GB : 90 * GB;
+  const broken = proto("atlas", {
+    status: "partial",
+    services: [
+      { name: "api", state: "running", health: null },
+      { name: "tiles", state: "exited", health: null },
+    ],
+  });
+  const asleep = proto("atlas", { status: "stopped", services: [{ name: "api", state: "exited", health: null }] });
+  return snapshot({
+    sample: has("signal-lost") ? sample({ error: "Cannot connect to the Docker daemon" }) : sample({ server: server({ memoryUsed, diskUsed }) }),
+    protos: has("turbulence") ? [broken] : has("dawn") ? [] : has("night") ? [asleep] : [proto("atlas")],
+    pulsars: pulsars([], has("on-hold")),
+    guests: has("calm") ? [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }] : [],
+  });
+}
+
+describe("headline", () => {
+  it("gives each state from a snapshot of its own", () => {
+    const request = { reason: "host network", origin: "session" as const, at: "2026-10-24T21:00:00Z" };
+    expect(readHeadline(calm({ sample: sample({ at: NOW - 11 * MINUTE }) }))).toEqual({
+      state: "signal-lost",
+      cause: "silent",
+      last: NOW - 11 * MINUTE,
+      error: null,
+    });
+    expect(readHeadline(calm({ sample: sample({ server: server({ diskUsed: 230.4 * GB }) }) }))).toEqual({
+      state: "storm",
+      fact: { metric: "disk", share: (230.4 * GB) / (240 * GB), used: 230.4 * GB, total: 240 * GB, top: null },
+    });
+    expect(
+      readHeadline(
+        calm({
+          protos: [
+            proto("atlas", {
+              status: "partial",
+              services: [
+                { name: "api", state: "running", health: "unhealthy" },
+                { name: "tiles", state: "exited", health: null },
+                { name: "db", state: "running", health: "healthy" },
+              ],
+            }),
+            proto("shop"),
+          ],
+        }),
+      ),
+    ).toEqual({ state: "turbulence", fact: { proto: "atlas", services: ["api", "tiles"], kills: 0, others: 0 } });
+    expect(
+      readHeadline(
+        calm({
+          sample: sample({
+            server: server({ memoryUsed: 14.56 * GB }),
+            protos: [
+              { name: "shop", cpu: 0.05, memory: 1.5 * GB },
+              { name: "atlas", cpu: 0.02, memory: 6.2 * GB },
+            ],
+          }),
+        }),
+      ),
+    ).toEqual({
+      state: "heavy",
+      cause: "metric",
+      fact: { metric: "memory", share: (14.56 * GB) / (16 * GB), used: 14.56 * GB, total: 16 * GB, top: { proto: "atlas", share: (6.2 * GB) / (16 * GB), used: 6.2 * GB } },
+    });
+    expect(readHeadline(calm({ protos: [proto("notes", { memory: memory({ used: 1.84 * GIB }) })] }))).toEqual({
+      state: "heavy",
+      cause: "proto",
+      proto: "notes",
+      used: 1.84 * GIB,
+      limit: 2 * GIB,
+    });
+    expect(
+      readHeadline(
+        calm({
+          protos: [proto("atlas", { privileged_request: request }), proto("shop", { privileged_request: request })],
+          guests: [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }],
+        }),
+      ),
+    ).toEqual({
+      state: "calm",
+      count: 3,
+      kinds: [
+        { kind: "privilege-request", count: 2 },
+        { kind: "guest-lost", count: 1 },
+      ],
+    });
+    const skipped = (minutesAgo: number) => pulse("skipped", minutesAgo);
+    expect(
+      readHeadline(
+        calm({
+          pulsars: pulsars(
+            [
+              pulsar([skipped(10), skipped(70), pulse("success", 130), skipped(190)]),
+              pulsar([skipped(40), pulse("failure", 100)], { name: "nightly" }),
+            ],
+            true,
+          ),
+        }),
+      ),
+    ).toEqual({ state: "on-hold", skipped: 3, since: NOW - 70 * MINUTE });
+    expect(readHeadline(calm({ pulsars: pulsars([], true) }))).toEqual({ state: "on-hold", skipped: 0, since: null });
+    expect(readHeadline(calm({ protos: [] }))).toEqual({ state: "dawn" });
+    expect(
+      readHeadline(
+        calm({
+          protos: [
+            proto("shop", { status: "stopped", services: [{ name: "web", state: "exited", health: null }] }),
+            proto("blog", { status: "stopped" }),
+          ],
+        }),
+      ),
+    ).toEqual({ state: "night", protos: 2 });
+    expect(readHeadline(calm({ protos: [proto("shop"), proto("blog", { status: "stopped" })] }))).toEqual({
+      state: "clear",
+      running: 1,
+      total: 2,
+    });
+  });
+
+  it("gives the most serious state when situations add up", () => {
+    // Remove the causes one by one, from the most serious: each time the next state takes the headline.
+    const order: SkyState[] = [];
+    for (const [index] of SKY_STATES.entries()) order.push(state(everything(SKY_STATES.slice(0, index) as unknown as SkyState[]))!);
+    expect(order).toEqual([...SKY_STATES]);
+  });
+
+  it("tells a lost signal after more than 3 minutes without a sample, not at 3", () => {
+    expect(state(calm({ sample: sample({ at: NOW - 3 * MINUTE }) }))).toBe("clear");
+    expect(state(calm({ sample: sample({ at: NOW - 3 * MINUTE - 1 }) }))).toBe("signal-lost");
+  });
+
+  it("tells a lost signal when Docker fails, however fresh the sample", () => {
+    expect(readHeadline(calm({ sample: sample({ at: NOW, error: "Cannot connect to the Docker daemon" }) }))).toEqual({
+      state: "signal-lost",
+      cause: "docker",
+      last: NOW,
+      error: "Cannot connect to the Docker daemon",
+    });
+  });
+
+  it("is not a lost signal without any sample yet: a fresh server is still collecting", () => {
+    expect(state(calm({ sample: null }))).toBe("clear");
+  });
+
+  it("tells heavy weather from 85 % of a metric on, a storm from 95 %, not just below", () => {
+    const at = (fields: Partial<ServerMetrics>) => state(calm({ sample: sample({ server: server(fields) }) }));
+    expect(at({ cpu: 0.8499 })).toBe("clear");
+    expect(at({ cpu: 0.85 })).toBe("heavy");
+    expect(at({ cpu: 0.9499 })).toBe("heavy");
+    expect(at({ cpu: 0.95 })).toBe("storm");
+    expect(at({ memoryUsed: 0.8499 * 16 * GB })).toBe("clear");
+    expect(at({ memoryUsed: 0.85 * 16 * GB })).toBe("heavy");
+    expect(at({ memoryUsed: 0.95 * 16 * GB })).toBe("storm");
+    expect(at({ diskUsed: 0.8499 * 240 * GB })).toBe("clear");
+    expect(at({ diskUsed: 0.85 * 240 * GB })).toBe("heavy");
+    expect(at({ diskUsed: 0.9499 * 240 * GB })).toBe("heavy");
+    expect(at({ diskUsed: 0.95 * 240 * GB })).toBe("storm");
+    // The network has no ceiling: it never makes the weather.
+    expect(at({ networkReceived: 1e12 })).toBe("clear");
+  });
+
+  it("tells heavy weather from 90 % of the ceiling of a Proto on, not just below", () => {
+    const at = (used: number) => state(calm({ protos: [proto("notes", { memory: memory({ used, limit: 2 * GIB }) })] }));
+    expect(at(0.9 * 2 * GIB - 1)).toBe("clear");
+    expect(at(0.9 * 2 * GIB)).toBe("heavy");
+  });
+
+  it("tells turbulence for a container its ceiling killed, and counts the other broken Protos", () => {
+    expect(
+      readHeadline(
+        calm({
+          protos: [
+            proto("atlas", { memory: memory({ oom_kills: 3 }) }),
+            proto("shop", { status: "partial", services: [{ name: "worker", state: "restarting", health: null }] }),
+          ],
+        }),
+      ),
+    ).toEqual({ state: "turbulence", fact: { proto: "shop", services: ["worker"], kills: 0, others: 1 } });
+  });
+
+  it("does not tell turbulence for a Proto stopped on purpose, nor a service never started", () => {
+    expect(
+      state(
+        calm({
+          protos: [
+            proto("shop"),
+            proto("blog", { status: "stopped", services: [{ name: "web", state: "exited", health: null }] }),
+            proto("notes", { status: "partial", services: [{ name: "web", state: "running", health: null }, { name: "seed", state: "created", health: null }] }),
+          ],
+        }),
+      ),
+    ).toBe("clear");
+  });
+
+  it("waits for the Protos before telling a state that needs them", () => {
+    expect(readHeadline(calm({ protos: null }))).toBeNull();
+    // What the sample alone tells does not wait.
+    expect(state(calm({ protos: null, sample: sample({ error: "docker: not found" }) }))).toBe("signal-lost");
+    expect(state(calm({ protos: null, sample: sample({ server: server({ cpu: 0.99 }) }) }))).toBe("storm");
+  });
+
+  it("tells dawn without a Proto, night with Protos none of which runs", () => {
+    expect(state(calm({ protos: [] }))).toBe("dawn");
+    expect(state(calm({ protos: [proto("shop", { status: "stopped" })] }))).toBe("night");
+    expect(state(calm({ protos: [proto("shop", { status: "stopped" }), proto("blog", { status: "partial" })] }))).toBe("clear");
+  });
+
+  it("tells the next Pulse of every Proto, none while paused", () => {
+    const soon = pulsar([], { name: "health", next: "2026-10-24T22:00:00Z" });
+    const later = pulsar([], { proto: "shop", name: "nightly", next: "2026-10-25T03:00:00Z" });
+    const never = pulsar([], { name: "once", next: null });
+    expect(nextPulse(pulsars([later, never, soon]))).toEqual({ proto: "atlas", pulsar: "health", at: Date.parse("2026-10-24T22:00:00Z") });
+    expect(nextPulse(pulsars([later, soon], true))).toBeNull();
+    expect(nextPulse(pulsars([never]))).toBeNull();
+    expect(nextPulse(null)).toBeNull();
+  });
+
+  it("is read by readSky beside the Inbox", () => {
+    expect(readSky(calm({ protos: [] }))).toEqual({ inbox: [], headline: { state: "dawn" } });
   });
 });

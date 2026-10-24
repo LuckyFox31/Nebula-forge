@@ -52,11 +52,20 @@ function protos(at: number, running: string[], jitter: number): ProtoMetrics[] {
     });
 }
 
+/** When the server of the demo booted: 12 days before the demo started, as in the mockup. */
+const BOOTED = Date.now() - 12 * DAY - 5 * 60 * MINUTE;
+
 /** A sample, the disk less what the cleans of the demo freed (freed). */
 function sample(at: number, running: string[], freed = 0): Sample {
   const jitter = Math.random() * 2 - 1;
   const metrics = server(at, jitter);
-  return { at, server: { ...metrics, diskUsed: Math.max(0, metrics.diskUsed - freed) }, protos: protos(at, running, jitter), error: null };
+  return {
+    at,
+    server: { ...metrics, diskUsed: Math.max(0, metrics.diskUsed - freed) },
+    protos: protos(at, running, jitter),
+    error: null,
+    uptime: Math.max(0, (at - BOOTED) / 1000),
+  };
 }
 
 /**

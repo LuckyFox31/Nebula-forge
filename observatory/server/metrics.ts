@@ -72,11 +72,12 @@ export function createSampler({
 
   async function sample(): Promise<Sample | null> {
     const at = now();
-    const [cpu, memory, network, disk] = await Promise.all([
+    const [cpu, memory, network, disk, uptime] = await Promise.all([
       readCpu(procDir),
       readMemory(procDir),
       readNetwork(procDir),
       readDisk(diskPath),
+      readUptime(procDir),
     ]);
     const counters = { at, cpuBusy: cpu.busy, cpuTotal: cpu.total, received: network.received, sent: network.sent };
     const before = previous;
@@ -96,7 +97,7 @@ export function createSampler({
       networkReceived: rate(counters.received, before.received),
       networkSent: rate(counters.sent, before.sent),
     };
-    const result: Sample = { at, server, ...protos };
+    const result: Sample = { at, server, ...protos, uptime };
     store.record(result);
     last = result;
     for (const listener of listeners) listener(result);
@@ -145,6 +146,19 @@ async function readCpu(procDir: string) {
   const idle = fields[3]! + fields[4]!;
   const cores = lines.filter((line) => /^cpu\d+\s/.test(line)).length;
   return { busy: total - idle, total, cores: Math.max(cores, 1) };
+}
+
+/**
+ * How long the server has been running, in seconds: the first field of /proc/uptime. The headline of the
+ * overview tells it; null when the kernel does not answer, which never stops a sample.
+ */
+async function readUptime(procDir: string): Promise<number | null> {
+  try {
+    const seconds = Number((await readFile(join(procDir, "uptime"), "utf8")).trim().split(/\s+/)[0]);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  } catch {
+    return null;
+  }
 }
 
 /** In bytes: /proc/meminfo counts kB, which are KiB. */

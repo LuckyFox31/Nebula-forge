@@ -45,6 +45,11 @@ function setMemory(totalKiB: number, availableKiB: number) {
   );
 }
 
+/** Seconds since the boot, then the idle time of all the cores, as /proc/uptime writes them. */
+function setUptime(seconds: number) {
+  writeFileSync(join(proc, "uptime"), `${seconds.toFixed(2)} ${(seconds * 1.7).toFixed(2)}\n`);
+}
+
 /** Bytes received and sent by each interface. */
 function setNetwork(interfaces: Record<string, [number, number]>) {
   const lines = Object.entries(interfaces).map(
@@ -110,6 +115,7 @@ esac
   writeFileSync(join(directory, "docker-fails"), "");
   setCpu(1000, 3000);
   setMemory(8 * 1024 * 1024, 6 * 1024 * 1024);
+  setUptime(12 * 24 * 3600 + 42.5);
   setNetwork({ lo: [500, 500], eth0: [1_000_000, 200_000] });
   setContainers("", "");
   clock = Date.UTC(2026, 9, 1, 12);
@@ -217,6 +223,21 @@ describe("sampling of the server", () => {
     expect(sample.server.diskTotal).toBeGreaterThan(0);
     expect(sample.server.diskUsed).toBeGreaterThan(0);
     expect(sample.server.diskUsed).toBeLessThanOrEqual(sample.server.diskTotal);
+  });
+
+  it("reads how long the server has been running from /proc/uptime", async () => {
+    await sampler.sample();
+    clock += MINUTE;
+    setUptime(12 * 24 * 3600 + 102.5);
+    const sample = (await sampler.sample())!;
+    expect(sample.uptime).toBe(12 * 24 * 3600 + 102.5);
+  });
+
+  it("still samples without /proc/uptime, the uptime unknown", async () => {
+    rmSync(join(proc, "uptime"));
+    const sample = await sampleTwice();
+    expect(sample.uptime).toBeNull();
+    expect(sample.server.memoryTotal).toBe(8 * GiB);
   });
 
   it("counts neither loopback nor the interfaces of Docker and WireGuard, which repeat the traffic of the others", async () => {
@@ -337,6 +358,24 @@ describe("history of the metrics", () => {
     expect(times("proto_samples")).toEqual([old + 7 * DAY, old + 7 * DAY + MINUTE]);
     db.close();
   });
+
+  it("opens a database of before the uptime: its last sample has none, the next ones do", async () => {
+    const path = join(directory, "before.db");
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE server_samples (at INTEGER PRIMARY KEY, cpu REAL NOT NULL, memory_used INTEGER NOT NULL,
+        memory_total INTEGER NOT NULL, disk_used INTEGER NOT NULL, disk_total INTEGER NOT NULL,
+        network_received REAL NOT NULL, network_sent REAL NOT NULL);
+      INSERT INTO server_samples VALUES (${clock}, 0.5, 1, 2, 3, 4, 5, 6);
+    `);
+    db.close();
+    const before = openMetricsStore(path);
+    expect(before.latest()).toMatchObject({ at: clock, uptime: null });
+    const server = { cpu: 0.1, memoryUsed: 1, memoryTotal: 2, diskUsed: 3, diskTotal: 4, networkReceived: 5, networkSent: 6 };
+    before.record({ at: clock + MINUTE, server, protos: [], error: null, uptime: 3600 });
+    expect(before.latest()).toMatchObject({ at: clock + MINUTE, uptime: 3600 });
+    before.close();
+  });
 });
 
 describe("live metrics", () => {
@@ -355,7 +394,7 @@ describe("live metrics", () => {
 
     const first = (await stream.next()) as { event: string; data: Sample };
     expect(first.event).toBe("sample");
-    expect(first.data).toMatchObject({ at: clock, protos: [{ name: "shop", memory: 200 * MiB }], error: null });
+    expect(first.data).toMatchObject({ at: clock, protos: [{ name: "shop", memory: 200 * MiB }], error: null, uptime: 12 * 24 * 3600 + 42.5 });
 
     clock += MINUTE;
     setMemory(8 * 1024 * 1024, 4 * 1024 * 1024);
@@ -392,7 +431,7 @@ describe("live metrics", () => {
     const stream = events(await request("/api/metrics/events", { cookie }));
     expect(await stream.next()).toMatchObject({
       event: "sample",
-      data: { at: clock, server: { memoryUsed: 2 * GiB }, protos: [{ name: "shop", memory: 200 * MiB }] },
+      data: { at: clock, server: { memoryUsed: 2 * GiB }, protos: [{ name: "shop", memory: 200 * MiB }], uptime: 12 * 24 * 3600 + 42.5 },
     });
     await stream.close();
   });

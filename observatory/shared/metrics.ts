@@ -29,6 +29,11 @@ export interface Sample {
   protos: ProtoMetrics[];
   /** Why Docker could not tell what the Protos use; null when it did. */
   error: string | null;
+  /**
+   * How long the server had been running at this time, in seconds, as the kernel counts it (/proc/uptime);
+   * null when it could not be read, and for a sample stored before the Observatory knew it.
+   */
+  uptime: number | null;
 }
 
 /** How far back the history goes. */

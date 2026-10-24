@@ -37,7 +37,8 @@ export function openMetricsStore(path: string): MetricsStore {
       disk_used INTEGER NOT NULL,
       disk_total INTEGER NOT NULL,
       network_received REAL NOT NULL,
-      network_sent REAL NOT NULL
+      network_sent REAL NOT NULL,
+      uptime REAL
     );
     CREATE TABLE IF NOT EXISTS proto_samples (
       at INTEGER NOT NULL,
@@ -47,11 +48,14 @@ export function openMetricsStore(path: string): MetricsStore {
       PRIMARY KEY (at, proto)
     ) WITHOUT ROWID;
   `);
+  // A database of before the uptime (#201) gains its column: its samples keep a null uptime.
+  const columns = db.prepare("PRAGMA table_info(server_samples)").all() as unknown as { name: string }[];
+  if (!columns.some((column) => column.name === "uptime")) db.exec("ALTER TABLE server_samples ADD COLUMN uptime REAL");
 
   const insertServer = db.prepare(`
     INSERT OR REPLACE INTO server_samples
-      (at, cpu, memory_used, memory_total, disk_used, disk_total, network_received, network_sent)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (at, cpu, memory_used, memory_total, disk_used, disk_total, network_received, network_sent, uptime)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertProto = db.prepare("INSERT OR REPLACE INTO proto_samples (at, proto, cpu, memory) VALUES (?, ?, ?, ?)");
   const purgeServer = db.prepare("DELETE FROM server_samples WHERE at < ?");
@@ -72,7 +76,7 @@ export function openMetricsStore(path: string): MetricsStore {
   `);
 
   return {
-    record({ at, server, protos }) {
+    record({ at, server, protos, uptime }) {
       db.exec("BEGIN");
       try {
         insertServer.run(
@@ -84,6 +88,7 @@ export function openMetricsStore(path: string): MetricsStore {
           server.diskTotal,
           server.networkReceived,
           server.networkSent,
+          uptime,
         );
         for (const proto of protos) insertProto.run(at, proto.name, proto.cpu, proto.memory);
         purgeServer.run(at - RETENTION_MS);
@@ -102,7 +107,7 @@ export function openMetricsStore(path: string): MetricsStore {
         cpu: proto.cpu,
         memory: proto.memory,
       }));
-      return { at: row.at, server: serverPoint(row), protos, error: null };
+      return { at: row.at, server: serverPoint(row), protos, error: null, uptime: row.uptime ?? null };
     },
     history(range, now) {
       const length = HISTORY_RANGES[range];
@@ -130,6 +135,8 @@ interface ServerRow {
   disk_total: number;
   network_received: number;
   network_sent: number;
+  /** Only in the row of the last sample: the history leaves it out. */
+  uptime?: number | null;
 }
 
 interface ProtoRow {

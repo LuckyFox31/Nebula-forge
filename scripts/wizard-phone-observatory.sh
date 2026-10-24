@@ -378,7 +378,7 @@ stage "Log in to the Observatory and see the metrics"
 say "On your phone, WireGuard on, in its browser:"
 step "open ${BOLD}https://$OBSERVATORY${RESET};"
 step "log in with the password of the Observatory (your password manager has it);"
-step "the overview shows the CPU, memory, disk and network of the server, and each running Proto."
+step "the overview opens on its headline (${BOLD}Clear skies.${RESET}, ${BOLD}Calm skies.${RESET}...), then ${BOLD}Server · now${RESET}: CPU, Memory, Disk and Network, and ${BOLD}Protos${RESET}, each with its memory."
 say ""
 METRICS=held
 RUNNING=$(obs /protos | json '" ".join(p["name"] for p in d["protos"] if p["status"] != "stopped")' || true)
@@ -502,7 +502,7 @@ step "open the ${BOLD}logs${RESET} of the service of the page, then reload the P
 say "    its requests show up in the logs, live;"
 step "${BOLD}restart${RESET} that service alone, not the whole Proto;"
 step "open ${BOLD}code-server${RESET} from the page of $PROTO: it opens on the folder $PROTOS_DIR/$PROTO;"
-step "on the overview, $PROTO now has its own metrics."
+step "on the overview, under ${BOLD}Protos${RESET}, $PROTO shows its memory against its ceiling."
 note "code-server asks for its own password, the first time on the phone."
 say ""
 pause "Press Enter once done"

@@ -13,7 +13,13 @@ import type { PulsarsOverview, PulseSummary } from "../../shared/pulsars.ts";
 // change, and leaves as soon as its cause does. It absorbs the alerts of the overview before Equinox
 // (the ceiling of memory of a Proto, a Guest who lost their access).
 //
-// The headline (#201) and the bars of the sky (#202) are read from the same snapshot, beside the Inbox.
+// It gives the headline of the overview (#201): in one word the weather of Nebula, then the single fact
+// that matters most. Nine states, from the most serious to the least (SKY_STATES): the most serious one
+// that happens takes the headline, the others stay visible in the Inbox or the sky. The thresholds are
+// fixed, never set (spec #195): no sample for more than 3 minutes, 85 % and 95 % of a metric of the
+// server, 90 % of the ceiling of a Proto (NEAR_MEMORY_LIMIT).
+//
+// The bars of the sky (#202) are read from the same snapshot, beside the Inbox and the headline.
 
 /** What the Observatory knows of Nebula at one time; null for what is not read yet. */
 export interface SkySnapshot {
@@ -93,15 +99,222 @@ export interface GuestLostItem extends InboxBase {
 
 export type InboxItem = PrivilegeRequestItem | MemoryNearItem | MemoryKilledItem | PulsarFailingItem | GuestLostItem;
 
-/** What the sky gives of a snapshot. The headline (#201) joins the Inbox here. */
+/**
+ * The states of the headline, from the most serious to the least: no fresh sample or Docker failing
+ * (signal-lost), a metric of the server at 95 % or more (storm), a Proto broken without being asked
+ * (turbulence), a metric at 85 % or more or a Proto near its ceiling (heavy), something in the Inbox
+ * (calm), every Pulsar paused (on-hold), no Proto (dawn), no Proto running (night), nothing (clear).
+ * Interface words, translated (headline.<state>.* of the language files), not words of the domain.
+ */
+export const SKY_STATES = ["signal-lost", "storm", "turbulence", "heavy", "calm", "on-hold", "dawn", "night", "clear"] as const;
+export type SkyState = (typeof SKY_STATES)[number];
+
+/** Without a new sample for longer than this, the Observatory no longer knows the state of Nebula. */
+export const SIGNAL_LOST_MS = 3 * 60_000;
+/** From this share of the server on, a metric is a storm warning: Docker or a database may stop. */
+export const STORM_AT = 0.95;
+/** From this share on, it is heavy weather. */
+export const HEAVY_AT = 0.85;
+
+/** The metrics of the server that fill up: the network has no ceiling, so no share. */
+export const SERVER_METRICS = ["disk", "memory", "cpu"] as const;
+export type ServerMetric = (typeof SERVER_METRICS)[number];
+
+/** A metric of the server at its fullest, and the Proto that uses the most of it in the same sample, if any. */
+export interface MetricFact {
+  metric: ServerMetric;
+  /** From 0 to 1. */
+  share: number;
+  /** In bytes for the memory and the disk; null for the CPU. */
+  used: number | null;
+  total: number | null;
+  /** The Proto that uses the most of the CPU or the memory; null for the disk, and when no Proto runs. */
+  top: { proto: string; share: number; used: number | null } | null;
+}
+
+/** A Proto broken without being asked: services that stopped or are unhealthy, containers its ceiling killed. */
+export interface TurbulenceFact {
+  proto: string;
+  /** Its services that exited, died, restart over and over, or are unhealthy, while the Proto runs. */
+  services: string[];
+  /** The processes the kernel killed for going beyond its ceiling in the last 24 hours. */
+  kills: number;
+  /** How many other Protos are broken too. */
+  others: number;
+}
+
+/** The headline: its state and the facts its phrase tells. */
+export type Headline =
+  | {
+      state: "signal-lost";
+      /** silent: no sample for more than SIGNAL_LOST_MS; docker: Docker did not answer the last sample. */
+      cause: "silent" | "docker";
+      /** When the last sample was taken, in milliseconds. */
+      last: number;
+      /** What Docker said, for the cause docker. */
+      error: string | null;
+    }
+  | { state: "storm"; fact: MetricFact }
+  | { state: "turbulence"; fact: TurbulenceFact }
+  | { state: "heavy"; cause: "metric"; fact: MetricFact }
+  | { state: "heavy"; cause: "proto"; proto: string; used: number; limit: number }
+  | {
+      state: "calm";
+      /** The items of the Inbox, and how many of each kind, in the order of INBOX_KINDS. */
+      count: number;
+      kinds: { kind: InboxKind; count: number }[];
+    }
+  | {
+      state: "on-hold";
+      /** The Pulses skipped since every Pulsar was paused, as their reports tell. */
+      skipped: number;
+      /** When the first of them was skipped, in milliseconds; null before any. */
+      since: number | null;
+    }
+  | { state: "dawn" }
+  | { state: "night"; protos: number }
+  | { state: "clear"; running: number; total: number };
+
+/** What the sky gives of a snapshot. */
 export interface Sky {
   /** Sorted from the most serious to the least. */
   inbox: InboxItem[];
+  /** The weather of Nebula; null while the Protos are not read yet and nothing worse is known. */
+  headline: Headline | null;
 }
 
 /** The sky of a snapshot. */
 export function readSky(snapshot: SkySnapshot): Sky {
-  return { inbox: readInbox(snapshot) };
+  const inbox = readInbox(snapshot);
+  return { inbox, headline: readHeadline(snapshot, inbox) };
+}
+
+/**
+ * The headline of a snapshot: the most serious state that happens (SKY_STATES). The inbox is the one of
+ * the same snapshot (readInbox), given to be read once. Without a sample, the states of the metrics are
+ * passed over: a fresh server has none yet, which is not a lost signal.
+ */
+export function readHeadline(snapshot: SkySnapshot, inbox: InboxItem[] = readInbox(snapshot)): Headline | null {
+  const { sample, protos, now } = snapshot;
+  if (sample) {
+    if (sample.error !== null) return { state: "signal-lost", cause: "docker", last: sample.at, error: sample.error };
+    if (now - sample.at > SIGNAL_LOST_MS) return { state: "signal-lost", cause: "silent", last: sample.at, error: null };
+  }
+  const fullest = sample ? fullestMetric(sample) : null;
+  if (fullest && fullest.share >= STORM_AT) return { state: "storm", fact: fullest };
+  // Below, every state needs the Protos.
+  if (protos === null) return null;
+  const turbulence = readTurbulence(protos);
+  if (turbulence) return { state: "turbulence", fact: turbulence };
+  if (fullest && fullest.share >= HEAVY_AT) return { state: "heavy", cause: "metric", fact: fullest };
+  const near = fullestProto(protos);
+  if (near) return { state: "heavy", cause: "proto", ...near };
+  if (inbox.length > 0) {
+    const kinds = INBOX_KINDS.map((kind) => ({ kind, count: inbox.filter((item) => item.kind === kind).length })).filter(
+      (kind) => kind.count > 0,
+    );
+    return { state: "calm", count: inbox.length, kinds };
+  }
+  if (snapshot.pulsars?.paused) return { state: "on-hold", ...pausedPulses(snapshot.pulsars) };
+  if (protos.length === 0) return { state: "dawn" };
+  const running = protos.filter((proto) => proto.status !== "stopped").length;
+  if (running === 0) return { state: "night", protos: protos.length };
+  return { state: "clear", running, total: protos.length };
+}
+
+/** The metric of the server nearest its ceiling in a sample: the disk first on a tie, then the memory, then the CPU. */
+export function fullestMetric(sample: Sample): MetricFact {
+  const { server } = sample;
+  const ratio = (used: number, total: number) => (total > 0 ? used / total : 0);
+  const facts: MetricFact[] = [
+    { metric: "disk", share: ratio(server.diskUsed, server.diskTotal), used: server.diskUsed, total: server.diskTotal, top: null },
+    {
+      metric: "memory",
+      share: ratio(server.memoryUsed, server.memoryTotal),
+      used: server.memoryUsed,
+      total: server.memoryTotal,
+      top: topProto(sample, "memory"),
+    },
+    { metric: "cpu", share: server.cpu, used: null, total: null, top: topProto(sample, "cpu") },
+  ];
+  return facts.reduce((fullest, fact) => (fact.share > fullest.share ? fact : fullest));
+}
+
+/** The Proto that uses the most of the CPU or the memory of the server in a sample; null when none runs. */
+function topProto(sample: Sample, metric: "cpu" | "memory"): MetricFact["top"] {
+  const top = [...sample.protos].sort((a, b) => b[metric] - a[metric] || a.name.localeCompare(b.name))[0];
+  if (!top || top[metric] <= 0) return null;
+  if (metric === "cpu") return { proto: top.name, share: top.cpu, used: null };
+  const total = sample.server.memoryTotal;
+  return { proto: top.name, share: total > 0 ? top.memory / total : 0, used: top.memory };
+}
+
+/** The states of a container that stopped by itself, or keeps stopping: what was never asked. */
+const BROKEN_STATES = ["exited", "dead", "restarting"];
+
+/**
+ * The broken services of a Proto that runs: a stopped Proto (stopped on purpose, every service with it)
+ * has none. A service that was never started (created, absent) is not broken.
+ */
+function brokenServices(proto: Proto): string[] {
+  if (proto.status === "stopped") return [];
+  return proto.services
+    .filter((service) => BROKEN_STATES.includes(service.state) || service.health === "unhealthy")
+    .map((service) => service.name);
+}
+
+/** The most broken Proto, if any: the one with the most broken services, then the most killed by its ceiling, then by name. */
+function readTurbulence(protos: Proto[]): TurbulenceFact | null {
+  const broken = protos
+    .map((proto) => ({ proto: proto.name, services: brokenServices(proto), kills: proto.memory?.oom_kills ?? 0 }))
+    .filter((fact) => fact.services.length > 0 || fact.kills > 0)
+    .sort((a, b) => b.services.length - a.services.length || b.kills - a.kills || a.proto.localeCompare(b.proto));
+  const first = broken[0];
+  return first ? { ...first, others: broken.length - 1 } : null;
+}
+
+/** The Proto nearest its ceiling from NEAR_MEMORY_LIMIT on, if any. */
+function fullestProto(protos: Proto[]): { proto: string; used: number; limit: number } | null {
+  let fullest: { proto: string; used: number; limit: number } | null = null;
+  for (const proto of protos) {
+    const memory = proto.memory;
+    if (!memory?.limit || memory.used === null || memory.used < memory.limit * NEAR_MEMORY_LIMIT) continue;
+    if (!fullest || memory.used / memory.limit > fullest.used / fullest.limit) {
+      fullest = { proto: proto.name, used: memory.used, limit: memory.limit };
+    }
+  }
+  return fullest;
+}
+
+/** The next Pulse of every Proto: the Pulsar whose schedule comes first; null while paused or without one. */
+export function nextPulse(pulsars: PulsarsOverview | null): { proto: string; pulsar: string; at: number } | null {
+  let next: { proto: string; pulsar: string; at: number } | null = null;
+  if (!pulsars || pulsars.paused) return null;
+  for (const pulsar of pulsars.pulsars) {
+    const at = pulsar.next ? Date.parse(pulsar.next) : NaN;
+    if (Number.isNaN(at)) continue;
+    if (!next || at < next.at) next = { proto: pulsar.proto, pulsar: pulsar.name, at };
+  }
+  return next;
+}
+
+/**
+ * The Pulses skipped since every Pulsar was paused: of each Pulsar, its newest Pulses as long as they
+ * were skipped, and since when, the oldest of them. A Pulse a Pulsar of its own pause skipped counts too:
+ * it did not run either.
+ */
+export function pausedPulses(pulsars: PulsarsOverview): { skipped: number; since: number | null } {
+  let skipped = 0;
+  let since: number | null = null;
+  for (const pulsar of pulsars.pulsars) {
+    for (const pulse of pulsar.recent) {
+      if (pulse.status !== "skipped") break;
+      skipped++;
+      const at = Date.parse(pulse.started);
+      if (!Number.isNaN(at)) since = since === null ? at : Math.min(since, at);
+    }
+  }
+  return { skipped, since };
 }
 
 /** A failed Pulse: one that ran and did not pass. A quota (Claude unavailable) and a skipped Pulse are neither. */
