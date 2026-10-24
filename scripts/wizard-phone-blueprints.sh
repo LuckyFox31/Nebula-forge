@@ -712,7 +712,7 @@ if [[ "$BARED" == held ]]; then
   printf '  %s✓%s %s is a Proto, its session active, without .env, Preview nor Pulsar.\n' "$GREEN" "$RESET" "$BARE"
 fi
 say ""
-step "on your phone, in the Observatory, $BARE shows among the Protos, its session running."
+step "on your phone, in the Observatory, on the page ${BOLD}Protos${RESET}: $BARE shows under ${BOLD}Stopped${RESET} (its compose not started), its session ${BOLD}Live${RESET}."
 say ""
 confirm "Did the review of $BARE say it has no Blueprint, and $BARE show among the Protos?" || BARED=failed
 result "$BARE, without a Blueprint, installs bare" "$BARED"
