@@ -27,7 +27,7 @@ const label = computed(() => `${t("session.label")} · ${t(`session.${props.sess
 
 <template>
   <div class="grid gap-2">
-    <p v-if="restartNeeded" class="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400" role="status">
+    <p v-if="restartNeeded" class="flex items-start gap-1.5 text-sm text-warn" role="status">
       <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       {{ t("session.restartNeeded") }}
     </p>

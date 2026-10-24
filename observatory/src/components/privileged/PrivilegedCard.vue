@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { ShieldAlert, ShieldCheck, TriangleAlert, X } from "@lucide/vue";
+import { ShieldAlert, ShieldCheck, ShieldQuestion, TriangleAlert, X } from "@lucide/vue";
 import type { PrivilegeVerb, Proto } from "../../../shared/protos";
 import PrivilegeDialog from "@/components/privileged/PrivilegeDialog.vue";
-import PrivilegedBadge from "@/components/privileged/PrivilegedBadge.vue";
 import PrivilegeRequestItem from "@/components/privileged/PrivilegeRequestItem.vue";
+import SideCard from "@/components/proto-page/SideCard.vue";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useActionsStore } from "@/stores/actions";
 
-// Whether a Proto is a Privileged Proto (ADR 0030), the request waiting for the owner, and what the owner decides of
-// it: approve or refuse the request, make the Proto privileged without one, revoke it; each after typing the password.
+// Whether a Proto is isolated or a Privileged Proto (ADR 0030), in a card of its Overview (spec #195, mockup Proto):
+// the request waiting for the owner, and what the owner decides of it: approve or refuse the request, make the Proto
+// privileged without one, revoke it; each after typing the password. The Inbox sends its "Review" here.
 const props = defineProps<{ proto: Proto }>();
 const { t } = useI18n();
 const actions = useActionsStore();
@@ -27,39 +27,33 @@ function decide(chosen: PrivilegeVerb) {
 </script>
 
 <template>
-  <Card class="gap-3 card-elevated" :class="proto.privileged ? 'border-warning/40' : request ? 'border-primary/40' : ''">
-    <CardHeader class="grid gap-1">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle class="flex items-center gap-2">
-          <component :is="proto.privileged ? ShieldAlert : ShieldCheck" class="size-4 text-muted-foreground" aria-hidden="true" />
-          {{ t("privileged.title") }}
-        </CardTitle>
-        <PrivilegedBadge :proto="proto" />
-      </div>
-      <CardDescription>{{ proto.privileged ? t("privileged.privilegedDescription") : t("privileged.isolatedDescription") }}</CardDescription>
-    </CardHeader>
-    <CardContent class="grid gap-3">
-      <PrivilegeRequestItem v-if="request" :request="request" :title="t('privileged.requestTitle')">
-        <p class="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="note">
-          <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-          <span class="min-w-0">{{ t("privileged.approveWarning", { name: proto.name }) }}</span>
-        </p>
-      </PrivilegeRequestItem>
-      <p v-else-if="proto.privileged" class="text-sm text-muted-foreground">{{ t("privileged.revokeHint") }}</p>
-      <p v-else class="text-sm text-muted-foreground">{{ t("privileged.howToAsk", { name: proto.name }) }}</p>
-      <div class="flex flex-wrap gap-2">
-        <template v-if="request">
-          <Button variant="destructive" size="sm" class="max-sm:h-11" :disabled="busy" :aria-label="t('privileged.approveOne', { name: proto.name })" @click="decide('approve')">
-            <ShieldAlert />{{ t("privileged.approve") }}
-          </Button>
-          <Button variant="outline" size="sm" class="max-sm:h-11" :disabled="busy" :aria-label="t('privileged.denyOne', { name: proto.name })" @click="decide('deny')">
-            <X />{{ t("privileged.deny") }}
-          </Button>
-        </template>
-        <Button v-else-if="proto.privileged" variant="outline" size="sm" :disabled="busy" @click="decide('revoke')">{{ t("privileged.revoke") }}</Button>
-        <Button v-else variant="outline" size="sm" :disabled="busy" @click="decide('grant')">{{ t("privileged.grant") }}</Button>
-      </div>
-    </CardContent>
+  <SideCard id="proto-isolation" :title="proto.privileged ? t('privileged.title') : t('proto.header.isolated')">
+    <template #icon>
+      <ShieldAlert v-if="proto.privileged" class="size-[18px] text-warn" aria-hidden="true" />
+      <ShieldQuestion v-else-if="request" class="size-[18px] text-highlight" aria-hidden="true" />
+      <ShieldCheck v-else class="size-[18px] text-ok" aria-hidden="true" />
+    </template>
+    <p class="m-0 text-[13px] leading-normal text-mute">
+      {{ proto.privileged ? t("privileged.privilegedDescription") : t("privileged.isolatedDescription") }}
+    </p>
+    <PrivilegeRequestItem v-if="request" :request="request" :title="t('privileged.requestTitle')">
+      <p class="m-0 flex items-start gap-2.5 rounded-xl bg-warn-soft px-3.5 py-3 text-[13px] leading-normal text-ink" role="note">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+        <span class="min-w-0">{{ t("privileged.approveWarning", { name: proto.name }) }}</span>
+      </p>
+    </PrivilegeRequestItem>
+    <p v-else-if="proto.privileged" class="m-0 text-[13px] leading-normal text-mute">{{ t("privileged.revokeHint") }}</p>
+    <p v-else class="m-0 text-xs leading-normal text-faint">{{ t("privileged.howToAsk", { name: proto.name }) }}</p>
+    <div v-if="request" class="grid grid-cols-2 gap-2">
+      <Button variant="destructive" class="max-md:h-11" :disabled="busy" :aria-label="t('privileged.approveOne', { name: proto.name })" @click="decide('approve')">
+        <ShieldAlert aria-hidden="true" />{{ t("privileged.approve") }}
+      </Button>
+      <Button variant="outline" class="max-md:h-11" :disabled="busy" :aria-label="t('privileged.denyOne', { name: proto.name })" @click="decide('deny')">
+        <X aria-hidden="true" />{{ t("privileged.deny") }}
+      </Button>
+    </div>
+    <Button v-else-if="proto.privileged" variant="outline" class="max-md:h-11" :disabled="busy" @click="decide('revoke')">{{ t("privileged.revoke") }}</Button>
+    <Button v-else variant="outline" class="max-md:h-11" :disabled="busy" @click="decide('grant')">{{ t("privileged.grant") }}</Button>
     <PrivilegeDialog v-model:open="deciding" :proto="proto.name" :verb="verb" />
-  </Card>
+  </SideCard>
 </template>

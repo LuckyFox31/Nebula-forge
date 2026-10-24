@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute } from "vue-router";
 import { ArrowDown, ArrowUp } from "@lucide/vue";
 import {
   ACTIVITY_PAGE_SIZE,
@@ -34,6 +35,7 @@ import { useSessionStore } from "@/stores/session";
 // variable or a token. The days are those of the server, as the calendar counts them.
 const { t } = useI18n();
 const session = useSessionStore();
+const route = useRoute();
 
 const days = ref<ActivityDays | null>(null);
 const entries = ref<ActivityEntry[] | null>(null);
@@ -43,8 +45,11 @@ const facets = ref<ActivityFacets>({ protos: [], actions: [], origins: [] });
 const loading = ref(false);
 const error = ref("");
 
-/** The filters of the journal: "" for all. "problems" keeps the failures and the refusals, "succeeded" the others. */
-const proto = ref("");
+/**
+ * The filters of the journal: "" for all. "problems" keeps the failures and the refusals, "succeeded" the others. The
+ * Proto may come from the address, ?proto=shop: "All of shop →" on the Overview of a Proto opens the journal on it.
+ */
+const proto = ref(typeof route.query.proto === "string" ? route.query.proto : "");
 const action = ref<ActivityAction | "">("");
 const result = ref<"all" | "problems" | "succeeded">("all");
 const origin = ref<ActivityOrigin | "all">("all");
