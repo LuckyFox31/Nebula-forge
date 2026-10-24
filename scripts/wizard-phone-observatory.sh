@@ -378,7 +378,9 @@ stage "Log in to the Observatory and see the metrics"
 say "On your phone, WireGuard on, in its browser:"
 step "open ${BOLD}https://$OBSERVATORY${RESET};"
 step "log in with the password of the Observatory (your password manager has it);"
-step "the overview opens on its headline (${BOLD}Clear skies.${RESET}, ${BOLD}Calm skies.${RESET}...), then ${BOLD}Server · now${RESET}: CPU, Memory, Disk and Network, and ${BOLD}Protos${RESET}, each with its memory."
+step "the overview opens on its headline (${BOLD}Clear skies.${RESET}, ${BOLD}Calm skies.${RESET}...), then ${BOLD}Server${RESET} (on a computer ${BOLD}Server · last 12 hours, one bar per hour${RESET}): CPU, Memory, Disk, Network and Pulses, each with its bars (an hour without data is hatched);"
+step "tap ${BOLD}CPU${RESET} (${BOLD}last 12 h · tap for 24 h${RESET}): its last 24 hours unfold in dots, every 30 minutes, ${BOLD}Now${RESET} on the right;"
+step "further down, ${BOLD}Protos${RESET}, each with its memory."
 say ""
 METRICS=held
 RUNNING=$(obs /protos | json '" ".join(p["name"] for p in d["protos"] if p["status"] != "stopped")' || true)

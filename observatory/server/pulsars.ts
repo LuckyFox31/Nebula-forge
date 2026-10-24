@@ -6,8 +6,11 @@ import {
   type PulsarList,
   type PulsarsOverview,
   type PulsarsState,
+  type PulseHistory,
+  type PulseSlot,
   type PulseSummary,
 } from "../shared/pulsars.ts";
+import { firstSlot, HISTORY_RANGES, HISTORY_STEPS, type HistoryRange, type HistoryStep } from "../shared/metrics.ts";
 
 /**
  * The Pulsars of a Proto as the API serves them: each with its last Pulse, the first of its own in
@@ -45,6 +48,37 @@ export function withRecentPulses(listed: PulsarList, pulses: PulseSummary[]): Pu
     }),
     paused: listed.paused,
   };
+}
+
+/**
+ * The Pulses of every Proto counted by period, as GET /api/pulses/history serves them: every period of
+ * the range by steps up to the one under way, each Pulse in the period it started in. success counts
+ * as succeeded, failure and timeout as failed (as the Inbox reads a failure); skipped and quota in
+ * neither. A Pulse whose start cannot be read, or falls outside the range, is left out.
+ */
+export function pulseHistory(pulses: PulseSummary[], range: HistoryRange, step: HistoryStep, now: number): PulseHistory {
+  const bucketMs = HISTORY_STEPS[step];
+  const from = firstSlot(range, step, now);
+  const slots: PulseSlot[] = Array.from({ length: Math.round(HISTORY_RANGES[range] / bucketMs) }, (_, index) => ({
+    at: from + index * bucketMs,
+    succeeded: 0,
+    failed: 0,
+    failing: [],
+  }));
+  for (const pulse of pulses) {
+    const started = Date.parse(pulse.started);
+    if (Number.isNaN(started)) continue;
+    const slot = slots[Math.floor((started - from) / bucketMs)];
+    if (!slot || started < from) continue;
+    if (pulse.status === "success") slot.succeeded++;
+    else if (pulse.status === "failure" || pulse.status === "timeout") {
+      slot.failed++;
+      if (!slot.failing.some((one) => one.proto === pulse.proto && one.pulsar === pulse.pulsar)) {
+        slot.failing.push({ proto: pulse.proto, pulsar: pulse.pulsar });
+      }
+    }
+  }
+  return { range, step, bucketMs, from, slots };
 }
 
 /** The options of nebula pulsar create or edit for a form; or why the form cannot be passed to the CLI, and on which field. */

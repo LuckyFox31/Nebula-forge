@@ -14,8 +14,9 @@ import { pastActivity } from "../demo/activity.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
-import type { PulsarsOverview, PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { PulsarsOverview, PulsarsState, PulseHistory, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { INBOX_KINDS, readHeadline, readInbox, SKY_STATES } from "../src/lib/sky.ts";
+import { missingBars, pulseTotals, serverBars } from "../src/lib/sky-bars.ts";
 import { demoWeather } from "../src/lib/demo-weather.ts";
 import { createDemoMetrics } from "../demo/metrics.ts";
 import type { Sample } from "../shared/metrics.ts";
@@ -167,6 +168,27 @@ describe("demo nebula CLI", () => {
     // The demo data break atlas: turbulence, until the switch changes the weather.
     expect(readHeadline(snapshot)?.state).toBe("turbulence");
     for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);
+  });
+
+  it("gives the sky of 12 and 24 hours with their maximum, a brief peak and an hour without data, and the Pulses by hour", async () => {
+    const metrics = createDemoMetrics(() => ["shop", "atlas"], () => 0, 60_000);
+    const hours = metrics.history("12h", "1h");
+    const halfHours = metrics.history("24h", "30m");
+    metrics.stop();
+    const cpu = serverBars(hours, "cpu");
+    expect(cpu).toHaveLength(12);
+    // The Observatory of the demo stopped for over an hour, 9 hours ago.
+    expect(missingBars(cpu)).toBeGreaterThanOrEqual(1);
+    // A peak of a few minutes turns its hour red while its average stays low.
+    expect(cpu.some((bar) => bar.tone === "bad" && bar.height! < 0.5)).toBe(true);
+    expect(hours.protos.atlas!.every((point) => point.max.memory >= point.memory)).toBe(true);
+    expect(serverBars(halfHours, "memory")).toHaveLength(48);
+    expect(halfHours.server.length).toBeGreaterThan(40);
+
+    const pulses = await json<PulseHistory>("/api/pulses/history");
+    expect(pulses.slots).toHaveLength(12);
+    expect(pulseTotals(pulses).failing).toContainEqual({ proto: "atlas", pulsar: "health-check" });
+    expect((await json<PulseHistory>("/api/pulses/history?range=24h&step=30m")).slots).toHaveLength(48);
   });
 
   it("gives the report of a Pulse", async () => {
