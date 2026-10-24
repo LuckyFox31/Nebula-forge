@@ -20,7 +20,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     data-slot="checkbox"
     v-bind="forwarded"
     :class="
-      cn('peer border-input data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=checked]:border-primary focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive size-4 shrink-0 rounded-[4px] border shadow-xs transition-shadow outline-none focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50',
+      cn('peer border-faint bg-raise-2 data-[state=checked]:bg-highlight data-[state=checked]:text-white data-[state=checked]:border-highlight focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-highlight aria-invalid:border-bad size-[18px] shrink-0 rounded-[5px] border transition-shadow outline-none disabled:cursor-not-allowed disabled:opacity-50',
          props.class)"
   >
     <CheckboxIndicator
