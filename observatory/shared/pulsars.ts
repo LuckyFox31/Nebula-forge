@@ -162,3 +162,18 @@ export interface PulsarsOverview {
   /** true while all the Pulsars are paused: each Pulse is skipped. */
   paused: boolean;
 }
+
+/** How many days back the Pulses of a Proto go (GET /api/protos/:name/pulses): as long as the CLI keeps their reports. */
+export const PULSE_DAYS = 90;
+
+/**
+ * What GET /api/protos/:name/pulses serves: the Pulses of a Proto that started in the last PULSE_DAYS
+ * days, of every one of its Pulsars, deleted ones included, newest first, as the CLI lists them.
+ */
+export interface ProtoPulses {
+  /** PULSE_DAYS. */
+  days: number;
+  /** The start of the window, in milliseconds since the epoch: now less PULSE_DAYS days. */
+  from: number;
+  pulses: PulseSummary[];
+}

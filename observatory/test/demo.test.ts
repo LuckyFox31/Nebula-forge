@@ -14,7 +14,7 @@ import { pastActivity } from "../demo/activity.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
-import type { PulsarsOverview, PulsarsState, PulseHistory, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { ProtoPulses, PulsarsOverview, PulsarsState, PulseHistory, PulseList, PulseReport } from "../shared/pulsars.ts";
 import { INBOX_KINDS, readHeadline, readInbox, SKY_STATES } from "../src/lib/sky.ts";
 import { missingBars, pulseTotals, serverBars } from "../src/lib/sky-bars.ts";
 import { demoWeather } from "../src/lib/demo-weather.ts";
@@ -138,6 +138,18 @@ describe("demo nebula CLI", () => {
     const all = (await Promise.all(["shop", "atlas", "blog"].map((proto) => json<PulsarsState>(`/api/protos/${proto}/pulsars`))))
       .flatMap((state) => state.pulsars);
     expect(all.some((pulsar) => pulsar.lastPulse?.status === "failure")).toBe(true);
+  });
+
+  it("gives the Pulses of shop over 90 days: passed, stopped by the quota, failed and skipped, a pull request among them", async () => {
+    const { days, from, pulses } = await json<ProtoPulses>("/api/protos/shop/pulses");
+    expect(days).toBe(90);
+    expect(pulses.every((pulse) => pulse.proto === "shop" && Date.parse(pulse.started) >= from)).toBe(true);
+    // Back to the start of the 90 days, newest first.
+    expect(Math.min(...pulses.map((pulse) => Date.parse(pulse.started))) - from).toBeLessThan(7 * 24 * 60 * 60 * 1000);
+    expect([...pulses].sort((a, b) => b.started.localeCompare(a.started))).toEqual(pulses);
+    for (const status of ["success", "quota", "failure", "skipped"]) expect(pulses.some((pulse) => pulse.status === status)).toBe(true);
+    expect(pulses.some((pulse) => pulse.pull_request !== null)).toBe(true);
+    expect(new Set(pulses.map((pulse) => pulse.pulsar))).toEqual(new Set(["nightly-tests", "deps-update", "weekly-report"]));
   });
 
   it("fills the Inbox with an item of each kind", async () => {

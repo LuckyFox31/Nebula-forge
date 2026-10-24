@@ -1,10 +1,12 @@
 import {
   MAX_RECENT_PULSES,
+  PULSE_DAYS,
   RECENT_PULSES,
   type PulsarField,
   type PulsarForm,
   type PulsarList,
   type PulsarsOverview,
+  type ProtoPulses,
   type PulsarsState,
   type PulseHistory,
   type PulseSlot,
@@ -79,6 +81,23 @@ export function pulseHistory(pulses: PulseSummary[], range: HistoryRange, step: 
     }
   }
   return { range, step, bucketMs, from, slots };
+}
+
+/**
+ * The Pulses of a Proto over the last PULSE_DAYS days, as GET /api/protos/:name/pulses serves them: those
+ * the CLI lists (newest first, its order kept) that started since now less PULSE_DAYS days. The CLI
+ * already drops older reports; a Pulse whose start cannot be read is left out too, as it has no day.
+ */
+export function protoPulses(pulses: PulseSummary[], now: number): ProtoPulses {
+  const from = now - PULSE_DAYS * 24 * 60 * 60 * 1000;
+  return {
+    days: PULSE_DAYS,
+    from,
+    pulses: pulses.filter((pulse) => {
+      const started = Date.parse(pulse.started);
+      return !Number.isNaN(started) && started >= from;
+    }),
+  };
 }
 
 /** The options of nebula pulsar create or edit for a form; or why the form cannot be passed to the CLI, and on which field. */

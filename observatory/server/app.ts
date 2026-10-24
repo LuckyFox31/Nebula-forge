@@ -65,7 +65,7 @@ import { type Metrics, readDisk } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
-import { pulseHistory, pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
+import { protoPulses, pulseHistory, pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -847,6 +847,13 @@ export function createApp({
     if ("error" in query) return c.json({ error: query.error }, 400);
     const { pulses } = await readJson<PulseList>(["pulse", "list", "--json"]);
     return c.json(pulseHistory(pulses, query.range, query.step!, now()));
+  });
+
+  // The Pulses of a Proto over the last 90 days, of all its Pulsars, newest first: the history of the
+  // tab Pulsars of its page, from what nebula pulse list already gives. Read only.
+  api.get("/protos/:name/pulses", async (c) => {
+    const { pulses } = await readJson<PulseList>(["pulse", "list", "--json", "--", c.req.param("name")]);
+    return c.json(protoPulses(pulses, now()));
   });
 
   // The Pulses of a Pulsar, newest first, kept 90 days.

@@ -11,7 +11,7 @@ import { api, errorMessage } from "@/lib/api";
 import { formatDuration, formatMoment } from "@/lib/format";
 import { pulseStatusLabel } from "@/lib/pulses";
 
-// The report of a Pulse in a side panel: read without leaving the frieze. Its output stays as the
+// The report of a Pulse in a side panel: read without leaving the list of the Pulses. Its output stays as the
 // command or Claude wrote it.
 const props = defineProps<{ pulse: PulseSummary | null }>();
 const emit = defineEmits<{ close: [] }>();
@@ -40,7 +40,7 @@ watch(
   <Sheet :open="pulse !== null" @update:open="(open) => !open && emit('close')">
     <SheetContent class="w-full gap-0 sm:max-w-xl">
       <template v-if="pulse">
-        <SheetHeader class="border-b">
+        <SheetHeader class="border-b border-line">
           <SheetTitle class="flex items-center gap-2">
             {{ t("pulsars.report") }}
             <StateBadge :state="pulse.status" :label="pulseStatusLabel(pulse.status)" />
@@ -49,22 +49,22 @@ watch(
         </SheetHeader>
         <div class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4 text-sm">
           <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-            <dt class="text-muted-foreground">{{ t("pulsars.status") }}</dt>
+            <dt class="eq-label self-center">{{ t("pulsars.status") }}</dt>
             <dd>{{ pulseStatusLabel(pulse.status) }}<template v-if="pulse.reason">: {{ pulse.reason }}</template></dd>
-            <dt class="text-muted-foreground">{{ t("pulsars.started") }}</dt>
+            <dt class="eq-label self-center">{{ t("pulsars.started") }}</dt>
             <dd>{{ formatMoment(pulse.started) }}</dd>
-            <dt class="text-muted-foreground">{{ t("pulsars.duration") }}</dt>
+            <dt class="eq-label self-center">{{ t("pulsars.duration") }}</dt>
             <dd class="tabular-nums">{{ formatDuration(pulse.duration) }}</dd>
             <template v-if="pulse.turns !== null">
-              <dt class="text-muted-foreground">{{ t("pulsars.turnsLabel") }}</dt>
+              <dt class="eq-label self-center">{{ t("pulsars.turnsLabel") }}</dt>
               <dd class="tabular-nums">{{ pulse.turns }}</dd>
             </template>
             <template v-if="pulse.exit_code !== null">
-              <dt class="text-muted-foreground">{{ t("pulsars.exitCodeLabel") }}</dt>
+              <dt class="eq-label self-center">{{ t("pulsars.exitCodeLabel") }}</dt>
               <dd class="tabular-nums">{{ pulse.exit_code }}</dd>
             </template>
             <template v-if="pulse.clone">
-              <dt class="text-muted-foreground">{{ t("pulsars.clone") }}</dt>
+              <dt class="eq-label self-center">{{ t("pulsars.clone") }}</dt>
               <dd class="break-all"><code class="text-xs">{{ pulse.clone }}</code></dd>
             </template>
           </dl>
@@ -72,13 +72,13 @@ watch(
             <GitPullRequest />
             {{ t("pulsars.pullRequest") }}
           </Button>
-          <p v-if="error" class="text-destructive" role="alert">{{ error }}</p>
+          <p v-if="error" class="text-bad" role="alert">{{ error }}</p>
           <Skeleton v-else-if="!report" class="h-48 w-full" />
           <div v-else-if="report.output" class="grid gap-1.5">
             <h3 class="font-medium">{{ pulse.kind === "claude" ? t("pulsars.finalMessage") : t("pulsars.endOfOutput") }}</h3>
-            <pre class="overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs break-words whitespace-pre-wrap">{{ report.output }}</pre>
+            <pre class="overflow-auto rounded-xl border border-line bg-raise-2 p-3 font-mono text-xs break-words whitespace-pre-wrap">{{ report.output }}</pre>
           </div>
-          <p v-else class="text-muted-foreground">{{ t("pulsars.noOutput") }}</p>
+          <p v-else class="text-mute">{{ t("pulsars.noOutput") }}</p>
         </div>
       </template>
     </SheetContent>
