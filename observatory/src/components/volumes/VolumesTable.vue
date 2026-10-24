@@ -9,7 +9,7 @@ import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/format";
 import { BAR_CELLS, TONE_FILL, barCells, groupOf, type MapTone, type VolumeMap } from "@/lib/volume-map";
 import { useActionsStore } from "@/stores/actions";
@@ -19,8 +19,7 @@ import { useActionsStore } from "@/stores/actions";
 // chip, the containers, and the button that deletes it once its name is typed again. While a running
 // container uses it, the CLI refuses: the button is off and says to stop the Proto first.
 // On a phone only the name, the size and the button stay (the status goes under the name); the
-// containers come back from a wide screen. The shell has no TooltipProvider since #198: the hint of a
-// locked button brings its own.
+// containers come back from a wide screen.
 const props = defineProps<{
   volumes: Volume[];
   hideProto?: boolean;
@@ -153,8 +152,7 @@ const columns = computed(() => [
           {{ volume.containers.map((container) => `${container.name} (${container.state})`).join(", ") || "—" }}
         </TableCell>
         <TableCell class="px-0 py-2 text-right">
-          <TooltipProvider v-if="inUse(volume)">
-          <Tooltip>
+          <Tooltip v-if="inUse(volume)">
             <TooltipTrigger as-child>
               <span tabindex="0" class="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-highlight">
                 <Button variant="ghost" size="icon" class="size-11 md:size-9" disabled :aria-label="t('volumes.runningHint', { proto: volume.proto ?? '' })"><Trash2 /></Button>
@@ -162,7 +160,6 @@ const columns = computed(() => [
             </TooltipTrigger>
             <TooltipContent>{{ t("volumes.runningHint", { proto: volume.proto ?? "" }) }}</TooltipContent>
           </Tooltip>
-          </TooltipProvider>
           <Button
             v-else
             variant="ghost"
