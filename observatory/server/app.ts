@@ -23,7 +23,7 @@ import {
 } from "../shared/activity.ts";
 import type { Account } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
-import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import { type CleanEstimate, type CleanResult, type CleanView, type DiskUse, LAST_CLEANS, type Volume } from "../shared/docker.ts";
 import { HISTORY_RANGES, type HistoryRange } from "../shared/metrics.ts";
 import { MIN_PROTO_MEMORY, PRIVILEGE_VERBS, type PreviewProposal } from "../shared/protos.ts";
 import type { PulsarField, PulsarList, PulseList, PulseReport } from "../shared/pulsars.ts";
@@ -56,7 +56,7 @@ import {
 } from "./guests.ts";
 import { isRecord } from "./guests-state.ts";
 import { followLogs } from "./logs.ts";
-import type { Metrics } from "./metrics.ts";
+import { type Metrics, readDisk } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
@@ -100,6 +100,8 @@ export interface AppOptions {
   timezone?: string;
   /** The Guests (ADR 0020): their state file, and the sync that applies it in Cloudflare Access. */
   guests?: GuestsOptions;
+  /** Reads the disk of the server, before and after a clean of Docker: the root filesystem by default, as the metrics. */
+  disk?: () => Promise<DiskUse>;
 }
 
 type Env = { Variables: { session: Session; ended: boolean } };
@@ -118,6 +120,7 @@ export function createApp({
   heartbeatMs = 25000,
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
   guests,
+  disk = () => readDisk("/"),
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -733,15 +736,50 @@ export function createApp({
     );
   });
 
-  // The space a clean of Docker would free: shown before it is confirmed. It only reads.
-  api.get("/docker/clean", async (c) =>
-    c.json({ estimate: await readJson<CleanEstimate>(["docker", "clean", "--dry-run"]) }),
-  );
+  /** The disk of the server, or null when it cannot be read: the page then shows the clean without it. */
+  async function diskOrNull(): Promise<DiskUse | null> {
+    try {
+      return await disk();
+    } catch (error) {
+      console.error("Cannot read the disk of the server:", error);
+      return null;
+    }
+  }
 
-  // Removes the images no container uses, the stopped containers and the build cache; never a volume.
-  api.post("/docker/clean", (c) =>
-    act(c, { action: "docker-clean", proto: null, service: null }, ["docker", "clean"]),
-  );
+  // The space a clean of Docker would free, the disk now and the last cleans with the bytes each freed: shown before
+  // a clean is confirmed. It only reads.
+  api.get("/docker/clean", async (c) => {
+    const [estimate, used] = await Promise.all([readJson<CleanEstimate>(["docker", "clean", "--dry-run"]), diskOrNull()]);
+    const cleans = activity
+      .list(now())
+      .filter((entry) => entry.action === "docker-clean" && entry.result === "succeeded")
+      .slice(0, LAST_CLEANS);
+    return c.json({ estimate, disk: used, cleans } satisfies CleanView);
+  });
+
+  // Removes the images no container uses, the stopped containers and the build cache; never a volume. Activity keeps
+  // the bytes Docker says it freed, and the answer gives them with the disk after the clean.
+  api.post("/docker/clean", (c) => {
+    const what: ActionTarget = { action: "docker-clean", proto: null, service: null };
+    return perform(
+      c,
+      what,
+      async () => {
+        const args = ["docker", "clean", "--json"];
+        const output = await runNebula(cli, args);
+        let freed: number;
+        try {
+          freed = (JSON.parse(output) as CleanResult).freed;
+        } catch {
+          throw cliFailure(cli, args, "", `it printed no JSON: ${output.slice(0, 200)}`);
+        }
+        // Written in its entry once Docker said it: perform records what after the step.
+        if (Number.isFinite(freed) && freed >= 0) what.freed = freed;
+        return { freed: what.freed ?? null, disk: await diskOrNull() };
+      },
+      (error) => (error instanceof NebulaError ? { status: 502, body: {} } : null),
+    );
+  });
 
   api.get("/volumes", async (c) => {
     const { volumes } = await readJson<{ volumes: Volume[] }>(["volume", "list", "--json"]);

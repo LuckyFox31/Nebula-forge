@@ -131,8 +131,8 @@
                                  make a Proto a Privileged Proto without a request
     nebula privileged revoke <proto> [--origin O]
                                  revoke it, and remove its containers, made with its rights; its volumes stay
-    nebula docker clean          remove the images no container uses, the stopped containers and the
-                                 build cache; never a volume
+    nebula docker clean [--json] remove the images no container uses, the stopped containers and the
+                                 build cache; never a volume. --json prints the bytes freed in JSON
     nebula docker clean --dry-run
                                  print in JSON the space it would free: see nebula docker clean --help
     nebula volume list [--json]  list the volumes, their Proto, size and status: see nebula volume list --help
@@ -3410,15 +3410,26 @@ The volumes are never counted, nor removed: see nebula volume list. A stopped co
 what it wrote outside its volumes: the next start of its Proto creates it again. An image only a
 stopped container uses stays, as docker system df counts it: it goes at the next clean, once its
 container is removed.
+
+With --json, nebula cleans, then prints one JSON object with the bytes each prune of Docker says it
+truly freed, 0 when it says nothing. Fields may be added, never renamed nor removed:
+
+  {"images": 1500000000,                the images no container uses
+   "containers": 12500,                 the stopped containers
+   "build_cache": 512000000,            the build cache
+   "freed": 2012012500}                 the bytes of the three
 """
 
 # In this order: the images before the containers, as docker system df counts them, so that a clean
 # frees what --dry-run said. Never docker system prune, nor --volumes.
 CLEAN_STEPS = (
-    ("the images no container uses", ("image", "prune", "--all", "--force")),
-    ("the stopped containers", ("container", "prune", "--force")),
-    ("the build cache", ("builder", "prune", "--all", "--force")),
+    ("images", "the images no container uses", ("image", "prune", "--all", "--force")),
+    ("containers", "the stopped containers", ("container", "prune", "--force")),
+    ("build_cache", "the build cache", ("builder", "prune", "--all", "--force")),
 )
+# The last line of a prune: "Total reclaimed space: 1.5GB" for the images and the containers, "Total: 512MB" for the
+# build cache (buildx).
+RECLAIMED_LINE = re.compile(r"^\s*Total(?: reclaimed space)?:\s*(\S+)\s*$")
 CLEANED_KINDS = (("Images", "images"), ("Containers", "containers"), ("Build Cache", "build_cache"))
 
 
@@ -3467,17 +3478,32 @@ def clean_estimate():
     return estimate
 
 
-def docker_clean(dry_run):
+def reclaimed_bytes(output):
+    """The bytes a prune of Docker says it freed, from its last total line; 0 when it prints none, or a size
+    Docker does not know."""
+    sizes = [match.group(1) for match in map(RECLAIMED_LINE.match, output.splitlines()) if match]
+    return (docker_size(sizes[-1]) or 0) if sizes else 0
+
+
+def docker_clean(dry_run, as_json=False):
+    """Removes what clean_estimate counts, never a volume, and says the bytes Docker truly freed: in JSON for the
+    Observatory (as_json), which keeps them in Activity, or one line per kind and their total."""
     if dry_run:
         print(json.dumps(clean_estimate(), indent=2))
         return
-    for what, command in CLEAN_STEPS:
+    freed = {}
+    for key, what, command in CLEAN_STEPS:
         result = run("docker", *command)
         if result.returncode != 0:
             raise NebulaError(f"could not remove {what}: {result.stderr.strip()}\nNo volume was touched")
-        reclaimed = [line for line in result.stdout.splitlines() if "reclaimed space" in line]
-        print(f"Removed {what}" + (f": {reclaimed[-1].strip()}" if reclaimed else ""))
-    print("No volume was touched: see nebula volume list")
+        freed[key] = reclaimed_bytes(result.stdout)
+        if not as_json:
+            print(f"Removed {what}: {format_size(freed[key])} freed")
+    freed["freed"] = sum(freed[key] for key, _, _ in CLEAN_STEPS)
+    if as_json:
+        print(json.dumps(freed, indent=2))
+        return
+    print(f"Freed {format_size(freed['freed'])} in all. No volume was touched: see nebula volume list")
 
 
 VOLUME_JSON_FORMAT = """\
@@ -9458,6 +9484,9 @@ def parse_arguments():
     clean_parser.add_argument(
         "--dry-run", action="store_true", help="remove nothing: print in JSON the space it would free, format below",
     )
+    clean_parser.add_argument(
+        "--json", action="store_true", help="once cleaned, print in JSON the bytes Docker freed, format below",
+    )
     volume = commands.add_parser("volume", help="list and delete the volumes of Docker")
     volume_actions = volume.add_subparsers(dest="action", required=True)
     volume_list_parser = volume_actions.add_parser(
@@ -9915,7 +9944,7 @@ def main():
             privileged_action(arguments.action, arguments.proto, getattr(arguments, "reason", None), arguments.origin,
                               config)
         elif arguments.command == "docker":
-            docker_clean(arguments.dry_run)
+            docker_clean(arguments.dry_run, arguments.json)
         elif arguments.command == "volume" and arguments.action == "list":
             list_volumes(config, arguments.json)
         elif arguments.command == "volume" and arguments.action == "delete":

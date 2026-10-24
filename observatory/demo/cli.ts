@@ -142,10 +142,15 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "privileged grant":
     case "privileged revoke":
       return privilege(state, words[1] as PrivilegeVerb, names[0]!);
-    case "docker clean":
+    case "docker clean": {
       if (flags.includes("--dry-run")) return json(state.clean);
+      // What each prune would say it freed: all that the estimate counted. The disk of the demo shrinks by as much.
+      const { images, containers, build_cache, total } = state.clean;
+      state.freed = (state.freed ?? 0) + total;
       state.clean = { images: { count: 0, bytes: 0 }, containers: { count: 0, bytes: 0 }, build_cache: { count: 0, bytes: 0 }, total: 0 };
-      return "Freed the space.\n";
+      const result = { images: images.bytes, containers: containers.bytes, build_cache: build_cache.bytes, freed: total };
+      return flags.includes("--json") ? json(result) : "Freed the space.\n";
+    }
     case "volume list":
       return json({ volumes: state.volumes });
     case "volume delete":

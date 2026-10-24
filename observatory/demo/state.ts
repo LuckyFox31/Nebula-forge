@@ -31,6 +31,8 @@ export interface DemoState {
   nursery: { session: string; session_started: string | null };
   volumes: Volume[];
   clean: CleanEstimate;
+  /** The bytes the cleans of the demo freed since it started: taken off its disk; absent from a state of before. */
+  freed?: number;
   pulsars: DemoPulsar[];
   /** Whether all the Pulsars are paused. */
   paused: boolean;

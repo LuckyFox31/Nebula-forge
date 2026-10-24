@@ -9,7 +9,7 @@ import { openStore, type Store } from "../server/store.ts";
 import { writeDemoState } from "../demo/state.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
 import type { GuestsView } from "../shared/guests.ts";
-import type { CleanEstimate, Volume } from "../shared/docker.ts";
+import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
 import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
@@ -146,6 +146,16 @@ describe("demo nebula CLI", () => {
     const { estimate } = await json<{ estimate: CleanEstimate }>("/api/docker/clean");
     expect(estimate.total).toBe(estimate.images.bytes + estimate.containers.bytes + estimate.build_cache.bytes);
     expect(estimate.total).toBeGreaterThan(0);
+  });
+
+  it("cleans Docker: the bytes freed are those of the estimate, kept in Activity, and nothing is left to free", async () => {
+    const { estimate } = await json<{ estimate: CleanEstimate }>("/api/docker/clean");
+    const response = await request("/api/docker/clean", { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ freed: estimate.total, entry: { action: "docker-clean", freed: estimate.total } });
+    const after = await json<CleanView>("/api/docker/clean");
+    expect(after.estimate.total).toBe(0);
+    expect(after.cleans[0]).toMatchObject({ action: "docker-clean", freed: estimate.total });
   });
 
   it("proposes a subdomain and the ports of a service for its Preview", async () => {

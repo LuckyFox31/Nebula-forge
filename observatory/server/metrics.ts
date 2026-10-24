@@ -3,6 +3,7 @@ import { readFile, statfs } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { History, HistoryRange, ProtoMetrics, Sample, ServerMetrics } from "../shared/metrics.ts";
 import type { MetricsStore } from "./metrics-store.ts";
+import type { DiskUse } from "../shared/docker.ts";
 
 // The metrics are read directly, never through the nebula CLI, which only carries the actions
 // (spec #42): the server from /proc, the Protos from docker stats, as dev, in the docker group.
@@ -170,8 +171,8 @@ async function readNetwork(procDir: string) {
   return { received, sent };
 }
 
-/** As df counts it: the space used, out of what the user may use (the space kept for root aside). */
-async function readDisk(path: string) {
+/** As df counts it: the space used, out of what the user may use (the space kept for root aside). Also read by the page Clean up, before and after a clean. */
+export async function readDisk(path: string): Promise<DiskUse> {
   const stats = await statfs(path);
   const used = (stats.blocks - stats.bfree) * stats.bsize;
   return { used, total: used + stats.bavail * stats.bsize };

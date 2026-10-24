@@ -281,6 +281,8 @@ export interface ActionTarget {
   chart?: string;
   /** The new name of the Chart it renames, for chart-rename; absent otherwise. */
   renamed?: string;
+  /** The bytes a clean of Docker truly freed, for a docker-clean that succeeded; absent otherwise. */
+  freed?: number;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
