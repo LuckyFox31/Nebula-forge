@@ -30,6 +30,11 @@ export function formatPercent(share: number): string {
   return new Intl.NumberFormat(currentLocale(), { style: "percent", maximumFractionDigits: share < 0.1 ? 1 : 0 }).format(share);
 }
 
+/** Names in a sentence: "shop and blog", "shop et blog". */
+export function formatList(names: string[]): string {
+  return new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(names);
+}
+
 /** A whole number: 1,234 or 1 234. */
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat(currentLocale()).format(value);

@@ -3,10 +3,10 @@
 // (aria-current). Kept apart from navigation.ts, which adds their icons, to be tested without Vue.
 
 /**
- * The routes of the sections, in the order of the sidebar, the shared menu and the command palette. The
- * Inbox (#200) is added here, after the Overview, with its entry in SECTIONS (navigation.ts).
+ * The routes of the sections, in the order of the sidebar, the shared menu and the command palette, each
+ * with its entry in SECTIONS (navigation.ts).
  */
-export const SECTION_ROUTES = ["overview", "protos", "repositories", "guests", "configurations", "volumes", "clean", "activity"] as const;
+export const SECTION_ROUTES = ["overview", "inbox", "protos", "repositories", "guests", "configurations", "volumes", "clean", "activity"] as const;
 export type SectionRoute = (typeof SECTION_ROUTES)[number];
 
 /** A place of the navigation: a section, or the page Account, reached from the account block and the shared menu. */

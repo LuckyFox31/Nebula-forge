@@ -837,8 +837,8 @@ until shown "$A" 'd["privileged_request"]["origin"] == "nursery"' >/dev/null; do
 done
 say ""
 say "On your phone, in the Observatory:"
-step "the request of $A shows, with its reason and its origin, the $NURSERY;"
-step "${BOLD}approve${RESET} it, and type the password of the Observatory;"
+step "the tab ${BOLD}Inbox${RESET} lists the request of $A, with its reason and its origin, the $NURSERY;"
+step "tap ${BOLD}Review${RESET}, then ${BOLD}approve${RESET} it, and type the password of the Observatory;"
 step "$A now bears the badge of a Privileged Proto."
 say ""
 pause "Press Enter once approved"

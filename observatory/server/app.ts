@@ -60,7 +60,7 @@ import type { Metrics } from "./metrics.ts";
 import { cliFailure, NebulaError, runNebula } from "./nebula.ts";
 import { verifyPassword } from "./password.ts";
 import { createProtoFeed, readProtos } from "./protos.ts";
-import { pulsarField, pulsarOptions, withLastPulses } from "./pulsars.ts";
+import { pulsarField, pulsarOptions, withLastPulses, withRecentPulses } from "./pulsars.ts";
 import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./store.ts";
 
 // __Host-: the browser only keeps it when Secure, for the whole site and this host only.
@@ -779,6 +779,16 @@ export function createApp({
       readJson<PulseList>(["pulse", "list", "--json", "--", proto]),
     ]);
     return c.json(withLastPulses(listed, pulses));
+  });
+
+  // The Pulsars of every Proto, each with its last Pulse and its recent ones, and whether all are
+  // paused: what the Inbox reads to tell a Pulsar that keeps failing. Read only, as above.
+  api.get("/pulsars", async (c) => {
+    const [listed, { pulses }] = await Promise.all([
+      readJson<PulsarList>(["pulsar", "list", "--json"]),
+      readJson<PulseList>(["pulse", "list", "--json"]),
+    ]);
+    return c.json(withRecentPulses(listed, pulses));
   });
 
   // The Pulses of a Pulsar, newest first, kept 90 days.

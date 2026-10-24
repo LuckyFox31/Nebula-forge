@@ -84,8 +84,8 @@ function protos(now: number): DemoProto[] {
       previews: [preview("api", "atlas", 4000)],
       session: "failed",
       github: `${GITHUB}/atlas`,
-      // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone.
-      memory: memory(1.9 * GIB, 2 * GIB, 3),
+      // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone (the Inbox).
+      memory: memory(1.2 * GIB, 2 * GIB, 3),
       // Asked by its Claude session, after the warden refused its tiles: waiting for the owner.
       privileged_request: {
         reason: "tiles renders the maps with Docker in Docker, which needs a privileged container",
@@ -119,7 +119,8 @@ function protos(now: number): DemoProto[] {
       session: "inactive",
       github: null,
       privileged: true,
-      memory: memory(0.6 * GIB),
+      // Held to 2 GiB, and near it: the Inbox offers to raise its ceiling.
+      memory: memory(1.84 * GIB, 2 * GIB),
       ports: { app: [8000] },
     },
     {
@@ -217,8 +218,10 @@ function pulses(now: number, list: DemoPulsar[]): PulseReport[] {
       const roll = next();
       let status: PulseStatus = roll < plan.failures ? "failure" : "success";
       if (pulsar.name === "deps-update" && index === 2) status = "quota";
-      // The last three failed: a series of failures, as the frieze of the Pulses shows it.
-      if (pulsar.name === "health-check" && index < 3) status = "failure";
+      // Three failures in a row, a skipped Pulse between them: a series of failures, as the frieze of the
+      // Pulses and the Inbox show it.
+      if (pulsar.name === "health-check" && index < 4) status = index === 1 ? "skipped" : "failure";
+      if (pulsar.name === "health-check" && index === 4) status = "success";
       if (pulsar.name === "health-check" && index === 5) status = "timeout";
       if (pulsar.name === "nightly-tests" && index === 6) status = "skipped";
       reports.push(pulseReport(pulsar, started, status, next));

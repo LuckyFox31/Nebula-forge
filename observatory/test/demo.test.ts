@@ -11,7 +11,8 @@ import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
-import type { PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import type { PulsarsOverview, PulsarsState, PulseList, PulseReport } from "../shared/pulsars.ts";
+import { INBOX_KINDS, readInbox } from "../src/lib/sky.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
 import type { McpConfig } from "../shared/mcp.ts";
@@ -130,6 +131,19 @@ describe("demo nebula CLI", () => {
     const all = (await Promise.all(["shop", "atlas", "blog"].map((proto) => json<PulsarsState>(`/api/protos/${proto}/pulsars`))))
       .flatMap((state) => state.pulsars);
     expect(all.some((pulsar) => pulsar.lastPulse?.status === "failure")).toBe(true);
+  });
+
+  it("fills the Inbox with an item of each kind", async () => {
+    const { protos } = await json<ProtosState>("/api/protos");
+    const pulsars = await json<PulsarsOverview>("/api/pulsars");
+    const { guests } = await json<GuestsView>("/api/guests");
+    expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
+    const inbox = readInbox({ now: Date.now(), sample: null, protos, pulsars, guests });
+    expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS));
+    // The failures of health-check go through a skipped Pulse.
+    const failing = inbox.find((item) => item.kind === "pulsar-failing");
+    expect(failing).toMatchObject({ proto: "atlas", pulsar: "health-check", failures: 3 });
+    expect((failing as unknown as { last: { status: string } }).last.status).toBe("failure");
   });
 
   it("gives the report of a Pulse", async () => {

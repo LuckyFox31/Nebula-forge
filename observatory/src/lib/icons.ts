@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderGit2,
   HardDrive,
+  Inbox,
   LayoutDashboard,
   MemoryStick,
   Network,
@@ -29,6 +30,7 @@ import {
 // One icon per concept of Nebula, defined here only: the same concept always looks the same.
 export const ICONS = {
   overview: LayoutDashboard,
+  inbox: Inbox,
   charts: PenTool,
   proto: Box,
   preview: ExternalLink,
