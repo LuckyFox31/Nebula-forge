@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
 import { ChevronRight } from "@lucide/vue";
 import LiveDot from "@/components/LiveDot.vue";
-import NebulaLogo from "@/components/NebulaLogo.vue";
+import NebulaMark from "@/components/brand/NebulaMark.vue";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -54,7 +54,7 @@ watch(
           <SidebarMenuButton size="lg" as-child class="hover:bg-transparent">
             <RouterLink :to="{ name: 'overview' }">
               <span class="flex size-8 shrink-0 items-center justify-center">
-                <NebulaLogo class="size-8" />
+                <NebulaMark class="size-8" />
               </span>
               <span class="grid leading-tight">
                 <span class="text-base font-semibold tracking-tight text-sidebar-foreground">{{ t("app.nebula") }}</span>

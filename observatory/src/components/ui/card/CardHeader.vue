@@ -6,7 +6,7 @@ const props = defineProps<{ class?: HTMLAttributes["class"] }>();
 </script>
 
 <template>
-  <div :class="cn('grid auto-rows-min items-start gap-1.5 px-6', props.class)">
+  <div :class="cn('grid auto-rows-min items-start gap-1.5 px-5', props.class)">
     <slot />
   </div>
 </template>
