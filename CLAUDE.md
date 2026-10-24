@@ -178,6 +178,8 @@ scripts/observatory-npm.sh run demo                                      # mode 
   - Validé si : depuis le téléphone, un dépôt de test avec Blueprint s'installe depuis l'Observatory : sa Preview est servie, son Pulsar est créé suspendu, sa variable `generate` est remplie et une variable à fournir est saisie sur l'écran de revue ; un dépôt sans Blueprint s'installe nu ; `site.yml` donne `changed=0` au second passage et `verify.yml` passe
 - [x] Phase 16 — Charts : des dessins Excalidraw par Proto, dans `.nebula/charts/` de son dépôt, jamais commités par Nebula, édités depuis l'Observatory par la CLI `nebula chart`, lus et dessinés par la session Claude grâce à une instruction gérée dans son enceinte (ADR 0034)
   - Validé si : depuis le téléphone, Claude dessine l'architecture d'un Proto dans un Chart ; le Chart s'ouvre à côté de « Code » et se recharge pendant que Claude le modifie ; il se complète au doigt et s'enregistre ; Claude commite le fichier ; `site.yml` donne `changed=0` au second passage et `verify.yml` passe
+- [ ] Phase 17 — Equinox : refonte de l'Observatory d'après la maquette Equinox (style E), en clair, en sombre et sur téléphone : phrase-titre météo, Inbox, ciel de 12 h, barre d'onglets du téléphone, page Account, connexion animée, et les nouveautés de chaque page (spec #195)
+  - Validé si : depuis le téléphone, chaque page suit le style E, en clair comme en sombre ; la phrase-titre change d'état en situation réelle (au moins Calm, Clear et Signal lost) ; l'Inbox liste une demande de Privileged Proto et un Proto proche de son plafond ; `run check` passe, `site.yml` donne `changed=0` au second passage et `verify.yml` passe
 
 ## Compétences des agents
 

@@ -22,6 +22,10 @@ _À éviter_ : Pouponnière, Atelier, session d'accueil
 Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la session Claude d'un Proto depuis son enceinte, des compose que la CLI a refusé de lancer, d'où que vienne la demande, des requêtes qu'un Proto a faites à Docker et des commandes qu'une enceinte a demandées, que le gardien a refusées, des demandes de Privileged Proto et des décisions du propriétaire (quoi, d'où, sur quel Proto, quand, résultat, message d'erreur), gardé 90 jours. Contrairement aux autres termes, c'est un mot courant : l'interface le traduit (Activité, Actividad, Aktivität, ADR 0019).
 _À éviter_ : historique, logs, journal d'audit
 
+**Inbox** :
+Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
+_À éviter_ : Needs you, notifications, alertes, tâches
+
 **Eyepiece** (oculaire) :
 Le Mod de Nebula, présent d'office dans chaque session Claude ouverte sur Nebula (Nursery, Protos), sauf dans les Pulsars : une vue réduite de l'Observatory depuis la session (état et Previews du Proto, métriques du serveur, actions sur le Proto). Il peut être mis en veille depuis l'Observatory, jamais retiré.
 _À éviter_ : mod Nebula, widget, barre Nebula
