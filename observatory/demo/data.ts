@@ -8,7 +8,8 @@ import { seedMcp } from "./mcp.ts";
 import { seedPlugins } from "./plugins.ts";
 import { seedRepositories } from "./repositories.ts";
 import { seedSkills } from "./skills.ts";
-import { DEMO_DOMAIN, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
+import { instantsOf, wallClock } from "../shared/planning.ts";
+import { DEMO_DOMAIN, DEMO_TIMEZONE, type DemoProto, type DemoPulsar, type DemoState } from "./state.ts";
 
 // The sample data of the demo mode: every state the interface shows (Proto stopped, partial or that
 // Docker Compose cannot read, several Previews, Pulses failed or skipped, Pulsars paused, orphan
@@ -289,15 +290,24 @@ export function seed(now: number): DemoState {
 /** The email of the owner of the Nebula of the demo: never a Guest. */
 export const DEMO_OWNER = "you@example.com";
 
-/** The Guests the demo starts with, around a time: one on its way out, one expired, one for good. */
+/**
+ * The Guests the demo starts with, around a time, one per kind of row of the timeline of the page
+ * Guests: an access that ends in 7 days, one for good, one ended 2 days ago, and one whose last day is
+ * today in the time zone of the demo (in 5 hours, or a minute before midnight when that comes first).
+ */
 export function seedGuests(now: number): GuestsState {
   const at = (offset: number) => new Date(now + offset).toISOString();
+  const wall = wallClock(now, DEMO_TIMEZONE);
+  const beforeMidnight = now + (Math.floor(wall / DAY) + 1) * DAY - wall - MINUTE;
+  const today = Math.max(now + MINUTE, Math.min(now + 5 * HOUR, beforeMidnight));
+  // Seven days later on the wall clock, a change of the clocks in between or not.
+  const inAWeek = instantsOf(wall + 7 * DAY, DEMO_TIMEZONE)[0] ?? now + 7 * DAY;
   return {
     guests: [
-      { email: "alice@client.example", protos: ["shop"], expiresAt: at(6 * DAY) },
+      { email: "alice@client.example", protos: ["shop"], expiresAt: new Date(inAWeek).toISOString() },
       { email: "bob@studio.example", protos: ["atlas", "shop"], expiresAt: null },
       { email: "carol@friends.example", protos: ["blog"], expiresAt: at(-2 * DAY) },
-      { email: "dan@agency.example", protos: ["first-light"], expiresAt: at(5 * HOUR) },
+      { email: "dan@agency.example", protos: ["first-light"], expiresAt: new Date(today).toISOString() },
     ],
     protos: { shop: { requireMfa: true } },
   };

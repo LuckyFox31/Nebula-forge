@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import {
   ACCESS_DURATIONS,
   type AccessDuration,
+  durationEnd,
   type Guest,
   type GuestsState,
   isEmail,
   normalizeEmail,
 } from "../shared/guests.ts";
-import { instantsOf, wallClock } from "../shared/planning.ts";
+import { instantsOf } from "../shared/planning.ts";
 import { parseGuestsState, readGuestsText } from "./guests-state.ts";
 
 // What the Observatory changes of the Guests (ADR 0020): it writes their state file through the nebula
@@ -98,9 +99,6 @@ export function checkProtos(protos: string[], existing: string[], atLeastOne: bo
   return protos;
 }
 
-const HOUR = 60 * 60 * 1000;
-const FIXED: Partial<Record<AccessDuration, number>> = { "24h": 24 * HOUR, "48h": 48 * HOUR, "1w": 7 * 24 * HOUR };
-const MONTHS: Partial<Record<AccessDuration, number>> = { "1m": 1, "3m": 3 };
 const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 
 /**
@@ -114,11 +112,8 @@ export function expiryOf(length: unknown, now: number, timeZone: string): string
   if (!(ACCESS_DURATIONS as readonly unknown[]).includes(duration)) {
     throw new GuestRefusal(`Choose how long the access runs: ${ACCESS_DURATIONS.join(", ")}, or until a date.`, "length");
   }
-  const chosen = duration as AccessDuration;
-  if (chosen === "permanent") return null;
-  const fixed = FIXED[chosen];
-  if (fixed !== undefined) return new Date(now + fixed).toISOString();
-  return new Date(addMonths(now, MONTHS[chosen]!, timeZone)).toISOString();
+  const end = durationEnd(duration as AccessDuration, now, timeZone);
+  return end === null ? null : new Date(end).toISOString();
 }
 
 function untilInstant(until: string, now: number, timeZone: string): number {
@@ -133,16 +128,6 @@ function untilInstant(until: string, now: number, timeZone: string): number {
   if (instant === undefined) throw new GuestRefusal(`${until} does not exist in ${timeZone}: the clocks skip it.`, "length");
   if (instant <= now) throw new GuestRefusal(`${until} has passed, ${timeZone} time: choose a later end.`, "length");
   return instant;
-}
-
-function addMonths(now: number, months: number, timeZone: string): number {
-  const wall = new Date(wallClock(now, timeZone));
-  const year = wall.getUTCFullYear();
-  const month = wall.getUTCMonth() + months;
-  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  const target = Date.UTC(year, month, Math.min(wall.getUTCDate(), lastDay), wall.getUTCHours(), wall.getUTCMinutes(), wall.getUTCSeconds());
-  // A time the clocks skip that day: the same offset as now.
-  return instantsOf(target, timeZone)[0] ?? target - (wall.getTime() - now);
 }
 
 /** Where the Guest of that email is in the state; -1 when there is none. */

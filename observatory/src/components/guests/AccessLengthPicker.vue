@@ -2,43 +2,61 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ACCESS_DURATIONS, type AccessDuration, type AccessLength, DEFAULT_ACCESS_DURATION } from "../../../shared/guests";
+import { wallClock } from "../../../shared/planning";
+import MonoLabel from "@/components/equinox/MonoLabel.vue";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useSessionStore } from "@/stores/session";
 
-// How long an access runs: one of the lengths, 1 week by default, or until a date and a time of the
-// wall clock of Nebula, which the server reads in its time zone. null while that date is not typed.
+// How long an access runs, as the segments of Equinox (Guests-invite): one of the lengths, 1 week by
+// default, counted from now, or until the end of a day of the wall clock of Nebula (23:59), which the
+// server reads in its time zone. null while that day is not picked.
 const length = defineModel<AccessLength | null>({ required: true });
 const props = defineProps<{ id: string; invalid?: boolean }>();
 const { t } = useI18n();
 const session = useSessionStore();
 const choice = ref<AccessDuration | "custom">(DEFAULT_ACCESS_DURATION);
-const until = ref("");
+const day = ref("");
+const zone = computed(() => session.timezone ?? "UTC");
+/** Today in the time zone of Nebula, "2026-10-24": no earlier day can be picked. */
+const today = computed(() => new Date(wallClock(Date.now(), zone.value)).toISOString().slice(0, 10));
 
 watch(
-  [choice, until],
+  [choice, day],
   () => {
-    length.value = choice.value === "custom" ? (until.value ? { until: until.value } : null) : { duration: choice.value };
+    length.value = choice.value === "custom" ? (day.value ? { until: `${day.value}T23:59` } : null) : { duration: choice.value };
   },
   { immediate: true },
 );
 
-const options = computed(() => [...ACCESS_DURATIONS, "custom" as const]);
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive dark:bg-input/30";
+const options = [...ACCESS_DURATIONS, "custom" as const];
+
+/** A segment cannot be unpressed: the length stays chosen. */
+function choose(value: unknown) {
+  if (typeof value === "string" && value) choice.value = value as AccessDuration | "custom";
+}
 </script>
 
 <template>
-  <div class="grid gap-2">
-    <Label :for="props.id">{{ t("guests.length") }}</Label>
-    <select :id="props.id" v-model="choice" :class="selectClass" :aria-invalid="invalid || undefined">
-      <option v-for="option in options" :key="option" :value="option">{{ t(`guests.durations.${option}`) }}</option>
-    </select>
+  <div class="flex min-w-0 flex-col gap-2.5">
+    <MonoLabel :id="`${props.id}-label`">{{ t("guests.length") }}</MonoLabel>
+    <ToggleGroup
+      type="single"
+      class="flex-wrap justify-start"
+      :model-value="choice"
+      :aria-label="t('guestsPage.lengthLabel')"
+      :aria-invalid="invalid || undefined"
+      @update:model-value="choose"
+    >
+      <ToggleGroupItem v-for="option in options" :key="option" :value="option" class="max-sm:h-11">
+        {{ t(`guests.durations.${option}`) }}
+      </ToggleGroupItem>
+    </ToggleGroup>
     <template v-if="choice === 'custom'">
-      <Label :for="`${props.id}-until`" class="sr-only">{{ t("guests.until") }}</Label>
-      <Input :id="`${props.id}-until`" v-model="until" type="datetime-local" required :aria-invalid="invalid || undefined" />
-      <p class="text-sm text-muted-foreground">{{ t("guests.untilHint", { zone: session.timezone ?? "UTC" }) }}</p>
+      <label :for="`${props.id}-until`" class="sr-only">{{ t("guests.until") }}</label>
+      <Input :id="`${props.id}-until`" v-model="day" type="date" :min="today" required class="h-11" :aria-invalid="invalid || undefined" />
+      <p class="text-xs text-faint">{{ t("guestsPage.untilZone", { zone }) }}</p>
     </template>
-    <p v-else-if="choice !== 'permanent'" class="text-sm text-muted-foreground">{{ t("guests.fromNow") }}</p>
+    <p v-else-if="choice !== 'permanent'" class="text-xs text-faint">{{ t("guestsPage.fromNowZone", { zone }) }}</p>
   </div>
 </template>
