@@ -1,6 +1,8 @@
 // Shared by the server and the interface: the metrics of the server and of each Proto, sampled once
 // a minute (server/metrics.ts), as the API serves them live and as history.
 
+import { DAY_MS, HOUR_MS } from "./time.ts";
+
 /** The server at one time. cpu is a share of all its cores, from 0 to 1; sizes are in bytes. */
 export interface ServerMetrics {
   cpu: number;
@@ -38,10 +40,10 @@ export interface Sample {
 
 /** How far back the history goes. 12h is the sky of the overview (spec #195). */
 export const HISTORY_RANGES = {
-  "1h": 60 * 60 * 1000,
-  "12h": 12 * 60 * 60 * 1000,
-  "24h": 24 * 60 * 60 * 1000,
-  "7d": 7 * 24 * 60 * 60 * 1000,
+  "1h": HOUR_MS,
+  "12h": 12 * HOUR_MS,
+  "24h": DAY_MS,
+  "7d": 7 * DAY_MS,
 } as const;
 export type HistoryRange = keyof typeof HISTORY_RANGES;
 

@@ -208,8 +208,10 @@ const fr: Messages = {
     signalLost: {
       title: "Signal perdu.",
       silent: "Les mesures se sont arrêtées.",
+      none: "Aucune mesure n'est arrivée.",
       docker: "Docker ne répond plus.",
       text: "La dernière mesure date de {time}, {ago}. Les Protos tournent peut-être encore ; l'Observatory ne peut pas le dire.",
+      noneText: "Aucune mesure n'est arrivée depuis {time}, {ago}. Les Protos tournent peut-être encore ; l'Observatory ne peut pas le dire.",
       dockerText: "Docker a répondu à {time} : {error}. Les Protos tournent peut-être encore ; l'Observatory ne peut pas le dire.",
       retry: "Réessayer",
       check: "Que vérifier",

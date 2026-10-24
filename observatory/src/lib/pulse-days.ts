@@ -1,4 +1,5 @@
 import { PULSE_DAYS, type PulseStatus, type PulseSummary } from "../../shared/pulsars.ts";
+import { DAY_MS } from "../../shared/time.ts";
 import { dayBefore, dayIn } from "./activity-calendar.ts";
 
 // The Pulses of a Proto in its tab Pulsars (spec #195, mockup Proto-pulsars), without Vue: the frieze of
@@ -100,7 +101,7 @@ export interface PulseMoment {
 export function pulseMoment(at: number, now: number, timeZone: string, locale: string): PulseMoment {
   const day = dayIn(at, timeZone);
   const today = dayIn(now, timeZone);
-  const apart = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / (24 * 60 * 60 * 1000));
+  const apart = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
   const relative = apart === 0 ? "today" : apart === -1 ? "yesterday" : apart === 1 ? "tomorrow" : null;
   const near = Math.abs(apart) <= 6;
   const sameYear = day.slice(0, 4) === today.slice(0, 4);

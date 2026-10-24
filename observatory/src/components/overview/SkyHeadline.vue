@@ -100,12 +100,12 @@ const phrase = computed(() => {
   switch (sky.state) {
     case "signal-lost": {
       const facts = { time: formatClock(sky.last), ago: formatRelative(sky.last, now.value) };
-      return {
-        title: t("headline.signalLost.title"),
-        fact: sky.cause === "docker" ? t("headline.signalLost.docker") : t("headline.signalLost.silent", { ago: facts.ago }),
-        text:
-          sky.cause === "docker" ? t("headline.signalLost.dockerText", { ...facts, error: sky.error ?? "" }) : t("headline.signalLost.text", facts),
-      };
+      const title = t("headline.signalLost.title");
+      if (sky.cause === "docker") {
+        return { title, fact: t("headline.signalLost.docker"), text: t("headline.signalLost.dockerText", { ...facts, error: sky.error ?? "" }) };
+      }
+      if (sky.cause === "none") return { title, fact: t("headline.signalLost.none"), text: t("headline.signalLost.noneText", facts) };
+      return { title, fact: t("headline.signalLost.silent", { ago: facts.ago }), text: t("headline.signalLost.text", facts) };
     }
     case "storm":
       return { title: t("headline.storm.title"), ...metricPhrase("storm", sky.fact) };

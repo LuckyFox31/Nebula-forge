@@ -208,8 +208,10 @@ const es: Messages = {
     signalLost: {
       title: "Señal perdida.",
       silent: "Las medidas se detuvieron.",
+      none: "No llegó ninguna medida.",
       docker: "Docker no responde.",
       text: "La última medida es de las {time}, {ago}. Puede que los Protos sigan en marcha; el Observatory no puede saberlo.",
+      noneText: "No llegó ninguna medida desde las {time}, {ago}. Puede que los Protos sigan en marcha; el Observatory no puede saberlo.",
       dockerText: "Docker respondió a las {time}: {error}. Puede que los Protos sigan en marcha; el Observatory no puede saberlo.",
       retry: "Reintentar",
       check: "Qué comprobar",

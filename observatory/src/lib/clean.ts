@@ -3,6 +3,8 @@
 // sixty cells, now and after a clean. Pure, without Vue, so that the counts are tested apart from the
 // page (test/clean.test.ts).
 
+import { DAY_MS } from "../../shared/time.ts";
+
 /** The cells of the bar of what a clean frees: each one a hundredth of it. */
 export const FREED_CELLS = 100;
 
@@ -63,5 +65,5 @@ export function daysAgo(at: number, now: number): number {
     const date = new Date(moment);
     return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   };
-  return Math.round((day(now) - day(at)) / (24 * 60 * 60 * 1000));
+  return Math.round((day(now) - day(at)) / DAY_MS);
 }

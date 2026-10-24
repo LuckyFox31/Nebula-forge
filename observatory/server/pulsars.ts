@@ -12,7 +12,8 @@ import {
   type PulseSlot,
   type PulseSummary,
 } from "../shared/pulsars.ts";
-import { firstSlot, HISTORY_RANGES, HISTORY_STEPS, type HistoryRange, type HistoryStep } from "../shared/metrics.ts";
+import { firstSlot, HISTORY_STEPS, historySlots, type HistoryRange, type HistoryStep } from "../shared/metrics.ts";
+import { DAY_MS } from "../shared/time.ts";
 
 /**
  * The Pulsars of a Proto as the API serves them: each with its last Pulse, the first of its own in
@@ -61,12 +62,7 @@ export function withRecentPulses(listed: PulsarList, pulses: PulseSummary[]): Pu
 export function pulseHistory(pulses: PulseSummary[], range: HistoryRange, step: HistoryStep, now: number): PulseHistory {
   const bucketMs = HISTORY_STEPS[step];
   const from = firstSlot(range, step, now);
-  const slots: PulseSlot[] = Array.from({ length: Math.round(HISTORY_RANGES[range] / bucketMs) }, (_, index) => ({
-    at: from + index * bucketMs,
-    succeeded: 0,
-    failed: 0,
-    failing: [],
-  }));
+  const slots: PulseSlot[] = historySlots({ from, bucketMs, range }).map((at) => ({ at, succeeded: 0, failed: 0, failing: [] }));
   for (const pulse of pulses) {
     const started = Date.parse(pulse.started);
     if (Number.isNaN(started)) continue;
@@ -89,7 +85,7 @@ export function pulseHistory(pulses: PulseSummary[], range: HistoryRange, step: 
  * already drops older reports; a Pulse whose start cannot be read is left out too, as it has no day.
  */
 export function protoPulses(pulses: PulseSummary[], now: number): ProtoPulses {
-  const from = now - PULSE_DAYS * 24 * 60 * 60 * 1000;
+  const from = now - PULSE_DAYS * DAY_MS;
   return {
     days: PULSE_DAYS,
     from,

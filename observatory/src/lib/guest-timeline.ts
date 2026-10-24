@@ -1,18 +1,18 @@
 import { type Guest, isActive } from "../../shared/guests.ts";
 import { wallClock } from "../../shared/planning.ts";
+import { DAY_MS } from "../../shared/time.ts";
 
 // The access of the Guests over the next 30 days, as the page Guests draws it (spec #195): one row of
 // day cells per Guest, from today in the time zone of Nebula, each day with access, its last day, or a
 // permanent access; and how each Guest stands (with access, ending soon, expired) for the filters and
 // the status chips. Pure, so that it is tested without the interface (test/guest-timeline.test.ts).
 
-const DAY = 24 * 60 * 60 * 1000;
 
 /** How many days the timeline shows, today included. */
 export const TIMELINE_DAYS = 30;
 
 /** An access that ends sooner than this, from now, is "ending soon": three days. */
-export const ENDING_SOON_MS = 3 * DAY;
+export const ENDING_SOON_MS = 3 * DAY_MS;
 
 /** A day of the timeline of a Guest: with access, its last day, within a permanent access, or none. */
 export type DayCell = "access" | "last" | "permanent" | "none";
@@ -26,7 +26,7 @@ export type GuestFilter = (typeof GUEST_FILTERS)[number];
 
 /** The day of the wall clock of a time zone an instant falls on, counted in days since 1970. */
 function wallDay(instant: number, timeZone: string): number {
-  return Math.floor(wallClock(instant, timeZone) / DAY);
+  return Math.floor(wallClock(instant, timeZone) / DAY_MS);
 }
 
 /** How many days of the wall clock of Nebula from one instant to another: 0 the same day, -2 two days before. */
@@ -99,11 +99,11 @@ export interface TimelineTick {
 
 /** The marks of the axis: today, then every 7 days. */
 export function timelineTicks(now: number, timeZone: string): TimelineTick[] {
-  const today = wallDay(now, timeZone) * DAY;
+  const today = wallDay(now, timeZone) * DAY_MS;
   const ticks: TimelineTick[] = [];
   for (let day = 0; day < TIMELINE_DAYS; day += 7) {
     const span = day + 7 * 2 > TIMELINE_DAYS ? TIMELINE_DAYS - day : 7;
-    ticks.push({ day, span, wall: today + day * DAY });
+    ticks.push({ day, span, wall: today + day * DAY_MS });
     if (span !== 7) break;
   }
   return ticks;

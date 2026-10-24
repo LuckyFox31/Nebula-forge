@@ -845,8 +845,11 @@ export function createApp({
   api.get("/pulses/history", async (c) => {
     const query = readHistoryQuery(c.req.query("range") ?? "12h", c.req.query("step") ?? "1h", "12h");
     if ("error" in query) return c.json({ error: query.error }, 400);
+    // A step is always asked above (1h by default): this only tells the type so.
+    const { range, step } = query;
+    if (step === null) return c.json({ error: "Give the step of the history." }, 400);
     const { pulses } = await readJson<PulseList>(["pulse", "list", "--json"]);
-    return c.json(pulseHistory(pulses, query.range, query.step!, now()));
+    return c.json(pulseHistory(pulses, range, step, now()));
   });
 
   // The Pulses of a Proto over the last 90 days, of all its Pulsars, newest first: the history of the
