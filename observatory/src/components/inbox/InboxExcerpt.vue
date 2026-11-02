@@ -10,7 +10,6 @@ import { useSkyStore } from "@/stores/sky";
 
 // The Inbox on the overview, in place of the card of alerts before Equinox: its first items, the most
 // serious first, and the way to the page Inbox for all of them. An empty Inbox says so in one line.
-withDefaults(defineProps<{ index?: number }>(), { index: 1 });
 const { t } = useI18n();
 const sky = useSkyStore();
 
@@ -23,7 +22,6 @@ const count = computed(() => sky.inbox.length);
 <template>
   <section aria-labelledby="inbox-excerpt" class="flex flex-col gap-4">
     <SectionHeader
-      :index="index"
       id="inbox-excerpt"
       :title="t('inbox.title')"
       :count="count > 0 ? count : null"

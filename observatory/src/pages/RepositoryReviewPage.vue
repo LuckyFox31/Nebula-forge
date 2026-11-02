@@ -276,7 +276,7 @@ onBeforeUnmount(() => clearInterval(poll));
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1400px] flex-col gap-8 md:gap-9">
+  <div class="flex w-full flex-col gap-8 md:gap-9">
     <header class="flex max-w-[860px] flex-col gap-3.5">
       <RouterLink :to="{ name: 'repositories' }" class="inline-flex min-h-9 items-center gap-2 self-start text-sm text-link no-underline hover:underline">
         <ArrowLeft class="size-4" aria-hidden="true" />{{ t("repositories.back") }}

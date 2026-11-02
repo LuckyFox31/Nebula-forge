@@ -14,7 +14,7 @@ import { formatBytes } from "@/lib/format";
 // services, their session, their memory against their ceiling and their first Preview, each row leading to
 // the page of its Proto; on a phone the first three as rows, then one row for the others. The full list,
 // with its actions, is the page Protos.
-const props = withDefaults(defineProps<{ protos: Proto[] | null; error?: string; index?: number }>(), { error: "", index: 2 });
+const props = withDefaults(defineProps<{ protos: Proto[] | null; error?: string }>(), { error: "" });
 const { t } = useI18n();
 
 /** How many Protos the table of a computer shows, and the rows of a phone before "the others". */
@@ -68,7 +68,7 @@ const DOT: Record<string, string> = { running: "bg-ok", partial: "bg-warn" };
 
 <template>
   <section aria-labelledby="overview-protos" class="flex flex-col gap-3 md:gap-4">
-    <SectionHeader :index="props.index" id="overview-protos" :title="t('nav.protos')">
+    <SectionHeader id="overview-protos" :title="t('nav.protos')">
       <template v-if="props.protos && list.length > 0" #meta>
         <span class="hidden md:inline">{{ t("overview.protos.running", { running, total: list.length }) }}</span>
         <span class="md:hidden">{{ running }} / {{ list.length }}</span>

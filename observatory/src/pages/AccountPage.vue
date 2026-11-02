@@ -59,7 +59,7 @@ async function logout(everywhere: boolean) {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-3xl flex-col gap-12">
+  <div class="flex w-full flex-col gap-12">
     <section class="flex flex-col gap-4" :aria-label="t('accountPage.owner')">
       <h1 class="font-display text-4xl leading-none font-semibold tracking-[-0.03em] md:text-5xl">{{ t("account.label") }}</h1>
       <dl class="flex flex-col">

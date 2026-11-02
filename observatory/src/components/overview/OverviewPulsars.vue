@@ -16,10 +16,7 @@ import { useActionsStore } from "@/stores/actions";
 // or resumes them all, and the next ones, each with when it runs and its last twelve Pulses in squares
 // (passed, failed, stopped by the quota of Claude, skipped). On a phone, a card of the next Pulse. The
 // Pulsars come from the sky (GET /api/pulsars), read once a minute and after each action on them.
-const props = withDefaults(defineProps<{ pulsars: PulsarsOverview | null; error?: string; now: number; index?: number }>(), {
-  error: "",
-  index: 3,
-});
+const props = withDefaults(defineProps<{ pulsars: PulsarsOverview | null; error?: string; now: number }>(), { error: "" });
 const { t } = useI18n();
 const actions = useActionsStore();
 
@@ -78,7 +75,7 @@ function stripLabel(pulsar: RecentPulsar) {
 
 <template>
   <section aria-labelledby="overview-pulsars" class="flex flex-col gap-3 md:gap-4">
-    <SectionHeader :index="props.index" id="overview-pulsars" :title="t('pulsars.title')">
+    <SectionHeader id="overview-pulsars" :title="t('pulsars.title')">
       <template v-if="props.pulsars && list.length > 0" #meta>
         <span class="text-[11px] tracking-[0.08em] uppercase" :class="paused ? 'text-warn' : 'text-ok'">
           <span aria-hidden="true">● </span>{{ paused ? t("overview.pulsars.paused") : t("overview.pulsars.active") }}

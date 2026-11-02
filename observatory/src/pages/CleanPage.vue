@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-7 pb-16 md:gap-10">
+  <div class="flex w-full flex-col gap-7 pb-16 md:gap-10">
     <header class="flex flex-wrap items-end gap-5">
       <div class="flex max-w-[760px] flex-col gap-3">
         <MonoLabel>{{ t("clean.eyebrow") }}</MonoLabel>

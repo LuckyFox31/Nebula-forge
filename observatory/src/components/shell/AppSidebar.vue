@@ -5,14 +5,13 @@ import { RouterLink, useRoute } from "vue-router";
 import { Moon, Sun } from "@lucide/vue";
 import NebulaMark from "@/components/brand/NebulaMark.vue";
 import NavCountTag from "@/components/shell/NavCountTag.vue";
-import NurseryPanel from "@/components/shell/NurseryPanel.vue";
 import { SECTIONS, sectionOf } from "@/lib/navigation";
 import { useTheme } from "@/lib/theme";
 import { useAccountStore } from "@/stores/account";
 import { useNavCountsStore } from "@/stores/nav-counts";
 
 // The sidebar of a computer, as the mockup draws it: the logo, every section with its count (the
-// current one marked aria-current), the Nursery, then the account of the owner, which opens the page
+// current one marked aria-current), then the account of the owner, which opens the page
 // Account, and the button that switches between light and dark (Auto is on the page Account). It has no
 // place on a phone, where the tab bar and the shared menu take its role.
 const { t } = useI18n();
@@ -52,7 +51,6 @@ function switchTheme() {
     </nav>
 
     <div class="mt-auto flex flex-col gap-4">
-      <NurseryPanel />
       <div class="flex items-center gap-2">
         <RouterLink
           :to="{ name: 'account' }"

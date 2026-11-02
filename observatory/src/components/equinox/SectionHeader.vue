@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-// The numbered head of a section of Equinox: its number in a mono label ("01"), its title in Outfit
+// The head of a section of Equinox: its number in a mono label ("01"), when it has one, its title in Outfit
 // 28 px, then an optional count in a filled chip, an optional fact in mono (slot meta, "5 / 6
 // running") and, pushed to the right, an optional action (slot action, "All Protos →").
 //
@@ -10,8 +10,8 @@ import { computed } from "vue";
 // <section aria-labelledby="…">.
 const props = withDefaults(
   defineProps<{
-    /** The place of the section on its page, from 1: drawn on two digits. */
-    index: number;
+    /** The place of the section on its page, from 1: drawn on two digits; no number without it. */
+    index?: number;
     title: string;
     /** The id of the heading, for the aria-labelledby of the section. */
     id?: string;
@@ -27,7 +27,7 @@ const props = withDefaults(
   { as: "h2", countTone: "warn" },
 );
 
-const number = computed(() => String(props.index).padStart(2, "0"));
+const number = computed(() => (props.index === undefined ? null : String(props.index).padStart(2, "0")));
 
 /** The fill and the text of the count, by tone. */
 const COUNT: Record<"warn" | "bad" | "neutral", string> = {
@@ -39,7 +39,7 @@ const COUNT: Record<"warn" | "bad" | "neutral", string> = {
 
 <template>
   <div class="flex flex-wrap items-baseline gap-x-4 gap-y-2">
-    <span class="eq-label" aria-hidden="true">{{ number }}</span>
+    <span v-if="number" class="eq-label" aria-hidden="true">{{ number }}</span>
     <component :is="props.as" :id="props.id" class="m-0 font-display text-[28px] leading-none font-semibold tracking-[-0.02em]">
       <slot>{{ props.title }}</slot>
     </component>

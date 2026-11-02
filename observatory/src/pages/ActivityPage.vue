@@ -15,7 +15,6 @@ import {
   NO_PROTO,
   NURSERY,
 } from "../../shared/activity";
-import ActivityCalendar from "@/components/activity/ActivityCalendar.vue";
 import JournalEntry from "@/components/activity/JournalEntry.vue";
 import { SectionHeader } from "@/components/equinox";
 import { Button } from "@/components/ui/button";
@@ -28,11 +27,10 @@ import { ICONS } from "@/lib/icons";
 import { currentLocale } from "@/i18n";
 import { useSessionStore } from "@/stores/session";
 
-// The Activity page (spec #195, mockup Activity): the week in one sentence, the year day by day (ActivityCalendar), then
-// the journal, 30 entries at a time from the server, filtered there by Proto (the Nursery and "No Proto" included),
+// The Activity page (spec #195, mockup Activity): the week in one sentence, then the journal, 30 entries at a time from the server, filtered there by Proto (the Nursery and "No Proto" included),
 // action, result and origin, newest or oldest first, grouped by day. Every action of the Observatory, of the Claude
 // sessions, the Nursery and the Pulses is in it, and each request the warden or the guard refused; never a value of a
-// variable or a token. The days are those of the server, as the calendar counts them.
+// variable or a token. The days are those of the server.
 const { t } = useI18n();
 const session = useSessionStore();
 const route = useRoute();
@@ -192,7 +190,7 @@ const pillClass =
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-6 pb-6 md:gap-9">
+  <div class="flex w-full flex-col gap-6 pb-6 md:gap-9">
     <header class="flex max-w-[820px] flex-col gap-3">
       <span class="eq-label">{{ t("activityPage.eyebrow") }}</span>
       <h1 class="m-0 font-display text-[38px] leading-none font-semibold tracking-[-0.035em] md:text-[56px]">
@@ -206,17 +204,9 @@ const pillClass =
     </header>
     <p v-if="error" class="text-sm text-bad" role="alert">{{ error }}</p>
 
-    <section class="flex flex-col gap-3.5" aria-labelledby="activity-year">
-      <SectionHeader id="activity-year" :index="1" :title="String(days ? days.today.slice(0, 4) : new Date().getFullYear())">
-        <template #meta><span class="font-sans text-sm text-mute normal-case">{{ t("activityPage.dayByDay") }}</span></template>
-      </SectionHeader>
-      <ActivityCalendar v-if="days" :days="days" />
-      <Skeleton v-else class="h-32 w-full" />
-    </section>
-
     <section class="flex flex-col gap-1.5" aria-labelledby="activity-journal">
       <div class="flex flex-wrap items-center gap-2.5 pb-2.5">
-        <SectionHeader id="activity-journal" :index="2" :title="t('activityPage.journal')" class="mr-2 basis-full sm:basis-auto" />
+        <SectionHeader id="activity-journal" :title="t('activityPage.journal')" class="mr-2 basis-full sm:basis-auto" />
         <select v-model="proto" :class="selectClass" class="min-w-[calc(50%-5px)] flex-1 sm:min-w-0 sm:flex-none" :aria-label="t('activity.filterProto')">
           <option value="">{{ t("activityPage.everyProto") }}</option>
           <option v-for="option in protoOptions" :key="option" :value="option">{{ protoName(option) }}</option>

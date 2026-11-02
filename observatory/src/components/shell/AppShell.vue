@@ -17,7 +17,7 @@ import { useProtosStore } from "@/stores/protos";
 // The frame of every page but the login one and the full-screen ones (Equinox, spec #195): on a computer
 // the sidebar, on a phone the tab bar at the bottom and its shared menu; on both the head of the page
 // (search and New Proto), the notice of a lost connection, the page, and the command palette. The Protos
-// are listened to here: the sidebar, the counts and the Nursery show them live.
+// are listened to here: the sidebar and the counts show them live.
 //
 // To plug into the frame: a count next to a section comes from useNavCountsStore().provide (see
 // stores/nav-counts.ts); a tab of the phone from PHONE_TABS (lib/navigation.ts); a text after the path
