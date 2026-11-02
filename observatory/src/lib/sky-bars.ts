@@ -162,6 +162,17 @@ export function emptyBars(from: number, bucketMs: number, count: number): Bar[] 
 }
 
 /**
+ * The bars drawn against the highest of them: the highest fills the height and each other one keeps its
+ * share of it, so that the hours compare at a glance even when every value is low (a CPU at 3 %). The
+ * colours, from the values against their ceiling, do not change; nor do the bars without data or empty.
+ */
+export function toPeak(bars: Bar[]): Bar[] {
+  const highest = Math.max(0, ...bars.map((bar) => (bar.tone === "empty" ? 0 : (bar.height ?? 0))));
+  if (highest <= 0) return bars;
+  return bars.map((bar) => (bar.height === null || bar.tone === "empty" ? bar : { ...bar, height: bar.height / highest }));
+}
+
+/**
  * How many dots of a column of the matrix are lit, from the bottom, for a height: rounded to the
  * nearest dot, at least one when there is something, none without data.
  */

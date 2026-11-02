@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendLines, filterLines, readLogLine } from "../src/lib/logs.ts";
+import { appendLines, filterLines, logColumns, readLogLine } from "../src/lib/logs.ts";
 
 describe("lines of the logs on a page", () => {
   it("keep the last lines only, the oldest going first", () => {
@@ -37,5 +37,17 @@ describe("a line of the logs read for the viewer (#204)", () => {
     expect(readLogLine("compiled with 0 errors")).toEqual({ time: null, level: null, message: "compiled with 0 errors" });
     expect(readLogLine("Errors: none")).toEqual({ time: null, level: null, message: "Errors: none" });
     expect(readLogLine("")).toEqual({ time: null, level: null, message: "" });
+  });
+});
+
+describe("the columns of the lines in the viewer", () => {
+  it("give the whole width to the message when no line has a time nor a level", () => {
+    const columns = logColumns(["[Fri Oct  9 16:55:17 2026] PHP Development Server started"].map((line) => readLogLine(line)));
+    expect(columns).toEqual({ phone: "minmax(0, 1fr)", wide: "minmax(0, 1fr)", time: false, level: false });
+  });
+
+  it("keep a column for the time, and one for the level beyond a phone, as soon as one line has them", () => {
+    const columns = logColumns(["plain line", "2026-10-24T10:00:00Z WARN slow"].map((line) => readLogLine(line, "UTC")));
+    expect(columns).toEqual({ phone: "62px minmax(0, 1fr)", wide: "76px 52px minmax(0, 1fr)", time: true, level: true });
   });
 });

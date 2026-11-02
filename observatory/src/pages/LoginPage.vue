@@ -10,13 +10,13 @@ import LoginSky from "@/components/login/LoginSky.vue";
 import LanguageMenu from "@/components/shell/LanguageMenu.vue";
 import ThemeMenu from "@/components/shell/ThemeMenu.vue";
 import { ApiError, errorMessage } from "@/lib/api";
-import { SHAKE_MS, WARP_MS } from "@/lib/login-sky";
+import { DOME_FADE_MS, SHAKE_MS, WARP_MS } from "@/lib/login-sky";
 import { useSessionStore } from "@/stores/session";
 
 // The login page of Equinox, over the whole screen: "Open the dome.", the mark of Nebula floating in
 // its halo, a sky that drifts and twinkles behind a card of frosted glass. A wrong password shakes
 // the card and says so (role alert, read by screen readers); a right one opens the dome, a short
-// warp of the stars, then the overview, with no screen in between. Language and theme are set from
+// warp of the stars, then the overview, fading in over its last streaks, with no screen in between. Language and theme are set from
 // its top bar, before signing in. Under reduced motion nothing moves and the overview opens at once.
 //
 // verify.yml opens /login and waits for input#password, whose autocomplete is current-password:
@@ -56,7 +56,8 @@ async function submit() {
     await session.login(password.value);
     password.value = "";
     warping.value = reducedMotion.value !== "reduce";
-    await pause(WARP_MS);
+    // The overview fades in over the end of the warp (App.vue), rather than cutting it.
+    await pause(WARP_MS - DOME_FADE_MS);
     await router.replace({ name: "overview" });
   } catch (caught) {
     warping.value = false;
@@ -154,8 +155,9 @@ function typed() {
             <Eye v-else class="size-[18px]" aria-hidden="true" />
           </button>
         </div>
-        <!-- Always in the page, so that screen readers announce the error the moment it is written. -->
-        <p id="login-error" role="alert" class="min-h-[18px] text-[13px] text-bad">{{ error }}</p>
+        <!-- Always in the page, so that screen readers announce the error the moment it is written; without
+             one it takes no room, and the button sits right under the field. -->
+        <p id="login-error" role="alert" class="text-[13px] text-bad" :class="error ? '' : '-mt-3.5'">{{ error }}</p>
         <button
           type="submit"
           class="login-go flex h-[54px] items-center justify-center gap-2.5 rounded-[14px] bg-strong font-display text-base font-semibold text-on-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-highlight disabled:cursor-default disabled:opacity-45"
@@ -243,6 +245,19 @@ function typed() {
   background: var(--login-field);
   box-shadow: inset 0 0 0 1px var(--line);
   transition: box-shadow 0.2s;
+}
+/*
+ * A password manager fills the field: the browser paints it yellow (or blue), over the glass. Its own
+ * background is kept to the letters, invisible, and the text keeps the colour of the theme.
+ */
+.login-field input:-webkit-autofill,
+.login-field input:-webkit-autofill:hover,
+.login-field input:-webkit-autofill:focus {
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+  transition: background-color 600000s 0s;
 }
 .login-field:focus-within {
   box-shadow:

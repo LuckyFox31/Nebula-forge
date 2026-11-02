@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { History, ServerPoint } from "../shared/metrics.ts";
 import type { PulseHistory } from "../shared/pulsars.ts";
 import {
+  type Bar,
   levelOf,
   litDots,
   missingBars,
@@ -12,6 +13,7 @@ import {
   serverBars,
   serverChange,
   tickIndexes,
+  toPeak,
   valueSpan,
 } from "../src/lib/sky-bars.ts";
 
@@ -164,6 +166,22 @@ describe("bars of the Pulses", () => {
 
   it("adds them up, each failing Pulsar once", () => {
     expect(pulseTotals(pulses)).toEqual({ ran: 8, failed: 2, failing: [{ proto: "atlas", pulsar: "health-check" }] });
+  });
+});
+
+describe("bars against their peak", () => {
+  const bar = (height: number | null, tone: Bar["tone"] = "sky-1"): Bar => ({ at: 0, height, tone, value: height, peak: height });
+
+  it("fills the height with the highest bar and keeps the share of each other one, colours unchanged", () => {
+    const drawn = toPeak([bar(0.02), bar(0.04, "sky-2"), bar(null, null), bar(0, "empty")]);
+    expect(drawn.map((one) => one.height)).toEqual([0.5, 1, null, 0]);
+    expect(drawn.map((one) => one.tone)).toEqual(["sky-1", "sky-2", null, "empty"]);
+    expect(drawn[0]!.value).toBe(0.02);
+  });
+
+  it("leaves bars without any height as they are", () => {
+    const bars = [bar(0), bar(null, null)];
+    expect(toPeak(bars)).toBe(bars);
   });
 });
 

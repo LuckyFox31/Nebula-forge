@@ -1,39 +1,8 @@
 import type { ActivityDays, ActivityEntry } from "../../shared/activity.ts";
 import { DAY_MS } from "../../shared/time.ts";
 
-// The calendar of the Activity page (spec #195), without Vue: the year of today drawn day by day, a column per week from
-// Monday to Sunday, each day kept by the journal coloured by how much happened, those with a refusal marked, those older
-// than the retention outlined as not kept, those to come greyed; the figures of the week for the headline; and the
-// journal grouped by day. Every day is a YYYY-MM-DD of the time zone of the server, as the server counts them.
-
-/** What a cell of the calendar draws: no day of the year, a day to come, a day the journal no longer keeps, or a kept one. */
-export type CalendarState = "outside" | "future" | "purged" | "kept";
-
-export interface CalendarCell {
-  /** YYYY-MM-DD; that of a day of the year before or after, for an outside cell. */
-  day: string;
-  state: CalendarState;
-  /** The entries of a kept day; 0 otherwise. */
-  count: number;
-  /** The refusals among them. */
-  refusals: number;
-  /** How much happened, from 0 (nothing) to 4, against the busiest kept day. */
-  level: 0 | 1 | 2 | 3 | 4;
-  today: boolean;
-}
-
-export interface YearCalendar {
-  year: number;
-  /** A column per week, from the Monday on or before 1 January to the Sunday on or after 31 December. */
-  weeks: number;
-  /** Column by column, Monday to Sunday: weeks × 7 cells. */
-  cells: CalendarCell[];
-  /** The column each month is labelled at, by its index from 0 (January). */
-  months: { month: number; week: number }[];
-  /** The kept days with a refusal. */
-  refusalDays: number;
-}
-
+// The days of the Activity page (spec #195), without Vue: the figures of the week for the headline, and the journal
+// grouped by day. Every day is a YYYY-MM-DD of the time zone of the server, as the server counts them.
 
 /** The moment, at midnight UTC, of a YYYY-MM-DD. */
 function dateOf(day: string): number {
@@ -49,42 +18,6 @@ function dayAt(moment: number): string {
 /** The day of the week of a moment at midnight UTC, from 0 (Monday) to 6 (Sunday). */
 function weekday(moment: number): number {
   return (new Date(moment).getUTCDay() + 6) % 7;
-}
-
-/** How much happened on a day, from 1 to 4, against the busiest: 0 for nothing. */
-export function levelOf(count: number, busiest: number): CalendarCell["level"] {
-  if (count <= 0 || busiest <= 0) return 0;
-  return Math.min(4, Math.max(1, Math.ceil((4 * count) / busiest))) as CalendarCell["level"];
-}
-
-/** The year of today, day by day, from the counts of the server. */
-export function yearCalendar({ today, kept, days }: Pick<ActivityDays, "today" | "kept" | "days">): YearCalendar {
-  const year = Number(today.slice(0, 4));
-  const first = Date.UTC(year, 0, 1);
-  const last = Date.UTC(year, 11, 31);
-  const start = first - weekday(first) * DAY_MS;
-  const end = last + (6 - weekday(last)) * DAY_MS;
-  const weeks = Math.round((end - start) / DAY_MS + 1) / 7;
-  const byDay = new Map(days.map((day) => [day.day, day]));
-  const busiest = Math.max(0, ...days.filter((day) => day.day >= kept && day.day <= today).map((day) => day.count));
-  const cells: CalendarCell[] = [];
-  let refusalDays = 0;
-  for (let moment = start; moment <= end; moment += DAY_MS) {
-    const day = dayAt(moment);
-    const seen = byDay.get(day);
-    const state: CalendarState = moment < first || moment > last ? "outside" : day > today ? "future" : day < kept ? "purged" : "kept";
-    const count = state === "kept" ? (seen?.count ?? 0) : 0;
-    const refusals = state === "kept" ? (seen?.refusals ?? 0) : 0;
-    if (refusals > 0) refusalDays++;
-    cells.push({ day, state, count, refusals, level: levelOf(count, busiest), today: day === today });
-  }
-  // A month is labelled above the week of its first day, or the next one when that week is mostly the month before.
-  const months = Array.from({ length: 12 }, (_, month) => {
-    const moment = Date.UTC(year, month, 1);
-    const index = Math.round((moment - start) / DAY_MS);
-    return { month, week: Math.min(weeks - 1, Math.floor(index / 7) + (weekday(moment) > 3 ? 1 : 0)) };
-  });
-  return { year, weeks, cells, months, refusalDays };
 }
 
 /** The entries and the refusals of the week of today, since Monday: the headline of the page. */

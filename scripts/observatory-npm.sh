@@ -9,6 +9,7 @@
 #   scripts/observatory-npm.sh test               # tests only
 #   scripts/observatory-npm.sh install <package>  # adds a dependency and updates the lockfile
 #   scripts/observatory-npm.sh run demo           # demo mode, sample data: http://localhost:5173
+#   NEBULA_DEMO_PORT=5174 scripts/observatory-npm.sh run demo   # the same on another port of the Mac
 #
 # Install scripts of the dependencies never run (--ignore-scripts).
 
@@ -18,7 +19,7 @@ FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=$(sed -n 's/^observatory_build_image: *//p' "$FORGE/roles/observatory/defaults/main.yml")
 
 if [[ $# -eq 0 ]]; then
-  sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -34,7 +35,7 @@ tty=(); [[ -t 1 ]] && tty=(--tty)
 # The demo mode serves the Observatory on this Mac only: published on its loopback, never further.
 demo=()
 if [[ "$1 ${2:-}" == "run demo" ]]; then
-  demo=(--publish 127.0.0.1:5173:5173 --env NEBULA_DEMO_HOST=0.0.0.0)
+  demo=(--publish "127.0.0.1:${NEBULA_DEMO_PORT:-5173}:5173" --env NEBULA_DEMO_HOST=0.0.0.0)
   [[ -t 0 ]] && demo+=(--interactive)
 fi
 status=0

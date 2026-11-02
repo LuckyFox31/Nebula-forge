@@ -25,7 +25,7 @@ onUnmounted(() => protos.stop());
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-7 pb-8 max-md:gap-5">
+  <div class="flex w-full flex-col gap-7 pb-8 max-md:gap-5">
     <p v-if="protos.error" class="text-sm text-bad" role="alert">{{ protos.error }}</p>
     <div v-if="protos.protos === null" class="grid gap-3">
       <Skeleton class="h-14 w-72" />

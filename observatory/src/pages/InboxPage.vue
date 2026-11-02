@@ -16,7 +16,7 @@ const count = computed(() => sky.inbox.length);
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1100px] flex-col gap-6">
+  <div class="flex w-full flex-col gap-6">
     <header class="flex flex-col gap-2">
       <h1 class="m-0 font-display text-[34px] leading-tight font-semibold md:text-[44px]">
         {{ sky.ready || count > 0 ? t("inbox.headline", { n: count }, count) : t("inbox.title") }}

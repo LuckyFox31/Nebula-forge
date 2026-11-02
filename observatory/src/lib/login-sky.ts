@@ -9,6 +9,12 @@ export const LOGIN_STAR_COUNT = 170;
 /** How long the warp lasts after a successful sign-in, in milliseconds, before the overview opens. */
 export const WARP_MS = 1050;
 
+/**
+ * How long the login page fades out, and the overview in, in milliseconds: the fade starts before the end
+ * of the warp, so that the overview appears through the last streaks of the stars.
+ */
+export const DOME_FADE_MS = 450;
+
 /** How long the card shakes after a wrong password, in milliseconds. */
 export const SHAKE_MS = 450;
 
@@ -60,6 +66,32 @@ export function loginStars(count = LOGIN_STAR_COUNT, seed = 7): LoginStar[] {
     };
   });
 }
+
+export interface ShootingStar {
+  /** Where it starts, in percent of the screen. */
+  x: number;
+  y: number;
+  /** The turn of its streak, in degrees: it travels against it, the head first (152: up and to the right). */
+  angle: number;
+  /** How long until it crosses again, in seconds, and when it first does. */
+  every: number;
+  delay: number;
+}
+
+/**
+ * The shooting stars of the login page: several, each on its own cycle, so that one crosses the sky
+ * every second or two, never in step; most rise to the right, a few to the left.
+ */
+export const SHOOTING_STARS: readonly ShootingStar[] = [
+  { x: 72, y: 14, angle: 152, every: 9, delay: 1.2 },
+  { x: 38, y: 8, angle: 146, every: 7, delay: 3.4 },
+  { x: 90, y: 34, angle: 158, every: 11, delay: 5.1 },
+  { x: 18, y: 22, angle: 28, every: 8, delay: 2.3 },
+  { x: 60, y: 58, angle: 150, every: 10, delay: 6.8 },
+  { x: 84, y: 6, angle: 140, every: 6.5, delay: 0.4 },
+  { x: 8, y: 48, angle: 22, every: 12, delay: 8.2 },
+  { x: 50, y: 30, angle: 160, every: 9.5, delay: 4.6 },
+];
 
 /** How far each layer of the sky moves with the pointer, in pixels at the edge of the screen. */
 const PARALLAX = {

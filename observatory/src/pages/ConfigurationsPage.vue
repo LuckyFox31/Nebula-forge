@@ -52,7 +52,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-6 md:gap-7">
+  <div class="flex w-full flex-col gap-6 md:gap-7">
     <header class="flex flex-col gap-4.5">
       <div class="flex max-w-[820px] flex-col gap-3">
         <MonoLabel>{{ t("configurations.eyebrow") }}</MonoLabel>

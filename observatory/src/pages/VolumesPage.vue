@@ -81,7 +81,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-6 pb-16 md:gap-9">
+  <div class="flex w-full flex-col gap-6 pb-16 md:gap-9">
     <header class="flex flex-wrap items-end gap-5">
       <div class="flex max-w-[800px] flex-col gap-3">
         <MonoLabel>{{ t("volumes.eyebrow") }}</MonoLabel>

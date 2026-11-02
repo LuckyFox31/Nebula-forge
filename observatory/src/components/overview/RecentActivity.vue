@@ -15,7 +15,6 @@ import { useActionsStore } from "@/stores/actions";
 // The last entries of Activity on the overview, read again after each action of the Observatory: on a
 // computer the last four with their time, a failed one in bad; on a phone a single row, the last one,
 // that leads to the page Activity.
-withDefaults(defineProps<{ index?: number }>(), { index: 4 });
 const { t } = useI18n();
 const actions = useActionsStore();
 const entries = ref<ActivityEntry[] | null>(null);
@@ -44,7 +43,7 @@ watch(
 
 <template>
   <section aria-labelledby="overview-activity" class="flex flex-col gap-3 md:gap-4">
-    <SectionHeader :index="index" id="overview-activity" :title="t('nav.activity')" class="max-md:sr-only">
+    <SectionHeader id="overview-activity" :title="t('nav.activity')" class="max-md:sr-only">
       <template #action>
         <RouterLink :to="{ name: 'activity' }" class="text-sm">{{ t("overview.seeAll") }} →</RouterLink>
       </template>
