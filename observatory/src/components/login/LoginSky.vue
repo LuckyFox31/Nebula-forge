@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { reactive } from "vue";
 import { useEventListener, usePreferredReducedMotion } from "@vueuse/core";
-import { loginStars, parallaxOffset } from "@/lib/login-sky";
+import { loginStars, parallaxOffset, SHOOTING_STARS } from "@/lib/login-sky";
 
-// The sky behind the login page: four clouds of colour drifting slowly, stars twinkling, now and
-// then a shooting star, and both layers following the pointer a little (parallax), the clouds more
+// The sky behind the login page: four clouds of colour drifting slowly, stars twinkling, shooting
+// stars crossing it one after another, and both layers following the pointer a little (parallax), the clouds more
 // than the stars, as if nearer. When the dome opens (warp), the stars streak away from the middle
 // of the screen and the clouds swell and fade.
 //
 // All of it is decoration, hidden from screen readers. A Device that asks for less motion gets a
-// still sky: no drift, no twinkle, no shooting star, no parallax, and the page skips the warp.
+// still sky: no drift, no twinkle, no shooting stars, no parallax, and the page skips the warp.
 const props = defineProps<{
   /** Whether the dome is opening, after a successful sign-in. */
   warp?: boolean;
@@ -72,7 +72,18 @@ function shift(offset: { x: number; y: number }) {
           }"
         />
       </span>
-      <span class="shooting-star" />
+      <span
+        v-for="(shooting, index) in SHOOTING_STARS"
+        :key="`shooting-${index}`"
+        class="shooting-star"
+        :style="{
+          left: `${shooting.x}%`,
+          top: `${shooting.y}%`,
+          '--angle': `${shooting.angle}deg`,
+          animationDuration: `${shooting.every}s`,
+          animationDelay: `${shooting.delay}s`,
+        }"
+      />
     </div>
   </div>
 </template>
@@ -177,30 +188,30 @@ function shift(offset: { x: number; y: number }) {
     opacity: 1;
   }
 }
-/* Every nine seconds, a shooting star crosses the top of the sky. */
+/* The shooting stars, each on its own cycle (lib/login-sky.ts): a streak, then the sky until the next one. */
 .shooting-star {
   position: absolute;
-  top: 14%;
-  left: 72%;
   width: 120px;
   height: 2px;
   border-radius: 2px;
   background: linear-gradient(90deg, var(--sky-star), transparent);
-  transform: rotate(152deg);
+  transform: rotate(var(--angle));
   opacity: 0;
-  animation: shoot 9s ease-in 2s infinite;
+  animation-name: shoot;
+  animation-timing-function: ease-in;
+  animation-iteration-count: infinite;
 }
 @keyframes shoot {
   0% {
     opacity: 0;
-    transform: rotate(152deg) translateX(0);
+    transform: rotate(var(--angle)) translateX(0);
   }
   2% {
     opacity: 1;
   }
   8% {
     opacity: 0;
-    transform: rotate(152deg) translateX(-360px);
+    transform: rotate(var(--angle)) translateX(-360px);
   }
   100% {
     opacity: 0;
