@@ -20,12 +20,13 @@ import {
   SKY_METRICS,
   type SkyMetric,
   tickIndexes,
+  toPeak,
   valueSpan,
 } from "@/lib/sky-bars";
 
 // The band of the sky on the overview (spec #195, #202): a cell per metric (CPU, memory, disk,
 // network, Pulses) with its value now, what it is of, and twelve bars, one per hour of the last 12
-// hours: the height the average of the hour, the colour its maximum (a brief peak colours its bar even
+// hours: the height the average of the hour against the highest of the twelve, the colour its maximum (a brief peak colours its bar even
 // when the average stays low), an hour without a sample hatched. The cells are tabs: the chosen one
 // shows its last 24 hours under the band, a matrix of dots every 30 minutes. On a phone, after the
 // mockup, the cells are a list whose rows unfold their matrix.
@@ -283,7 +284,7 @@ const LEVELS = ["bg-sky-1", "bg-sky-2", "bg-sky-3", "bg-sky-4"];
           @click="selected = cell.id"
           @keydown="onKey($event, index)"
         >
-          <SkyBars :bars="cell.bars" decorative stress-last class="h-24" />
+          <SkyBars :bars="toPeak(cell.bars)" decorative stress-last class="h-24" />
           <span class="eq-label">{{ cell.label }}</span>
           <span class="truncate font-display text-4xl leading-none font-semibold tracking-[-0.03em] tabular-nums" :class="cell.tone">{{ cell.value }}</span>
           <span class="truncate text-[13px] text-faint">{{ cell.caption }}</span>
@@ -321,7 +322,7 @@ const LEVELS = ["bg-sky-1", "bg-sky-2", "bg-sky-3", "bg-sky-4"];
             </span>
             <span class="sr-only">, {{ cell.caption }}</span>
           </span>
-          <SkyBars :bars="cell.bars" :label="t('overview.sky.barsLabel', { metric: cell.label, summary: cell.summary })" class="h-9 w-[38%] shrink-0" />
+          <SkyBars :bars="toPeak(cell.bars)" :label="t('overview.sky.barsLabel', { metric: cell.label, summary: cell.summary })" class="h-9 w-[38%] shrink-0" />
           <ChevronRight class="size-4 shrink-0 text-faint transition-transform" :class="open === cell.id ? 'rotate-90' : ''" aria-hidden="true" />
         </button>
         <div v-if="open === cell.id" :id="`sky-day-${cell.id}`" class="flex flex-col gap-2.5 pt-1 pb-4">
