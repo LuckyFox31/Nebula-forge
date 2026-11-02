@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useLogStream } from "@/lib/log-stream";
-import { filterLines, readLogLine, type LogLevel } from "@/lib/logs";
+import { filterLines, logColumns, readLogLine, type LogLevel } from "@/lib/logs";
 import { useSessionStore } from "@/stores/session";
 
 // The logs of a service, live (spec #195, mockup Proto-services), read on a phone as well as on a Mac: its title and
@@ -24,6 +24,8 @@ const filter = ref("");
 const shown = computed(() => filterLines(logs.lines.value, filter.value));
 const timeZone = computed(() => session.timezone ?? undefined);
 const read = computed(() => shown.value.map((line) => readLogLine(line, timeZone.value)));
+/** The columns of the lines: the time and the level only when a line has one. */
+const columns = computed(() => logColumns(read.value));
 const box = ref<HTMLElement | null>(null);
 // Whether the newest line is in view: new lines then keep it so.
 const atEnd = ref(true);
@@ -118,10 +120,11 @@ const MESSAGE_COLOUR: Record<LogLevel, string> = { info: "", warn: "text-(--log-
       <div
         v-for="(line, index) in read"
         :key="index"
-        class="grid grid-cols-[62px_minmax(0,1fr)] gap-2 px-4 hover:bg-white/4 md:grid-cols-[76px_52px_minmax(0,1fr)]"
+        class="log-line grid gap-2 px-4 hover:bg-white/4"
+        :style="{ '--log-columns': columns.phone, '--log-columns-md': columns.wide }"
       >
-        <span class="text-(--log-time) tabular-nums">{{ line.time ?? "" }}</span>
-        <span class="max-md:hidden" :class="line.level ? LEVEL_COLOUR[line.level] : ''">{{ line.level?.toUpperCase() ?? "" }}</span>
+        <span v-if="columns.time" class="text-(--log-time) tabular-nums">{{ line.time ?? "" }}</span>
+        <span v-if="columns.level" class="max-md:hidden" :class="line.level ? LEVEL_COLOUR[line.level] : ''">{{ line.level?.toUpperCase() ?? "" }}</span>
         <span class="break-words whitespace-pre-wrap" :class="line.level ? MESSAGE_COLOUR[line.level] : ''">{{ line.message || " " }}</span>
       </div>
     </div>
@@ -142,5 +145,13 @@ const MESSAGE_COLOUR: Record<LogLevel, string> = { info: "", warn: "text-(--log-
   background: var(--log-bg);
   color: var(--log-ink);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+.log-line {
+  grid-template-columns: var(--log-columns);
+}
+@media (min-width: 768px) {
+  .log-line {
+    grid-template-columns: var(--log-columns-md);
+  }
 }
 </style>

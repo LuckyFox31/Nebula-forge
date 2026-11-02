@@ -74,3 +74,20 @@ export function readLogLine(line: string, timeZone?: string): LogLine {
   if (!leveled) return { time, level: null, message: rest };
   return { time, level: LEVELS[leveled[1]!.toLowerCase()]!, message: rest.slice(leveled[0].length).trimStart() };
 }
+
+/**
+ * The columns of the lines in the viewer, as CSS grid templates: the time and the level only when a line
+ * has one, so that the logs of a service that writes neither (a bare PHP server) take the whole width.
+ * On a phone the level has no column: it colours the message only.
+ */
+export function logColumns(lines: readonly LogLine[]): { phone: string; wide: string; time: boolean; level: boolean } {
+  const time = lines.some((line) => line.time !== null);
+  const level = lines.some((line) => line.level !== null);
+  const message = "minmax(0, 1fr)";
+  return {
+    phone: [time && "62px", message].filter(Boolean).join(" "),
+    wide: [time && "76px", level && "52px", message].filter(Boolean).join(" "),
+    time,
+    level,
+  };
+}
