@@ -72,6 +72,7 @@ export const useSkyStore = defineStore("sky", () => {
       pulsars: pulsars.value,
       guests: guests.view?.guests ?? null,
       connections: github.connections,
+      disconnected: github.disconnected,
     };
     return override.value ? override.value(read) : read;
   });

@@ -910,6 +910,10 @@ done
 activity "e[\"action\"] == \"connection-disconnect\" and e[\"result\"] == \"succeeded\" and (e.get(\"account\") or \"\").lower() == \"$TEST_ORG\".lower()" \
   || { warn "Activity holds no disconnection of $TEST_ORG."; CUT=failed; }
 as_dev "$NEBULA github token" >/dev/null 2>&1 || { warn "The organization of the Protos gives no token any more."; CUT=failed; }
+say ""
+say "On your phone, the ${BOLD}Inbox${RESET}: a single entry says that $TEST_ORG is disconnected, names its three Protos, and"
+say "its ${BOLD}Reconnect${RESET} leads to it in Account. Do not reconnect it."
+confirm "Does the Inbox say it, in a single entry?" || CUT=failed
 confirm "Is the GitHub App deleted on GitHub (${APP_PAGE:-the settings of $TEST_ORG})?" \
   || SKIPPED+=("delete the GitHub App of Nebula in $TEST_ORG: ${APP_PAGE:-https://github.com/organizations/$TEST_ORG/settings/apps}")
 result "$TEST_ORG disconnected from the phone: its App uninstalled, its key deleted, its Protos running without token" "$CUT"
@@ -930,6 +934,7 @@ if confirm "Delete these Protos now?"; then
   for proto in "${PROTOS[@]}"; do
     if [[ "$AFTER" == *"\"$proto\""* ]]; then warn "The link of $proto remains."; CLEANED=failed; fi
   done
+  confirm "Is $TEST_ORG gone from the Inbox, no Proto depending on it any more?" || CLEANED=failed
   [[ "$CLEANED" == held ]] && printf '  %s✓%s What this run left on the server is removed.\n' "$GREEN" "$RESET"
 else
   CLEANED=failed

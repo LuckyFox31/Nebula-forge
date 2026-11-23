@@ -1858,6 +1858,7 @@ const en = {
         missing: "The GitHub App of {account} is not installed",
         suspended: "The GitHub App of {account} is suspended",
         permissions: "The GitHub App of {account} may no longer read its repositories",
+        disconnected: "{account} is disconnected",
         "unknown-connection": "Nebula no longer knows the connection {account}",
       },
       protos: "Protos without access: {protos} | Proto without access: {protos} | Protos without access: {protos}",

@@ -162,11 +162,12 @@ describe("demo nebula CLI", () => {
     const pulsars = await json<PulsarsOverview>("/api/pulsars");
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
-    const { connections } = await json<GithubConnections>("/api/github/connections");
-    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections });
-    // The account disconnected on purpose, on which notes depends, is not one of them.
+    const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected });
+    // The account disconnected on purpose, on which notes depends, is one of them.
     expect(protos.find((proto) => proto.name === "notes")!.github_access).toMatchObject({ state: "lost", cause: "disconnected" });
     expect(inbox.filter((item) => item.kind === "github-connection").map((item) => [item.account, item.protos])).toEqual([
+      ["former-client", ["notes"]],
       ["restored-org", []],
       ["octocat", ["sketch"]],
     ]);
@@ -188,8 +189,8 @@ describe("demo nebula CLI", () => {
     metrics.stop();
     // The server of the demo booted 12 days before it started.
     expect(seen.sample?.uptime).toBeGreaterThan(12 * 86_400);
-    const { connections } = await json<GithubConnections>("/api/github/connections");
-    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests, connections };
+    const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
+    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests, connections, disconnected };
     // The demo data break atlas: turbulence, until the switch changes the weather.
     expect(readHeadline(snapshot)?.state).toBe("turbulence");
     for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);

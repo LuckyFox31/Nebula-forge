@@ -29,6 +29,8 @@ const LOOK = {
   "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
   "guest-lost": { icon: UserX, tone: "mute" },
 } as const;
+/** Whether the action on a connection is to connect its account again. */
+const reconnects = computed(() => props.item.kind === "github-connection" && !props.item.managed && ["needs-key", "disconnected"].includes(props.item.cause));
 const look = computed(() => LOOK[props.item.kind]);
 
 /** Why the last Pulse of a failing Pulsar failed, in a few words. */
@@ -148,9 +150,9 @@ const age = computed(() => {
       <Button v-else-if="item.kind === 'github-connection'" as-child variant="outline" size="sm" class="max-md:h-11">
         <RouterLink
           :to="{ name: 'account', hash: `#github-${item.connection}` }"
-          :aria-label="item.cause === 'needs-key' && !item.managed ? t('github.reconnect.account', { account: item.account }) : t('inbox.githubConnection.openOne', { account: item.account })"
+          :aria-label="reconnects ? t('github.reconnect.account', { account: item.account }) : t('inbox.githubConnection.openOne', { account: item.account })"
         >
-          {{ item.cause === "needs-key" && !item.managed ? t("github.reconnect.open") : t("inbox.githubConnection.open") }}
+          {{ reconnects ? t("github.reconnect.open") : t("inbox.githubConnection.open") }}
         </RouterLink>
       </Button>
       <Button v-else-if="item.kind === 'github-repository' && item.manageUrl" as="a" :href="item.manageUrl" variant="outline" size="sm" class="max-md:h-11" :aria-label="t('github.manageAccount', { account: item.account })">

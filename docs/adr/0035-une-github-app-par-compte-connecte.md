@@ -32,5 +32,5 @@ Cet ADR complète l'ADR 0028 et y remplace le dépôt nommé d'après le Proto ;
 - Une Nursery détournée peut créer des dépôts privés dans une organisation connectée qui le permet, et apprend le nom de ces organisations, mais rien des autres comptes : le refus est le même pour tous.
 - Nebula refuse `nebula-forge` et le dépôt de configuration, même accordés sur GitHub, et signale une connexion ouverte à tous les dépôts.
 - Les Skills et plugins privés se lisent avec un jeton en lecture seule, limité au dépôt demandé. Pour un plugin, il n'est donné que sur une commande du propriétaire et dans le compte de la marketplace qu'il a ajoutée : ce qu'une marketplace désigne est écrit par qui y pousse, et un Proto déclare les siennes.
-- Une connexion à reconnecter, une installation perdue dont un Proto dépend et un Proto sans accès entrent dans l'Inbox. L'état est relu à GitHub, sans webhook ni port.
+- Une connexion à reconnecter, une installation perdue ou un compte déconnecté dont un Proto dépend, et un Proto sans accès entrent dans l'Inbox. L'état est relu à GitHub, sans webhook ni port.
 - Créer une App demande un clic humain : la preuve réelle passe par un assistant, `verify.yml` ne couvrant que l'organisation des Protos.

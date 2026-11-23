@@ -1856,6 +1856,7 @@ const es: Messages = {
         missing: "La App de GitHub de {account} no está instalada",
         suspended: "La App de GitHub de {account} está suspendida",
         permissions: "La App de GitHub de {account} ya no puede leer sus repositorios",
+        disconnected: "{account} está desconectada",
         "unknown-connection": "Nebula ya no conoce la conexión {account}",
       },
       protos: "Protos sin acceso: {protos} | Proto sin acceso: {protos} | Protos sin acceso: {protos}",
