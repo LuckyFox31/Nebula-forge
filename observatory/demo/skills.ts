@@ -121,7 +121,7 @@ export function inspectSkills(address: string): SkillSource {
   // Its default branch, or its commit, as the Skills page links it.
   if (!source || (ref !== null && ref !== "main" && !(ref.length >= 7 && source.commit.startsWith(ref)))) {
     throw new DemoError(
-      `cannot read ${where}: GraphQL: Could not resolve to a Repository with the name '${repository}'. (repository)\nIt does not exist, or the server cannot read it: nebula reads the public repositories of GitHub and those of nebula-protos only (ADR 0028)`,
+      `cannot read ${where}: GraphQL: Could not resolve to a Repository with the name '${repository}'. (repository)\nIt does not exist, or the server cannot read it: nebula reads the public repositories of GitHub, those of nebula-protos and those granted by a connected account only: ${match[1]} is no account connected to Nebula: of it, nebula reads the public repositories only`,
     );
   }
   const skills = source.skills.filter((candidate) => !path || candidate.path === path || candidate.path.startsWith(`${path}/`));

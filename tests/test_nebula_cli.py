@@ -622,16 +622,19 @@ fi
 # "success" (FAKE_CLAUDE_MESSAGE in FAKE_CLAUDE_TURNS turns, a warning on its error output), "quota"
 # (the usage limit of the subscription, as Claude Code 2.1.286 prints it), "max-turns", "error" (an
 # error of the API), "crash" (no JSON, an error on its error output) or "hang" (never ends).
+# claude plugin runs FAKE_CLAUDE_PLUGIN_RUN by sh first, if set, and fails as it does.
 FAKE_CLAUDE = """\
 #!PYTHON
 import json, os, subprocess, sys, time
 call = {"args": sys.argv[1:], "prompt": "" if sys.argv[1:2] == ["plugin"] else sys.stdin.read(), "cwd": os.getcwd(),
-        "project": os.environ.get("COMPOSE_PROJECT_NAME"),
+        "project": os.environ.get("COMPOSE_PROJECT_NAME"), "gh_token": os.environ.get("GH_TOKEN"),
         "git_config": [[os.environ.get(f"GIT_CONFIG_KEY_{index}"), os.environ.get(f"GIT_CONFIG_VALUE_{index}")]
                        for index in range(int(os.environ.get("GIT_CONFIG_COUNT", "0")))]}
 with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as calls:
     calls.write(json.dumps(call) + "\\n")
 if sys.argv[1:2] == ["plugin"]:
+    if os.environ.get("FAKE_CLAUDE_PLUGIN_RUN") and subprocess.run(["sh", "-c", os.environ["FAKE_CLAUDE_PLUGIN_RUN"]]).returncode:
+        sys.exit("Failed to clone the repository")
     os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(__file__), "fake-claude-plugin"), *sys.argv[2:]])
 if os.environ.get("FAKE_CLAUDE_RUN"):
     subprocess.run(["sh", "-c", os.environ["FAKE_CLAUDE_RUN"]])
@@ -939,13 +942,23 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
             return
         installation = next((installation for installation in self.server.apps.get(self.app_id(), [])
                              if self.path == f"/app/installations/{installation['id']}/access_tokens"), None)
+        names = body.get("repositories") or []
         if installation is not None:
-            self.answer(201, {"token": f"ghs_{installation['account']['login']}", "expires_at": "2099-01-01T00:00:00Z",
+            # Those the owner chose on GitHub, by their names.
+            if not set(names) <= set(installation.get("granted", [])):
+                self.answer(422, {"message": "There is at least one repository that does not exist or is not accessible "
+                                             "to the parent installation."})
+                return
+            self.answer(201, {"token": "_".join(["ghs", installation["account"]["login"], *names]), "expires_at": "2099-01-01T00:00:00Z",
                               "permissions": body.get("permissions"),
                               "repositories": [{"id": number} for number in body.get("repository_ids") or []]})
             return
         if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
             self.answer(404, {"message": "Not Found"})
+            return
+        if not {name.lower() for name in names} <= {repository["name"].lower() for repository in self.server.repositories}:
+            self.answer(422, {"message": "There is at least one repository that does not exist or is not accessible "
+                                         "to the parent installation."})
             return
         ids = body.get("repository_ids")
         if ids and not set(ids) <= set(self.server.reached):
@@ -956,7 +969,7 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         for number in ids or []:
             owner, name = self.server.reached[number].split("/")
             described.append({"id": number, "name": name, "full_name": f"{owner}/{name}", "owner": {"login": owner}})
-        names = "_".join(repository["name"] for repository in described) or "org"
+        names = "_".join(names or [repository["name"] for repository in described]) or "org"
         token = f"ghs_{names}_{len(self.server.tokens) + 1}"
         self.server.tokens.append(token)
         if described:
@@ -8251,12 +8264,14 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(call["args"], ["plugin", "marketplace", "add", "--scope=user", "--", "mattpocock/skills"])
         self.assertEqual(call["cwd"], str(self.home.resolve()))
         # No SSH key on the server: git clones GitHub over HTTPS, with a token of the GitHub App that reads, asked
-        # by its credential helper of nebula alone (ADR 0028).
         self.assertIn(["url.https://github.com/.insteadOf", "git@github.com:"], call["git_config"])
+        # by its credential helper of nebula alone (ADR 0028), for a single repository: none is in its environment.
         helpers = [value for key, value in call["git_config"] if key == "credential.https://github.com.helper"]
         self.assertEqual(helpers[0], "")
-        self.assertIn("GH_TOKEN", helpers[1])
-        self.assertEqual(self.github.token_requests(), [{"permissions": {"contents": "read"}}])
+        self.assertTrue(helpers[1].endswith(" github credential"), helpers)
+        self.assertIn(["credential.https://github.com.useHttpPath", "true"], call["git_config"])
+        self.assertIsNone(call["gh_token"])
+        self.assertEqual(self.github.token_requests(), [])
         shown = self.show_plugins("--global")
         self.assertEqual(shown["marketplaces"], [{
             "name": "mattpocock", "source": {"source": "github", "repo": "mattpocock/skills"},

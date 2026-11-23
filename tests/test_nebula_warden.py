@@ -1575,6 +1575,11 @@ class Commands(CommandsTest):
                 self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop", CONNECTIONS_REFUSED])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
 
+    def test_refuses_the_credentials_of_the_platform(self):
+        for proto, says in (("shop", "the repository of shop alone"), ("shop+code-server", "the repository of shop alone")):
+            with self.subTest(proto=proto):
+                self.assertCommandRefused("github", "credential", "get", proto=proto, says=[says])
+
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
                           ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
