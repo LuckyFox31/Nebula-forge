@@ -1,3 +1,4 @@
+import type { ProtoGithubAccess } from "../shared/protos.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
 import { seedConfigs } from "./claude-config.ts";
@@ -30,6 +31,23 @@ function memory(used: number | null, own: number | null = null, killed = 0) {
   return { limit: own ?? DEMO_PROTO_MEMORY, custom: own !== null, default: DEMO_PROTO_MEMORY, used: used === null ? null : Math.round(used), oom_kills: killed };
 }
 const GITHUB = "https://github.com/nebula-protos";
+
+/** The access of a Proto to its repository of the organization of the Protos, as last read on GitHub. */
+function githubAccess(repository: string, fields: Partial<ProtoGithubAccess> = {}): ProtoGithubAccess {
+  return {
+    connection: "organization",
+    account: "nebula-protos",
+    repository: `nebula-protos/${repository}`,
+    state: "active",
+    cause: null,
+    reason: null,
+    since: null,
+    read_at: "2026-11-23T09:00:00Z",
+    error: null,
+    origin_outdated: false,
+    ...fields,
+  };
+}
 
 function preview(service: string, subdomain: string, port: number) {
   return { service, url: `https://${subdomain}.${DEMO_DOMAIN}`, port };
@@ -69,6 +87,7 @@ function protos(now: number): DemoProto[] {
       // Opened from the Observatory a moment ago: it stops itself once idle.
       code_server: "running",
       github: `${GITHUB}/shop`,
+      github_access: githubAccess("shop"),
       // Given more than the default: its worker builds large exports.
       memory: memory(3.2 * GIB, 12 * GIB),
       ports: { web: [3000], api: [8080, 9229], db: [5432], worker: [] },
@@ -86,6 +105,8 @@ function protos(now: number): DemoProto[] {
       previews: [preview("api", "atlas", 4000)],
       session: "failed",
       github: `${GITHUB}/atlas`,
+      // Taken out of the installation on GitHub: it keeps running, without access to its repository.
+      github_access: githubAccess("atlas", { state: "lost", cause: "repository", reason: "the GitHub App of nebula-protos no longer reaches its repository: deleted, transferred, or taken out of its installation", since: new Date(now - 3 * HOUR).toISOString() }),
       // Held to 2 GiB, which its tiles went beyond: the kernel killed them, in atlas alone (the Inbox).
       memory: memory(1.2 * GIB, 2 * GIB, 3),
       // Asked by its Claude session, after the warden refused its tiles: waiting for the owner.
@@ -107,7 +128,9 @@ function protos(now: number): DemoProto[] {
       error: null,
       previews: [preview("web", "blog", 4321)],
       session: "inactive",
-      github: `${GITHUB}/blog`,
+      github: `${GITHUB}/weblog`,
+      // Renamed on GitHub: its origin is to correct.
+      github_access: githubAccess("weblog", { origin_outdated: true }),
       memory: memory(null),
       ports: { web: [4321], db: [5432] },
     },
