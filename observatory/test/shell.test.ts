@@ -25,6 +25,7 @@ describe("the section of a route", () => {
 
   it("is the page Account for it, and nothing out of the frame", () => {
     expect(sectionOf("account")).toBe("account");
+    expect(sectionOf("account-github-return")).toBe("account");
     expect(sectionOf("login")).toBeNull();
     expect(sectionOf(undefined)).toBeNull();
     expect(sectionOf(Symbol("route"))).toBeNull();

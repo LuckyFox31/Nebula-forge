@@ -848,6 +848,15 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         # The repositories of ORG the installation reaches, as GitHub describes them: GET /installation/repositories
         # gives them by page, GET /repos/ORG/<name> each one.
         self.repositories = []
+        # The Apps of the other accounts (ADR 0035). The accounts GitHub knows: {login: {"id", "login", "type"}}; what each
+        # code of a manifest converts to, once: {code: the App} or the status GitHub refuses it with; the Apps:
+        # {app id: their installations}; the slugs of those anybody reads; the status GitHub answers to a path, whatever
+        # it is.
+        self.accounts = {}
+        self.codes = {}
+        self.apps = {}
+        self.public_apps = set()
+        self.down = {}
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
     @property
@@ -870,9 +879,33 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def app_id(self):
+        """The App whose JWT came with the request; None without one."""
+        parts = (self.headers.get("Authorization") or "")[7:].split(".")
+        return jwt_part(parts[1])["iss"] if len(parts) == 3 else None
+
     def do_GET(self):
         self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
         path, _, query = self.path.partition("?")
+        if path in self.server.down:
+            self.answer(self.server.down[path], {"message": "Out of order"})
+            return
+        if path.startswith("/users/"):
+            account = next((account for login, account in self.server.accounts.items()
+                            if path.lower() == f"/users/{login}".lower()), None)
+            self.answer(*(200, account) if account else (404, {"message": "Not Found"}))
+            return
+        if path.startswith("/apps/"):
+            slug = path.removeprefix("/apps/")
+            anyone = self.headers.get("Authorization") is None
+            self.answer(*(200, {"slug": slug}) if anyone and slug in self.server.public_apps
+                        else (404, {"message": "Not Found"}))
+            return
+        if path == "/app/installations":
+            installations = self.server.apps.get(self.app_id())
+            self.answer(*(200, installations) if installations is not None
+                        else (401, {"message": "A JSON web token could not be decoded"}))
+            return
         parameters = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
         # Whatever the case of the name, as GitHub does.
         named = [repository for repository in self.server.repositories
@@ -897,6 +930,20 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         self.server.requests.append(("POST", self.path, self.headers.get("Authorization"), body))
+        if self.path in self.server.down:
+            self.answer(self.server.down[self.path], {"message": "Out of order"})
+            return
+        if self.path.startswith("/app-manifests/"):
+            converted = self.server.codes.pop(self.path.split("/")[2], 404)
+            self.answer(*(converted, {"message": "Not Found"}) if isinstance(converted, int) else (201, converted))
+            return
+        installation = next((installation for installation in self.server.apps.get(self.app_id(), [])
+                             if self.path == f"/app/installations/{installation['id']}/access_tokens"), None)
+        if installation is not None:
+            self.answer(201, {"token": f"ghs_{installation['account']['login']}", "expires_at": "2099-01-01T00:00:00Z",
+                              "permissions": body.get("permissions"),
+                              "repositories": [{"id": number} for number in body.get("repository_ids") or []]})
+            return
         if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
             self.answer(404, {"message": "Not Found"})
             return
@@ -983,6 +1030,8 @@ class NebulaCliTest(unittest.TestCase):
         # The resources of the Protos (ADR 0032): a server of 8 GiB, and the control groups of systemd.
         # The repository each Proto is linked to (ADR 0035).
         self.links_file = self.home / ".config/nebula/links.json"
+        self.connections_file = self.home / ".config/nebula/connections.json"
+        self.connection_keys = self.home / ".config/nebula/connection-keys"
         self.limits_file = self.home / ".config/nebula/limits.json"
         self.cgroup_root = self.root / "cgroup"
         self.meminfo = self.root / "meminfo"
@@ -1030,6 +1079,8 @@ class NebulaCliTest(unittest.TestCase):
             f"code_server_config = {self.code_server_config}\ncode_server_middleware = devices-only@file\n"
             "code_server_idle_timeout = 1800\ncode_server_wait = 1\n"
             f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
+            f"connections_file = {self.connections_file}\nconnection_keys_dir = {self.connection_keys}\n"
+            f"observatory_url = https://nebula.{DOMAIN}\n"
             f"links_file = {self.links_file}\nlimits_file = {self.limits_file}\ncgroup_root = {self.cgroup_root}\nmeminfo_file = {self.meminfo}\n"
             "proto_memory_default = 50%\n"
         )

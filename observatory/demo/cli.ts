@@ -10,6 +10,8 @@ import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
+import { completeConnection, listConnections, refreshConnections, startConnection } from "./github.ts";
+import type { ConnectionKind, ConnectionLevel } from "../shared/github.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
@@ -33,6 +35,7 @@ export function readsOnly(args: string[]): boolean {
   return (
     words.slice(0, 3).join(" ") === "config mcp show" ||
     words.slice(0, 3).join(" ") === "config plugin show" ||
+    words.slice(0, 3).join(" ") === "github connection list" ||
     words.slice(0, 3).join(" ") === "proto env show" ||
     words.slice(0, 3).join(" ") === "proto env reveal" ||
     words.slice(0, 3).join(" ") === "proto blueprint show" ||
@@ -138,6 +141,14 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return codeServer(state, words[1]!, names[0]!);
     case "proto limit":
       return limit(state, names[0]!, flags.includes("--default") ? null : Number(option("memory")));
+    case "github connection list":
+      return json(listConnections(state));
+    case "github connection refresh":
+      return json(refreshConnections(state, now));
+    case "github connection start":
+      return json(startConnection(state, names[0]!, option("kind") as ConnectionKind, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
+    case "github connection complete":
+      return json(completeConnection(state, names[0]!, input, now));
     case "privileged approve":
     case "privileged deny":
     case "privileged grant":

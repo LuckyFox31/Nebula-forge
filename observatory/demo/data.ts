@@ -4,6 +4,7 @@ import { seedConfigs } from "./claude-config.ts";
 import { seedEnv } from "./env.ts";
 import { seedCharts } from "./charts.ts";
 import { seedBlueprints } from "./blueprint.ts";
+import { seedConnections } from "./github.ts";
 import { seedMcp } from "./mcp.ts";
 import { seedPlugins } from "./plugins.ts";
 import { seedRepositories } from "./repositories.ts";
@@ -306,6 +307,7 @@ export function seed(now: number): DemoState {
     ...seedMcp(),
     plugins: seedPlugins(),
     env: seedEnv(now),
+    connections: seedConnections(),
     repositories: seedRepositories(seeded.filter((proto) => proto.github !== null).map((proto) => proto.name)),
     installs: {},
     blueprints: seedBlueprints(),

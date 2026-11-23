@@ -1,0 +1,514 @@
+"""Tests of nebula github connection (spec #221, ticket #225), with the fake executables and the fake API of GitHub of
+test_nebula_cli.
+
+Run from the root of nebula-forge (standard library only):
+    python3 -m unittest discover tests
+"""
+
+import datetime
+import html
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+import unittest
+import unittest.mock
+
+# The module, never its classes by name: the loader would run its tests a second time here.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_nebula_cli as cli_tests  # noqa: E402
+
+ORG = cli_tests.ORG
+OBSERVATORY = f"https://nebula.{cli_tests.DOMAIN}"
+READ = {"contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read"}
+CONTRIBUTE = {"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"}
+FULL = {**CONTRIBUTE, "workflows": "write"}
+APP = 777
+CODE = "a1b2c3d4e5"
+CLIENT_SECRET, WEBHOOK_SECRET = "client-secret-of-the-app", "webhook-secret-of-the-app"
+
+
+class NebulaConnectionsTest(unittest.TestCase):
+    nebula = cli_tests.NebulaCliTest.nebula
+
+    def setUp(self):
+        cli_tests.NebulaCliTest.setUp(self)
+        self.github.accounts = {
+            "acme": {"id": 41, "login": "acme", "type": "Organization"},
+            "octocat": {"id": 42, "login": "octocat", "type": "User"},
+            ORG: {"id": 40, "login": ORG, "type": "Organization"},
+        }
+        # Activity, with the column of the account, as the Observatory creates it.
+        db = sqlite3.connect(self.activity)
+        db.execute("CREATE TABLE activity (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, proto TEXT, service TEXT, "
+                   "result TEXT, error TEXT, origin TEXT, reason TEXT, account TEXT)")
+        db.commit()
+        db.close()
+
+    def activity_entries(self):
+        db = sqlite3.connect(self.activity)
+        db.row_factory = sqlite3.Row
+        self.addCleanup(db.close)
+        return [dict(row) for row in db.execute("SELECT action, account, origin, result, error FROM activity ORDER BY id")]
+
+    def start(self, account="acme", *options, kind=None):
+        kind = kind or ("user" if account == "octocat" else "organization")
+        return self.nebula("github", "connection", "start", "--json", "--origin=observatory", f"--kind={kind}", *options,
+                           "--", account)
+
+    def started(self, account="acme", *options):
+        result = self.start(account, *options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def converted(self, account="acme", app=APP, **fields):
+        """What GitHub gives for the code of a manifest: the App, its key and its secrets."""
+        owner = self.github.accounts[account]
+        return {"id": app, "slug": f"nebula-{account}-app", "name": f"nebula-{account}-app", "owner": dict(owner),
+                "pem": cli_tests.app_key()[0], "client_secret": CLIENT_SECRET, "webhook_secret": WEBHOOK_SECRET,
+                "permissions": CONTRIBUTE, **fields}
+
+    def complete(self, number, code=CODE, *options, **env):
+        return subprocess.run(
+            [sys.executable, cli_tests.CLI, "github", "connection", "complete", "--json", "--origin=observatory", *options,
+             "--", number],
+            input=code, capture_output=True, text=True, cwd=self.root, env={**self.env, **env})
+
+    def connect(self, account="acme", app=APP, *options):
+        number = self.started(account, *options)["id"]
+        self.github.codes[CODE] = self.converted(account, app)
+        self.github.apps[app] = []
+        result = self.complete(number)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def install(self, account="acme", app=APP, **fields):
+        self.github.apps[app] = [{"id": 5000 + app, "account": dict(self.github.accounts[account]), "suspended_at": None,
+                                  "permissions": CONTRIBUTE, "repository_selection": "selected", **fields}]
+
+    def refresh(self, *ids):
+        result = self.nebula("github", "connection", "refresh", "--json", "--", *ids)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {entry["id"]: entry for entry in json.loads(result.stdout)["connections"]}
+
+    def listed(self):
+        result = self.nebula("github", "connection", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {entry["id"]: entry for entry in json.loads(result.stdout)["connections"]}
+
+    def keys(self):
+        return sorted(path.name for path in self.connection_keys.iterdir()) if self.connection_keys.exists() else []
+
+    def assert_no_secret(self, *texts):
+        key = cli_tests.app_key()[0]
+        for text in texts:
+            for secret in (CODE, CLIENT_SECRET, WEBHOOK_SECRET, key, key.splitlines()[1]):
+                self.assertNotIn(secret, text)
+
+    def assert_refused(self, result, *says):
+        self.assertEqual(result.returncode, 1, result.stdout)
+        for text in says:
+            self.assertIn(text, result.stderr)
+
+    # --- start -----------------------------------------------------------------
+
+    def test_starts_with_the_manifest_of_a_private_app(self):
+        answer = self.started()
+        self.assertEqual(answer["action"], "https://github.com/organizations/acme/settings/apps/new")
+        self.assertEqual((answer["account"], answer["kind"]), ("acme", "organization"))
+        manifest = answer["manifest"]
+        self.assertIs(manifest["public"], False)
+        self.assertEqual(manifest["default_permissions"], CONTRIBUTE)
+        self.assertEqual(manifest["default_events"], [])
+        self.assertIs(manifest["hook_attributes"]["active"], False)
+        self.assertEqual(manifest["redirect_url"], f"{OBSERVATORY}/account/github/return")
+        self.assertEqual(manifest["setup_url"], f"{OBSERVATORY}/account/github/installed")
+        self.assertIs(manifest["setup_on_update"], True)
+        self.assertLessEqual(len(manifest["name"]), 34)
+        # Nothing connected yet, and GitHub asked anonymously.
+        self.assertEqual(list(self.listed()), ["organization"])
+        self.assertEqual({authorization for *_, authorization, _ in self.github.requests}, {None})
+
+    def test_the_name_of_the_app_fits_and_is_new_at_each_start(self):
+        login = "a" * 39
+        self.github.accounts[login] = {"id": 50, "login": login, "type": "Organization"}
+        names = {self.started(login)["manifest"]["name"] for _ in range(3)}
+        self.assertEqual(len(names), 3)
+        self.assertTrue(all(len(name) <= 34 for name in names))
+
+    def test_a_personal_account_starts_from_its_own_settings(self):
+        self.assertEqual(self.started("octocat")["action"], "https://github.com/settings/apps/new")
+
+    def test_each_level_asks_for_its_permissions(self):
+        for level, permissions in (("read", READ), ("contribute", CONTRIBUTE), ("full", FULL)):
+            with self.subTest(level=level):
+                manifest = self.started("acme", f"--level={level}")["manifest"]
+                self.assertEqual(manifest["default_permissions"], permissions)
+                manifest = self.started("acme", f"--level={level}", "--create-repositories")["manifest"]
+                self.assertEqual(manifest["default_permissions"], {**permissions, "administration": "write"})
+
+    def test_a_personal_account_never_asks_for_the_creation_of_repositories(self):
+        self.assert_refused(self.start("octocat", "--create-repositories"), "organization")
+        self.assertEqual(self.github.requests, [])
+
+    def test_refuses_an_account_that_is_not_of_the_kind_asked(self):
+        self.assert_refused(self.start("octocat", kind="organization"), "octocat is a personal account")
+        self.assert_refused(self.start("acme", kind="user"), "acme is an organization")
+
+    def test_refuses_an_account_github_does_not_know_or_a_name_that_is_none(self):
+        self.assert_refused(self.start("nobody"), "no account nobody")
+        for name in ("", "a/b", "../x", "-x", "a?b"):
+            with self.subTest(name=name):
+                self.assert_refused(self.start(name), "is not the name of an account")
+
+    def test_an_unreachable_github_starts_nothing(self):
+        self.github.down["/users/acme"] = 503
+        self.assert_refused(self.start(), "HTTP 503")
+        self.assertFalse(self.connections_file.exists())
+
+    def test_refuses_the_organization_of_the_protos_whatever_its_case(self):
+        self.assert_refused(self.start(ORG.upper()), "organization of the Protos", "Ansible")
+
+    def test_refuses_an_account_already_connected(self):
+        self.connect()
+        self.assert_refused(self.start("ACME"), "already connected", "nebula-acme-app/installations/new")
+        self.install()
+        self.refresh()
+        self.assert_refused(self.start(), "already connected")
+
+    # --- complete ----------------------------------------------------------------
+
+    def test_connects_an_account(self):
+        answer = self.connect()
+        self.assertEqual({key: answer[key] for key in ("account", "account_id", "kind", "managed", "state", "level",
+                                                       "create_repositories", "install_url", "permissions")},
+                         {"account": "acme", "account_id": 41, "kind": "organization", "managed": False,
+                          "state": "pending-install", "level": "contribute", "create_repositories": False,
+                          "install_url": "https://github.com/apps/nebula-acme-app/installations/new", "permissions": None})
+        self.assertEqual(answer["app"], {"id": APP, "slug": "nebula-acme-app"})
+        # The key, for the platform alone.
+        key = self.connection_keys / f"{answer['id']}.pem"
+        self.assertEqual(key.read_text(), cli_tests.app_key()[0])
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.connection_keys.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.connections_file.stat().st_mode), 0o600)
+        # Read anonymously: the App is private.
+        self.assertIn(("GET", "/apps/nebula-acme-app", None, None), self.github.requests)
+
+    def test_keeps_no_secret_but_the_key_and_prints_none(self):
+        number = self.started()["id"]
+        self.github.codes[CODE] = self.converted()
+        result = self.complete(number)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_no_secret(result.stdout, result.stderr, self.connections_file.read_text(),
+                              json.dumps(self.activity_entries()), self.log.read_text())
+        for path in self.home.rglob("*"):
+            if path.is_file() and path.suffix != ".db":
+                for secret in (CODE, CLIENT_SECRET, WEBHOOK_SECRET):
+                    self.assertNotIn(secret, path.read_text(errors="replace"))
+
+    def test_the_code_is_never_an_argument(self):
+        result = self.nebula("github", "connection", "complete", "abcdef012345", CODE)
+        self.assertEqual(result.returncode, 2)
+
+    def test_refuses_a_code_that_is_none(self):
+        for code in ("", "\n", "a b", "a/../../users/acme", "x" * 2000):
+            with self.subTest(code=code[:20]):
+                result = self.complete(self.started()["id"], code)
+                self.assert_refused(result, "no code of GitHub")
+        self.assertEqual([path for method, path, *_ in self.github.requests if method == "POST"], [])
+
+    def test_refuses_a_code_github_refuses_without_repeating_it(self):
+        result = self.complete(self.started()["id"])
+        self.assert_refused(result, "HTTP 404", "start again", "organizations/acme/settings/apps")
+        self.assert_no_secret(result.stdout, result.stderr)
+        self.assertEqual(self.keys(), [])
+        self.assertEqual(list(self.listed()), ["organization"])
+
+    def test_never_repeats_the_code_when_github_does_not_answer(self):
+        number = self.started()["id"]
+        self.github.down[f"/app-manifests/{CODE}/conversions"] = 503
+        result = self.complete(number)
+        self.assert_refused(result, "HTTP 503")
+        self.assert_no_secret(result.stderr)
+        number = self.started()["id"]
+        config = self.root / "down.conf"
+        config.write_text((self.root / "nebula.conf").read_text().replace(self.github.url, "http://127.0.0.1:9"))
+        result = self.complete(number, NEBULA_CONFIG=str(config))
+        self.assert_refused(result, "does not answer", "organizations/acme/settings/apps")
+        self.assert_no_secret(result.stderr)
+
+    def test_a_start_is_completed_once_within_the_hour(self):
+        number = self.started()["id"]
+        self.assert_refused(self.complete(number))
+        self.github.codes[CODE] = self.converted()
+        self.assert_refused(self.complete(number), "start again")
+        number = self.started()["id"]
+        state = json.loads(self.connections_file.read_text())
+        late = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=61)
+        state["requests"][number]["at"] = late.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.connections_file.write_text(json.dumps(state))
+        self.assert_refused(self.complete(number), "start again")
+        self.assert_refused(self.complete("0123456789ab"), "start again")
+        self.assertEqual([path for method, path, *_ in self.github.requests if path.endswith("/conversions")],
+                         [f"/app-manifests/{CODE}/conversions"])
+        self.assertEqual(self.keys(), [])
+
+    def test_refuses_a_public_app_and_says_what_to_delete(self):
+        number = self.started()["id"]
+        self.github.codes[CODE] = self.converted()
+        self.github.public_apps.add("nebula-acme-app")
+        result = self.complete(number)
+        self.assert_refused(result, "is public", "delete",
+                            "https://github.com/organizations/acme/settings/apps/nebula-acme-app/advanced")
+        self.assertEqual(self.keys(), [])
+        self.assertEqual(list(self.listed()), ["organization"])
+
+    def test_refuses_an_app_it_cannot_tell_private(self):
+        for status in (403, 429, 503):
+            with self.subTest(status=status):
+                number = self.started()["id"]
+                self.github.codes[CODE] = self.converted()
+                self.github.down["/apps/nebula-acme-app"] = status
+                self.assert_refused(self.complete(number), "private", "delete", "nebula-acme-app/advanced")
+                self.assertEqual(self.keys(), [])
+
+    def test_refuses_the_app_of_another_account(self):
+        other = {"id": 99, "login": "mallory", "type": "User"}
+        impostor = {"id": 98, "login": "acme", "type": "Organization"}
+        for owner in (other, impostor, {"login": "mallory", "type": "User"}, None):
+            with self.subTest(owner=owner):
+                number = self.started()["id"]
+                self.github.codes[CODE] = {**self.converted(), "owner": owner}
+                result = self.complete(number)
+                self.assert_refused(result, "acme", "delete", "nebula-acme-app")
+                self.assertEqual(self.keys(), [])
+        self.assertIn("mallory", self.complete_error(other))
+
+    def complete_error(self, owner):
+        number = self.started()["id"]
+        self.github.codes[CODE] = {**self.converted(), "owner": owner}
+        return self.complete(number).stderr
+
+    def test_compares_the_names_when_github_gives_no_id(self):
+        number = self.started()["id"]
+        self.github.codes[CODE] = {**self.converted(), "owner": {"login": "Acme", "type": "Organization"}}
+        self.assertEqual(self.complete(number).returncode, 0)
+
+    def test_refuses_an_answer_without_a_usable_app(self):
+        for fields in ({"pem": "not a key"}, {"pem": None}, {"id": "x"}, {"slug": "../x"}):
+            with self.subTest(fields=fields):
+                number = self.started()["id"]
+                self.github.codes[CODE] = self.converted(**fields)
+                self.assert_refused(self.complete(number), "delete")
+                self.assertEqual(self.keys(), [])
+
+    def test_says_the_app_must_be_deleted_when_its_key_cannot_be_kept(self):
+        number = self.started()["id"]
+        self.github.codes[CODE] = self.converted()
+        self.connection_keys.mkdir(mode=0o700)
+        blocked = self.connection_keys / f"{number}.pem"
+        blocked.mkdir()
+        (blocked / "file").touch()
+        result = self.complete(number)
+        self.assert_refused(result, "nebula-acme-app exists on GitHub", "delete it",
+                            "https://github.com/organizations/acme/settings/apps/nebula-acme-app/advanced")
+        self.assert_no_secret(result.stderr)
+        self.assertEqual(list(self.listed()), ["organization"])
+
+    def test_two_starts_for_an_account_make_a_single_connection(self):
+        number = self.started()["id"]
+        # The start of another account at the same time, completed for this one meanwhile.
+        state = json.loads(self.connections_file.read_text())
+        state["requests"]["fedcba987654"] = dict(state["requests"][number])
+        self.connections_file.write_text(json.dumps(state))
+        self.github.codes[CODE] = self.converted()
+        self.assertEqual(self.complete(number).returncode, 0)
+        self.github.codes[CODE] = self.converted(app=APP + 1, slug="second")
+        self.assert_refused(self.complete("fedcba987654"), "already connected", "second")
+        self.assertEqual(self.keys(), [f"{number}.pem"])
+
+    def test_a_new_start_replaces_the_one_before(self):
+        first = self.started()["id"]
+        second = self.started()["id"]
+        self.assert_refused(self.complete(first), "start again")
+        self.github.codes[CODE] = self.converted()
+        self.assertEqual(self.complete(second).returncode, 0)
+
+    # --- by the CLI alone, over SSH ------------------------------------------------
+
+    def test_connects_from_a_terminal(self):
+        result = self.nebula("github", "connection", "start", "--kind=organization", "acme")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        form = result.stdout
+        action = html.unescape(re.search(r'action="([^"]+)"', form).group(1))
+        manifest = json.loads(html.unescape(re.search(r'name="manifest" value="([^"]+)"', form).group(1)))
+        self.assertNotIn("<script", form)
+        # GitHub comes back to the Device, where nothing answers: the address has the code.
+        self.assertTrue(manifest["redirect_url"].startswith("http://127.0.0.1:"), manifest)
+        self.assertEqual(manifest["setup_url"], f"{OBSERVATORY}/account/github/installed")
+        number = next(iter(json.loads(self.connections_file.read_text())["requests"]))
+        self.assertEqual(action, f"https://github.com/organizations/acme/settings/apps/new?state={number}")
+        self.assertIn(f"nebula github connection complete {number}", result.stderr)
+        self.github.codes[CODE] = self.converted()
+        self.assert_refused(self.complete(number, f"http://127.0.0.1:8717/?code={CODE}&state=fedcba987654"), "state")
+        number = self.started()["id"]
+        result = subprocess.run([sys.executable, cli_tests.CLI, "github", "connection", "complete", number],
+                                input=f"http://127.0.0.1:8717/?code={CODE}&state={number}\n", capture_output=True, text=True,
+                                cwd=self.root, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("https://github.com/apps/nebula-acme-app/installations/new", result.stdout)
+        self.assert_no_secret(result.stdout, result.stderr)
+
+    # --- refresh -------------------------------------------------------------------
+
+    def test_reads_the_installation_with_the_jwt_of_the_app(self):
+        number = self.connect()["id"]
+        self.assertEqual(self.refresh(number)[number]["state"], "pending-install")
+        self.install(permissions=READ)
+        entry = self.refresh(number)[number]
+        self.assertEqual((entry["state"], entry["permissions"], entry["repository_selection"], entry["error"]),
+                         ("active", READ, "selected", None))
+        self.assertIsNotNone(entry["read_at"])
+        self.assertEqual(self.listed()[number]["state"], "active")
+        self.install(suspended_at="2026-01-01T00:00:00Z")
+        self.assertEqual(self.refresh(number)[number]["state"], "suspended")
+        self.github.apps[APP] = []
+        self.assertEqual(self.refresh(number)[number]["state"], "missing")
+
+    def test_ignores_an_installation_on_another_account(self):
+        number = self.connect()["id"]
+        self.install("octocat")
+        self.assertEqual(self.refresh(number)[number]["state"], "pending-install")
+
+    def test_an_outage_keeps_the_last_state_and_is_told_apart(self):
+        number, other = self.connect()["id"], self.connect("octocat", APP + 1)["id"]
+        self.install()
+        self.install("octocat", APP + 1)
+        self.refresh()
+        self.github.down["/app/installations"] = 503
+        for entry in (self.refresh()[number], self.refresh(number)[number]):
+            self.assertEqual(entry["state"], "active")
+            self.assertIn("HTTP 503", entry["error"])
+        del self.github.down["/app/installations"]
+        self.assertEqual(self.refresh()[other]["error"], None)
+
+    def test_a_connection_without_its_key_needs_it(self):
+        number = self.connect()["id"]
+        self.install()
+        self.refresh()
+        key = self.connection_keys / f"{number}.pem"
+        text = key.read_text()
+        key.unlink()
+        self.assertEqual(self.listed()[number]["state"], "needs-key")
+        requests = len(self.github.requests)
+        self.assertEqual(self.refresh(number)[number]["state"], "needs-key")
+        self.assertEqual(len(self.github.requests), requests)
+        key.write_text(text)
+        self.assertEqual(self.refresh(number)[number]["state"], "active")
+        # A key GitHub does not accept any more.
+        del self.github.apps[APP]
+        self.assertEqual(self.refresh(number)[number]["state"], "needs-key")
+
+    def test_refuses_a_connection_it_does_not_know(self):
+        self.assert_refused(self.nebula("github", "connection", "refresh", "0123456789ab"), "no connection")
+
+    def test_refuses_connections_it_cannot_read(self):
+        self.connections_file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{", "[]", '{"connections": [], "requests": {}}', '{"connections": {"../x": {}}, "requests": {}}',
+                     '{"connections": {"0123456789ab": {"account": "acme"}}, "requests": {}}'):
+            with self.subTest(text=text):
+                self.connections_file.write_text(text)
+                self.assert_refused(self.nebula("github", "connection", "list"), "cannot read the GitHub connections")
+                self.assert_refused(self.start(), "cannot read the GitHub connections")
+                self.assertEqual(self.connections_file.read_text(), text)
+
+    # --- the organization of the Protos --------------------------------------------
+
+    def test_lists_the_organization_of_the_protos_as_managed(self):
+        entry = self.listed()["organization"]
+        self.assertEqual((entry["account"], entry["kind"], entry["managed"], entry["state"], entry["install_url"]),
+                         (ORG, "organization", True, None, None))
+        self.assertEqual(self.github.requests, [])
+        self.assertEqual(self.refresh()["organization"]["state"], "active")
+        self.assertEqual(self.listed()["organization"]["state"], "active")
+        self.github.installed = False
+        self.assertEqual(self.refresh("organization")["organization"]["state"], "missing")
+
+    def test_the_connections_print_as_text(self):
+        self.connect()
+        result = self.nebula("github", "connection", "list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in (ORG, "managed", "acme", "pending-install"):
+            self.assertIn(text, result.stdout)
+
+    # --- Activity --------------------------------------------------------------------
+
+    def test_writes_the_actions_of_a_terminal_in_activity_and_never_those_of_the_observatory(self):
+        self.connect()
+        self.assertEqual(self.activity_entries(), [])
+        self.nebula("github", "connection", "start", "--kind=user", "octocat")
+        self.assertEqual(self.activity_entries()[-1], {"action": "connection-start", "account": "octocat", "origin": "cli",
+                                                       "result": "succeeded", "error": None})
+        self.nebula("github", "connection", "start", "--kind=organization", "acme")
+        entry = self.activity_entries()[-1]
+        self.assertEqual((entry["action"], entry["account"], entry["result"]), ("connection-start", "acme", "failed"))
+        number = next(iter(json.loads(self.connections_file.read_text())["requests"]))
+        subprocess.run([sys.executable, cli_tests.CLI, "github", "connection", "complete", number], input=CODE,
+                       capture_output=True, text=True, cwd=self.root, env=self.env)
+        entry = self.activity_entries()[-1]
+        self.assertEqual((entry["action"], entry["account"], entry["result"]),
+                         ("connection-complete", "octocat", "failed"))
+        self.assert_no_secret(json.dumps(self.activity_entries()))
+
+    # --- the seam of the platform: a token of a connection -----------------------------
+
+    def module(self):
+        loader = importlib.machinery.SourceFileLoader("nebula_cli", str(cli_tests.CLI))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("nebula_cli", loader))
+        with unittest.mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(module)
+        with unittest.mock.patch.dict(os.environ, self.env):
+            return module, module.load_config()
+
+    def test_mints_a_token_within_the_permissions_of_the_installation(self):
+        number = self.connect()["id"]
+        self.install(permissions={**CONTRIBUTE, "issues": "read", "administration": "write"})
+        nebula, config = self.module()
+        token = nebula.connection_token(nebula.find_connection(number, config), config, nebula.PROTO_PERMISSIONS,
+                                        repository_id=9)
+        self.assertEqual(token["token"], "ghs_acme")
+        self.assertEqual(self.github.token_requests()[-1], {"repository_ids": [9], "permissions": {
+            "contents": "write", "pull_requests": "write", "issues": "read"}})
+
+    def test_mints_no_token_without_an_active_installation(self):
+        number = self.connect()["id"]
+        nebula, config = self.module()
+        connection = nebula.find_connection(number, config)
+        for installations, says in (([], "not installed"),
+                                    ([{"id": 1, "account": {"id": 41, "login": "acme"}, "permissions": CONTRIBUTE,
+                                       "suspended_at": "2026-01-01T00:00:00Z"}], "suspended"),
+                                    ([{"id": 1, "account": {"id": 41, "login": "acme"}, "permissions": {"metadata": "read"},
+                                       "suspended_at": None}], "permission")):
+            with self.subTest(says=says):
+                self.github.apps[APP] = installations
+                with self.assertRaisesRegex(nebula.NebulaError, says):
+                    nebula.connection_token(connection, config, nebula.PROTO_PERMISSIONS, repository_id=9)
+        self.assertEqual(self.github.token_requests(), [])
+
+    def test_finds_the_organization_as_any_connection(self):
+        nebula, config = self.module()
+        connection = nebula.find_connection("organization", config)
+        self.assertEqual((connection.account, connection.managed), (ORG, True))
+        self.assertTrue(nebula.connection_token(connection, config, nebula.READ_PERMISSIONS)["token"].startswith("ghs_org"))
+        with self.assertRaises(nebula.NebulaError):
+            nebula.find_connection("0123456789ab", config)
+
+
+if __name__ == "__main__":
+    unittest.main()

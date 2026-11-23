@@ -31,6 +31,11 @@ skills_file = {{ nebula_cli_skills_file }}
 privileged_file = {{ nebula_cli_privileged_file }}
 # The repository each Proto is linked to: written by nebula alone, read by the warden (ADR 0035).
 links_file = {{ nebula_cli_links_file }}
+# The GitHub connections: their list, and the folder of the keys of their GitHub Apps, written by nebula alone (ADR 0035);
+# GitHub comes back to the Observatory once an App is made, then once it is installed.
+connections_file = {{ nebula_cli_connections_file }}
+connection_keys_dir = {{ nebula_cli_connection_keys_dir }}
+observatory_url = {{ nebula_cli_observatory_url }}
 # The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role): nebula config never
 # changes them, and refuses them in the settings of a Proto (ADR 0021).
 managed_settings = {{ nebula_cli_managed_settings | to_json }}

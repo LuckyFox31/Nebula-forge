@@ -69,6 +69,8 @@ const crumbs = computed<Crumb[]>(() => {
     case "activity":
       return [{ label: t(`nav.${String(route.name)}`) }];
     case "account":
+    case "account-github-return":
+    case "account-github-installed":
       return [{ label: t("account.label") }];
     default:
       return [{ label: t("nav.overview") }];
