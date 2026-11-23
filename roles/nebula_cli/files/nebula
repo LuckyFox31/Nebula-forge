@@ -954,7 +954,7 @@ def create_github_repository(name, folder, config):
     print(f"Cloned it into {folder}")
     # Before its session starts: from its first push, it reaches its repository, by its id.
     try:
-        write_link(name, repository_id, config)
+        write_link(name, repository_id, config, repository=repository)
     except NebulaError as error:
         raise NebulaError(f"{error}\n{folder} exists: nebula proto migrate gives it to the containers and links it to "
                           f"{repository}; then start its Claude session with systemctl --user enable --now "
@@ -996,6 +996,15 @@ class GitHubRefusal(NebulaError):
         self.status = status
 
 
+class AccessLost(NebulaError):
+    """Why a GitHub App gives no access, as GitHub itself says it: cause, one of ACCESS_LOSSES. What GitHub does not
+    answer, or answers by an error of its own, never is one."""
+
+    def __init__(self, cause, message):
+        super().__init__(message)
+        self.cause = cause
+
+
 def app_request(method, path, jwt, config, body=None, shown=None):
     """A request of a GitHub App to the API of GitHub, or an anonymous one without a JWT nor a token: its answer, as
     JSON, None without one. shown: the path its errors name, for one that holds a secret."""
@@ -1019,22 +1028,31 @@ def app_request(method, path, jwt, config, body=None, shown=None):
         raise NebulaError(f"GitHub does not answer {method} {shown or path}: {getattr(error, 'reason', error)}") from None
 
 
-def github_token(config, permissions=None, repository_id=None, proto=None, repository=None):
+def github_token(config, permissions=None, repository_id=None, proto=None, repository=None, within=False):
     """A token of the installation of the GitHub App on the organization of the Protos, valid one hour: limited to
-    the repository of a Proto (its numeric id), or to a repository by its name, when given, with these permissions, or all those of the App. Returns
+    the repository of a Proto (its numeric id), or to a repository by its name, when given, with these permissions, or all
+    those of the App; within: those of them its installation really has, as connection_token, "permissions". Returns
     {"token", "expires_at"}, and with a repository what GitHub says of it, "repositories", or None."""
     org = config["github_org"]
     jwt = app_jwt(config)
     try:
-        installation = app_request("GET", f"/orgs/{urllib.parse.quote(org)}/installation", jwt, config)["id"]
+        installation = app_request("GET", f"/orgs/{urllib.parse.quote(org)}/installation", jwt, config)
+        number, real = installation["id"], installation.get("permissions")
     except GitHubRefusal as error:
         if error.status == 404:
-            raise NebulaError(f"the GitHub App is not installed on {org}: scripts/wizard-github.sh installs it, "
-                              "on all its repositories") from None
+            raise AccessLost("missing", f"the GitHub App is not installed on {org}: scripts/wizard-github.sh installs it, "
+                                        "on all its repositories") from None
+        if error.status == 401:
+            raise AccessLost("needs-key", f"GitHub refuses the GitHub App: {error}") from None
         raise NebulaError(f"GitHub refuses the GitHub App: {error}") from None
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, AttributeError):
         raise NebulaError(f"GitHub gives no installation of the GitHub App on {org}") from None
-    return installation_token(installation, jwt, org, config, permissions, repository_id, proto, repository)
+    if installation.get("suspended_at"):
+        raise AccessLost("suspended", f"the GitHub App of {org} is suspended on GitHub")
+    if within and isinstance(real, dict):
+        permissions = usable_permissions(permissions, real, org)
+    return {**installation_token(number, jwt, org, config, permissions, repository_id, proto, repository),
+            **({"permissions": permissions} if within else {})}
 
 
 def installation_token(installation, jwt, account, config, permissions=None, repository_id=None, proto=None,
@@ -1048,9 +1066,9 @@ def installation_token(installation, jwt, account, config, permissions=None, rep
     except GitHubRefusal as error:
         if repository_id is not None and error.status == 422:
             owner = f"of {proto} (id {repository_id})" if proto else f"of id {repository_id}"
-            raise NebulaError(f"GitHub refuses a token of the repository {owner}: the GitHub App no longer reaches it "
-                              "(deleted, transferred, or taken out of its installation), or lacks a permission on "
-                              f"{account}. GitHub says: {error}") from None
+            raise AccessLost("repository", f"GitHub refuses a token of the repository {owner}: the GitHub App no longer "
+                                           "reaches it (deleted, transferred, or taken out of its installation), or lacks "
+                                           f"a permission on {account}. GitHub says: {error}") from None
         if repository is not None and error.status == 422:
             raise NebulaError(f"the GitHub App of {account} does not reach {account}/{repository}: it does not exist, "
                               "or is not granted to it on GitHub") from None
@@ -1097,7 +1115,8 @@ def git_environment(*settings):
 
 def proto_github_token(proto, config):
     """The token of the repository a Proto is linked to (ADR 0035), by its id: never after what its folder says, which
-    its enclosure writes. Returns {"token", "expires_at", "repository"}, its full name as GitHub gives it now."""
+    its enclosure writes. Returns {"token", "expires_at", "permissions", "repository"}, its full name as GitHub gives it
+    now. What GitHub says of the access to the repository is kept for proto_access."""
     existing_proto(proto, config)
     link = read_links(config).get(proto)
     if link is None:
@@ -1106,14 +1125,25 @@ def proto_github_token(proto, config):
                           "repository exists and is its origin")
     connection = next((each for each, _ in all_connections(config) if each.id == link["connection"]), None)
     if connection is None:
-        raise NebulaError(f"{proto} is linked to a repository of the connection {link['connection']}, which nebula does "
-                          "not know, so it has no token")
-    return repository_token(connection, link["repository_id"], config, PROTO_PERMISSIONS, proto)
+        raise AccessLost("unknown-connection", f"{proto} is linked to a repository of the connection "
+                         f"{link['connection']}, which nebula does not know, so it has no token")
+    try:
+        token = repository_token(connection, link["repository_id"], config, PROTO_PERMISSIONS, proto)
+        if "contents" not in token["permissions"]:
+            raise AccessLost("permissions", f"the GitHub App of {connection.account} has no permission to read the "
+                                            f"contents of {token['repository']}, so {proto} has no token")
+    except AccessLost as error:
+        if error.cause in REPOSITORY_LOSSES:
+            note_access({proto: (link, None, error.cause)}, config)
+        raise
+    note_access({proto: (link, token["repository"], None)}, config)
+    return token
 
 
 def repository_token(connection, number, config, permissions, proto):
     """A token of a single repository of a connection, by its id, for a Proto, refused when it is no longer of the account
-    of the connection. Returns {"token", "expires_at", "repository"}, its full name as GitHub gives it now."""
+    of the connection. Returns {"token", "expires_at", "permissions", "repository"}, its full name as GitHub gives it
+    now."""
     token = connection_token(connection, config, permissions, number, proto)
     repositories = token.pop("repositories")
     repository = next((repository for repository in repositories if numeric_id(repository) == number), None)
@@ -1121,8 +1151,8 @@ def repository_token(connection, number, config, permissions, proto):
     if len(repositories) != 1 or full_name is None:
         raise NebulaError(f"GitHub does not say which repository the token of {proto} reaches (id {number})")
     if not is_of_account(repository, connection):
-        raise NebulaError(f"the repository of {proto} is now {full_name}, no longer of {connection.account}: it was "
-                          f"transferred, so {proto} has no token")
+        raise AccessLost("transferred", f"the repository of {proto} is now {full_name}, no longer of "
+                                        f"{connection.account}: it was transferred, so {proto} has no token")
     return {**token, "repository": full_name}
 
 
@@ -1131,6 +1161,7 @@ def print_github_token(proto, admin, as_json, config):
     asked (--admin): the verification and the wizards create and delete test repositories with it."""
     if proto:
         token = proto_github_token(proto, config)
+        token.pop("permissions")
     else:
         token = github_token(config, permissions=None if admin else ORGANIZATION_READ_PERMISSIONS)
     print(json.dumps(token) if as_json else token["token"])
@@ -1174,7 +1205,26 @@ never renamed nor removed:
      "session_started": "2026-10-04T12:00:01.250000Z",
                                        when its active session started, in UTC; else null
      "github": "https://github.com/my-protos/shop",
-                                       its repository on GitHub, from the origin remote; else null
+                                       its repository on GitHub: the one it is linked to, as last read there, null
+                                       until it is; for a Proto without a link, from the origin remote; else null
+     "github_access": {                its access to the repository it is linked to; null without a link
+       "connection": "3f2a9c1d0e8b",   as in nebula github connection list, with its account
+       "account": "acme",              null when nebula no longer knows the connection
+       "repository": "acme/shop",      its name as last read on GitHub; null until it is
+       "state": "lost",                active or lost, as last read on GitHub: while GitHub cannot be read, the last
+                                       known one, never a loss (see error); null when never read
+       "cause": "repository",          of a loss: needs-key (the account is to reconnect), missing (its GitHub App is
+                                       not installed), suspended, permissions (it reads no contents),
+                                       unknown-connection, repository (deleted, transferred, or taken out of its
+                                       installation), transferred, or forbidden; else null
+       "reason": "its GitHub App no longer reaches its repository...",
+                                       the cause in words; else null
+       "since": "2026-11-23T12:00:01Z",
+                                       when nebula saw the loss of a repository; else null
+       "read_at": "2026-11-23T12:00:01Z",
+                                       when GitHub last told the state of the connection; null when never
+       "error": null,                  why GitHub could not be read since; else null
+       "origin_outdated": false},      whether the origin of its folder names another repository: it was renamed
      "privileged": false,              whether it is a Privileged Proto (ADR 0030)
      "privileged_request": {           the request to make it one, waiting for the owner; else null
        "reason": "it runs Docker in Docker",
@@ -1250,14 +1300,82 @@ def github_name(folder):
     return match.group(1) if match else None
 
 
-def github_repository(folder):
-    name = github_name(folder)
-    return f"https://github.com/{name}" if name else None
+class GitHubAccess(typing.NamedTuple):
+    """What nebula keeps of the access of the Protos to GitHub, read once for all of them: {proto: link}, what
+    note_access noted of each, and {the id of a connection: itself and its entry}."""
+
+    links: dict
+    noted: dict
+    connections: dict
 
 
-def describe_proto(folder, config, privileged=None, code_servers=None, limits=None):
+def read_github_access(config):
+    """None when nebula cannot read it, which hides no Proto."""
+    try:
+        return GitHubAccess(read_links(config), read_noted_access(config),
+                            {connection.id: (connection, entry) for connection, entry in all_connections(config)})
+    except NebulaError as error:
+        print(f"nebula: {error}", file=sys.stderr)
+        return None
+
+
+def linked_name(proto, access):
+    """The name of the repository a Proto is linked to, as last read on GitHub; that of the organization is named after
+    the Proto until it is (ADR 0028). None when not known."""
+    link = access.links[proto]
+    noted = access.noted.get(proto, {}).get("repository")
+    if noted is None and link["connection"] == ORGANIZATION_CONNECTION:
+        return f"{access.connections[ORGANIZATION_CONNECTION][0].account}/{proto}"
+    return noted
+
+
+def access_loss(proto, access):
+    """The cause of the loss of the access of a Proto, as last read on GitHub; None without one."""
+    link = access.links[proto]
+    if link["connection"] not in access.connections:
+        return "unknown-connection"
+    connection, entry = access.connections[link["connection"]]
+    lost = STATE_LOSSES.get(connection_state(connection, entry))
+    if lost is None and isinstance(entry.get("permissions"), dict) and "contents" not in entry["permissions"]:
+        lost = "permissions"
+    return lost or access.noted.get(proto, {}).get("cause")
+
+
+def proto_access(proto, origin, access):
+    """The access of a Proto to the repository it is linked to, as nebula proto list --json gives it, without asking
+    GitHub; None without a link. origin: the repository its folder says."""
+    if access is None or proto not in access.links:
+        return None
+    link, noted = access.links[proto], access.noted.get(proto, {})
+    connection, entry = access.connections.get(link["connection"], (None, {}))
+    cause, repository = access_loss(proto, access), noted.get("repository")
+    account = connection.account if connection else None
+    known = connection is not None and (connection_state(connection, entry) is not None or repository is not None)
+    return {
+        "connection": link["connection"], "account": account, "repository": repository,
+        "state": "lost" if cause else "active" if known else None, "cause": cause,
+        "reason": ACCESS_LOSSES[cause].format(account=account or link["connection"]) if cause else None,
+        "since": noted.get("since") if cause and cause == noted.get("cause") else None,
+        "read_at": entry.get("read_at"), "error": entry.get("read_error"),
+        "origin_outdated": bool(not cause and repository and origin and origin.lower() != repository.lower()),
+    }
+
+
+def described_github(folder, access):
+    """The fields github and github_access of a Proto: where it is linked, the address never comes from its folder, which
+    its enclosure writes."""
+    origin = github_name(folder)
+    if access is None:
+        return {"github": None, "github_access": None}
+    name = linked_name(folder.name, access) if folder.name in access.links else origin
+    return {"github": f"{GITHUB_WEB}/{name}" if name else None,
+            "github_access": proto_access(folder.name, origin, access)}
+
+
+def describe_proto(folder, config, privileged=None, code_servers=None, limits=None, access=None):
     """A Proto as nebula proto list --json gives it; privileged: the state of the Privileged Protos, code_servers: the
-    Protos whose code-server runs, and limits: the ceilings of memory, each read once for all of them."""
+    Protos whose code-server runs, limits: the ceilings of memory, and access: that to GitHub, each read once for all of
+    them."""
     services, error = compose_state(folder)
     privileged = privileged if privileged is not None else read_privileged(config)
     code_servers = code_servers if code_servers is not None else running_code_servers()
@@ -1271,7 +1389,7 @@ def describe_proto(folder, config, privileged=None, code_servers=None, limits=No
         "error": error,
         "previews": preview_entries(folder, config),
         **session_fields(folder.name),
-        "github": github_repository(folder),
+        **described_github(folder, access),
         "privileged": folder.name in privileged["privileged"],
         "privileged_request": None if request is None else {key: request[key] for key in ("reason", "origin", "at")},
         "code_server": "running" if folder.name in code_servers else "stopped",
@@ -1280,7 +1398,7 @@ def describe_proto(folder, config, privileged=None, code_servers=None, limits=No
 
 
 def show_proto(name, as_json, config):
-    proto = describe_proto(existing_proto(name, config), config)
+    proto = describe_proto(existing_proto(name, config), config, access=read_github_access(config))
     if as_json:
         print(json.dumps(proto, indent=2))
         return
@@ -1309,12 +1427,19 @@ def show_proto(name, as_json, config):
         print(f"Reached its ceiling of memory in the last 24 hours: {memory['oom_kills']} process(es) killed")
     if proto["github"]:
         print(f"GitHub: {proto['github']}")
+    access = proto["github_access"]
+    if access and access["state"] == "lost":
+        print(f"No access to its repository on GitHub: {access['reason']}")
+    elif access and access["origin_outdated"]:
+        print(f"Its repository is now {access['repository']}, which its origin does not say: "
+              f"git remote set-url origin {GITHUB_WEB}/{access['repository']}")
 
 
-def list_protos_json(config):
+def list_protos_json(without_github, config):
     privileged, limits = read_privileged(config), read_limits(config)
     code_servers = running_code_servers()
-    protos = [describe_proto(folder, config, privileged, code_servers, limits)
+    access = None if without_github else read_github_access(config)
+    protos = [describe_proto(folder, config, privileged, code_servers, limits, access)
               for folder in proto_folders(config["protos_dir"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
@@ -2987,7 +3112,8 @@ def delete(name, volumes, config):
     folder = existing_proto(name, config)
     if folder.is_symlink():
         raise NebulaError(f"{folder} is a symbolic link: nebula deletes only the folders of the Protos")
-    repository = github_repository(folder)
+    access = read_github_access(config)
+    repository = described_github(folder, access)["github"]
     # Read before anything goes: a Proto deleted must leave its Guests, or a Proto of the same name
     # created later would open to them; and its Skills be forgotten.
     read_guests(config)
@@ -3084,9 +3210,29 @@ def erase_folder(folder):
 # link is written when nebula creates or installs a Proto, or by nebula proto migrate, and goes with the Proto: it never
 # follows the origin of its folder, which its enclosure writes, and a repository created again under the same name has
 # another id. A repository is that of a single Proto; a Proto without a link has no token.
+#
+# Next to them, "access": what GitHub last said of each of these repositories, each with a copy of its link: its name
+# now, and why and since when nebula has no access to it (note_access). The rest of the access of a Proto is the state of
+# its connection. A loss is only what GitHub says: an outage changes nothing.
 
 # The connection of the organization of the Protos, which Ansible sets up (ADR 0028).
 ORGANIZATION_CONNECTION = "organization"
+
+# Why a Proto has no access to its repository, {account} that of its connection: what nebula proto list --json gives.
+ACCESS_LOSSES = {
+    "needs-key": "nebula has no key of the GitHub App of {account} that GitHub accepts: the account must be reconnected",
+    "missing": "the GitHub App of {account} is no longer installed on it",
+    "suspended": "the GitHub App of {account} is suspended on GitHub",
+    "permissions": "the GitHub App of {account} has no permission to read the contents of its repositories",
+    "unknown-connection": "nebula no longer knows the connection {account}",
+    "repository": "the GitHub App of {account} no longer reaches its repository: deleted, transferred, or taken out of "
+                  "its installation",
+    "transferred": "its repository is no longer of {account}: it was transferred",
+    "forbidden": "its repository is one Nebula is built from, never that of a Proto",
+}
+# Those of a single repository, noted with its link; the others are those of its whole connection.
+REPOSITORY_LOSSES = ("repository", "transferred", "forbidden")
+STATE_LOSSES = {"needs-key": "needs-key", "missing": "missing", "pending-install": "missing", "suspended": "suspended"}
 
 
 def numeric_id(answer):
@@ -3128,7 +3274,7 @@ def is_forbidden(full_name, config):
 
 def refuse_forbidden(full_name, config):
     if is_forbidden(full_name, config):
-        raise NebulaError(f"nebula gives no token of {full_name}: {FORBIDDEN_REASON}")
+        raise AccessLost("forbidden", f"nebula gives no token of {full_name}: {FORBIDDEN_REASON}")
 
 
 @contextlib.contextmanager
@@ -3165,11 +3311,55 @@ def read_links(config):
     return links
 
 
-def save_links(links, config):
-    """Writes the links, readable by dev alone."""
-    path = config["links_file"]
+def read_noted_access(config):
+    """What note_access noted of each Proto, for the link it has now; nothing that cannot be read: GitHub says it again."""
     try:
-        write_atomically(path, json.dumps({"links": dict(sorted(links.items()))}, indent=2) + "\n", 0o600)
+        state = json.loads(config["links_file"].read_text())
+        links, noted = state["links"], state.get("access", {})
+        return {proto: entry for proto, entry in noted.items()
+                if isinstance(entry, dict) and entry.get("cause") in (None, *ACCESS_LOSSES)
+                and (entry.get("repository") is None or GITHUB_FULL_NAME.fullmatch(str(entry["repository"])))
+                and proto in links and {key: entry.get(key) for key in links[proto]} == links[proto]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def note_access(read, config):
+    """Notes what GitHub said of the access of some Protos to their repositories: {proto: (its link then, the name of the
+    repository or None to keep it, the cause of its loss or None)}. Never of a link changed meanwhile, and writes nothing
+    when GitHub said the same before; not being able to write it refuses nothing."""
+    def noted(proto, before):
+        link, repository, cause = read[proto]
+        # A name no repository of GitHub has is never shown.
+        if repository is not None and not GITHUB_FULL_NAME.fullmatch(repository):
+            repository = None
+        since = before.get("since") if before.get("cause") == cause else utc_now()
+        return {**link, "repository": repository or before.get("repository"), "cause": cause,
+                "since": since if cause else None}
+
+    try:
+        # Read first without the lock: the state of most is the same.
+        current = read_noted_access(config)
+        if all(current.get(proto) == noted(proto, current.get(proto, {})) for proto in read):
+            return
+        with links_lock(config):
+            links, current = read_links(config), read_noted_access(config)
+            for proto, (link, _, _) in read.items():
+                if links.get(proto) == link:
+                    current[proto] = noted(proto, current.get(proto, {}))
+            save_links(links, config, current)
+    except NebulaError as error:
+        print(f"nebula: {error}", file=sys.stderr)
+
+
+def save_links(links, config, noted=None):
+    """Writes the links, readable by dev alone, with what is noted of those that stay."""
+    path = config["links_file"]
+    noted = read_noted_access(config) if noted is None else noted
+    noted = {proto: entry for proto, entry in sorted(noted.items()) if proto in links}
+    state = {"links": dict(sorted(links.items())), **({"access": noted} if noted else {})}
+    try:
+        write_atomically(path, json.dumps(state, indent=2) + "\n", 0o600)
     except OSError as error:
         raise NebulaError(f"cannot write the links of the Protos in {path}: {error}; run nebula as dev") from None
 
@@ -3180,8 +3370,9 @@ def linked_proto(repository_id, links, config):
                  if link["repository_id"] == repository_id and (config["protos_dir"] / proto).exists()), None)
 
 
-def write_link(proto, repository_id, config, connection=ORGANIZATION_CONNECTION):
-    """Links a Proto to its repository, in place of the link it had; refused for the repository of another Proto."""
+def write_link(proto, repository_id, config, connection=ORGANIZATION_CONNECTION, repository=None):
+    """Links a Proto to its repository, in place of the link it had; refused for the repository of another Proto.
+    repository: its full name on GitHub now, when known."""
     with links_lock(config):
         links = {name: link for name, link in read_links(config).items() if name != proto}
         owner = linked_proto(repository_id, links, config)
@@ -3191,7 +3382,10 @@ def write_link(proto, repository_id, config, connection=ORGANIZATION_CONNECTION)
         # What a Proto removed by hand left.
         links = {name: link for name, link in links.items() if link["repository_id"] != repository_id}
         links[proto] = {"connection": connection, "repository_id": repository_id}
-        save_links(links, config)
+        noted = {name: entry for name, entry in read_noted_access(config).items() if name != proto}
+        if repository is not None and GITHUB_FULL_NAME.fullmatch(repository):
+            noted[proto] = {**links[proto], "repository": repository, "cause": None, "since": None}
+        save_links(links, config, noted)
 
 
 def forget_link(name, config):
@@ -3296,6 +3490,7 @@ def migrate_links(relink, config):
 CONNECTION_ID = re.compile(r"[0-9a-f]{12}")
 GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9._-]{1,100}")
+GITHUB_FULL_NAME = re.compile(rf"{GITHUB_LOGIN.pattern}/{GITHUB_REPOSITORY.pattern}")
 GITHUB_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 GITHUB_WEB = "https://github.com"
 # The kinds of accounts, with what GitHub calls them, and how nebula does.
@@ -3311,6 +3506,8 @@ PERMISSION_RANKS = ("read", "write", "admin")
 # pending-install: its App is on no account yet; missing: it is no more; needs-key: the server has no key GitHub accepts
 # (after a restore). GitHub that does not answer is no state: the last one read stays.
 CONNECTION_STATES = ("pending-install", "active", "suspended", "missing", "needs-key")
+# What GitHub answers to the JWT of an App whose key it no longer accepts, or that is gone.
+KEY_REFUSED = (401, 404)
 CONNECTION_START_LIFETIME = datetime.timedelta(hours=1)
 CONNECTION_ORIGINS = ("cli", "observatory")
 # Where GitHub comes back to: the Observatory; or, for a terminal, the Device itself, on a port where nothing answers,
@@ -3496,28 +3693,42 @@ def granted_permissions(asked, real):
     return granted
 
 
+def usable_permissions(asked, real, account):
+    granted = granted_permissions(asked, real)
+    if not granted:
+        raise AccessLost("permissions", f"the GitHub App of {account} has no permission to {', '.join(asked)}")
+    return granted
+
+
+def lacking_to_propose(permissions):
+    """The permissions a Pulsar that may modify needs, to push and to open its pull request, that these are not."""
+    return [name for name in ("contents", "pull_requests") if permissions.get(name) not in ("write", "admin")]
+
+
 def connection_token(connection, config, permissions, repository_id=None, proto=None, repository=None):
     """A token of a connection, as github_token gives one, valid one hour, on its account alone: what is asked, within
-    what its installation really has. What each permission allows stays to check by the caller: one may be missing."""
+    what its installation really has, which it gives back ("permissions"): one may be missing, for the caller to check."""
     if connection.managed:
-        return github_token(config, permissions, repository_id, proto, repository)
+        return github_token(config, permissions, repository_id, proto, repository, within=True)
     if not connection.key.is_file():
-        raise NebulaError(f"nebula has no key of the GitHub App of {connection.account}: the account must be reconnected")
+        raise AccessLost("needs-key", f"nebula has no key of the GitHub App of {connection.account}: the account must be "
+                                      "reconnected")
     jwt = signed_jwt(connection.app_id, connection.key)
     try:
         installation = connection_installation(connection, jwt, config)
     except GitHubRefusal as error:
-        raise NebulaError(f"GitHub refuses the GitHub App of {connection.account}: {error}") from None
+        message = f"GitHub refuses the GitHub App of {connection.account}: {error}"
+        raise (AccessLost("needs-key", message) if error.status in KEY_REFUSED else NebulaError(message)) from None
     if installation is None:
-        raise NebulaError(f"the GitHub App of {connection.account} is not installed on it: "
-                          f"{install_url(connection.slug)}")
+        raise AccessLost("missing", f"the GitHub App of {connection.account} is not installed on it: "
+                                    f"{install_url(connection.slug)}")
     if installation.get("suspended_at"):
-        raise NebulaError(f"the GitHub App of {connection.account} is suspended on GitHub")
-    granted = granted_permissions(permissions, installation.get("permissions") or {})
-    if not granted:
-        raise NebulaError(f"the GitHub App of {connection.account} has no permission to {', '.join(permissions)}")
-    return installation_token(installation["id"], jwt, connection.account, config, granted, repository_id, proto,
-                              repository)
+        raise AccessLost("suspended", f"the GitHub App of {connection.account} is suspended on GitHub")
+    if not isinstance(installation.get("permissions"), dict):
+        raise NebulaError(f"GitHub does not say which permissions the GitHub App of {connection.account} has")
+    granted = usable_permissions(permissions, installation["permissions"], connection.account)
+    return {**installation_token(installation["id"], jwt, connection.account, config, granted, repository_id, proto,
+                                 repository), "permissions": granted}
 
 
 def connected_account(owner, config):
@@ -3571,7 +3782,7 @@ def read_connection(connection, entry, config):
     try:
         installation = connection_installation(connection, signed_jwt(connection.app_id, connection.key), config)
     except GitHubRefusal as error:
-        if error.status in (401, 404):
+        if error.status in KEY_REFUSED:
             # The key is revoked, or the App deleted.
             return {"state": "needs-key", "read_at": utc_now()}
         raise
@@ -3622,11 +3833,16 @@ def connection_protos(config):
     return protos
 
 
+def connection_state(connection, entry):
+    """Its state as last read on GitHub, but needs-key without its key."""
+    return "needs-key" if not connection.managed and not connection.key.is_file() else entry.get("state")
+
+
 def describe_connection(connection, entry, protos):
     """protos: those of connection_protos."""
-    state, error = entry.get("state"), entry.get("read_error")
+    state, error = connection_state(connection, entry), entry.get("read_error")
     if not connection.managed and not connection.key.is_file():
-        state, error = "needs-key", None
+        error = None
     installation_id = None if connection.managed else entry.get("installation_id")
     settings_url = app_settings_url(connection.kind, connection.account, connection.slug) if connection.slug else None
     app_id = int(connection.app_id) if connection.app_id.isdigit() else connection.app_id
@@ -3661,19 +3877,45 @@ def list_connections(as_json, config):
     print_connections([describe_connection(*pair, protos) for pair in all_connections(config)], as_json)
 
 
+def read_accesses(connection, links, config):
+    """What GitHub says now of the access to the repositories of these links of a connection, for note_access, in one
+    list whatever their number."""
+    token = connection_token(connection, config, READ_PERMISSIONS)["token"]
+    reached = {numeric_id(each): each for each in reached_repositories(token, connection.account, config)}
+    accesses = {}
+    for proto, link in links.items():
+        repository = reached.get(link["repository_id"])
+        full_name, cause = repository_full_name(repository), None
+        if repository is None:
+            cause = "repository"
+        elif full_name is None:
+            continue
+        elif not is_of_account(repository, connection):
+            full_name, cause = None, "transferred"
+        elif is_forbidden(full_name, config):
+            cause = "forbidden"
+        accesses[proto] = link, full_name, cause
+    return accesses
+
+
 def refresh_connections(number, as_json, config):
-    """Reads the state of the connections on GitHub, or of one; what GitHub does not tell keeps its last state, with
-    why, until it is read again."""
+    """Reads the state of the connections on GitHub, or of one, and the access of their Protos to their repositories;
+    what GitHub does not tell keeps its last state, with why, until it is read again."""
     if number is not None:
         find_connection(number, config)
-    protos = connection_protos(config)
+    protos, links = connection_protos(config), read_links(config)
 
     def read(pair):
         connection, entry = pair
+        fields, accesses = {}, {}
         try:
-            return connection, {**read_connection(connection, entry, config), "read_error": None}
+            fields = read_connection(connection, entry, config)
+            linked = {proto: links[proto] for proto in protos.get(connection.id, []) if proto in links}
+            if linked and fields["state"] == "active" and "contents" in fields["permissions"]:
+                accesses = read_accesses(connection, linked, config)
+            return connection, {**fields, "read_error": None}, accesses
         except NebulaError as error:
-            return connection, {"read_error": str(error)}
+            return connection, {**fields, "read_error": str(error)}, accesses
 
     asked = [pair for pair in all_connections(config) if number in (None, pair[0].id)]
     # Together: GitHub may take its time to fail.
@@ -3681,7 +3923,7 @@ def refresh_connections(number, as_json, config):
         answers = list(pool.map(read, asked))
     with connections_lock(config):
         state = read_connections(config)
-        for connection, fields in answers:
+        for connection, fields, _ in answers:
             current = state["connections"].get(connection.id, {} if connection.managed else None)
             # One that went meanwhile does not come back, and what was read of an App is not said of another.
             if current is None or (not connection.managed and str(current["app_id"]) != connection.app_id):
@@ -3691,6 +3933,7 @@ def refresh_connections(number, as_json, config):
                 del merged["read_error"]
             state["connections"][connection.id] = merged
         save_connections(state, config)
+    note_access({proto: access for _, _, accesses in answers for proto, access in accesses.items()}, config)
     print_connections([describe_connection(connection, entry, protos)
                        for connection, entry in all_connections(config, state) if number in (None, connection.id)], as_json)
 
@@ -4824,6 +5067,22 @@ def check_modify(pulsar, folder, config):
             f"{folder.name} has no repository on GitHub: a Pulsar that may modify proposes its changes there, "
             "as a draft pull request; give it without --modify"
         )
+    if not pulsar["modify"]:
+        return
+    number = read_links(config)[folder.name]["connection"]
+    connection, entry = next((pair for pair in all_connections(config) if pair[0].id == number), (None, {}))
+    if isinstance(entry.get("permissions"), dict):
+        refuse_to_modify(folder.name, connection.account, entry["permissions"])
+
+
+def refuse_to_modify(proto, account, permissions):
+    """Refuses a Pulsar that may modify, or its Pulse, when the connection of its Proto cannot propose its changes."""
+    if lacking := lacking_to_propose(permissions):
+        raise NebulaError(
+            f"the GitHub App of {account} cannot write on the repository of {proto} ({', '.join(lacking)}): a Pulsar that "
+            "may modify pushes a branch and opens a draft pull request; give it without --modify, or the App these "
+            "permissions on GitHub"
+        )
 
 
 def pulsar_text(pulsar):
@@ -5143,21 +5402,24 @@ def remove_pulse_leftovers(proto, name, config):
         erase_folder(clone)
 
 
-def pulse_environment(proto, config):
+def pulse_environment(proto, modify, config):
     """gh and git of the runner with a token of the GitHub App limited to the repository of the Proto (ADR 0028),
     asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it: it runs in its enclosure,
-    whose nebula is refused the token by the warden. Returns it and the name of that repository now."""
+    whose nebula is refused the token by the warden. Refused when the Pulse may modify and
+    GitHub does not let it propose its changes. Returns it and the name of that repository now."""
     token = proto_github_token(proto, config)
+    if modify:
+        refuse_to_modify(proto, token["repository"].split("/")[0], token["permissions"])
     return github_environment(token["token"]), token["repository"]
 
 
-def clone_proto(proto, folder, clone, config):
+def clone_proto(proto, folder, clone, modify, config):
     """Clones the Proto into the clone: from the repository it is linked to (ADR 0035), its default branch as pushed;
     else from its folder, its current branch as committed. Never from its folder in place of a repository out of reach.
     Returns that repository, or None."""
     clone.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if proto in read_links(config):
-        environment, repository = pulse_environment(proto, config)
+        environment, repository = pulse_environment(proto, modify, config)
         result = run("gh", "repo", "clone", repository, str(clone), env=environment)
     else:
         repository = None
@@ -5260,7 +5522,7 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, conf
         return None
     if base.env_copied and git_in(clone, "diff", "--quiet", base.commit, "HEAD", "--", ".env").returncode != 0:
         raise NebulaError("the commits of the Pulse change .env, copied from the folder of the Proto: nothing was pushed")
-    environment, _ = pulse_environment(proto, config)
+    environment, _ = pulse_environment(proto, True, config)
     checked_git(clone, f"push the branch {branch}", "push", "--quiet", "--force", "--no-verify",
                 base.push_url, f"HEAD:refs/heads/{branch}", env=environment)
     result = run("gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url",
@@ -5647,7 +5909,7 @@ def run_pulse_locked(proto, pulsar, config):
         remove_pulse_leftovers(proto, name, config)
         if not folder.is_dir():
             raise NebulaError(f"no Proto named '{proto}' in {config['protos_dir']}")
-        repository = clone_proto(proto, folder, clone, config)
+        repository = clone_proto(proto, folder, clone, pulsar["modify"], config)
         if git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
             status, reason = "skipped", "empty repository"
         else:
@@ -9901,7 +10163,7 @@ def link_installed(installation):
     link = read_links(installation.config).get(installation.proto)
     connection = installed_connection(installation)
     if link is None or (link["repository_id"], link["connection"]) != (repository_id, connection):
-        write_link(installation.proto, repository_id, installation.config, connection)
+        write_link(installation.proto, repository_id, installation.config, connection, installation.repository)
 
 
 def install_clone(installation):
@@ -10441,6 +10703,9 @@ def parse_arguments():
     )
     list_parser.add_argument(
         "--json", action="store_true", help="print them in JSON, with their services: format below",
+    )
+    list_parser.add_argument(
+        "--without-github", action="store_true", help="without github nor github_access in JSON, as the Nursery sees them",
     )
     show_parser = actions.add_parser(
         "show", help="print the state of a Proto, its services, Previews and Claude session",
@@ -11298,7 +11563,7 @@ def main():
         elif arguments.action == "show":
             show_proto(arguments.proto, arguments.json, config)
         elif arguments.json:
-            list_protos_json(config)
+            list_protos_json(arguments.without_github, config)
         else:
             list_protos(config)
     except NebulaError as error:

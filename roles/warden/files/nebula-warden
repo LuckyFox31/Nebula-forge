@@ -314,6 +314,7 @@ def load_config():
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
             "privileged_file": pathlib.Path(section["privileged_file"]),
             "links_file": pathlib.Path(section["links_file"]),
+            "connections_file": pathlib.Path(section["connections_file"]),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
@@ -1497,7 +1498,8 @@ def nursery_command(_, arguments):
     if asked.command == "privileged":
         return privileged_command(asked, NURSERY_ROLE)
     if asked.action == "list":
-        return ["proto", "list", *(["--json"] if asked.json else [])], None, None, None, None
+        # Without their repositories: of the connected accounts, the Nursery learns none (ADR 0035).
+        return ["proto", "list", *(["--json", "--without-github"] if asked.json else [])], None, None, None, None
     return (["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None,
             None)
 
@@ -1603,6 +1605,10 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.wfile.flush()
 
 
+# Of a connection, what changes at each reading of GitHub, and says nothing of the access it gives.
+UNRELATED_FIELDS = ("read_at", "read_error")
+
+
 class CommandsSocket(socketserver.ThreadingUnixStreamServer):
     """A socket of commands: the role of its caller, and the Proto it is of, that of a Pulse or of a code-server
     included; None for the Nursery. Its subject is what the role answers for: the Proto, the Pulse, or the Nursery."""
@@ -1616,26 +1622,36 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
         self.proto = proto_of(name) if role.docker else None
         self.config = config
         self.token = None
-        self.token_link = None
+        self.token_source = None
         self.token_lock = threading.Lock()
         super().__init__(str(path), CommandConnection)
 
-    def link(self):
-        """The repository the Proto of this socket is linked to (ADR 0035), as nebula keeps it; None without one, or when
-        it cannot be read, which the CLI then says."""
+    def source(self):
+        """What a token of the Proto of this socket comes from (ADR 0035), as nebula keeps it: the repository it is linked
+        to, the loss of its access noted, and the connection it goes through, but when it was last read and why it could
+        not be; None without a link, or when it cannot be read, which the CLI then says."""
         try:
-            return json.loads(self.config["links_file"].read_text())["links"].get(self.proto)
+            state = json.loads(self.config["links_file"].read_text())
+            link = state["links"][self.proto]
+            lost = state.get("access", {}).get(self.proto, {}).get("cause")
+            try:
+                connections = json.loads(self.config["connections_file"].read_text())["connections"]
+            except FileNotFoundError:
+                connections = {}
+            connection = connections.get(link["connection"], {})
+            return link, lost, {key: value for key, value in connection.items() if key not in UNRELATED_FIELDS}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
     def github_token(self):
         """The token of the GitHub App limited to the repository of the Proto of this socket, as the CLI makes it:
-        kept until a few minutes before it ends, while the Proto keeps the same link. Its status, output and errors, as
+        kept until a few minutes before it ends, while the Proto keeps the same link and its connection does not
+        change. Its status, output and errors, as
         those of a command."""
         with self.token_lock:
-            link = self.link()
+            source = self.source()
             # Without a link, the CLI refuses: nothing kept is given.
-            if link is None or link != self.token_link:
+            if source is None or source != self.token_source:
                 self.token = None
             if self.token is None or self.token[1] - time.time() < TOKEN_MARGIN:
                 status, stdout, stderr = run_cli(self.proto, ["github", "token", "--json", "--", self.proto],
@@ -1647,7 +1663,7 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
                     token = answer["token"]
                     if not isinstance(token, str) or not token or "\n" in token:
                         raise ValueError("it holds no token")
-                    self.token_link = link
+                    self.token_source = source
                     self.token = (token, datetime.datetime.fromisoformat(answer["expires_at"]).timestamp())
                 except (ValueError, KeyError, TypeError) as error:
                     return 1, "", f"nebula: error: the warden cannot read the token of {self.proto}: {error}\n"
