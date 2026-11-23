@@ -29,7 +29,7 @@ const command = computed(() => `git remote set-url origin https://github.com/${a
       <p class="m-0 text-[13px] leading-normal text-mute">{{ t("proto.githubAccess.keeps") }}</p>
       <p v-if="access.error" class="m-0 text-xs text-mute wrap-anywhere">{{ t("github.lastKnown", { error: access.error }) }}</p>
       <Button as-child variant="outline" class="w-full max-md:h-11">
-        <RouterLink :to="{ name: 'account' }">{{ t("proto.githubAccess.restore") }}</RouterLink>
+        <RouterLink :to="{ name: 'account', hash: `#github-${access.connection}` }">{{ t("proto.githubAccess.restore") }}</RouterLink>
       </Button>
     </template>
     <template v-else>

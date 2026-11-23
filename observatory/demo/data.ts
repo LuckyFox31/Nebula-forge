@@ -143,6 +143,8 @@ function protos(now: number): DemoProto[] {
       previews: [],
       session: "inactive",
       github: null,
+      // Its account was disconnected before its repository was read (githubLoss).
+      github_access: githubAccess("notes", { connection: "6f5e4d3c2b1a", account: "former-client", repository: null }),
       privileged: true,
       // Held to 2 GiB, and near it: the Inbox offers to raise its ceiling.
       memory: memory(1.84 * GIB, 2 * GIB),
@@ -157,7 +159,9 @@ function protos(now: number): DemoProto[] {
       previews: [],
       session: "active",
       session_started: started,
-      github: `${GITHUB}/sketch`,
+      github: "https://github.com/octocat/sketch",
+      // Its account is suspended on GitHub (githubLoss).
+      github_access: githubAccess("sketch", { connection: "5d4c3b2a1908", account: "octocat", repository: "octocat/sketch" }),
       memory: memory(0.3 * GIB),
       ports: {},
     },
@@ -331,7 +335,7 @@ export function seed(now: number): DemoState {
     plugins: seedPlugins(),
     env: seedEnv(now),
     connections: seedConnections(),
-    repositories: seedRepositories(seeded.filter((proto) => proto.github !== null).map((proto) => proto.name)),
+    repositories: seedRepositories(seeded.filter((proto) => proto.github?.startsWith(`${GITHUB}/`)).map((proto) => proto.name)),
     installs: {},
     blueprints: seedBlueprints(),
     charts: seedCharts(),

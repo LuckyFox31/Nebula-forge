@@ -1,6 +1,7 @@
 import { hasLostAccess, type Guest } from "../../shared/guests.ts";
+import type { GithubConnection } from "../../shared/github.ts";
 import type { Sample } from "../../shared/metrics.ts";
-import { NEAR_MEMORY_LIMIT, type PrivilegeRequest, type Proto } from "../../shared/protos.ts";
+import { type GithubLoss, NEAR_MEMORY_LIMIT, type PrivilegeRequest, type Proto } from "../../shared/protos.ts";
 import type { PulsarsOverview, PulseSummary } from "../../shared/pulsars.ts";
 
 // The sky of Nebula (spec #195, "Module « ciel »"): from a snapshot of what the Observatory knows, what
@@ -38,14 +39,17 @@ export interface SkySnapshot {
   pulsars: PulsarsOverview | null;
   /** The Guests, as their state file holds them. */
   guests: Guest[] | null;
+  /** The GitHub connections (ADR 0035), as last read on GitHub. */
+  connections: GithubConnection[] | null;
 }
 
 /**
  * The kinds of items of the Inbox, from the most serious to the least: a Proto that lost a container to
  * its ceiling (it broke), a request for a Privileged Proto (a session waits on the owner), a Proto near
- * its ceiling (it is about to break), a Pulsar that keeps failing, a Guest whose access ended.
+ * its ceiling (it is about to break), a GitHub connection out of reach, a Proto out of reach of its own
+ * repository, a Pulsar that keeps failing, a Guest whose access ended.
  */
-export const INBOX_KINDS = ["memory-killed", "privilege-request", "memory-near", "pulsar-failing", "guest-lost"] as const;
+export const INBOX_KINDS = ["memory-killed", "privilege-request", "memory-near", "github-connection", "github-repository", "pulsar-failing", "guest-lost"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
 
 /** A Pulsar is in the Inbox from this many failures in a row on. */
@@ -85,6 +89,32 @@ export interface MemoryKilledItem extends InboxBase {
   limit: number | null;
 }
 
+/** Why Nebula reaches nothing of a whole connection, or may read nothing of it. */
+export type ConnectionLoss = Extract<GithubLoss, "needs-key" | "missing" | "suspended" | "permissions" | "unknown-connection">;
+
+/** A GitHub connection to connect again, or one out of reach on which Protos depend: a single item, whatever their number. */
+export interface GithubConnectionItem extends InboxBase {
+  kind: "github-connection";
+  connection: string;
+  /** The name of its account; its id when Nebula no longer knows it. */
+  account: string;
+  managed: boolean;
+  cause: ConnectionLoss;
+  protos: string[];
+  /** Why GitHub could not be read since: its state is the last known one; null otherwise. */
+  error: string | null;
+}
+
+/** A Proto that lost its own repository, its connection being well. */
+export interface GithubRepositoryItem extends InboxBase {
+  kind: "github-repository";
+  proto: string;
+  account: string;
+  cause: Extract<GithubLoss, "repository" | "transferred" | "forbidden">;
+  /** Where its repository is granted again on GitHub, when that is what it takes; else null. */
+  manageUrl: string | null;
+}
+
 /** A Pulsar failed FAILURE_STREAK times in a row or more: its last report tells why. */
 export interface PulsarFailingItem extends InboxBase {
   kind: "pulsar-failing";
@@ -102,7 +132,7 @@ export interface GuestLostItem extends InboxBase {
   guest: Guest;
 }
 
-export type InboxItem = PrivilegeRequestItem | MemoryNearItem | MemoryKilledItem | PulsarFailingItem | GuestLostItem;
+export type InboxItem = PrivilegeRequestItem | MemoryNearItem | MemoryKilledItem | GithubConnectionItem | GithubRepositoryItem | PulsarFailingItem | GuestLostItem;
 
 /**
  * The states of the headline, from the most serious to the least: no fresh sample or Docker failing
@@ -360,6 +390,55 @@ export function failureStreak(pulses: PulseSummary[]): { failures: number; last:
   return { failures, last };
 }
 
+/**
+ * Why a whole connection is out of reach, as GitHub last said; null when it is not, or when nothing waits on it: a
+ * connection to connect again always does, the others only when a Proto depends on them. A GitHub that cannot be read
+ * (GithubConnection.error) is never a cause: the last known state stays.
+ */
+function connectionLoss(connection: GithubConnection): ConnectionLoss | null {
+  if (connection.state === "needs-key") return "needs-key";
+  if (connection.protos.length === 0) return null;
+  if (connection.state === "suspended") return "suspended";
+  if (connection.state === "missing" || connection.state === "pending-install") return "missing";
+  return connection.permissions && !("contents" in connection.permissions) ? "permissions" : null;
+}
+
+/**
+ * The items of GitHub: one for a connection, which names its Protos, then one for a Proto whose connection is well, and
+ * which lost its own repository. An account the owner disconnected has none: it is their act, and the page of each Proto
+ * says why it has no access.
+ */
+function readGithub(snapshot: SkySnapshot): InboxItem[] {
+  const items = new Map<string, GithubConnectionItem>();
+  const add = (item: Omit<GithubConnectionItem, "kind" | "id" | "since">) =>
+    items.set(item.connection, { kind: "github-connection", id: `github-connection:${item.connection}`, since: null, ...item });
+  const connections = snapshot.connections ?? [];
+  for (const each of connections) {
+    const cause = connectionLoss(each);
+    if (cause) add({ connection: each.id, account: each.account, managed: each.managed, cause, protos: each.protos, error: each.error });
+  }
+  const own: GithubRepositoryItem[] = [];
+  for (const { name, github_access: access } of snapshot.protos ?? []) {
+    if (!access || access.state !== "lost") continue;
+    const known = items.get(access.connection);
+    if (access.cause === "unknown-connection") {
+      if (known?.cause === "unknown-connection") known.protos.push(name);
+      else if (!known) add({ connection: access.connection, account: access.account ?? access.connection, managed: false, cause: access.cause, protos: [name], error: null });
+    } else if (!known && (access.cause === "repository" || access.cause === "transferred" || access.cause === "forbidden")) {
+      own.push({
+        kind: "github-repository",
+        id: `github-repository:${name}`,
+        since: access.since ? Date.parse(access.since) : null,
+        proto: name,
+        account: access.account ?? access.connection,
+        cause: access.cause,
+        manageUrl: access.cause === "repository" ? (connections.find((each) => each.id === access.connection)?.manage_url ?? null) : null,
+      });
+    }
+  }
+  return [...items.values(), ...own];
+}
+
 /** The items of the Inbox of a snapshot, sorted: by kind (INBOX_KINDS), then the oldest first, then by subject. */
 export function readInbox(snapshot: SkySnapshot): InboxItem[] {
   const items: InboxItem[] = [];
@@ -376,6 +455,7 @@ export function readInbox(snapshot: SkySnapshot): InboxItem[] {
       items.push({ kind: "memory-near", id: `memory-near:${proto.name}`, since: null, proto: proto.name, used: memory.used, limit: memory.limit });
     }
   }
+  items.push(...readGithub(snapshot));
   for (const pulsar of snapshot.pulsars?.pulsars ?? []) {
     const { failures, last } = failureStreak(pulsar.recent);
     if (failures < FAILURE_STREAK || !last) continue;

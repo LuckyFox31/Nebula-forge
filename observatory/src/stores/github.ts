@@ -10,18 +10,27 @@ export const useGithubStore = defineStore("github", () => {
   const error = ref("");
   const refreshing = ref(false);
 
+  // Only the answer to the last reading counts: an older one may come back after it.
+  let last = 0;
   async function read(request: Promise<GithubConnections>) {
+    const current = ++last;
     try {
       const read = await request;
+      if (current !== last) return;
       connections.value = read.connections;
       disconnected.value = read.disconnected ?? [];
       error.value = "";
     } catch (caught) {
-      error.value = errorMessage(caught);
+      if (current === last) error.value = errorMessage(caught);
     }
   }
 
   const load = () => read(api<GithubConnections>("/github/connections"));
+
+  /** For the Inbox: a reading on GitHub under way, which gives a newer state, is left alone. */
+  async function poll() {
+    if (!refreshing.value) await load();
+  }
 
   async function refresh() {
     refreshing.value = true;
@@ -59,5 +68,5 @@ export const useGithubStore = defineStore("github", () => {
     return done;
   }
 
-  return { connections, disconnected, error, refreshing, load, refresh, open, start, complete, disconnect, reconnect };
+  return { connections, disconnected, error, refreshing, load, poll, refresh, open, start, complete, disconnect, reconnect };
 });
