@@ -334,6 +334,17 @@ const es: Messages = {
     hint: "Minúsculas, cifras y guiones: también es el subdominio de su primera Preview.",
     create: "Crear",
     cancel: "Cancelar",
+    account: "Crearlo en",
+    defaultAccount: "La organización de los Protos, por defecto.",
+    refusals: {
+      "personal-account": "GitHub solo permite a una App crear repositorios en una organización. En una cuenta personal, crea el repositorio en GitHub, concédelo y luego instálalo.",
+      unavailable: "Su GitHub App no está activa: consulta la sección GitHub de Account.",
+      permission: "Su GitHub App no puede crear repositorios (Administration): cambia sus permisos en GitHub.",
+    },
+    outOfReach: "{proto} aún no alcanza su repositorio",
+    outOfReachHint: "El Proto está creado. Concede su repositorio a la GitHub App, no hace falta nada más.",
+    grant: "Conceder en GitHub",
+    close: "Cerrar",
   },
   empty: {
     title: "Todavía no hay Protos",

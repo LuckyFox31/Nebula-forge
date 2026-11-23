@@ -41,7 +41,7 @@ import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
-import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type Disconnection, type GithubConnection, type GithubConnections, NOT_UNINSTALLED_STATUS, RETURN_VALUE } from "../shared/github.ts";
+import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type CreatedProto, type Disconnection, type GithubConnection, type GithubConnections, NOT_UNINSTALLED_STATUS, RETURN_VALUE } from "../shared/github.ts";
 import { connectPage, connectPolicy } from "./github.ts";
 import { FULL_NAME, INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
@@ -262,13 +262,26 @@ export function createApp({
   api.get("/protos", async (c) => c.json(await protos()));
 
   // Creates a Proto as nebula proto create does: its repository on GitHub, its folder, the trust of
-  // Claude and its session, started. The CLI alone judges the name: its refusal shows as is.
+  // Claude and its session, started. The CLI alone judges the name: its refusal shows as is. Its repository is in the
+  // organization of the Protos, or in the connected account given (ADR 0035), which the CLI alone judges too; the answer
+  // then warns when the access to it is missing, the Proto created all the same.
   api.post("/protos", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { name?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown; account?: unknown } | null;
     if (typeof body?.name !== "string" || body.name === "") {
       return c.json({ error: "Give the name of the Proto." }, 400);
     }
-    return act(c, { action: "create", proto: body.name, service: null }, ["proto", "create", "--", body.name]);
+    const { name, account = null } = body;
+    if (account !== null && (typeof account !== "string" || account === "")) {
+      return c.json({ error: "Give the account of GitHub the Proto is created in, or none." }, 400);
+    }
+    const what: ActionTarget = { action: "create", proto: name, service: null };
+    if (account === null) return act(c, what, ["proto", "create", "--", name]);
+    return perform(
+      c,
+      what,
+      async () => ({ warning: (await readJson<CreatedProto>(["proto", "create", "--json", `--account=${account}`, "--", name])).access_error }),
+      nebulaFailure,
+    );
   });
 
   // Deletes a Proto, once its name is typed again: a mistaken tap deletes nothing. Its volumes go

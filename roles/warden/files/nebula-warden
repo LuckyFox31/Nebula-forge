@@ -218,6 +218,7 @@ PLATFORM_COMMANDS = {
 }
 PLATFORM_PROTO_ACTIONS = {
     "create": "the Protos are created by the Nursery",
+    "accounts": "the Protos are created by the Nursery, which chooses their account",
     "list": "the Nursery lists the Protos; nebula proto show <proto> gives the state of this one",
     "delete": "a Proto is deleted from the Observatory alone",
     "migrate": "the platform alone migrates the Protos",
@@ -232,9 +233,11 @@ PLATFORM_PROTO_ACTIONS = {
                  "session reads and writes nebula.blueprint.yml of its folder itself, and it is read only at an "
                  "installation, after a review",
 }
-# What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
-NURSERY_ACTIONS = ("create", "list")
-NURSERY_OFFERED = "proto create, proto list and privileged request"
+# What the Nursery asks for: nebula proto create <name>, nebula proto list and nebula proto accounts, the names alone of the
+# organizations a Proto can be created in (ADR 0035); and why the rest is refused.
+NURSERY_ACTIONS = ("create", "list", "accounts")
+NURSERY_OFFERED = "proto create, proto list, proto accounts and privileged request"
+GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
 # What the Nursery is told of an action of the platform: not that it never sees into a Proto, but where it is done.
@@ -1448,6 +1451,13 @@ def session_command(proto, arguments, role=SESSION_ROLE):
     return ["proto", action, *options, "--", *names], action, proto, service, None
 
 
+def github_account(text):
+    """The name of an account of GitHub, and nothing the CLI could read as anything else."""
+    if not GITHUB_LOGIN.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not the name of an account of GitHub")
+    return text
+
+
 def nursery_parser():
     """What the Nursery may ask, in the words of the nebula CLI."""
     parser = CommandParser(
@@ -1461,9 +1471,13 @@ def nursery_parser():
     create = actions.add_parser("create", help="create a Proto: its repository on GitHub, its folder, its enclosure "
                                                "and its Claude session, named after it in the Claude app")
     create.add_argument("name", help="lowercase letters, digits and dashes; also its subdomain")
-    create.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
+    where = create.add_mutually_exclusive_group()
+    where.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
+    where.add_argument("--account", type=github_account, help="the organization its repository is created in, one of nebula "
+                                                              "proto accounts; default: the organization of the Protos")
     listing = actions.add_parser("list", help="list the Protos, their Previews and their Claude session")
     listing.add_argument("--json", action="store_true", help="print them in JSON")
+    actions.add_parser("accounts", help="list the organizations of GitHub a Proto can be created in, the default one first")
     add_privileged_request(commands, "ask for a Proto to become a Privileged Proto, which the owner approves or "
                                      "refuses from the Observatory")
     return parser
@@ -1500,8 +1514,10 @@ def nursery_command(_, arguments):
     if asked.action == "list":
         # Without their repositories: of the connected accounts, the Nursery learns none (ADR 0035).
         return ["proto", "list", *(["--json", "--without-github"] if asked.json else [])], None, None, None, None
-    return (["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None,
-            None)
+    if asked.action == "accounts":
+        return ["proto", "accounts"], None, None, None, None
+    options = ["--local"] if asked.local else [f"--account={asked.account}"] if asked.account is not None else []
+    return ["proto", "create", *options, "--", asked.name], "create", asked.name, None, None
 
 
 def pulse_command(name, arguments):

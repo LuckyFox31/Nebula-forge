@@ -902,18 +902,27 @@ def trust_folder(folder):
     write_atomically(config_path, json.dumps(claude_config, indent=2) + "\n", 0o600)
 
 
-def create_proto(name, config, local=False):
+def create_proto(name, config, local=False, account=None):
+    """Creates a Proto, its repository in the organization of the Protos by default, else in that connected organization.
+    Returns {"proto", "account", "repository", "access_error"}: why its access to its new repository is missing, or could
+    not be checked, which does not stop it; None when it has it."""
     check_available(name, config)
+    connection = None if local else creation_connection(account, config)
+    if connection is not None:
+        refuse_forbidden(f"{connection.account}/{name}", config)
     folder = config["protos_dir"] / name
     # A Proto of that name left behind by hand: the new one is never privileged without the owner.
     forget_privileged(name, config)
     forget_limit(name, config)
     forget_oom_kills(name, config)
     forget_link(name, config)
+    access_error = None
     if local:
         create_local_repository(folder)
-    else:
+    elif connection.managed:
         create_github_repository(name, folder, config)
+    else:
+        access_error = create_connected_repository(name, folder, connection, config)
     try:
         give_to_containers(folder, config)
     except NebulaError as error:
@@ -930,6 +939,8 @@ def create_proto(name, config, local=False):
             f"systemctl --user enable --now {session_unit(name)}"
         )
     print(f"Started its Claude session: '{name}' in the Claude app")
+    return {"proto": name, "account": connection and connection.account,
+            "repository": connection and f"{connection.account}/{name}", "access_error": access_error}
 
 
 def create_local_repository(folder):
@@ -942,21 +953,9 @@ def create_local_repository(folder):
 def create_github_repository(name, folder, config):
     """The repository of a new Proto, created by the platform with a token of the GitHub App on the organization:
     no enclosure ever holds a token that creates or deletes a repository (ADR 0028)."""
-    org = config["github_org"]
-    repository = f"{org}/{name}"
+    repository = f"{config['github_org']}/{name}"
     environment = github_environment(github_token(config, permissions=CREATE_PERMISSIONS)["token"])
-    if run("gh", "repo", "view", repository, env=environment).returncode == 0:
-        raise NebulaError(f"the repository {repository} already exists on GitHub")
-
-    result = run("gh", "api", "--method", "POST", f"orgs/{org}/repos", "-f", f"name={name}", "-F", "private=true",
-                 env=environment)
-    if result.returncode != 0:
-        raise NebulaError(f"could not create the repository {repository}: {result.stderr.strip()}")
-    print(f"Created the private repository {repository}")
-    try:
-        repository_id = numeric_id(json.loads(result.stdout))
-    except ValueError:
-        repository_id = None
+    repository_id = numeric_id(post_repository(config["github_org"], name, environment))
     if repository_id is None:
         raise NebulaError(
             f"GitHub gave no id for the repository {repository}, which exists now: delete it before trying again "
@@ -978,6 +977,69 @@ def create_github_repository(name, folder, config):
         raise NebulaError(f"{error}\n{folder} exists: nebula proto migrate gives it to the containers and links it to "
                           f"{repository}; then start its Claude session with systemctl --user enable --now "
                           f"{session_unit(name)}") from None
+
+
+def post_repository(account, name, environment):
+    """Creates a private repository in an organization, and returns what GitHub says of it, None when it says nothing."""
+    repository = f"{account}/{name}"
+    if run("gh", "repo", "view", repository, env=environment).returncode == 0:
+        raise NebulaError(f"the repository {repository} already exists on GitHub")
+    result = run("gh", "api", "--method", "POST", f"orgs/{account}/repos", "-f", f"name={name}", "-F", "private=true",
+                 env=environment)
+    if result.returncode != 0:
+        raise NebulaError(f"could not create the repository {repository}: {result.stderr.strip()}")
+    print(f"Created the private repository {repository}")
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        return None
+
+
+def create_connected_repository(name, folder, connection, config):
+    """The repository of a new Proto in a connected organization (ADR 0035), created with a token of its App that only this
+    uses: the Proto gets another, of its repository alone, never with Administration. Returns why that one is missing, as
+    access_error of create_proto: an App on chosen repositories may not be given the one it creates."""
+    repository = f"{connection.account}/{name}"
+    token = connection_token(connection, config, CREATE_PERMISSIONS)
+    if token["permissions"] != CREATE_PERMISSIONS:
+        raise NebulaError(f"no Proto can be created in {connection.account}: {CREATION_REFUSALS['permission']}")
+    environment = github_environment(token["token"])
+    created = post_repository(connection.account, name, environment)
+    repository_id = numeric_id(created)
+    if repository_id is None or not is_of_account(created, connection):
+        raise NebulaError(f"GitHub does not say which repository it created as {repository}, which may exist now: look at "
+                          "it on GitHub, and delete it before trying again")
+    # It is empty: what a clone of it would be, its access granted or not.
+    branch = created.get("default_branch")
+    branch = branch if isinstance(branch, str) and DEFAULT_BRANCH.fullmatch(branch) else "main"
+    for command in (("git", "init", "--quiet", f"--initial-branch={branch}", str(folder)),
+                    ("git", "-C", str(folder), "remote", "add", "origin", f"{GITHUB_WEB}/{repository}.git"),
+                    ("git", "-C", str(folder), "config", f"branch.{branch}.remote", "origin"),
+                    ("git", "-C", str(folder), "config", f"branch.{branch}.merge", f"refs/heads/{branch}")):
+        result = run(*command)
+        if result.returncode != 0:
+            raise NebulaError(f"could not create the git repository {folder}: {result.stderr.strip()}\n"
+                              f"The repository {repository} now exists on GitHub: install it as a Proto, or delete it, "
+                              "before trying again")
+    print(f"Created its folder {folder}")
+    # Before its session starts: from its first push, it reaches its repository, by its id.
+    try:
+        write_link(name, repository_id, config, connection.id, repository)
+    except NebulaError as error:
+        raise NebulaError(f"{error}\n{folder} exists, without its session nor a link to {repository}: delete the Proto, "
+                          "then install that repository") from None
+    try:
+        proto_github_token(name, config)
+    except AccessLost as error:
+        if error.cause != "repository":
+            return f"{name} is created, but has no access to its repository {repository}: {error}"
+        url = access_url(connection, config)
+        return (f"{name} is created, but the GitHub App of {connection.account} does not reach its repository "
+                f"{repository}: grant it on GitHub, {url}. Until then, {name} cannot push to it nor pull from it")
+    except NebulaError as error:
+        return (f"{name} is created, but nebula could not check its access to its repository {repository}: {error}")
+    print(f"Linked it to {repository}, within reach")
+    return None
 
 
 def base64url(data):
@@ -3521,6 +3583,7 @@ def migrate_links(relink, config):
 # The rest of nebula reaches them by three functions: find_connection, connection_token and read_connection.
 CONNECTION_ID = re.compile(r"[0-9a-f]{12}")
 GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+DEFAULT_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9._-]{1,100}")
 GITHUB_FULL_NAME = re.compile(rf"{GITHUB_LOGIN.pattern}/{GITHUB_REPOSITORY.pattern}")
 GITHUB_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
@@ -3538,6 +3601,13 @@ PERMISSION_RANKS = ("read", "write", "admin")
 # pending-install: its App is on no account yet; missing: it is no more; needs-key: the server has no key GitHub accepts
 # (after a restore). GitHub that does not answer is no state: the last one read stays.
 CONNECTION_STATES = ("pending-install", "active", "suspended", "missing", "needs-key")
+CREATION_REFUSALS = {
+    "personal-account": "GitHub lets an App create repositories in an organization only; for a personal account, create the "
+                        "repository on GitHub, give the App access to it, then install it as a Proto",
+    "unavailable": "its GitHub App is not active on it: see nebula github connection list",
+    "permission": "its GitHub App may not create repositories (Administration in write and Contents): change its permissions "
+                  "on GitHub, then approve the change on its installation",
+}
 # What GitHub answers to the JWT of an App whose key it no longer accepts, or that is gone.
 KEY_REFUSED = (401, 404)
 CONNECTION_START_LIFETIME = datetime.timedelta(hours=1)
@@ -3566,6 +3636,9 @@ never renamed nor removed; a start and a completion print one entry, or what is 
                                         needs-key; null for the organization while never read
      "level": "contribute",             read, contribute or full, as chosen at its start; null when managed
      "create_repositories": false,      whether it was started with the creation of repositories
+     "creation_refusal": "permission",  why no Proto can be created in it, as last read: personal-account, GitHub lets an
+                                        App create repositories in an organization only; unavailable, its App is not
+                                        active; permission, its App may not (Administration); null when one can be
      "app": {"id": 777, "slug": "nebula-acme-1a2b3c"},
                                         slug null when managed
      "permissions": {"contents": "write"},
@@ -3786,6 +3859,55 @@ def connection_token(connection, config, permissions, repository_id=None, proto=
                                  repository), "permissions": granted}
 
 
+def creation_refusal(connection, state, permissions):
+    """Why no Proto is created in the account of a connection, by its state and its real permissions: a key of
+    CREATION_REFUSALS; None when one can be."""
+    if connection.managed:
+        return None
+    if connection.kind != "organization":
+        return "personal-account"
+    if state != "active":
+        return "unavailable"
+    if granted_permissions(CREATE_PERMISSIONS, permissions or {}) != CREATE_PERMISSIONS:
+        return "permission"
+    return None
+
+
+def creation_connection(account, config):
+    """The connection of the account a new Proto is created in, that of the organization of the Protos by default, refused
+    where its repository cannot be created, as GitHub says now."""
+    if account is None:
+        return find_connection(ORGANIZATION_CONNECTION, config)
+    connection, entry = next((pair for pair in all_connections(config) if pair[0].account.lower() == account.lower()),
+                             (None, None))
+    if connection is None:
+        raise NebulaError(f"'{account}' is no account connected to Nebula: nebula proto accounts lists those a Proto can be "
+                          "created in")
+    if connection.managed:
+        return connection
+    fields = read_connection(connection, entry, config) if connection.kind == "organization" else {}
+    refusal = creation_refusal(connection, fields.get("state"), fields.get("permissions"))
+    if refusal:
+        raise NebulaError(f"no Proto can be created in {connection.account}: {CREATION_REFUSALS[refusal]}")
+    # It may have a new name on GitHub.
+    return connection._replace(account=fields.get("account", connection.account))
+
+
+def list_creation_accounts(config):
+    """The names of the organizations a Proto can be created in, as last read on GitHub, that of the Protos first, the
+    default one: all the Nursery learns of the connections (ADR 0035)."""
+    for connection, entry in all_connections(config):
+        if describe_connection(connection, entry, {})["creation_refusal"] is None:
+            print(connection.account)
+
+
+def access_url(connection, config):
+    """Where the owner grants a repository to the App of a connection."""
+    entry = read_connections(config)["connections"].get(connection.id, {})
+    described = describe_connection(connection, entry, {})
+    return described["manage_url"] or described["install_url"]
+
+
 def connected_account(owner, config):
     """The connection of an account by its name on GitHub, that of the organization of the Protos included; None
     without one."""
@@ -3905,6 +4027,7 @@ def describe_connection(connection, entry, protos):
         "id": connection.id, "account": connection.account, "account_id": connection.account_id, "kind": connection.kind,
         "managed": connection.managed, "state": state, "level": entry.get("level"),
         "create_repositories": entry.get("create_repositories", False),
+        "creation_refusal": creation_refusal(connection, state, entry.get("permissions")),
         "app": {"id": app_id, "slug": connection.slug},
         "permissions": entry.get("permissions"), "repository_selection": entry.get("repository_selection"),
         "connected_at": entry.get("connected_at"), "read_at": entry.get("read_at"), "error": error,
@@ -10998,10 +11121,17 @@ def parse_arguments():
         "create", help="create a Proto: GitHub repository, folder and Claude session"
     )
     create_parser.add_argument("name", help="lowercase letters, digits and dashes; also its subdomain")
-    create_parser.add_argument(
+    create_where = create_parser.add_mutually_exclusive_group()
+    create_where.add_argument(
         "--local", action="store_true",
         help="a local git repository, without a repository on GitHub",
     )
+    create_where.add_argument("--account", help="the organization its repository is created in, one of nebula proto "
+                                                "accounts; default: the organization of the Protos")
+    create_parser.add_argument("--json", action="store_true",
+                               help="print {proto, account, repository, access_error} in JSON, and the steps on stderr")
+    actions.add_parser("accounts", help="list the organizations of GitHub a Proto can be created in, as last read, the "
+                                        "default one first")
     list_parser = actions.add_parser(
         "list", help="list the Protos, their Previews and their Claude session",
         epilog=LIST_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -11873,7 +12003,14 @@ def main():
             else:
                 export_blueprint(arguments.proto, arguments.expect, arguments.origin, config)
         elif arguments.action == "create":
-            create_proto(arguments.name, config, arguments.local)
+            with contextlib.redirect_stdout(sys.stderr if arguments.json else sys.stdout):
+                created = create_proto(arguments.name, config, arguments.local, arguments.account)
+            if arguments.json:
+                print(json.dumps(created))
+            elif created["access_error"]:
+                print(f"nebula: warning: {created['access_error']}", file=sys.stderr)
+        elif arguments.action == "accounts":
+            list_creation_accounts(config)
         elif arguments.action == "expose" and arguments.propose:
             propose(arguments.proto, arguments.service, config)
         elif arguments.action == "expose":
