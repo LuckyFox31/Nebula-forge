@@ -29,9 +29,14 @@
                                  override, their network with Traefik, their running exposed services
                                  recreated; then report the compose files the guard (see below) would refuse;
                                  move the MCP tokens of the Protos out of the global tokens file, each into
-                                 that of its Proto (ADR 0022). Changes nothing a second time, takes an
-                                 interrupted run up again; exit status 1 while a volume, a Proto or a token is
-                                 left to migrate
+                                 that of its Proto (ADR 0022); link each Proto to its repository,
+                                 <organization>/<proto>, when it exists and is its origin, and report the others
+                                 (ADR 0035). Changes nothing a second time, takes an interrupted run up again;
+                                 exit status 1 while a volume, a Proto, a token or a link is left to migrate
+    nebula proto migrate --relink <proto>
+                                 the same, the link of that Proto made again: when its repository was deleted, then
+                                 created again under its name, which no Proto ever inherits by itself; without a
+                                 repository, it is local again
     nebula proto limit <proto> --memory <size> [--origin O]
                                  set the ceiling of memory of a Proto, for its enclosure and its containers
                                  together (512M, 4G...); a container that would go beyond it is killed
@@ -116,8 +121,8 @@
                                  stop it now
     nebula github token [<proto>] [--json]
                                  print a token of the GitHub App of the platform, valid one hour: limited to
-                                 the repository of the Proto, <organization>/<proto>, to push, pull and open
-                                 pull requests there, never to create or delete a repository; or on the whole
+                                 the repository the Proto is linked to (ADR 0035), to push, pull and open pull
+                                 requests there, never to create or delete a repository; or on the whole
                                  organization without one, read only: contents, pull requests, issues (ADR 0028)
     nebula github token --admin [--json]
                                  the same on the whole organization with every permission of the App, creating
@@ -318,7 +323,7 @@ COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-c
 GITHUB_REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?")
 # GitHub, through the GitHub App of the platform, installed on the organization of the Protos (ADR 0028): nebula
 # signs a JWT with its private key, then asks for a token of its installation, valid one hour. The token of a
-# Proto reaches the repository of that Proto alone, named after it, with what git push, git pull and gh do there:
+# Proto reaches the repository that Proto is linked to alone (ADR 0035), with what git push, git pull and gh do there:
 # never creating nor deleting a repository. The platform asks for the others, on the whole organization, with
 # only the permissions it needs.
 GITHUB_API = "https://api.github.com"
@@ -634,6 +639,7 @@ def load_config():
             "managed_settings": managed_settings(section["managed_settings"], path),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "proto_memory_default": section.get("proto_memory_default", DEFAULT_PROTO_MEMORY),
+            "links_file": pathlib.Path(section.get("links_file", str(pathlib.Path.home() / ".config/nebula/links.json"))),
             "limits_file": pathlib.Path(section.get("limits_file", str(pathlib.Path.home() / ".config/nebula/limits.json"))),
             "cgroup_root": pathlib.Path(section.get("cgroup_root", "/sys/fs/cgroup")),
             "meminfo_file": pathlib.Path(section.get("meminfo_file", "/proc/meminfo")),
@@ -850,6 +856,7 @@ def create_proto(name, config, local=False):
     forget_privileged(name, config)
     forget_limit(name, config)
     forget_oom_kills(name, config)
+    forget_link(name, config)
     if local:
         create_local_repository(folder)
     else:
@@ -893,6 +900,15 @@ def create_github_repository(name, folder, config):
     if result.returncode != 0:
         raise NebulaError(f"could not create the repository {repository}: {result.stderr.strip()}")
     print(f"Created the private repository {repository}")
+    try:
+        repository_id = numeric_id(json.loads(result.stdout))
+    except ValueError:
+        repository_id = None
+    if repository_id is None:
+        raise NebulaError(
+            f"GitHub gave no id for the repository {repository}, which exists now: delete it before trying again "
+            f"(GH_TOKEN=$(nebula github token --admin) gh repo delete {repository})"
+        )
 
     result = run("gh", "repo", "clone", repository, str(folder), env=environment)
     if result.returncode != 0:
@@ -902,6 +918,13 @@ def create_github_repository(name, folder, config):
             f"(GH_TOKEN=$(nebula github token --admin) gh repo delete {repository})"
         )
     print(f"Cloned it into {folder}")
+    # Before its session starts: from its first push, it reaches its repository, by its id.
+    try:
+        write_link(name, repository_id, config)
+    except NebulaError as error:
+        raise NebulaError(f"{error}\n{folder} exists: nebula proto migrate gives it to the containers and links it to "
+                          f"{repository}; then start its Claude session with systemctl --user enable --now "
+                          f"{session_unit(name)}") from None
 
 
 def base64url(data):
@@ -957,10 +980,10 @@ def app_request(method, path, jwt, config, body=None):
         raise NebulaError(f"GitHub does not answer {method} {path}: {getattr(error, 'reason', error)}") from None
 
 
-def github_token(config, repository=None, permissions=None):
+def github_token(config, permissions=None, repository_id=None, proto=None):
     """A token of the installation of the GitHub App on the organization of the Protos, valid one hour: limited to
-    one of its repositories (its name) when given, with these permissions, or all those of the App. Returns
-    {"token", "expires_at"}."""
+    the repository of a Proto (its numeric id) when given, with these permissions, or all those of the App. Returns
+    {"token", "expires_at"}, and with a repository what GitHub says of it, "repositories", or None."""
     org = config["github_org"]
     jwt = app_jwt(config)
     try:
@@ -972,17 +995,20 @@ def github_token(config, repository=None, permissions=None):
         raise NebulaError(f"GitHub refuses the GitHub App: {error}") from None
     except (KeyError, TypeError):
         raise NebulaError(f"GitHub gives no installation of the GitHub App on {org}") from None
-    body = {**({"repositories": [repository]} if repository else {}),
+    body = {**({} if repository_id is None else {"repository_ids": [repository_id]}),
             **({"permissions": permissions} if permissions else {})}
     try:
         answer = app_request("POST", f"/app/installations/{installation}/access_tokens", jwt, config, body)
     except GitHubRefusal as error:
-        if repository and error.status == 422:
-            raise NebulaError(f"the GitHub App reaches no repository {org}/{repository}: GitHub says {error}") from None
+        if repository_id is not None and error.status == 422:
+            raise NebulaError(f"GitHub refuses a token of the repository of {proto} (id {repository_id}): the GitHub App "
+                              "no longer reaches it (deleted, transferred, or taken out of its installation), or lacks "
+                              f"a permission on {org}. GitHub says: {error}") from None
         raise NebulaError(f"GitHub refuses a token to the GitHub App: {error}") from None
     if not isinstance(answer, dict) or not all(isinstance(answer.get(key), str) for key in ("token", "expires_at")):
         raise NebulaError("GitHub gave the GitHub App no token")
-    return {"token": answer["token"], "expires_at": answer["expires_at"]}
+    token = {"token": answer["token"], "expires_at": answer["expires_at"]}
+    return token if repository_id is None else {**token, "repositories": answer.get("repositories")}
 
 
 def github_environment(token, *git_settings):
@@ -998,11 +1024,32 @@ def github_environment(token, *git_settings):
 
 
 def proto_github_token(proto, config):
-    """The token of the repository of a Proto, <organization>/<proto>, where nebula proto create made it: named
-    after the Proto, never after what its folder says, which its enclosure writes."""
+    """The token of the repository a Proto is linked to (ADR 0035), by its id: never after what its folder says, which
+    its enclosure writes. Returns {"token", "expires_at", "repository"}, its full name as GitHub gives it now."""
     existing_proto(proto, config)
-    token = github_token(config, repository=proto, permissions=PROTO_PERMISSIONS)
-    return {**token, "repository": f"{config['github_org']}/{proto}"}
+    org = config["github_org"]
+    link = read_links(config).get(proto)
+    if link is None:
+        raise NebulaError(f"{proto} is linked to no repository on GitHub, so it has no token: it is a local Proto, or "
+                          f"nebula proto migrate, run as dev, links it to {org}/{proto} when that repository exists "
+                          "and is its origin")
+    if link["connection"] != ORGANIZATION_CONNECTION:
+        raise NebulaError(f"{proto} is linked to a repository of the connection {link['connection']}, which nebula does "
+                          "not know, so it has no token")
+    number = link["repository_id"]
+    token = github_token(config, permissions=PROTO_PERMISSIONS, repository_id=number, proto=proto)
+    repositories = token.pop("repositories")
+    if not isinstance(repositories, list):
+        # GitHub did not say which ones the token reaches: asked with the token itself.
+        repositories = reached_repositories(token["token"], org, config)
+    repository = next((repository for repository in repositories if numeric_id(repository) == number), None)
+    owner, name = repository_owner(repository), (repository or {}).get("name")
+    if len(repositories) != 1 or owner is None or not isinstance(name, str):
+        raise NebulaError(f"GitHub does not say which repository the token of {proto} reaches (id {number})")
+    if owner.lower() != org.lower():
+        raise NebulaError(f"the repository of {proto} is now {owner}/{name}, no longer of {org}: it was transferred, so "
+                          f"{proto} has no token")
+    return {**token, "repository": f"{owner}/{name}"}
 
 
 def print_github_token(proto, admin, as_json, config):
@@ -1132,14 +1179,6 @@ def github_name(folder):
 def github_repository(folder):
     name = github_name(folder)
     return f"https://github.com/{name}" if name else None
-
-
-def proto_repository(proto, folder, config):
-    """The repository of a Proto that its Pulses push to: <organization>/<proto>, where nebula proto create made it,
-    when its origin is there; None otherwise. The GitHub App reaches no other (ADR 0028)."""
-    name = github_name(folder)
-    repository = f"{config['github_org']}/{proto}"
-    return repository if name is not None and name.lower() == repository.lower() else None
 
 
 def describe_proto(folder, config, privileged=None, code_servers=None, limits=None):
@@ -2152,12 +2191,15 @@ def migrate_volumes(config):
     return lines, bool(left)
 
 
-def migrate(config):
+def migrate(relink, config):
     """Moves the volumes of before userns-remap to its storage, gives the folders of the Protos to the root of the
     containers, moves the exposed Protos to their own networks, then reports the compose files the guard would
-    refuse at their next launch by nebula, and moves the MCP tokens of the Protos out of the global tokens file. Changes
-    nothing a second time; an interrupted run is taken up where it stopped. Exits with status 1 while a volume, a Proto
-    or a token is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
+    refuse at their next launch by nebula, moves the MCP tokens of the Protos out of the global tokens file, and links the
+    Protos to their repositories. Changes nothing a second time, but for the link of relink, a Proto to link again when
+    given; an interrupted run is taken up where it stopped. Exits with status 1 while a volume, a Proto, a token or a
+    link is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
+    if relink is not None:
+        existing_proto(relink, config)
     volume_lines, volumes_left = migrate_volumes(config)
     migrated, already, left, to_fix, unread, refused, given = [], [], [], [], [], {}, []
     for folder in proto_folders(config["protos_dir"]):
@@ -2210,8 +2252,12 @@ def migrate(config):
     token_lines, tokens_left = migrate_tokens(config)
     for line in token_lines:
         print(line)
+    # Before the sessions, which then find the token of their repository.
+    link_lines, links_left = migrate_links(relink, config)
+    for line in link_lines:
+        print(line)
     sessions_left = migrate_sessions(config)
-    return 1 if left or volumes_left or tokens_left or sessions_left else 0
+    return 1 if left or volumes_left or tokens_left or links_left or sessions_left else 0
 
 
 def migrate_sessions(config):
@@ -2871,6 +2917,7 @@ def delete(name, volumes, config):
     read_guests(config)
     read_skill_state(config)
     read_privileged(config)
+    read_links(config)
 
     # The session first: Claude may be writing in the folder. Disabled, it no longer starts with the server.
     result = run("systemctl", "--user", "disable", "--now", session_unit(name))
@@ -2911,6 +2958,7 @@ def delete(name, volumes, config):
     forget_privileged(name, config)
     forget_limit(name, config)
     forget_oom_kills(name, config)
+    forget_link(name, config)
     forget_install(name, config)
     # Again, its folder gone: a Pulsar created meanwhile goes too, and none can be created after.
     delete_proto_pulsars(name, config)
@@ -2952,6 +3000,172 @@ def erase_folder(folder):
             f"could not remove them: {result.stderr.strip()}"
         )
     folder.rmdir()
+
+# --- The link between a Proto and its repository (ADR 0035) ---------------------------------------------
+
+# Which repository of GitHub each Proto has, by its numeric id, in a file of the platform, out of every enclosure,
+# written by nebula alone and backed up: {"links": {"shop": {"connection": "organization", "repository_id": 123}}}. A
+# link is written when nebula creates or installs a Proto, or by nebula proto migrate, and goes with the Proto: it never
+# follows the origin of its folder, which its enclosure writes, and a repository created again under the same name has
+# another id. A repository is that of a single Proto; a Proto without a link has no token.
+
+# The connection of the organization of the Protos, which Ansible sets up (ADR 0028).
+ORGANIZATION_CONNECTION = "organization"
+
+
+def numeric_id(answer):
+    """The numeric id of what GitHub describes; None without one."""
+    number = answer.get("id") if isinstance(answer, dict) else None
+    return number if isinstance(number, int) and not isinstance(number, bool) and number > 0 else None
+
+
+def repository_owner(answer):
+    """The account that owns the repository GitHub describes; None when it does not say."""
+    owner = answer.get("owner") if isinstance(answer, dict) else None
+    login = owner.get("login") if isinstance(owner, dict) else None
+    return login if isinstance(login, str) and login else None
+
+
+@contextlib.contextmanager
+def links_lock(config):
+    """One change of the links at a time: each reads the file before it writes it."""
+    path = config["links_file"]
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(f"{path}.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the links of the Protos: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_links(config):
+    """The links of the Protos: {proto: {"connection", "repository_id"}}. Never empty in place of links that cannot be
+    read: a repository could be given to a second Proto."""
+    path = config["links_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read the links of the Protos in {path}: {error}") from None
+    links = state.get("links") if isinstance(state, dict) else None
+    if not isinstance(links, dict) or not all(
+            NAME_PATTERN.fullmatch(proto) and isinstance(link, dict) and isinstance(link.get("connection"), str)
+            and link["connection"] and numeric_id({"id": link.get("repository_id")}) is not None
+            for proto, link in links.items()):
+        raise NebulaError(f"cannot read the links of the Protos in {path}: links must give each Proto a connection and "
+                          "the numeric id of a repository")
+    return links
+
+
+def save_links(links, config):
+    """Writes the links, readable by dev alone."""
+    path = config["links_file"]
+    try:
+        write_atomically(path, json.dumps({"links": dict(sorted(links.items()))}, indent=2) + "\n", 0o600)
+    except OSError as error:
+        raise NebulaError(f"cannot write the links of the Protos in {path}: {error}; run nebula as dev") from None
+
+
+def linked_proto(repository_id, links, config):
+    """The Proto linked to that repository; None without one. That of a Proto whose folder is gone does not count."""
+    return next((proto for proto, link in links.items()
+                 if link["repository_id"] == repository_id and (config["protos_dir"] / proto).exists()), None)
+
+
+def write_link(proto, repository_id, config, connection=ORGANIZATION_CONNECTION):
+    """Links a Proto to its repository, in place of the link it had; refused for the repository of another Proto."""
+    with links_lock(config):
+        links = {name: link for name, link in read_links(config).items() if name != proto}
+        owner = linked_proto(repository_id, links, config)
+        if owner:
+            raise NotLinkable(f"the repository of id {repository_id} is that of the Proto {owner}: a repository is that "
+                              "of a single Proto")
+        # What a Proto removed by hand left.
+        links = {name: link for name, link in links.items() if link["repository_id"] != repository_id}
+        links[proto] = {"connection": connection, "repository_id": repository_id}
+        save_links(links, config)
+
+
+def forget_link(name, config):
+    """Forgets the link of a Proto deleted, or of a name about to be that of a new one."""
+    with links_lock(config):
+        links = read_links(config)
+        if links.pop(name, None) is not None:
+            save_links(links, config)
+
+
+class NotLinkable(NebulaError):
+    """Why a Proto is not linked to a repository, which another run would not change."""
+
+
+def repository_to_link(proto, origin, token, config):
+    """The numeric id of <organization>/<proto>, which must be the origin of the Proto and exist on GitHub."""
+    org = config["github_org"]
+    if origin.lower() != f"{org}/{proto}".lower():
+        raise NotLinkable(f"its origin is {origin}, not {org}/{proto}")
+    path = f"/repos/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(proto, safe='')}"
+    try:
+        answer = app_request("GET", path, token, config)
+    except GitHubRefusal as error:
+        if error.status == 404:
+            raise NotLinkable(f"the GitHub App reaches no repository {org}/{proto}") from None
+        raise NebulaError(f"GitHub refuses to read {org}/{proto}: {error}") from None
+    # GitHub answers with the repository a renamed or transferred one became.
+    owner, name, number = repository_owner(answer), answer.get("name") if isinstance(answer, dict) else None, numeric_id(answer)
+    if owner is None or not isinstance(name, str) or number is None:
+        raise NebulaError(f"GitHub says nothing of {org}/{proto}")
+    if f"{owner}/{name}".lower() != f"{org}/{proto}".lower():
+        raise NotLinkable(f"{org}/{proto} is now {owner}/{name} on GitHub")
+    return number
+
+
+def migrate_links(relink, config):
+    """Links each Proto without a link to <organization>/<proto>, when it exists and is its origin, and reports the
+    others; a Proto without a repository on GitHub is a local one. A link is never made again by itself: a repository
+    created again under the name of another never inherits its Proto. With relink, that of this Proto is, or goes when
+    it has no repository any more. Returns the report lines and whether a link is left to make."""
+    try:
+        links = read_links(config)
+    except NebulaError as error:
+        return [f"Left to link: {error}"], True
+    token, linked, unlinked, local, refused, left = None, [], [], [], [], []
+    for folder in proto_folders(config["protos_dir"]):
+        proto = folder.name
+        if not NAME_PATTERN.fullmatch(proto) or proto == NURSERY or (proto in links and proto != relink):
+            continue
+        origin = github_name(folder)
+        try:
+            if origin is None:
+                local.append(proto)
+            else:
+                if token is None and origin.lower() == f"{config['github_org']}/{proto}".lower():
+                    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+                write_link(proto, repository_to_link(proto, origin, token, config), config)
+                linked.append(proto)
+                continue
+        except NotLinkable as error:
+            refused.append(f"  {proto}: {error}")
+        except NebulaError as error:
+            left.append(f"  {proto}: {error}")
+            continue
+        if proto in links:
+            forget_link(proto, config)
+            unlinked.append(proto)
+    lines = []
+    if linked:
+        lines.append(f"Linked to their repositories on GitHub: {', '.join(linked)}")
+    if unlinked:
+        lines.append(f"Unlinked from its repository: {', '.join(unlinked)}")
+    if local:
+        lines.append(f"Local, without a repository on GitHub: {', '.join(local)}")
+    if refused:
+        lines += ["Not linked to a repository, so without a token of GitHub:", *refused]
+    if left:
+        lines += ["Left to link:", *left]
+    return lines, bool(left)
 
 # --- The Privileged Protos (ADR 0030) ------------------------------------------------------------------
 
@@ -3852,7 +4066,7 @@ def new_pulsar(name, kind, text, schedule, timeout, max_turns, model, modify, en
 
 
 def check_modify(pulsar, folder, config):
-    if pulsar["modify"] and not proto_repository(folder.name, folder, config):
+    if pulsar["modify"] and folder.name not in read_links(config):
         raise NebulaError(
             f"{folder.name} has no repository on GitHub: a Pulsar that may modify proposes its changes there, "
             "as a draft pull request; give it without --modify"
@@ -4179,31 +4393,31 @@ def remove_pulse_leftovers(proto, name, config):
 def pulse_environment(proto, config):
     """gh and git of the runner with a token of the GitHub App limited to the repository of the Proto (ADR 0028),
     asked when needed: a Pulse may outlast an hour. The command of the Pulse never gets it: it runs in its enclosure,
-    whose nebula is refused the token by the warden."""
-    return github_environment(proto_github_token(proto, config)["token"])
+    whose nebula is refused the token by the warden. Returns it and the name of that repository now."""
+    token = proto_github_token(proto, config)
+    return github_environment(token["token"]), token["repository"]
 
 
-def clone_proto(proto, folder, clone, repository, config):
-    """Clones the Proto into the clone: from its repository on GitHub, its default branch as pushed;
-    else from its folder, its current branch as committed. Returns why it could not, or None."""
+def clone_proto(proto, folder, clone, config):
+    """Clones the Proto into the clone: from the repository it is linked to (ADR 0035), its default branch as pushed;
+    else from its folder, its current branch as committed. Never from its folder in place of a repository out of reach.
+    Returns that repository, or None."""
     clone.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if repository:
-        try:
-            environment = pulse_environment(proto, config)
-        except NebulaError as error:
-            return f"nebula: could not clone {repository}: {error}"
+    if proto in read_links(config):
+        environment, repository = pulse_environment(proto, config)
         result = run("gh", "repo", "clone", repository, str(clone), env=environment)
     else:
+        repository = None
         # Without hard links: the clone changes hands for its Pulse, never the objects of the Proto with it.
         result = run("git", "clone", "--quiet", "--no-hardlinks", "--", str(folder), str(clone))
     if result.returncode != 0:
-        return f"nebula: could not clone {repository or folder}: {result.stderr.strip()}"
+        raise NebulaError(f"could not clone {repository or folder}: {result.stderr.strip()}")
     if not repository:
         # What the Pulse pushes never reaches the folder of the Proto.
         result = run("git", "-C", str(clone), "remote", "remove", "origin")
         if result.returncode != 0:
-            return f"nebula: could not cut the clone from {folder}: {result.stderr.strip()}"
-    return None
+            raise NebulaError(f"could not cut the clone from {folder}: {result.stderr.strip()}")
+    return repository
 
 
 def pulsar_branch(name):
@@ -4293,7 +4507,7 @@ def propose_changes(proto, pulsar, pulse_id, clone, repository, base, body, conf
         return None
     if base.env_copied and git_in(clone, "diff", "--quiet", base.commit, "HEAD", "--", ".env").returncode != 0:
         raise NebulaError("the commits of the Pulse change .env, copied from the folder of the Proto: nothing was pushed")
-    environment = pulse_environment(proto, config)
+    environment, _ = pulse_environment(proto, config)
     checked_git(clone, f"push the branch {branch}", "push", "--quiet", "--force", "--no-verify",
                 base.push_url, f"HEAD:refs/heads/{branch}", env=environment)
     result = run("gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "open", "--json", "number,url",
@@ -4678,12 +4892,10 @@ def run_pulse_locked(proto, pulsar, config):
     try:
         # The clone a failed Pulse kept until this one, and the stack it may still hold.
         remove_pulse_leftovers(proto, name, config)
-        repository = proto_repository(proto, folder, config) if folder.is_dir() else None
-        error = None if folder.is_dir() else f"nebula: no Proto named '{proto}' in {config['protos_dir']}"
-        error = error or clone_proto(proto, folder, clone, repository, config)
-        if error:
-            messages.append(error)
-        elif git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        if not folder.is_dir():
+            raise NebulaError(f"no Proto named '{proto}' in {config['protos_dir']}")
+        repository = clone_proto(proto, folder, clone, config)
+        if git_in(clone, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
             status, reason = "skipped", "empty repository"
         else:
             base = prepare_clone(folder, clone)
@@ -8199,10 +8411,9 @@ def install_result(record):
             "complete": all(step["status"] == "done" for step in record["steps"]), "steps": record["steps"]}
 
 
-def organization_repositories(token, config):
-    """Every repository of the organization of the Protos the GitHub App reaches, page after page, with a token that
-    reads: never what they hold."""
-    org = config["github_org"]
+def reached_repositories(token, org, config):
+    """Every repository a token of the installation on this organization reaches, as GitHub describes it, page after
+    page: never what they hold."""
     repositories, page = [], 1
     while True:
         try:
@@ -8213,13 +8424,19 @@ def organization_repositories(token, config):
         batch = answer.get("repositories") if isinstance(answer, dict) else None
         if not isinstance(batch, list):
             raise NebulaError(f"GitHub gave no list of the repositories of {org}")
-        repositories += [repository for repository in batch
-                         if isinstance(repository, dict) and isinstance(repository.get("name"), str)
-                         and (repository.get("owner") or {}).get("login", org).lower() == org.lower()]
+        repositories += [repository for repository in batch if isinstance(repository, dict)]
         total = answer.get("total_count")
         if len(batch) < REPOSITORIES_PAGE or (isinstance(total, int) and page * REPOSITORIES_PAGE >= total):
             return repositories
         page += 1
+
+
+def organization_repositories(token, config):
+    """Every repository of the organization of the Protos the GitHub App reaches, with a token that reads."""
+    org = config["github_org"]
+    return [repository for repository in reached_repositories(token, org, config)
+            if isinstance(repository.get("name"), str)
+            and (repository_owner(repository) or org).lower() == org.lower()]
 
 
 def preview_subdomains(config):
@@ -8228,11 +8445,14 @@ def preview_subdomains(config):
             for proto in proto_folders(config["protos_dir"]) for host in read_previews(proto)}
 
 
-def installability(name, archived, config, subdomains):
+def installability(name, archived, config, subdomains, linked):
     """Whether the repository of that name can be installed as a Proto: its status, and the reason it cannot. Its
-    name is that of the Proto, and of its first Preview (ADR 0028): nebula never renames a repository."""
+    name is that of the Proto, and of its first Preview (ADR 0028): nebula never renames a repository. linked: the Proto
+    linked to it, if any (ADR 0035), another one when the repository was renamed."""
     if (config["protos_dir"] / name).exists():
         return "proto", f"{name} is already a Proto: delete it before installing its repository again"
+    if linked:
+        return "proto", f"it is the repository of the Proto {linked}: a repository is that of a single Proto"
     try:
         check_label(name)
     except NebulaError as error:
@@ -8245,11 +8465,12 @@ def installability(name, archived, config, subdomains):
     return "installable", None
 
 
-def describe_repository(repository, config, subdomains):
+def describe_repository(repository, config, subdomains, links):
     name = repository["name"]
-    status, reason = installability(name, repository.get("archived") is True, config, subdomains)
+    linked = linked_proto(numeric_id(repository), links, config)
+    status, reason = installability(name, repository.get("archived") is True, config, subdomains, linked)
     try:
-        record = read_install(name, config) if status == "proto" else None
+        record = read_install(linked or name, config) if status == "proto" else None
     except NebulaError:
         record = None
     return {"name": name, "url": repository.get("html_url") or f"https://github.com/{config['github_org']}/{name}",
@@ -8263,8 +8484,8 @@ def describe_repository(repository, config, subdomains):
 def list_repositories(as_json, config):
     org = config["github_org"]
     token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-    subdomains = preview_subdomains(config)
-    entries = sorted((describe_repository(repository, config, subdomains)
+    subdomains, links = preview_subdomains(config), read_links(config)
+    entries = sorted((describe_repository(repository, config, subdomains, links)
                       for repository in organization_repositories(token, config)), key=lambda entry: entry["name"])
     if as_json:
         print(json.dumps({"organization": org, "repositories": entries}, indent=2))
@@ -8289,7 +8510,7 @@ def repository_metadata(name, token, config):
             raise NebulaError(f"the GitHub App reaches no repository {org}/{name}: create it, or fork it into {org}, "
                               "on GitHub; nebula never creates nor forks the repository of an installation") from None
         raise NebulaError(f"GitHub refuses to read {org}/{name}: {error}") from None
-    if not isinstance(answer, dict) or answer.get("name") != name:
+    if not isinstance(answer, dict) or answer.get("name") != name or numeric_id(answer) is None:
         raise NebulaError(f"GitHub says nothing of {org}/{name}")
     return answer
 
@@ -8544,7 +8765,8 @@ def plan_install(name, as_json, config):
     org = config["github_org"]
     token = github_token(config, permissions=READ_PERMISSIONS)["token"]
     metadata = repository_metadata(name, token, config)
-    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config),
+                                    linked_proto(metadata["id"], read_links(config), config))
     url = metadata.get("html_url") or f"https://github.com/{org}/{name}"
     plan = {"proto": name, "repository": f"{org}/{name}", "url": url,
             "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
@@ -8755,21 +8977,35 @@ class Installation(typing.NamedTuple):
     read: dict
 
 
+def link_installed(installation):
+    """Links the Proto installed to its repository (ADR 0035), unless it is already: the clone alone is no link."""
+    repository_id = installation.record.get("repository_id")
+    if repository_id is None:
+        raise NebulaError(f"this installation was started before the links of the Protos: nebula proto migrate links "
+                          f"{installation.proto} to its repository")
+    link = read_links(installation.config).get(installation.proto)
+    if link is None or link["repository_id"] != repository_id:
+        write_link(installation.proto, repository_id, installation.config)
+
+
 def install_clone(installation):
     folder, config = installation.folder, installation.config
     if (folder / ".git").is_dir():
+        link_installed(installation)
         return f"{folder} is cloned already"
     # A Proto of that name left behind by hand: the new one is never privileged, limited nor installed without the owner.
     forget_privileged(installation.proto, config)
     forget_limit(installation.proto, config)
     forget_oom_kills(installation.proto, config)
     forget_proto_tokens(installation.proto, config)
+    forget_link(installation.proto, config)
     result = run("gh", "repo", "clone", installation.repository, str(folder), env=read_environment(config))
     if result.returncode != 0:
         raise NebulaError(f"could not clone {installation.repository} into {folder}: {result.stderr.strip()}")
     commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
     if commit.returncode == 0:
         installation.record["commit"] = commit.stdout.strip()
+    link_installed(installation)
     return f"Cloned {installation.repository} into {folder}"
 
 
@@ -9090,11 +9326,12 @@ def new_install(name, selection, config):
     org = config["github_org"]
     token = github_token(config, permissions=READ_PERMISSIONS)["token"]
     metadata = repository_metadata(name, token, config)
-    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config))
+    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config),
+                                    linked_proto(metadata["id"], read_links(config), config))
     if status != "installable":
         raise NebulaError(f"cannot install {org}/{name}: {reason}")
     forget_install(name, config)
-    return {"proto": name, "repository": f"{org}/{name}", "commit": None,
+    return {"proto": name, "repository": f"{org}/{name}", "repository_id": metadata["id"], "commit": None,
             "selection": {**default_selection(), **selection},
             "steps": [{"name": step, "status": "pending", "message": None, "error": None} for step in INSTALL_STEP_NAMES]}
 
@@ -9332,12 +9569,15 @@ def parse_arguments():
     logs_parser.add_argument("--tail", type=line_count, default=100, metavar="N",
                              help="how many of its last lines to print; default: 100")
     logs_parser.add_argument("--follow", action="store_true", help="then print the new ones as they come, until stopped")
-    actions.add_parser(
+    migrate_parser = actions.add_parser(
         "migrate", help="move the volumes to the storage of userns-remap, give the Protos to the root of the "
                         "containers, move the exposed Protos to their own networks, report the compose files the "
-                        "guard would refuse, and move the MCP tokens of the Protos into their own files; changes "
-                        "nothing a second time",
+                        "guard would refuse, move the MCP tokens of the Protos into their own files, and link the "
+                        "Protos to their repositories; changes nothing a second time",
     )
+    migrate_parser.add_argument("--relink", metavar="PROTO",
+                                help="make the link of this Proto again too: to a repository created again under its "
+                                     "name, or to none when it is local again")
     limit_parser = actions.add_parser(
         "limit", help="set the ceiling of memory of a Proto, its enclosure and its containers together (ADR 0032)",
     )
@@ -10073,7 +10313,7 @@ def main():
         elif arguments.action == "limit":
             set_limit(arguments.proto, None if arguments.default else arguments.memory, arguments.origin, config)
         elif arguments.action == "migrate":
-            return migrate(config)
+            return migrate(arguments.relink, config)
         elif arguments.action == "show":
             show_proto(arguments.proto, arguments.json, config)
         elif arguments.json:

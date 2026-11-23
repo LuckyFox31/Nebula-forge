@@ -378,6 +378,9 @@ clean_up() {
     if as_dev_gh "repo view $REPOSITORY --json name" >/dev/null 2>&1; then
       as_dev_gh "repo delete $REPOSITORY --yes" >/dev/null || { warn "Could not delete $REPOSITORY."; left=1; }
     fi
+    # Local again, without a link to the repository deleted (ADR 0035).
+    as_dev "$NEBULA proto migrate --relink $PROTO" >/dev/null \
+      || { warn "nebula proto migrate --relink $PROTO left something: run it as dev on the server."; left=1; }
   fi
   return "$left"
 }
@@ -506,6 +509,15 @@ else
       || ! as_dev "git -C $PROTO_DIR remote add origin https://github.com/$REPOSITORY.git" \
       || ! as_dev "bash -c 'token=\$(nebula github token --admin) && GH_TOKEN=\$token git -C $PROTO_DIR push --quiet --set-upstream origin HEAD'"; then
     warn "Could not create $REPOSITORY, or push $PROTO to it: read the error above."
+    exit 1
+  fi
+fi
+if (( OWN_REPOSITORY )); then
+  # Its exit status also says what is left to migrate on the other Protos: the token says whether the link is made.
+  LINK_REPORT=$(as_dev "$NEBULA proto migrate --relink $PROTO" 2>&1) || true
+  if ! as_dev "$NEBULA github token $PROTO" >/dev/null; then
+    printf '%s\n' "$LINK_REPORT"
+    warn "Could not link $PROTO to $REPOSITORY: read the report above."
     exit 1
   fi
 fi

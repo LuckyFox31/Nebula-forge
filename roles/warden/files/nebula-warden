@@ -309,6 +309,7 @@ def load_config():
             "nebula_cli": section["nebula_cli"],
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
             "privileged_file": pathlib.Path(section["privileged_file"]),
+            "links_file": pathlib.Path(section["links_file"]),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
@@ -1609,13 +1610,27 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
         self.proto = proto_of(name) if role.docker else None
         self.config = config
         self.token = None
+        self.token_link = None
         self.token_lock = threading.Lock()
         super().__init__(str(path), CommandConnection)
 
+    def link(self):
+        """The repository the Proto of this socket is linked to (ADR 0035), as nebula keeps it; None without one, or when
+        it cannot be read, which the CLI then says."""
+        try:
+            return json.loads(self.config["links_file"].read_text())["links"].get(self.proto)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     def github_token(self):
         """The token of the GitHub App limited to the repository of the Proto of this socket, as the CLI makes it:
-        kept until a few minutes before it ends. Its status, output and errors, as those of a command."""
+        kept until a few minutes before it ends, while the Proto keeps the same link. Its status, output and errors, as
+        those of a command."""
         with self.token_lock:
+            link = self.link()
+            # Without a link, the CLI refuses: nothing kept is given.
+            if link is None or link != self.token_link:
+                self.token = None
             if self.token is None or self.token[1] - time.time() < TOKEN_MARGIN:
                 status, stdout, stderr = run_cli(self.proto, ["github", "token", "--json", "--", self.proto],
                                                  self.config)
@@ -1626,6 +1641,7 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
                     token = answer["token"]
                     if not isinstance(token, str) or not token or "\n" in token:
                         raise ValueError("it holds no token")
+                    self.token_link = link
                     self.token = (token, datetime.datetime.fromisoformat(answer["expires_at"]).timestamp())
                 except (ValueError, KeyError, TypeError) as error:
                     return 1, "", f"nebula: error: the warden cannot read the token of {self.proto}: {error}\n"

@@ -33,6 +33,7 @@ backup_paths:
   - "{{ nebula_cli_guests_file }}"
   - "{{ nebula_cli_skills_file }}"
   - "{{ nebula_cli_privileged_file }}"
+  - "{{ nebula_cli_links_file }}"
   - "{{ nebula_cli_limits_file }}"
   - "{{ claude_home }}/.claude"
   - "{{ claude_home }}/.claude.json"

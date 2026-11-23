@@ -424,6 +424,7 @@ class WardenTest(unittest.TestCase):
             nebula_cli = {fake_cli}
             command_timeout = 3
             privileged_file = {self.root / "privileged.json"}
+            links_file = {self.root / "links.json"}
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -1642,6 +1643,28 @@ class Commands(CommandsTest):
         expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + minutes * 60))
         self.answer_with(stdout=json.dumps({"token": token, "expires_at": expires, "repository": repository}) + "\n")
 
+    def write_links(self, **repositories):
+        """The links of the Protos, as nebula writes them: the numeric id of the repository of each."""
+        (self.root / "links.json").write_text(json.dumps({"links": {
+            proto: {"connection": "organization", "repository_id": number} for proto, number in repositories.items()}}))
+
+    def test_forgets_a_token_at_once_when_the_link_of_the_proto_changes(self):
+        self.write_links(shop=1, blog=2)
+        self.answer_token()
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
+        # The link of another Proto changes nothing.
+        self.write_links(shop=1, blog=3)
+        self.answer_token("ghs_shop_2")
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
+        self.write_links(shop=4, blog=3)
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_2\n")
+        # Without its link, nothing kept is given: the CLI says why.
+        self.write_links(blog=3)
+        self.answer_with(status=1, stderr="nebula: error: shop is linked to no repository on GitHub\n")
+        result = self.nebula("github", "token")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("shop is linked to no repository", result.stderr)
+
     def test_gives_the_session_the_token_of_the_repository_of_its_proto(self):
         self.answer_token()
         result = self.nebula("github", "token")
@@ -1657,6 +1680,7 @@ class Commands(CommandsTest):
         self.assertEqual(self.cli_called(), [["github", "token", "--json", "--", "blog"]])
 
     def test_keeps_a_token_until_shortly_before_it_ends(self):
+        self.write_links(shop=1, blog=2)
         self.answer_token(minutes=60)
         for _ in range(3):
             self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")

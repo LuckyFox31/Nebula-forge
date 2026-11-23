@@ -29,6 +29,8 @@ guests_sync_unit = {{ nebula_cli_guests_sync_unit }}.service
 skills_file = {{ nebula_cli_skills_file }}
 # The Privileged Protos and the requests to make a Proto one: written by nebula alone, read by the warden (ADR 0030).
 privileged_file = {{ nebula_cli_privileged_file }}
+# The repository each Proto is linked to: written by nebula alone, read by the warden (ADR 0035).
+links_file = {{ nebula_cli_links_file }}
 # The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role): nebula config never
 # changes them, and refuses them in the settings of a Proto (ADR 0021).
 managed_settings = {{ nebula_cli_managed_settings | to_json }}

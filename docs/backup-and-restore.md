@@ -13,6 +13,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The Guests, their Protos and the end of their access; restored, the sync recreates them in Cloudflare Access within minutes | `/home/dev/.config/nebula/guests.json` |
 | The configuration of Claude (settings, memory, sessions) and the global Skills | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | What Nebula knows of the Skills it installed: their source, commit and digest | `/home/dev/.config/nebula/skills.json` |
+| The repository on GitHub each Proto is linked to | `/home/dev/.config/nebula/links.json` |
 | The data of the named Docker volumes, in the storage of Docker under userns-remap | `/var/lib/docker/400000.400000/volumes/<volume>/_data` |
 | The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |

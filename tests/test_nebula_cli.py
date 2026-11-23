@@ -26,6 +26,7 @@ import textwrap
 import threading
 import time
 import unittest
+import zlib
 
 CLI = pathlib.Path(__file__).parent.parent / "roles/nebula_cli/files/nebula"
 ORG = "my-protos"
@@ -33,7 +34,8 @@ DOMAIN = "example.com"
 
 # gh: "repo view" finds the repositories listed in FAKE_GH_REPOS; "repo clone" clones the bare
 # repository <owner>/<name> of FAKE_GH_REMOTES, with the flags of git given after "--", or else
-# creates the folder, like a clone of an empty repository, or fails with FAKE_GH_CLONE_FAILS; with flags of git, as nebula skill clones,
+# creates the folder, like a clone of an empty repository, or fails with FAKE_GH_CLONE_FAILS; the command
+# FAKE_GH_CLONED_RUNS, if any, runs with the first kind; with flags of git, as nebula skill clones,
 # a repository missing from FAKE_GH_REMOTES is not found, as GitHub says of a repository that does not
 # exist or that the token cannot read; "api --method POST orgs/<org>/repos -f name=<name> ..." creates
 # a repository, and fails when FAKE_GH_CREATE_FAILS is set. "api repos/<owner>/<name>/commits/<ref>" prints
@@ -49,7 +51,9 @@ case "$1 $2 $3 $4" in
       echo "gh: Resource not accessible by integration (HTTP 403)" >&2
       exit 1
     fi
-    echo '{"private": true}'
+    # Its answer, as JSON, with the numeric id of the repository: that of its name, or FAKE_GH_CREATED.
+    PYTHON -c 'import json, sys, zlib; print(sys.argv[2] or json.dumps({"private": True, "id": zlib.crc32(sys.argv[1].encode()) + 1}))' \\
+      "${6#name=}" "$FAKE_GH_CREATED"
     exit 0 ;;
 esac
 case "$1 $2" in
@@ -68,6 +72,7 @@ case "$1 $2" in
     shift 4
     [ "$1" = "--" ] && shift
     if [ -d "$FAKE_GH_REMOTES/$repo" ]; then
+      [ -n "$FAKE_GH_CLONED_RUNS" ] && sh -c "$FAKE_GH_CLONED_RUNS"
       exec git clone --quiet "$@" "$FAKE_GH_REMOTES/$repo" "$folder"
     fi
     if [ $# -gt 0 ]; then
@@ -812,6 +817,11 @@ def app_key():
     return key.read_text(), public
 
 
+def repository_id(name):
+    """The numeric id of the repository of that name in the organization, as the fakes of GitHub give it."""
+    return zlib.crc32(name.encode()) + 1
+
+
 def jwt_part(text):
     return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
 
@@ -819,15 +829,21 @@ def jwt_part(text):
 class FakeGitHubApi(http.server.ThreadingHTTPServer):
     """The API of GitHub, for the GitHub App: its installation on the organization ORG, and the tokens of that
     installation, each named after what it reaches, ghs_<repository>_<n>, or ghs_org_<n> on the whole organization.
-    Records each request: (method, path, its Authorization header, its JSON body). The repositories of
-    FakeGitHubApi.missing are not in the installation, as GitHub says of a repository it does not have."""
+    Records each request: (method, path, its Authorization header, its JSON body). A token asked for an id that is not
+    in FakeGitHubApi.reached, {id: its full name}, is refused, as GitHub says of a repository the installation does not
+    have; describes: whether the answer says which repositories the token reaches. GitHub answers FakeGitHubApi.fails,
+    a status, to any reading of a repository."""
 
     daemon_threads = True
 
     def __init__(self):
         self.requests = []
         self.tokens = []
-        self.missing = set()
+        self.reached = {}
+        self.describes = True
+        self.fails = None
+        # What each token limited to some repositories reaches.
+        self.scoped = {}
         self.installed = True
         # The repositories of ORG the installation reaches, as GitHub describes them: GET /installation/repositories
         # gives them by page, GET /repos/ORG/<name> each one.
@@ -858,13 +874,20 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
         path, _, query = self.path.partition("?")
         parameters = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
-        named = [repository for repository in self.server.repositories if f"/repos/{ORG}/{repository['name']}" == path]
+        # Whatever the case of the name, as GitHub does.
+        named = [repository for repository in self.server.repositories
+                 if f"/repos/{ORG}/{repository['name']}".lower() == path.lower()]
         if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
             self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}})
+        elif path == "/installation/repositories" and (self.headers.get("Authorization") or "")[7:] in self.server.scoped:
+            listed = self.server.scoped[self.headers["Authorization"][7:]]
+            self.answer(200, {"total_count": len(listed), "repositories": listed})
         elif path == "/installation/repositories":
             size, page = int(parameters.get("per_page", 30)), int(parameters.get("page", 1))
             self.answer(200, {"total_count": len(self.server.repositories),
                               "repositories": self.server.repositories[(page - 1) * size:page * size]})
+        elif self.server.fails:
+            self.answer(self.server.fails, {"message": "Server Error"})
         elif named:
             self.answer(200, named[0])
         else:
@@ -877,16 +900,24 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
             self.answer(404, {"message": "Not Found"})
             return
-        repositories = body.get("repositories")
-        if repositories and set(repositories) & self.server.missing:
+        ids = body.get("repository_ids")
+        if ids and not set(ids) <= set(self.server.reached):
             self.answer(422, {"message": "There is at least one repository that does not exist or is not accessible "
                                          "to the parent installation."})
             return
-        token = f"ghs_{'_'.join(repositories) if repositories else 'org'}_{len(self.server.tokens) + 1}"
+        described = []
+        for number in ids or []:
+            owner, name = self.server.reached[number].split("/")
+            described.append({"id": number, "name": name, "full_name": f"{owner}/{name}", "owner": {"login": owner}})
+        names = "_".join(repository["name"] for repository in described) or "org"
+        token = f"ghs_{names}_{len(self.server.tokens) + 1}"
         self.server.tokens.append(token)
+        if described:
+            self.server.scoped[token] = described
         self.answer(201, {"token": token, "expires_at": "2099-01-01T00:00:00Z",
                           "permissions": body.get("permissions") or {"administration": "write", "contents": "write"},
-                          "repository_selection": "selected" if repositories else "all"})
+                          "repository_selection": "selected" if described else "all",
+                          **({"repositories": described} if described and self.server.describes else {})})
 
 
 def compose_config(**services):
@@ -950,6 +981,8 @@ class NebulaCliTest(unittest.TestCase):
         self.skills_state = self.home / ".config/nebula/skills.json"
         self.privileged_file = self.home / ".config/nebula/privileged.json"
         # The resources of the Protos (ADR 0032): a server of 8 GiB, and the control groups of systemd.
+        # The repository each Proto is linked to (ADR 0035).
+        self.links_file = self.home / ".config/nebula/links.json"
         self.limits_file = self.home / ".config/nebula/limits.json"
         self.cgroup_root = self.root / "cgroup"
         self.meminfo = self.root / "meminfo"
@@ -997,7 +1030,7 @@ class NebulaCliTest(unittest.TestCase):
             f"code_server_config = {self.code_server_config}\ncode_server_middleware = devices-only@file\n"
             "code_server_idle_timeout = 1800\ncode_server_wait = 1\n"
             f"github_app_id = {APP_ID}\ngithub_app_key = {self.app_key}\ngithub_api = {self.github.url}\n"
-            f"limits_file = {self.limits_file}\ncgroup_root = {self.cgroup_root}\nmeminfo_file = {self.meminfo}\n"
+            f"links_file = {self.links_file}\nlimits_file = {self.limits_file}\ncgroup_root = {self.cgroup_root}\nmeminfo_file = {self.meminfo}\n"
             "proto_memory_default = 50%\n"
         )
         self.env = {
@@ -1042,6 +1075,20 @@ class NebulaCliTest(unittest.TestCase):
 
     def claude_config(self):
         return json.loads((self.home / ".claude.json").read_text())
+
+    def links(self):
+        """The links of the Protos, as nebula keeps them; none without their file."""
+        return json.loads(self.links_file.read_text())["links"] if self.links_file.exists() else {}
+
+    def link(self, proto, repository=None, number=None):
+        """Links a Proto to a repository of the organization, that of its name by default, as nebula wrote it."""
+        repository = repository or proto
+        number = number or repository_id(repository)
+        self.links_file.parent.mkdir(parents=True, exist_ok=True)
+        links = {**self.links(), proto: {"connection": "organization", "repository_id": number}}
+        self.links_file.write_text(json.dumps({"links": links}))
+        self.github.reached[number] = f"{ORG}/{repository}"
+        return number
 
     def add_proto(self, name, override=None, warden=True):
         folder = self.protos / name
@@ -1128,6 +1175,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(self.github.token_requests(),
                          [{"permissions": {"administration": "write", "contents": "read"}}])
         self.assertTrue((self.protos / "demo" / ".git").is_dir())
+        # Linked to its repository by the id GitHub gave it.
+        self.assertEqual(self.links(), {"demo": {"connection": "organization", "repository_id": repository_id("demo")}})
+        self.assertEqual(self.links_file.stat().st_mode & 0o777, 0o600)
 
         # The key is the real path of the folder, symbolic links resolved (ADR 0012).
         real_path = os.path.realpath(self.protos / "demo")
@@ -1168,6 +1218,18 @@ class NebulaCliTest(unittest.TestCase):
         self.assertFalse((self.protos / "demo").exists())
         self.assertNotIn("enable", "\n".join(self.calls()))
 
+    def test_creates_no_session_for_a_proto_whose_repository_github_does_not_identify(self):
+        result = self.nebula("proto", "create", "demo", FAKE_GH_CREATED="{}")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"GitHub gave no id for the repository {ORG}/demo", result.stderr)
+        self.assertEqual(self.links(), {})
+        self.assertNotIn("enable", "\n".join(self.calls()))
+
+    def test_a_new_proto_never_inherits_the_link_of_a_proto_removed_by_hand(self):
+        self.link("demo", "old")
+        self.assertEqual(self.nebula("proto", "create", "--local", "demo").returncode, 0)
+        self.assertEqual(self.links(), {})
+
     # --- proto create --local -----------------------------------------------
 
     def test_creates_a_local_proto_without_github(self):
@@ -1183,6 +1245,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual([call for call in self.calls() if call.startswith("systemctl ")],
                          ["systemctl --user enable --now claude-rc@demo.service"])
         self.assertIn("local", result.stdout)
+        self.assertEqual(self.links(), {})
 
     def test_creates_a_local_proto_even_if_github_has_a_repository_of_that_name(self):
         result = self.nebula("proto", "create", "--local", "demo", FAKE_GH_REPOS=f"{ORG}/demo")
@@ -1197,28 +1260,100 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertIn(message, result.stderr)
         self.assertNotIn("enable", "\n".join(self.calls()))
 
+    # --- the link of a Proto and its repository (ADR 0035) ---------------------
+
+    def test_deleting_a_proto_forgets_its_link_alone(self):
+        for proto in ("shop", "blog"):
+            self.add_proto(proto)
+            self.link(proto)
+        self.assertEqual(self.nebula("proto", "delete", "shop").returncode, 0)
+        self.assertEqual(list(self.links()), ["blog"])
+
+    def test_a_proto_is_not_deleted_while_its_link_cannot_be_read(self):
+        folder = self.add_proto("shop")
+        self.links_file.parent.mkdir(parents=True, exist_ok=True)
+        self.links_file.write_text("{")
+        self.assertEqual(self.nebula("proto", "delete", "shop").returncode, 1)
+        self.assertTrue(folder.exists())
+
     # --- github token: the GitHub App of the platform (ADR 0028) ---------------
 
-    def test_github_token_of_a_proto_reaches_the_repository_of_that_proto_alone(self):
+    def test_github_token_of_a_proto_reaches_the_repository_it_is_linked_to_alone(self):
         self.add_proto("shop")
+        number = self.link("shop")
         result = self.nebula("github", "token", "--json", "shop")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"token": "ghs_shop_1", "expires_at": "2099-01-01T00:00:00Z",
                                                      "repository": f"{ORG}/shop"})
-        # Its repository by the name of the Proto, never by what its folder says: what git push, git pull and gh
-        # do there, never creating nor deleting a repository.
+        # By its numeric id, never by a name nor by what its folder says: what git push, git pull and gh do there,
+        # never creating nor deleting a repository.
         self.assertEqual(self.github.token_requests(), [{
-            "repositories": ["shop"],
+            "repository_ids": [number],
             "permissions": {"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"},
         }])
 
     def test_github_token_of_a_proto_ignores_where_its_folder_says_its_repository_is(self):
         # Its enclosure writes its folder: an origin set to the repository of another Proto changes nothing.
         self.add_proto("shop")
+        number = self.link("shop")
         result = self.nebula("github", "token", "shop", FAKE_GIT_REMOTES=f"shop=https://github.com/{ORG}/blog.git")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "ghs_shop_1\n")
-        self.assertEqual(self.github.token_requests()[0]["repositories"], ["shop"])
+        self.assertEqual(self.github.token_requests()[0]["repository_ids"], [number])
+
+    def test_github_token_of_a_proto_follows_its_repository_renamed_on_github(self):
+        self.add_proto("shop")
+        self.github.reached[self.link("shop")] = f"{ORG}/store"
+        result = self.nebula("github", "token", "--json", "shop")
+        self.assertEqual(json.loads(result.stdout)["repository"], f"{ORG}/store")
+
+    def test_github_token_reads_the_name_of_the_repository_when_the_token_does_not_give_it(self):
+        self.add_proto("shop")
+        self.link("shop")
+        self.github.describes = False
+        result = self.nebula("github", "token", "--json", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["repository"], f"{ORG}/shop")
+
+    def test_github_token_refuses_a_repository_given_to_another_owner(self):
+        self.add_proto("shop")
+        self.github.reached[self.link("shop")] = "someone/shop"
+        result = self.nebula("github", "token", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"someone/shop, no longer of {ORG}", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_github_token_of_a_proto_without_a_link_is_refused_with_the_reason(self):
+        self.add_proto("shop")
+        for remotes in ("", f"shop=https://github.com/{ORG}/shop.git"):
+            with self.subTest(remotes=remotes):
+                result = self.nebula("github", "token", "shop", FAKE_GIT_REMOTES=remotes)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("shop is linked to no repository on GitHub, so it has no token", result.stderr)
+                self.assertIn("nebula proto migrate", result.stderr)
+        self.assertEqual(self.github.requests, [])
+
+    def test_github_token_refuses_links_it_cannot_read(self):
+        self.add_proto("shop")
+        self.links_file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{", "[]", '{"links": {"shop": 12}}', '{"links": {"shop": {"connection": "organization"}}}',
+                     '{"links": {"shop": {"connection": "organization", "repository_id": true}}}',
+                     '{"links": {"shop": {"connection": "", "repository_id": 12}}}'):
+            with self.subTest(text=text):
+                self.links_file.write_text(text)
+                result = self.nebula("github", "token", "shop")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(str(self.links_file), result.stderr)
+        self.assertEqual(self.github.requests, [])
+
+    def test_github_token_refuses_a_connection_it_does_not_know(self):
+        self.add_proto("shop")
+        self.link("shop")
+        self.links_file.write_text(self.links_file.read_text().replace("organization", "elsewhere"))
+        result = self.nebula("github", "token", "shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("elsewhere", result.stderr)
+        self.assertEqual(self.github.requests, [])
 
     def test_github_token_without_a_proto_reads_the_whole_organization(self):
         result = self.nebula("github", "token")
@@ -1244,6 +1379,7 @@ class NebulaCliTest(unittest.TestCase):
 
     def test_github_token_is_asked_with_a_jwt_signed_by_the_key_of_the_app(self):
         self.add_proto("shop")
+        self.link("shop")
         self.assertEqual(self.nebula("github", "token", "shop").returncode, 0)
         authorizations = {authorization for _, _, authorization, _ in self.github.requests}
         self.assertEqual(len(authorizations), 1)
@@ -1270,13 +1406,25 @@ class NebulaCliTest(unittest.TestCase):
                 self.assertIn("nebula: error:", result.stderr)
         self.assertEqual(self.github.requests, [])
 
-    def test_github_token_says_so_when_the_proto_has_no_repository_in_the_installation(self):
+    def test_github_token_says_so_when_github_refuses_the_repository_of_the_proto(self):
         self.add_proto("shop")
-        self.github.missing.add("shop")
+        number = self.link("shop")
+        del self.github.reached[number]
         result = self.nebula("github", "token", "shop")
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"the GitHub App reaches no repository {ORG}/shop", result.stderr)
+        # A 422 is a repository out of reach, or a permission the installation does not have: both are said.
+        self.assertIn(f"GitHub refuses a token of the repository of shop (id {number})", result.stderr)
+        self.assertIn("permission", result.stderr)
+        self.assertIn("not accessible to the parent installation", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_a_proto_never_gets_a_repository_created_again_under_the_name_of_its_own(self):
+        self.add_proto("shop")
+        number = self.link("shop")
+        del self.github.reached[number]
+        self.github.reached[number + 1] = f"{ORG}/shop"
+        self.assertEqual(self.nebula("github", "token", "shop").returncode, 1)
+        self.assertEqual(self.github.tokens, [])
 
     def test_github_token_says_so_when_the_app_is_not_installed_on_the_organization(self):
         self.github.installed = False
@@ -2353,6 +2501,120 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("Could not move the tokens of the MCP servers of the Protos", result.stdout)
         self.assertIn('NEBULA_MCP_SHOP="shop"', self.tokens_text())
 
+    def add_migrated(self, name, origin=None, number=None, full_name=None):
+        """A Proto of before the links, with this origin, and the repository GitHub has for it when it has an id."""
+        self.add_proto(name)
+        if origin:
+            self.env["FAKE_GIT_REMOTES"] = f"{self.env.get('FAKE_GIT_REMOTES', '')} {name}={origin}".strip()
+        if number:
+            owner, repository = (full_name or f"{ORG}/{name}").split("/")
+            self.github.repositories.append({"id": number, "name": repository, "owner": {"login": owner}})
+
+    def test_migrate_links_the_protos_whose_repository_exists_and_is_their_origin(self):
+        self.add_migrated("shop", f"git@github.com:{ORG}/shop.git", 41)
+        self.add_migrated("blog", f"https://github.com/{ORG}/Blog.git", 42, f"{ORG}/Blog")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.links(), {"shop": {"connection": "organization", "repository_id": 41},
+                                        "blog": {"connection": "organization", "repository_id": 42}})
+        self.assertEqual(self.links_file.stat().st_mode & 0o777, 0o600)
+        self.assertIn("Linked to their repositories on GitHub: blog, shop", result.stdout)
+        # A second time, nothing: neither a reading of GitHub nor a link.
+        requests, before = len(self.github.requests), self.links_file.stat()
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("Linked to their", result.stdout)
+        self.assertEqual(len(self.github.requests), requests)
+        self.assertEqual(self.links_file.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_migrate_never_takes_a_local_proto_for_an_error(self):
+        self.add_migrated("local")
+        self.add_migrated("gitea", "https://git.example.com/me/gitea.git")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Local, without a repository on GitHub: gitea, local", result.stdout)
+        self.assertNotIn("Not linked", result.stdout)
+        self.assertEqual(self.links(), {})
+        self.assertEqual(self.github.requests, [])
+
+    def test_migrate_reports_the_protos_it_cannot_link(self):
+        self.add_migrated("elsewhere", "https://github.com/someone/elsewhere.git", 1, f"{ORG}/elsewhere")
+        self.add_migrated("other", f"https://github.com/{ORG}/shop.git", 2)
+        self.add_migrated("gone", f"https://github.com/{ORG}/gone.git")
+        self.add_migrated("moved", f"https://github.com/{ORG}/moved.git")
+        self.github.repositories.append({"id": 3, "name": "moved", "owner": {"login": "someone"}})
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 4)
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(self.links()), ["shop"])
+        self.assertIn("Not linked to a repository", result.stdout)
+        for line in ("  elsewhere: its origin is someone/elsewhere", f"  other: its origin is {ORG}/shop",
+                     f"  gone: the GitHub App reaches no repository {ORG}/gone", "  moved: "):
+            self.assertIn(line, result.stdout)
+
+    def test_migrate_never_links_a_repository_to_two_protos(self):
+        self.add_proto("blog")
+        self.link("blog", number=41)
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 41)
+        result = self.migrate()
+        self.assertIn("  shop: the repository of id 41 is that of the Proto blog", result.stdout)
+        self.assertEqual(list(self.links()), ["blog"])
+
+    def test_migrate_takes_the_links_up_once_github_answers(self):
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 41)
+        self.github.fails = 503
+        result = self.migrate()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Left to link", result.stdout)
+        self.assertEqual(self.links(), {})
+        self.github.fails = None
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual(list(self.links()), ["shop"])
+
+    def test_migrate_reports_links_it_cannot_read_and_keeps_them(self):
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 41)
+        self.links_file.parent.mkdir(parents=True, exist_ok=True)
+        self.links_file.write_text("{")
+        result = self.migrate()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(self.links_file), result.stdout)
+        self.assertEqual(self.links_file.read_text(), "{")
+
+    def test_migrate_links_a_repository_created_again_under_the_same_name_only_when_asked(self):
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 42)
+        self.add_migrated("blog", f"https://github.com/{ORG}/blog.git", 43)
+        self.link("shop", number=41)
+        self.link("blog", number=40)
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual(self.links()["shop"]["repository_id"], 41)
+        # While GitHub does not answer, the link stays.
+        self.github.fails = 503
+        self.assertEqual(self.migrate_relink("shop").returncode, 1)
+        self.assertEqual(self.links()["shop"]["repository_id"], 41)
+        self.github.fails = None
+        result = self.migrate_relink("shop")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.links()["shop"]["repository_id"], 42)
+        # That Proto alone.
+        self.assertEqual(self.links()["blog"]["repository_id"], 40)
+
+    def migrate_relink(self, proto):
+        return self.nebula("proto", "migrate", "--relink", proto, FAKE_COMPOSE_UP_JOINS="1")
+
+    def test_migrate_unlinks_when_asked_a_proto_that_is_local_again(self):
+        self.add_proto("shop")
+        self.link("shop")
+        result = self.migrate_relink("shop")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.links(), {})
+        self.assertIn("Unlinked from its repository: shop", result.stdout)
+
+    def test_migrate_refuses_to_link_again_a_proto_that_does_not_exist(self):
+        self.link("shop")
+        result = self.migrate_relink("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(list(self.links()), ["shop"])
+
     def test_migrate_reports_a_session_it_cannot_move_and_goes_on(self):
         self.add_proto("shop")
         result = self.migrate(FAKE_ACTIVE="shop", FAKE_SYSTEMCTL_FAILS="Unit claude-rc@.service not found.")
@@ -3406,6 +3668,9 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(mounts["/run/nebula-warden"], (str(self.runtime / "nebula-warden" / "shop"), False))
         # No other Proto, nor the folder of the Protos.
         self.assertNotIn(str(self.protos), mounts)
+        # Nor the links of the Protos and their repositories (ADR 0035), under any name.
+        for source, _ in mounts.values():
+            self.assertFalse(self.links_file.is_relative_to(source), source)
         # Its own network, then attached until it ends, a leftover enclosure removed first.
         calls = [call.rsplit(" @ ", 1)[0] for call in self.calls() if call.startswith("docker ")]
         self.assertLess(calls.index("docker rm --force nebula-enclosure-shop"), calls.index(f"docker create {' '.join(arguments)}"))
@@ -4665,6 +4930,7 @@ class NebulaCliTest(unittest.TestCase):
             self.git("push", "--quiet", "origin", "main", cwd=folder)
         remotes = self.env.get("FAKE_GIT_REMOTES", "")
         self.env["FAKE_GIT_REMOTES"] = f"{remotes} {name}=https://github.com/{ORG}/{name}.git".strip()
+        self.link(name)
         return folder
 
     def add_local_proto(self, name, files=None):
@@ -5290,27 +5556,46 @@ class NebulaCliTest(unittest.TestCase):
         requests = self.github.token_requests()
         self.assertEqual(len(requests), 2)
         for request in requests:
-            self.assertEqual(request, {"repositories": ["shop"], "permissions": {
+            self.assertEqual(request, {"repository_ids": [repository_id("shop")], "permissions": {
                 "contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"}})
         tokens = [call.split(" ")[0] for call in self.gh_tokens()]
         self.assertEqual(tokens, ["ghs_shop_1", "ghs_shop_2", "ghs_shop_2"])
 
-    def test_never_pushes_to_a_repository_its_folder_names_in_place_of_its_own(self):
-        # The enclosure of shop writes its folder: an origin set to the repository of blog is not the repository of
-        # shop, which its Pulses would push to.
+    def test_pushes_to_the_repository_of_its_link_whatever_its_folder_says(self):
+        # The enclosure of shop writes its folder: an origin set to the repository of blog, or removed, changes nothing.
         self.add_github_proto("shop", {"README": "pushed\n"})
-        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/blog.git"
+        self.add_github_proto("blog", {"README": "pushed\n"})
+        for number, remotes in enumerate((f"shop=https://github.com/{ORG}/blog.git", "")):
+            with self.subTest(remotes=remotes):
+                self.env["FAKE_GIT_REMOTES"] = remotes
+                self.create_pulsar("--modify", name=f"nightly{number}", command="echo changed > README")
+                self.pulse("run", "shop", f"nightly{number}")
+                self.assertEqual(self.report()["status"], "success", self.report()["output"])
+        self.assertIn("pulsar/nightly0", self.remote_branches())
+        self.assertIn("pulsar/nightly1", self.remote_branches())
+        self.assertEqual({pr["repo"] for pr in self.pull_requests()}, {f"{ORG}/shop"})
+
+    def test_a_pulse_of_a_proto_without_a_link_never_reaches_github(self):
+        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.links_file.unlink()
+        (folder / "README").write_text("committed\n")
+        self.git("commit", "--quiet", "--all", "--message", "Local", cwd=folder)
         result = self.pulsar("create", "shop", "nightly", "--shell", "true", "--schedule", self.SCHEDULE, "--modify")
         self.assertEqual(result.returncode, 1)
         self.assertIn("shop has no repository on GitHub", result.stderr)
-        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/shop.git"
-        self.create_pulsar("--modify", command="echo changed > README")
-        self.env["FAKE_GIT_REMOTES"] = f"shop=https://github.com/{ORG}/blog.git"
+        self.create_pulsar(command="cat README")
+        self.pulse("run", "shop", "nightly")
+        self.assertIn("committed", self.report()["output"])
+        self.assertEqual(self.github.requests, [])
+
+    def test_a_pulse_never_works_on_the_folder_in_place_of_a_repository_it_cannot_reach(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="cat README")
+        self.github.reached.clear()
         self.pulse("run", "shop", "nightly")
         self.assertEqual(self.report()["status"], "failure")
-        self.assertIn("shop has no repository on GitHub: nothing was pushed", self.report()["output"])
-        self.assertEqual(self.remote_branches(), ["main"])
-        self.assertEqual(self.github.token_requests(), [])
+        self.assertIn("GitHub refuses a token of the repository of shop", self.report()["output"])
+        self.assertNotIn("pushed", self.report()["output"])
 
     def test_pushes_the_commits_of_a_pulse_as_they_are(self):
         self.add_github_proto("shop", {"README": "pushed\n"})
@@ -5504,11 +5789,10 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn(failure, report["output"])
 
     def test_fails_a_pulse_that_may_modify_a_proto_no_longer_on_github(self):
-        folder = self.add_github_proto("shop", {"README": "pushed\n"})
+        self.add_github_proto("shop", {"README": "pushed\n"})
         self.create_pulsar("--modify", command="echo changed > README")
-        # Cut from GitHub after the Pulsar was created: the Pulse clones the folder, and pushes nothing.
-        self.env["FAKE_GIT_REMOTES"] = ""
-        self.git("remote", "remove", "origin", cwd=folder)
+        # Unlinked after the Pulsar was created: the Pulse clones the folder, and pushes nothing.
+        self.links_file.unlink()
         result = self.pulse("run", "shop", "nightly")
         self.assertEqual(result.returncode, 1)
         report = self.report()
