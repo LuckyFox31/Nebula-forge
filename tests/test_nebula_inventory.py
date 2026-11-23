@@ -92,7 +92,7 @@ class NebulaInventoryTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), MAIN)
 
     def test_example_values_are_placeholders(self):
-        for value in ["", "example.com", "you@example.com", "203.0.113.10", "my-protos",
+        for value in ["", "example.com", "you@example.com", "203.0.113.10", "my-protos", "my-account/nebula-forge",
                       "ssh-ed25519 AAAA... mac", "REPLACE_WITH_THE_GITHUB_TOKEN",
                       "s3:https://s3.gra.io.cloud.ovh.net/my-nebula-backups"]:
             with self.subTest(value=value):
@@ -110,7 +110,7 @@ class NebulaInventoryTest(unittest.TestCase):
 
     def test_every_identity_value_of_the_example_inventory_is_a_placeholder(self):
         for key in ["nebula_domain", "nebula_email", "nebula_public_ip", "nebula_github_org",
-                    "nebula_backup_repository"]:
+                    "nebula_backup_repository", "nebula_forge_repository", "nebula_config_repository"]:
             with self.subTest(key=key):
                 value = run("get", EXAMPLE, key).stdout
                 self.assertEqual(run("placeholder", value, check=False).returncode, 0)

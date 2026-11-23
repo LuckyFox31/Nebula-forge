@@ -43,7 +43,7 @@ import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } fr
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
 import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type GithubConnection, type GithubConnections, RETURN_VALUE } from "../shared/github.ts";
 import { connectPage, connectPolicy } from "./github.ts";
-import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
+import { FULL_NAME, INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
 import {
   checkEmail,
@@ -77,6 +77,7 @@ const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /** How long a GitHub connection waits for GitHub to come back, as its code (ADR 0035). */
 const GITHUB_START_MS = 60 * 60 * 1000;
+const WRONG_REPOSITORY = "Give the repository as <account>/<repository>.";
 /** How old the state of the GitHub connections may be before a list of them has it read again on GitHub. */
 const GITHUB_REFRESH_MS = 5 * 60 * 1000;
 const CHART_NAME_ERROR = "Give the name of a Chart: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit.";
@@ -554,14 +555,25 @@ export function createApp({
     return { status: 502 as const, body: {} };
   }
 
-  // The repositories of the organization of the Protos, and whether each can be installed as a Proto (spec #174): read
-  // on the API of GitHub by the CLI, never what they hold. It only reads: Activity does not list it.
+  // The repositories of the organization of the Protos and of the connected accounts, and whether each can be installed as
+  // a Proto (spec #174, ADR 0035): read on the API of GitHub by the CLI, never what they hold. It only reads: Activity does
+  // not list it.
   api.get("/repositories", async (c) => c.json(await readJson<RepositoryList>(["proto", "repositories", "--json"])));
 
+  /** The option of the CLI that names the repository of an installation; null for what names none. */
+  function repositoryOption(repository: unknown): string[] | null {
+    if (repository === undefined) return [];
+    return typeof repository === "string" && FULL_NAME.test(repository) ? [`--repository=${repository}`] : null;
+  }
+
+  // Below, :name is that of the Proto. The repository is <account>/<repository>, that of its name in the organization of
+  // the Protos when not given: in a connected account, the name is chosen on the review screen.
   // What installing a repository would bring, read by the CLI in a throwaway clone: the review screen shows it.
   api.get("/repositories/:name/plan", async (c) => {
     const name = c.req.param("name");
-    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
+    const repository = repositoryOption(c.req.query("repository"));
+    if (!repository) return c.json({ error: WRONG_REPOSITORY }, 400);
+    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", ...repository, "--", name]) });
   });
 
   // The installation of a repository as saved after each step (nebula proto install --progress): the review screen
@@ -572,8 +584,8 @@ export function createApp({
     return c.json({ install: await readJson<InstallResult | null>(["proto", "install", "--progress", "--json", "--", name]) });
   });
 
-  // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
-  // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
+  // The name of the Proto, the subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
+  // they change, before the installation: only these keys are sent, never a value of the selection. It only reads.
   api.post("/repositories/:name/check", async (c) => {
     const name = c.req.param("name");
     const body = (await c.req.json().catch(() => null)) as { selection?: unknown } | null;
@@ -599,14 +611,16 @@ export function createApp({
     const refused = await refusedPassword(c, 403);
     if (refused) return refused;
     const name = c.req.param("name")!;
-    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown; repository?: unknown } | null;
     const selection = body?.selection ?? {};
     if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
     const step = body?.step;
     if (retry && !(typeof step === "string" && (INSTALL_STEPS as readonly string[]).includes(step))) {
       return c.json({ error: `Give the step to run again: ${INSTALL_STEPS.join(", ")}.` }, 400);
     }
-    const args = ["proto", "install", "--accept", "--json", ...(retry ? [`--retry=${step as string}`] : []), "--", name];
+    const repository = repositoryOption(retry ? undefined : body?.repository);
+    if (!repository) return c.json({ error: WRONG_REPOSITORY }, 400);
+    const args = ["proto", "install", "--accept", "--json", ...repository, ...(retry ? [`--retry=${step as string}`] : []), "--", name];
     // One action at a time on a Proto, its installation included; not through perform, which would write in Activity
     // what the CLI writes already, step by step.
     return exclusively(c, { action: "install-clone", proto: name, service: null }, async () => {

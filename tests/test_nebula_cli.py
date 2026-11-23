@@ -859,6 +859,8 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         self.codes = {}
         self.apps = {}
         self.public_apps = set()
+        # The repositories each of those Apps was granted, as GitHub describes them: {app id: [...]}. Without them, any is.
+        self.granted = {}
         self.down = {}
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
@@ -945,14 +947,28 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
                              if self.path == f"/app/installations/{installation['id']}/access_tokens"), None)
         names = body.get("repositories") or []
         if installation is not None:
+            login, granted = installation["account"]["login"], self.server.granted.get(self.app_id())
+            ids = body.get("repository_ids") or []
+            token = "_".join(["ghs", login, *names])
+            if granted is None:
+                described = [{"id": number, "name": f"repository-{number}", "owner": {"login": login}} for number in ids]
+            else:
+                described = [repository for repository in granted
+                             if repository["id"] in ids or repository["name"] in names or not (ids or names)]
             # Those the owner chose on GitHub, by their names.
-            if not set(names) <= set(installation.get("granted", [])):
+            reached = (len(described) == len(ids) + len(names) if granted is not None and (ids or names)
+                       else granted is not None or set(names) <= set(installation.get("granted", [])))
+            if not reached:
                 self.answer(422, {"message": "There is at least one repository that does not exist or is not accessible "
                                              "to the parent installation."})
                 return
-            self.answer(201, {"token": "_".join(["ghs", installation["account"]["login"], *names]), "expires_at": "2099-01-01T00:00:00Z",
+            if granted is not None:
+                self.server.tokens.append(token)
+                token = f"{token}_{len(self.server.tokens)}"
+                self.server.scoped[token] = described
+            self.answer(201, {"token": token, "expires_at": "2099-01-01T00:00:00Z",
                               "permissions": body.get("permissions"),
-                              "repositories": [{"id": number} for number in body.get("repository_ids") or []]})
+                              **({"repositories": described} if ids or (names and granted is not None) else {})})
             return
         if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
             self.answer(404, {"message": "Not Found"})

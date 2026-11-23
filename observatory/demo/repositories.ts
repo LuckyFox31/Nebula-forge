@@ -12,15 +12,18 @@ import {
   type PlanPreview,
   type PlanToken,
   type Repository,
+  type RepositoryAccount,
+  type RepositoryList,
   type RepositoryStatus,
   type SelectedPreview,
   type SelectionCheck,
 } from "../shared/repositories.ts";
 import { DEMO_MEMORY } from "./data.ts";
 import { DemoError } from "./errors.ts";
+import { listConnections } from "./github.ts";
 import { DEMO_DOMAIN, type DemoState } from "./state.ts";
 
-// The repositories of the organization of the Protos in the demo, as nebula proto repositories lists them, and what each
+// The repositories of the organization of the Protos and of the connected accounts (ADR 0035) in the demo, as nebula proto repositories lists them, and what each
 // brings to its installation, as nebula proto install --plan reads it (spec #174): journal has a valid Blueprint, recipes
 // an invalid one, kanban one of a newer version. An installation creates the Proto and runs its steps, writing the .env
 // and the MCP tokens of the selection, never kept with the installation, creating the Pulsars of the Blueprint, paused
@@ -34,6 +37,10 @@ const COMMIT = "9b1e4f7a2c6d8e0f1a3b5c7d9e2f4a6b8c0d1e3f";
 /** A repository of the demo: what GitHub says of it, what it brings, and the step its installation fails once. */
 export interface DemoRepository {
   name: string;
+  /** Its account, connected; that of the Protos without one. */
+  account?: string;
+  /** The Proto it was installed as, in a connected account, where that name is chosen. */
+  proto?: string;
   description: string | null;
   archived: boolean;
   brings: Pick<InstallPlan, "claude_md" | "hooks" | "plugins" | "marketplaces" | "mcp_servers" | "skills" | "errors">;
@@ -145,14 +152,59 @@ export function seedRepositories(names: string[]): DemoRepository[] {
     },
     { name: "Old_Site", description: "The site of 2019", archived: false, brings: NOTHING },
     { name: "legacy-api", description: "Replaced by atlas", archived: true, brings: NOTHING },
+    {
+      name: "storefront",
+      account: "acme-studio",
+      description: "The shop of the studio",
+      archived: false,
+      brings: { ...NOTHING, claude_md: { path: "CLAUDE.md", url: `https://github.com/acme-studio/storefront/blob/${COMMIT}/CLAUDE.md` } },
+      blueprint: blueprintCheck({
+        blueprint: {
+          env: [{ name: "SESSION_SECRET", description: null, mode: "generate", default: null }],
+          previews: [
+            { service: "web", port: 3000, subdomain: null },
+            { service: "api", port: 3001, subdomain: null },
+          ],
+        },
+      }),
+      services: ["web", "api"],
+      fails: "session",
+    },
+    // The name of a Proto of the demo: another is chosen on its review.
+    { name: "atlas", account: "acme-studio", description: "The maps of the studio, not the Proto atlas", archived: false, brings: NOTHING },
+    { name: "nebula-config", account: "acme-studio", description: "The configuration of this Nebula", archived: false, brings: NOTHING },
   ];
 }
 
 const NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const RESERVED_NAMES = ["code", "nebula", "dash", "vpn", "admin", "nursery"];
 
+const accountOf = (repository: DemoRepository) => repository.account ?? ORGANIZATION;
+const fullName = (repository: DemoRepository) => `${accountOf(repository)}/${repository.name}`;
+
+/** The Proto a repository is that of; null without one. */
+function protoOf(state: DemoState, repository: DemoRepository): string | null {
+  const name = repository.account ? repository.proto : repository.name;
+  return name !== undefined && state.protos.some((proto) => proto.name === name) ? name : null;
+}
+
+/** Why no new Proto can have that name, as the real CLI tells it; null when it can. */
+function protoError(state: DemoState, name: string): string | null {
+  if (!NAME_PATTERN.test(name)) return `invalid name '${name}': use 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit`;
+  if (RESERVED_NAMES.includes(name)) return `'${name}' is reserved by Nebula: choose another name`;
+  if (state.protos.some((proto) => proto.name === name)) return `a Proto named '${name}' already exists in /home/dev/protos`;
+  return null;
+}
+
 /** Whether a repository can be installed, as the real CLI tells it. */
-function installability(state: DemoState, name: string, archived: boolean): [RepositoryStatus, string | null] {
+function installability(state: DemoState, repository: DemoRepository): [RepositoryStatus, string | null] {
+  const { name, archived } = repository;
+  if (repository.account) {
+    const proto = protoOf(state, repository);
+    if (name === "nebula-config") return ["forbidden", "never a Proto: Nebula is built from it, and a session that writes in it could change the whole server (ADR 0035)"];
+    if (proto) return ["proto", `it is the repository of the Proto ${proto}: a repository is that of a single Proto`];
+    return archived ? ["archived", "it is archived: unarchive it on GitHub to install it"] : ["installable", null];
+  }
   if (state.protos.some((proto) => proto.name === name)) return ["proto", `${name} is already a Proto: delete it before installing its repository again`];
   if (!NAME_PATTERN.test(name)) {
     return [
@@ -167,52 +219,71 @@ function installability(state: DemoState, name: string, archived: boolean): [Rep
 
 /** Every repository of the demo, sorted by name: those of its Protos stay once they are deleted, as on GitHub. */
 function allRepositories(state: DemoState): DemoRepository[] {
-  return [...state.repositories].sort((a, b) => a.name.localeCompare(b.name));
+  return [...state.repositories].sort((a, b) => a.name.localeCompare(b.name) || accountOf(a).localeCompare(accountOf(b)));
 }
 
 /** The repository a new Proto of the demo gets, as nebula proto create makes it on GitHub. */
 export function addProtoRepository(state: DemoState, name: string) {
-  if (!state.repositories.some((repository) => repository.name === name)) state.repositories.push({ name, description: null, archived: false, brings: NOTHING });
+  if (!state.repositories.some((repository) => !repository.account && repository.name === name)) state.repositories.push({ name, description: null, archived: false, brings: NOTHING });
 }
 
-function findRepository(state: DemoState, name: string): DemoRepository {
-  const repository = allRepositories(state).find((candidate) => candidate.name === name);
+function findRepository(state: DemoState, name: string, full: string | undefined): DemoRepository {
+  const wanted = (full ?? `${ORGANIZATION}/${name}`).toLowerCase();
+  const repository = allRepositories(state).find((candidate) => fullName(candidate).toLowerCase() === wanted);
+  if (!repository && full && !wanted.startsWith(`${ORGANIZATION}/`)) throw new DemoError(`the GitHub App of ${full.split("/")[0]} reaches no repository ${full.split("/")[1]}: grant it on GitHub`);
   if (!repository) {
     throw new DemoError(`the GitHub App reaches no repository ${ORGANIZATION}/${name}: create it, or fork it into ${ORGANIZATION}, on GitHub; nebula never creates nor forks the repository of an installation`);
   }
   return repository;
 }
 
-/** nebula proto repositories --json. */
-export function listRepositories(state: DemoState): { organization: string; repositories: Repository[] } {
+/** nebula proto repositories --json: an account out of reach hides none of the others. */
+export function listRepositories(state: DemoState): RepositoryList {
+  const { connections } = listConnections(state);
+  const errors: Record<string, string> = { suspended: "is suspended on GitHub", "pending-install": "is not installed on it", missing: "is not installed on it", "needs-key": "has no key here: the account must be reconnected" };
+  const accounts = connections.map(({ id, account, kind, managed, manage_url, install_url, state: is, error: unread }): RepositoryAccount => {
+    const why = is ? errors[is] : undefined;
+    return { id, account, kind, managed, manage_url: manage_url ?? install_url, error: why ? `the GitHub App of ${account} ${why}` : unread };
+  });
+  const reached = new Map(accounts.filter((account) => !account.error).map((account) => [account.account, account.id]));
   return {
     organization: ORGANIZATION,
-    repositories: allRepositories(state).map((repository) => {
-      const [status, reason] = installability(state, repository.name, repository.archived);
+    connections: accounts,
+    repositories: allRepositories(state).filter((repository) => reached.has(accountOf(repository))).map((repository, index) => {
+      const [status, reason] = installability(state, repository);
+      const proto = protoOf(state, repository);
       return {
+        id: 1000 + index,
         name: repository.name,
-        url: `${GITHUB}/${repository.name}`,
+        account: accountOf(repository),
+        connection: reached.get(accountOf(repository))!,
+        url: `https://github.com/${fullName(repository)}`,
         description: repository.description,
         private: true,
         archived: repository.archived,
         default_branch: "main",
         status,
         reason,
-        install: status === "proto" ? (state.installs[repository.name] ?? null) : null,
+        proto,
+        install: proto ? (state.installs[proto] ?? null) : null,
       };
     }),
   };
 }
 
 /** nebula proto install --plan --json. */
-export function planInstall(state: DemoState, name: string): InstallPlan {
-  const repository = findRepository(state, name);
-  const [status, reason] = installability(state, name, repository.archived);
+export function planInstall(state: DemoState, name: string, full: string | undefined): InstallPlan {
+  const repository = findRepository(state, name, full);
+  const [status, reason] = installability(state, repository);
   const installable = status === "installable";
+  const url = `https://github.com/${fullName(repository)}`;
   return {
-    proto: name,
-    repository: `${ORGANIZATION}/${name}`,
-    url: `${GITHUB}/${name}`,
+    proto: protoOf(state, repository) ?? name,
+    proto_error: installable && repository.account ? protoError(state, name) : null,
+    proto_choice: repository.account !== undefined,
+    repository: fullName(repository),
+    account: accountOf(repository),
+    url,
     default_branch: "main",
     commit: installable ? COMMIT : null,
     status,
@@ -221,9 +292,9 @@ export function planInstall(state: DemoState, name: string): InstallPlan {
     steps: [...INSTALL_STEPS],
     selection: { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true, pulsars: [] },
     ...(installable ? repository.brings : NOTHING),
-    blueprint: installable && repository.blueprint ? { path: "nebula.blueprint.yml", url: `${GITHUB}/${name}/blob/${COMMIT}/nebula.blueprint.yml`, check: repository.blueprint } : null,
+    blueprint: installable && repository.blueprint ? { path: "nebula.blueprint.yml", url: `${url}/blob/${COMMIT}/nebula.blueprint.yml`, check: repository.blueprint } : null,
     mcp_tokens: installable ? planTokens(state, repository) : [],
-    ...(installable ? planSettings(state, repository) : { previews: [], memory_max: null, memory_max_error: null }),
+    ...(installable ? planSettings(state, { ...repository, name }) : { previews: [], memory_max: null, memory_max_error: null }),
     domain: DEMO_DOMAIN,
   };
 }
@@ -274,13 +345,13 @@ function planSettings(state: DemoState, repository: DemoRepository): Pick<Instal
   const chosen = suggestedSubdomains(repository.name, blueprint.previews);
   const previews: PlanPreview[] = blueprint.previews.map((preview) => {
     const subdomain = chosen.get(preview.service)!;
-    return { service: preview.service, port: preview.port, subdomain, subdomain_error: subdomainError(state, repository.name, preview.service, subdomain, chosen) };
+    return { service: preview.service, port: preview.port, subdomain, after_proto: preview.subdomain === null, subdomain_error: subdomainError(state, repository.name, preview.service, subdomain, chosen) };
   });
   return { previews, memory_max: blueprint.memory_max, memory_max_error: blueprint.memory_max ? memoryError(blueprint.memory_max) : null };
 }
 
 /** The subdomains and the ceiling the selection gives, checked as nebula proto install --check does. */
-function selectionErrors(state: DemoState, name: string, selection: InstallSelection): Omit<SelectionCheck, "proto"> {
+function selectionErrors(state: DemoState, name: string, selection: InstallSelection): Omit<SelectionCheck, "proto" | "proto_error"> {
   const listed = Array.isArray(selection.previews) ? selection.previews : [];
   const chosen = new Map(listed.filter((preview) => preview.subdomain).map((preview) => [preview.service, preview.subdomain!]));
   return {
@@ -292,7 +363,7 @@ function selectionErrors(state: DemoState, name: string, selection: InstallSelec
 /** nebula proto install --check --json. */
 export function checkInstall(state: DemoState, name: string, input: string): SelectionCheck {
   const selection: InstallSelection = { ...DEFAULT_SELECTION, ...readSelection(input) };
-  return { proto: name, ...selectionErrors(state, name, selection) };
+  return { proto: name, proto_error: protoError(state, name), ...selectionErrors(state, name, selection) };
 }
 
 const DEFAULT_SELECTION: InstallSelection = { mcp_servers: [], blueprint: true, env: {}, mcp_tokens: {}, memory_max: true, previews: true, pulsars: [] };
@@ -367,8 +438,8 @@ function readSelection(input: string): Partial<InstallSelection> {
   return given as Partial<InstallSelection>;
 }
 
-const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens" | "memory-limit" | "compose" | "previews" | "pulsars" | "privileged">, (name: string) => string> = {
-  clone: (name) => `Cloned ${ORGANIZATION}/${name} into /home/dev/protos/${name}`,
+const MESSAGES: Record<Exclude<InstallStepName, "env" | "mcp-tokens" | "memory-limit" | "compose" | "previews" | "pulsars" | "privileged">, (name: string, repository: string) => string> = {
+  clone: (name, repository) => `Cloned ${repository} into /home/dev/protos/${name}`,
   folder: (name) => `Gave /home/dev/protos/${name} to the containers`,
   trust: (name) => `Trusted /home/dev/protos/${name} for Claude (ADR 0012)`,
   "mcp-servers": () => "Approved the MCP servers ticked",
@@ -392,7 +463,7 @@ const REQUIRES: Record<InstallStepName, InstallStepName[]> = {
 
 /** What an installation asks of the demo CLI, as the real one calls nebula proto create, limit and expose. */
 export interface InstallActions {
-  create(name: string): void;
+  create(name: string, repository: string): void;
   limit(name: string, bytes: number): void;
   expose(name: string, service: string, subdomain: string, port: number): void;
 }
@@ -568,7 +639,7 @@ function installPrivileged(state: DemoState, repository: DemoRepository, selecti
  * repository names fails the first time. Gives the result, which the demo CLI prints, with the exit status 7 when a step
  * failed.
  */
-export function install(state: DemoState, name: string, retry: string | undefined, input: string, now: number, actions: InstallActions): InstallResult {
+export function install(state: DemoState, name: string, full: string | undefined, retry: string | undefined, input: string, now: number, actions: InstallActions): InstallResult {
   const selection: InstallSelection = { ...DEFAULT_SELECTION, ...readSelection(input) };
   // A subdomain or a ceiling the CLI would refuse: refused before any step, as the real one does.
   const errors = selectionErrors(state, name, selection);
@@ -578,17 +649,22 @@ export function install(state: DemoState, name: string, retry: string | undefine
   let result: InstallResult;
   let chosen: Set<string>;
   let before: InstallResult["steps"] | null = null;
-  const repository = findRepository(state, name);
+  const found = findRepository(state, name, retry === undefined ? full : state.installs[name]?.repository);
+  // Its steps name the Proto, whose name is that of its repository but in a connected account.
+  const repository = { ...found, name };
   if (retry === undefined) {
-    const [status, reason] = installability(state, name, repository.archived);
-    if (status !== "installable") throw new DemoError(`cannot install ${ORGANIZATION}/${name}: ${reason}`);
+    const [status, reason] = installability(state, found);
+    if (status !== "installable") throw new DemoError(`cannot install ${fullName(found)}: ${reason}`);
+    const refused = found.account ? protoError(state, name) : found.name === name ? null : `in ${ORGANIZATION}, a Proto is named after its repository: ${found.name}`;
+    if (refused) throw new DemoError(`cannot install ${fullName(found)} as ${name}: ${refused}`);
     const servers = repository.brings.mcp_servers.map((server) => server.name);
     const missing = (selection.mcp_servers ?? []).find((server) => !servers.includes(server));
     if (missing) throw new DemoError(`no MCP server ${missing} in the .mcp.json of ${name}`);
-    actions.create(name);
+    actions.create(name, fullName(found));
+    if (found.account) found.proto = name;
     result = {
       proto: name,
-      repository: `${ORGANIZATION}/${name}`,
+      repository: fullName(found),
       commit: COMMIT,
       complete: false,
       steps: INSTALL_STEPS.map((step) => ({ name: step, status: "pending", message: null, error: null })),
@@ -624,7 +700,7 @@ export function install(state: DemoState, name: string, retry: string | undefine
         else if (step.name === "previews") message = installPreviews(state, repository, selection, actions);
         else if (step.name === "pulsars") message = installPulsars(state, repository, selection);
         else if (step.name === "privileged") message = installPrivileged(state, repository, selection, now);
-        else message = MESSAGES[step.name](name);
+        else message = MESSAGES[step.name](name, fullName(found));
         if (step.name === "clone" && repository.brings.mcp_servers.length) {
           state.mcp[name] = Object.fromEntries(repository.brings.mcp_servers.map((server) => [server.name, server.config]));
         }

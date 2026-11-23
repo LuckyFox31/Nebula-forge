@@ -7552,7 +7552,7 @@
               - verify_previews_install_plan.status == 200
               - >-
                 verify_previews_install_plan_json.previews | default([])
-                == [{'service': 'web', 'port': 80, 'subdomain': verify_previews_install_proto, 'subdomain_error': None}]
+                == [{'service': 'web', 'port': 80, 'subdomain': verify_previews_install_proto, 'after_proto': True, 'subdomain_error': None}]
               - verify_previews_install_plan_json.memory_max | default('') == '1G'
               - verify_previews_install_check.status == 200
               - "'reserved' in (verify_previews_install_checked.previews | default([{}]))[0].subdomain_error | default('')"

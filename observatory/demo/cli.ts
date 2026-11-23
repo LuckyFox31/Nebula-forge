@@ -66,12 +66,12 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "proto repositories":
       return json(listRepositories(state));
     case "proto install":
-      if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
+      if (flags.includes("--plan")) return json(planInstall(state, names[0]!, option("repository")));
       if (flags.includes("--check")) return json(checkInstall(state, names[0]!, input));
       if (flags.includes("--progress")) return json(installProgress(state, names[0]!, now, demoStepMs()));
       return json(
-        install(state, names[0]!, option("retry"), input, now, {
-          create: (name) => createProto(state, name),
+        install(state, names[0]!, option("repository"), option("retry"), input, now, {
+          create: (name, repository) => createProto(state, name, repository),
           limit: (name, bytes) => limit(state, name, bytes),
           expose: (name, service, subdomain, port) => {
             const proto = findProto(state, name);
@@ -276,7 +276,7 @@ function subdomains(state: DemoState): Map<string, string> {
   return taken;
 }
 
-function createProto(state: DemoState, name: string): string {
+function createProto(state: DemoState, name: string, repository = `nebula-protos/${name}`): string {
   checkLabel(name);
   if (state.protos.some((proto) => proto.name === name)) throw new DemoError(`a Proto named '${name}' already exists in /home/dev/protos`);
   const owner = subdomains(state).get(name);
@@ -289,12 +289,12 @@ function createProto(state: DemoState, name: string): string {
     error: null,
     previews: [],
     session: "active",
-    github: `${GITHUB}/${name}`,
+    github: `https://github.com/${repository}`,
     memory: { limit: DEMO_PROTO_MEMORY, custom: false, default: DEMO_PROTO_MEMORY, used: null, oom_kills: 0 },
     ports: {},
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
-  addProtoRepository(state, name);
+  if (repository === `nebula-protos/${name}`) addProtoRepository(state, name);
   return `Created the Proto ${name}: its Claude session is ready.\n`;
 }
 

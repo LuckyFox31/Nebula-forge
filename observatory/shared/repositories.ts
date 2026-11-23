@@ -1,15 +1,17 @@
-// Shared by the server and the interface: the repositories of the organization of the Protos, and the installation of
-// one as a Proto (spec #174), as the nebula CLI gives them (nebula proto repositories --help, nebula proto install --help).
+// Shared by the server and the interface: the repositories of the organization of the Protos and of the connected accounts
+// (ADR 0035), and the installation of one as a Proto (spec #174), as the nebula CLI gives them (nebula proto repositories --help, nebula proto install --help).
 
 import type { BlueprintCheck } from "./blueprint.ts";
+import type { ConnectionKind } from "./github.ts";
 import type { McpServerConfig } from "./mcp.ts";
 import type { SourceSkill } from "./skills.ts";
 
 /**
  * installable; proto: already a Proto, never installed again; invalid: its name is no name of a Proto, is reserved, or
- * is the subdomain of a Preview (rename it on GitHub); archived.
+ * is the subdomain of a Preview (rename it on GitHub), in the organization of the Protos alone; forbidden: nebula-forge or
+ * the configuration repository; archived.
  */
-export const REPOSITORY_STATUSES = ["installable", "proto", "invalid", "archived"] as const;
+export const REPOSITORY_STATUSES = ["installable", "proto", "invalid", "forbidden", "archived"] as const;
 export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
 
 /**
@@ -58,9 +60,14 @@ export interface InstallResult {
   steps: InstallStep[];
 }
 
-/** A repository of the organization, as nebula proto repositories --json lists it: never what it holds. */
+/** A repository, as nebula proto repositories --json lists it: never what it holds. */
 export interface Repository {
+  /** Its numeric id on GitHub. */
+  id: number | null;
   name: string;
+  /** The account it is of, and the id of its connection. */
+  account: string;
+  connection: string;
   url: string;
   description: string | null;
   private: boolean;
@@ -69,12 +76,30 @@ export interface Repository {
   status: RepositoryStatus;
   /** Why it cannot be installed, and how to fix it on GitHub; null when it can. */
   reason: string | null;
+  /** The Proto it is the repository of, maybe of another name; null without one. */
+  proto: string | null;
   /** The result of its installation, while the Proto keeps one; null otherwise. */
   install: InstallResult | null;
 }
 
+/** A connection whose repositories are listed; error: why they cannot be, while the others are. */
+export interface RepositoryAccount {
+  id: string;
+  account: string;
+  kind: ConnectionKind;
+  managed: boolean;
+  /** Where its repositories are chosen on GitHub; null when managed. */
+  manage_url: string | null;
+  error: string | null;
+}
+
+/** <account>/<repository>, as GitHub allows both. */
+export const FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
+
 export interface RepositoryList {
+  /** The organization of the Protos. */
   organization: string;
+  connections: RepositoryAccount[];
   repositories: Repository[];
 }
 
@@ -112,6 +137,8 @@ export interface PlanPreview {
   port: number | null;
   /** Its own in the Blueprint, else the name of the Proto for the first Preview, <proto>-<service> after. */
   subdomain: string;
+  /** Whether it comes from the name of the Proto, not from its Blueprint. */
+  after_proto: boolean;
   /** Why nebula proto expose would refuse it: reserved, taken by another Proto or its Previews; null when free. */
   subdomain_error: string | null;
 }
@@ -119,6 +146,8 @@ export interface PlanPreview {
 /** The selection checked against the state of Nebula, as nebula proto install --check --json gives it. */
 export interface SelectionCheck {
   proto: string;
+  /** Why no new Proto can have that name: taken, reserved or invalid; null when it can. */
+  proto_error: string | null;
   previews: { service: string; subdomain: string; subdomain_error: string | null }[];
   memory_max_error: string | null;
 }
@@ -180,8 +209,14 @@ export interface PlanMcpServer {
 
 /** What installing a repository would bring, as nebula proto install --plan --json reads it: nothing is changed. */
 export interface InstallPlan {
+  /** The name given, that of the repository first; already a Proto, the name of the Proto it is the repository of. */
   proto: string;
+  /** Why no new Proto can have that name, in a connected account; null when it can. */
+  proto_error: string | null;
+  /** Whether that name is chosen: in a connected account only. */
+  proto_choice: boolean;
   repository: string;
+  account: string;
   url: string;
   default_branch: string | null;
   /** The commit it was read at; null when it cannot be installed, and nothing was read. */

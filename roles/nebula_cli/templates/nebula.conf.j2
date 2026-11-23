@@ -35,6 +35,8 @@ links_file = {{ nebula_cli_links_file }}
 # GitHub comes back to the Observatory once an App is made, then once it is installed.
 connections_file = {{ nebula_cli_connections_file }}
 connection_keys_dir = {{ nebula_cli_connection_keys_dir }}
+# Never installed as a Proto nor given a token: nebula-forge and the configuration repository (ADR 0035).
+forbidden_repositories = {{ [nebula_forge_repository, nebula_config_repository] | select | join(', ') }}
 observatory_url = {{ nebula_cli_observatory_url }}
 # The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role): nebula config never
 # changes them, and refuses them in the settings of a Proto (ADR 0021).
