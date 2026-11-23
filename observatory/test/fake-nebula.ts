@@ -10,7 +10,7 @@ import type { ProtoBlueprint } from "../shared/blueprint.ts";
 import type { Chart, ChartList, ChartSummary } from "../shared/charts.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
-import type { ConnectionStart, GithubConnection } from "../shared/github.ts";
+import type { ConnectionStart, CreatedProto, GithubConnection } from "../shared/github.ts";
 import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type RepositoryAccount, type SelectionCheck } from "../shared/repositories.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
@@ -34,7 +34,7 @@ import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, t
 // blueprint declare --mode=default; prints the JSON of FAKE_NEBULA_CHARTS for chart list, that of FAKE_NEBULA_CHART for chart
 // show, then fails with the exit status 8 and the message of FAKE_NEBULA_CHART_UNREADABLE when it is set, as for an
 // unreadable Chart; writes its input in FAKE_NEBULA_CHART_WRITTEN for chart write; prints the JSON of
-// FAKE_NEBULA_CONNECTIONS for github connection list and refresh, that of FAKE_NEBULA_CONNECTION_START for github
+// FAKE_NEBULA_CREATED for proto create --json, that of FAKE_NEBULA_CONNECTIONS for github connection list and refresh, that of FAKE_NEBULA_CONNECTION_START for github
 // connection start; writes its input in FAKE_NEBULA_CONNECTION_CODE for github connection complete, then prints the JSON
 // of FAKE_NEBULA_CONNECTION; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
@@ -132,6 +132,8 @@ elif [ "$1 $2" = "config show" ]; then
 elif [ "$1 $2" = "config write" ]; then
   cat > "$FAKE_NEBULA_CONFIG_WRITTEN"
   echo "Wrote"
+elif [ "$1 $2 $3" = "proto create --json" ]; then
+  cat "$FAKE_NEBULA_CREATED"
 elif [ "$1 $2 $3" = "github connection list" ] || [ "$1 $2 $3" = "github connection refresh" ]; then
   cat "$FAKE_NEBULA_CONNECTIONS"
 elif [ "$1 $2 $3" = "github connection start" ]; then
@@ -358,6 +360,7 @@ export function connection(fields: Partial<GithubConnection> = {}): GithubConnec
     state: "pending-install",
     level: "contribute",
     create_repositories: false,
+    creation_refusal: null,
     app: { id: 777, slug: "nebula-acme-1a2b3c" },
     permissions: null,
     repository_selection: null,
@@ -608,6 +611,7 @@ export function installFakeNebula(directory: string) {
     chartUnreadable: join(directory, "chart-unreadable"),
     chartWritten: join(directory, "chart-written"),
     connections: join(directory, "connections.json"),
+    created: join(directory, "created.json"),
     connectionStart: join(directory, "connection-start.json"),
     connection: join(directory, "connection.json"),
     connectionCode: join(directory, "connection-code"),
@@ -654,6 +658,7 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_CHART = files.chart;
   process.env.FAKE_NEBULA_CHART_UNREADABLE = files.chartUnreadable;
   process.env.FAKE_NEBULA_CHART_WRITTEN = files.chartWritten;
+  process.env.FAKE_NEBULA_CREATED = files.created;
   process.env.FAKE_NEBULA_CONNECTIONS = files.connections;
   process.env.FAKE_NEBULA_CONNECTION_START = files.connectionStart;
   process.env.FAKE_NEBULA_CONNECTION = files.connection;
@@ -818,6 +823,10 @@ export function installFakeNebula(directory: string) {
     setChart(shown: Chart | (Omit<ChartSummary, "status"> & { status: "unreadable" }), unreadable = "") {
       writeFileSync(files.chart, JSON.stringify(shown));
       writeFileSync(files.chartUnreadable, unreadable);
+    },
+    /** What proto create --json prints. */
+    setCreated(created: CreatedProto) {
+      writeFileSync(files.created, JSON.stringify(created));
     },
     /** What github connection list and refresh print. */
     setConnections(connections: GithubConnection[]) {

@@ -1544,6 +1544,8 @@ class Commands(CommandsTest):
             (("pulse", "list"), "the Pulsars"),
             (("proto", "delete", "shop", "--volumes"), "deleted from the Observatory"),
             (("proto", "create", "evil"), "the Nursery"),
+            (("proto", "create", "--account", "acme", "evil"), "the Nursery"),
+            (("proto", "accounts"), "the Nursery"),
             (("proto", "list", "--json"), "the Nursery"),
             (("proto", "logs", "shop", "web"), "docker compose logs"),
             (("proto", "migrate"), "the platform"),
@@ -1565,7 +1567,7 @@ class Commands(CommandsTest):
                                                                       "proto show, start, stop, restart, expose, unexpose, "
                                                                       "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 24)
+        self.assertEqual(len(self.activity_entries()), 26)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
 
@@ -1819,6 +1821,8 @@ class CodeServerCommands(CommandsTest):
         self.assertCommandRefused("proto", "start", "blog", proto="shop+code-server", says=["acts on shop alone"])
         self.assertCommandRefused("guests", "list", proto="shop+code-server", says=["the Guests"])
         self.assertCommandRefused("proto", "delete", "shop", proto="shop+code-server")
+        self.assertCommandRefused("proto", "accounts", proto="shop+code-server", says=["the Nursery"])
+        self.assertCommandRefused("proto", "create", "--account=acme", "evil", proto="shop+code-server", says=["the Nursery"])
         self.assertCommandRefused("proto", "env", "generate", "shop", "SECRET", "--expect", "none",
                                   proto="shop+code-server", says=["the variables of a Proto"])
         self.assertCommandRefused("chart", "show", "shop", "flow", proto="shop+code-server",
@@ -1868,7 +1872,7 @@ class NurseryCommands(CommandsTest):
 
     def assertNurseryRefused(self, *arguments, says=()):
         return self.assertCommandRefused(*arguments, proto="nursery",
-                                         says=["refused in the Nursery", "proto create, proto list and privileged request",
+                                         says=["refused in the Nursery", "proto create, proto list, proto accounts and privileged request",
                                                *says])
 
     def test_relays_the_creation_and_the_list_of_the_protos_to_the_cli(self):
@@ -1876,6 +1880,9 @@ class NurseryCommands(CommandsTest):
             (("proto", "create", "notes"), ["proto", "create", "--", "notes"]),
             (("proto", "create", "--local", "notes"), ["proto", "create", "--local", "--", "notes"]),
             (("proto", "create", "--", "notes"), ["proto", "create", "--", "notes"]),
+            (("proto", "create", "--account", "acme", "notes"), ["proto", "create", "--account=acme", "--", "notes"]),
+            (("proto", "create", "notes", "--account=acme"), ["proto", "create", "--account=acme", "--", "notes"]),
+            (("proto", "accounts"), ["proto", "accounts"]),
             (("proto", "list",), ["proto", "list"]),
             (("proto", "list", "--json"), ["proto", "list", "--json"]),
         )
@@ -1902,6 +1909,24 @@ class NurseryCommands(CommandsTest):
             ("create", "notes", None, "nursery", "succeeded", None),
             ("create", "blog", None, "nursery", "failed", "the repository my-protos/blog already exists on GitHub"),
         ])
+
+    def test_gives_the_names_of_the_accounts_a_proto_can_be_created_in_and_notes_nothing(self):
+        self.answer_with(stdout="my-protos\nacme\n")
+        result = self.nursery("proto", "accounts")
+        self.assertEqual((result.returncode, result.stdout), (0, "my-protos\nacme\n"))
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_relays_no_account_that_is_not_the_name_of_one(self):
+        for account in ("--local", "-x", "a/b", "../x", "a b", "a;b", "", "x" * 101):
+            with self.subTest(account=account):
+                result = self.nursery("proto", "create", f"--account={account}", "notes")
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("is not the name of an account", result.stderr)
+        for arguments in (("proto", "create", "--account=acme", "--local", "notes"), ("proto", "accounts", "--json"),
+                          ("proto", "accounts", "acme"), ("proto", "create", "--account=acme", "--json", "notes")):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.nursery(*arguments).returncode, 2)
+        self.assertEqual(self.cli_called(), [])
 
     def test_leaves_the_names_to_the_cli(self):
         # After "--", even "-x" is a name, which the CLI refuses as any invalid one.
@@ -2019,7 +2044,7 @@ class PulseCommands(CommandsTest):
     def test_refuses_everything_a_pulse_asks_and_writes_it_in_activity_on_its_proto(self):
         for arguments in (("github", "token"), ("proto", "show", "shop"), ("proto", "expose", "shop", "web"),
                           ("privileged", "request", "shop", "--reason", "Docker in Docker"), ("pulsar", "list"),
-                          ("proto", "create", "notes"), ("proto", "env", "show", "shop"),
+                          ("proto", "create", "notes"), ("proto", "accounts"), ("proto", "env", "show", "shop"),
                           ("chart", "write", "shop", "flow", "--expect", "none"),
                           ("chart", "rename", "shop", "flow", "other", "--expect", "0" * 64),
                           ("chart", "remove", "shop", "flow", "--expect", "0" * 64)):

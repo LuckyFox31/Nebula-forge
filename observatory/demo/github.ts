@@ -1,4 +1,4 @@
-import { type ConnectionKind, type ConnectionLevel, type ConnectionStart, type GithubConnection, type GithubConnections, INSTALLED_PATH, isInstalled } from "../shared/github.ts";
+import { type ConnectionKind, type ConnectionLevel, type ConnectionStart, type CreatedProto, type CreationRefusal, type GithubConnection, type GithubConnections, INSTALLED_PATH, isInstalled } from "../shared/github.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
@@ -20,6 +20,7 @@ function connection(fields: Pick<GithubConnection, "id" | "account" | "account_i
     managed: false,
     level: "contribute",
     create_repositories: false,
+    creation_refusal: null,
     app: { id: 700 + (fields.account_id ?? 0), slug },
     permissions: fields.state === "pending-install" ? null : CONTRIBUTE,
     repository_selection: fields.state === "pending-install" ? null : "selected",
@@ -44,7 +45,8 @@ export function seedConnections(): GithubConnection[] {
     connection({ id: "organization", account: "nebula-protos", account_id: 40, kind: "organization", state: "active", managed: true, level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, manage_url: null, settings_url: null, permissions_url: null, permissions: { ...CONTRIBUTE, administration: "write", workflows: "write" }, repository_selection: "all" }),
     connection({ id: "3f2a9c1d0e8b", account: "acme-studio", account_id: 41, kind: "organization", state: "active", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write" } }),
     connection({ id: "5d4c3b2a1908", account: "octocat", account_id: 42, kind: "user", state: "suspended", level: "read", permissions: READ }),
-    connection({ id: "1b2c3d4e5f60", account: "design-lab", account_id: 44, kind: "organization", state: "active", repository_selection: "all", error: UNREACHABLE }),
+    connection({ id: "1b2c3d4e5f60", account: "design-lab", account_id: 44, kind: "organization", state: "active", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write" }, repository_selection: "all", error: UNREACHABLE }),
+    connection({ id: "6f7081920a1b", account: "field-notes", account_id: 47, kind: "organization", state: "active" }),
     connection({ id: "2c3d4e5f6071", account: "old-client", account_id: 45, kind: "organization", state: "missing" }),
     connection({ id: "4e5f60718293", account: "restored-org", account_id: 46, kind: "organization", state: "needs-key" }),
     connection({ id: "9a8b7c6d5e4f", account: "side-project", account_id: 43, kind: "organization", state: "pending-install", level: "full" }),
@@ -55,7 +57,29 @@ const connections = (state: DemoState) => (state.connections ??= seedConnections
 
 export function listConnections(state: DemoState): GithubConnections {
   const ownedBy = (account: string) => state.protos.filter((proto) => proto.github?.startsWith(`https://github.com/${account}/`)).map((proto) => proto.name);
-  return { connections: connections(state).map((each) => ({ ...each, protos: ownedBy(each.account) })) };
+  return { connections: connections(state).map((each) => ({ ...each, creation_refusal: creationRefusal(each), protos: ownedBy(each.account) })) };
+}
+
+/** Why no Proto can be created in an account, as the real CLI tells. */
+function creationRefusal(each: GithubConnection): CreationRefusal | null {
+  if (each.managed) return null;
+  if (each.kind === "user") return "personal-account";
+  if (each.state !== "active") return "unavailable";
+  return each.permissions?.administration === "write" ? null : "permission";
+}
+
+/**
+ * Creates a Proto in an account, with the refusals of the real CLI: one open to chosen repositories only is not given the
+ * new one, to show what is then left to do.
+ */
+export function createInAccount(state: DemoState, proto: string, account: string, create: (repository: string) => void): CreatedProto {
+  const found = listConnections(state).connections.find((each) => each.account === account);
+  if (!found) throw new DemoError(`'${account}' is no account connected to Nebula: nebula proto accounts lists those a Proto can be created in`);
+  if (found.creation_refusal !== null) throw new DemoError(`no Proto can be created in ${account}: its GitHub App may not create repositories`);
+  const repository = `${account}/${proto}`;
+  create(repository);
+  const access_error = found.repository_selection === "all" ? null : `${proto} is created, but the GitHub App of ${account} does not reach its repository ${repository}: grant it on GitHub. Until then, ${proto} cannot push to it nor pull from it`;
+  return { proto, account, repository, access_error };
 }
 
 /** Reads the connections again: in the demo, what GitHub cannot be read for stays so. */

@@ -334,6 +334,17 @@ const de: Messages = {
     hint: "Kleinbuchstaben, Ziffern und Bindestriche: zugleich die Subdomain seiner ersten Preview.",
     create: "Erstellen",
     cancel: "Abbrechen",
+    account: "Erstellen in",
+    defaultAccount: "Standardmäßig die Organisation der Protos.",
+    refusals: {
+      "personal-account": "GitHub lässt eine App Repositorys nur in einer Organisation erstellen. Für ein persönliches Konto das Repository auf GitHub erstellen, freigeben und dann installieren.",
+      unavailable: "Ihre GitHub App ist nicht aktiv: siehe den Abschnitt GitHub unter Account.",
+      permission: "Ihre GitHub App darf keine Repositorys erstellen (Administration): ihre Berechtigungen auf GitHub ändern.",
+    },
+    outOfReach: "{proto} erreicht sein Repository noch nicht",
+    outOfReachHint: "Das Proto ist erstellt. Sein Repository der GitHub App freigeben, mehr ist nicht nötig.",
+    grant: "Auf GitHub freigeben",
+    close: "Schließen",
   },
   empty: {
     title: "Noch keine Protos",

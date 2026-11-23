@@ -10,7 +10,7 @@ import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
-import { completeConnection, listConnections, refreshConnections, startConnection } from "./github.ts";
+import { completeConnection, createInAccount, listConnections, refreshConnections, startConnection } from "./github.ts";
 import type { ConnectionKind, ConnectionLevel } from "../shared/github.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
@@ -59,8 +59,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
   switch (command) {
     case "proto list":
       return json({ protos: state.protos.map(cliProto), nursery: state.nursery });
-    case "proto create":
+    case "proto create": {
+      const account = option("account");
+      if (account !== undefined) return json(createInAccount(state, names[0]!, account, (repository) => createProto(state, names[0]!, repository)));
       return createProto(state, names[0]!);
+    }
     case "proto delete":
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
     case "proto repositories":

@@ -304,6 +304,19 @@ describe("demo nebula CLI", () => {
     expect(volumes.some((volume) => volume.proto === "shop")).toBe(false);
   });
 
+  it("creates a Proto in a connected account that allows it, one without the access to its repository, and refuses the others", async () => {
+    const { connections } = await json<GithubConnections>("/api/github/connections");
+    expect(connections.filter((each) => each.creation_refusal === null).map((each) => each.account)).toEqual(["nebula-protos", "acme-studio", "design-lab"]);
+    expect(new Set(connections.map((each) => each.creation_refusal))).toEqual(new Set([null, "personal-account", "permission", "unavailable"]));
+    const granted = await request("/api/protos", { method: "POST", body: { name: "poster", account: "design-lab" } });
+    expect(await granted.json()).toMatchObject({ warning: null });
+    const missing = await request("/api/protos", { method: "POST", body: { name: "banner", account: "acme-studio" } });
+    expect(((await missing.json()) as { warning: string }).warning).toContain("grant it on GitHub");
+    const { protos } = await json<ProtosState>("/api/protos");
+    expect(protos.find((proto) => proto.name === "banner")?.github).toBe("https://github.com/acme-studio/banner");
+    expect((await request("/api/protos", { method: "POST", body: { name: "nope", account: "octocat" } })).status).toBe(502);
+  });
+
   it("gives Guests, one expired and one for good, and invites one more", async () => {
     const { guests, protos, ownerEmail } = await json<GuestsView>("/api/guests");
     expect(ownerEmail).toBe(DEMO_OWNER);

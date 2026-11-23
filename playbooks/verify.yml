@@ -5520,6 +5520,8 @@
             - [create, --local, "{{ verify_nursery_proto }}"]
             - [list]
             - [list, --json]
+            # The names alone of the organizations a Proto can be created in (ADR 0035).
+            - [accounts]
           loop_control:
             label: "{{ item | join(' ') }}"
           register: verify_nursery_commands
@@ -5601,7 +5603,8 @@
                  | map(attribute='proto') | list }}
           ansible.builtin.assert:
             that:
-              - verify_nursery_commands.results | map(attribute='rc') | list == [0, 0, 0]
+              - verify_nursery_commands.results | map(attribute='rc') | list == [0, 0, 0, 0]
+              - verify_nursery_commands.results[3].stdout_lines | first | default('') == nebula_github_org
               - verify_nursery_commands.results[1].stdout is search('^' ~ verify_nursery_proto ~ ' ', multiline=true)
               - verify_nursery_listed.protos | default([]) | map(attribute='name') | select('equalto', verify_nursery_proto) | list | length == 1
               - verify_nursery_proto_running.stdout == 'true'
@@ -5619,7 +5622,7 @@
               - verify_nursery_requests | map(attribute='origin') | list == ['nursery']
               - verify_nursery_proto not in verify_nursery_privileged_protos
             fail_msg: >-
-              nebula proto create, list and list --json from the Nursery:
+              nebula proto create, list, list --json and accounts from the Nursery:
               {{ verify_nursery_commands.results | map(attribute='rc') | list }}
               {{ verify_nursery_commands.results | map(attribute='stdout') | list }}
               {{ verify_nursery_commands.results | map(attribute='stderr') | list }}; the enclosure of the test Proto

@@ -334,6 +334,17 @@ const fr: Messages = {
     hint: "Lettres minuscules, chiffres et tirets : c'est aussi le sous-domaine de sa première Preview.",
     create: "Créer",
     cancel: "Annuler",
+    account: "Le créer dans",
+    defaultAccount: "L'organisation des Protos, par défaut.",
+    refusals: {
+      "personal-account": "GitHub ne laisse une App créer des dépôts que dans une organisation. Pour un compte personnel, créez le dépôt sur GitHub, accordez-le, puis installez-le.",
+      unavailable: "Sa GitHub App n'est pas active : voir la section GitHub d'Account.",
+      permission: "Sa GitHub App ne peut pas créer de dépôts (Administration) : modifiez ses permissions sur GitHub.",
+    },
+    outOfReach: "{proto} n'atteint pas encore son dépôt",
+    outOfReachHint: "Le Proto est créé. Accordez son dépôt à la GitHub App, rien d'autre n'est nécessaire.",
+    grant: "Accorder sur GitHub",
+    close: "Fermer",
   },
   empty: {
     title: "Aucun Proto pour l'instant",

@@ -188,6 +188,8 @@ becomes your Nebula again.
 
   ```bash
   nebula proto create <name>                      # GitHub repository, folder and Claude session
+  nebula proto create --account <org> <name>      # in a connected organization that allows it
+  nebula proto accounts                           # those it can be created in, the default one first
   nebula proto list                               # Protos, their Previews and their Claude session
   nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input]
   nebula proto expose <proto> <service> --propose # the subdomain and port it would propose, in JSON
