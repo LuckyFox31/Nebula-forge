@@ -119,7 +119,22 @@ export interface AppOptions {
   disk?: () => Promise<DiskUse>;
   /** GitHub, the only site the page of a GitHub connection posts to; "" for this server itself, in the demo mode. */
   githubUrl?: string;
+  /** How long a return of GitHub, whose code is worth one use, waits for an action under way on the connections. */
+  githubReturnWaitMs?: number;
 }
+
+/** What an action runs on, out of the Protos, their Pulsars and their Charts. */
+const BUSY_NAMES: Record<string, string> = {
+  [DOCKER_DISK]: "the disk of Docker",
+  [ALL_PULSARS]: "all the Pulsars",
+  [ALL_GUESTS]: "the Guests",
+  [GITHUB_CONNECTIONS]: "the GitHub connections",
+  [GLOBAL_SKILLS]: "the global Skills",
+  [GLOBAL_CONFIG]: "the global configuration of Claude",
+};
+
+/** How often an action that waits for another looks whether it ended. */
+const BUSY_POLL_MS = 50;
 
 /** A return of GitHub whose state is not one this session waits for. */
 class ReturnRefusal extends Error {}
@@ -142,6 +157,7 @@ export function createApp({
   guests,
   disk = () => readDisk("/"),
   githubUrl = "https://github.com",
+  githubReturnWaitMs = 30_000,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -599,8 +615,9 @@ export function createApp({
     return c.json({ install: await readJson<InstallResult | null>(["proto", "install", "--progress", "--json", "--", name]) });
   });
 
-  // The name of the Proto, the subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
-  // they change, before the installation: only these keys are sent, never a value of the selection. It only reads.
+  // The name of the Proto, the subdomains and the ceiling of memory the review screen gives, checked by the CLI against
+  // the state of Nebula as they change, before the installation: only these keys are sent, never a value of the
+  // selection. It only reads.
   api.post("/repositories/:name/check", async (c) => {
     const name = c.req.param("name");
     const body = (await c.req.json().catch(() => null)) as { selection?: unknown } | null;
@@ -1379,6 +1396,7 @@ export function createApp({
 
   // GitHub came back with the code of an App it made, through a page of the interface that took the code and the state
   // out of its address: the state must be one this session waits for, used once. The code goes to the CLI on its input.
+  // It waits for an action under way; past that, its state stays, and the page, which alone holds the code, tries again.
   api.post("/github/connections/return", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { code?: unknown; state?: unknown } | null;
     const what: ActionTarget = { action: "connection-complete", proto: null, service: null };
@@ -1395,6 +1413,7 @@ export function createApp({
         return { connection };
       },
       (error) => (error instanceof ReturnRefusal ? { status: 400, body: {} } : nebulaFailure(error)),
+      githubReturnWaitMs,
     );
   });
 
@@ -1554,14 +1573,22 @@ export function createApp({
    * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
    * in Activity, succeeded or failed. step does it, and gives what the answer adds to its entry;
    * failure tells how a failure it knows is answered, its message as is, and null for any other,
-   * which is no failure of the action but an internal error.
+   * which is no failure of the action but an internal error. waitMs: how long it waits for the action under way, if any,
+   * and then its refusal is written in Activity too.
    */
   async function perform(
     c: Context<Env>,
     what: ActionTarget,
     step: () => Promise<Record<string, unknown>>,
     failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
+    waitMs = 0,
   ) {
+    const key = actionKey(what);
+    if (waitMs > 0) {
+      const deadline = Date.now() + waitMs;
+      while (busy.has(key) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, BUSY_POLL_MS));
+      if (busy.has(key)) activity.record({ at: now(), ...what, result: "failed", error: busyMessage(key, what) });
+    }
     return exclusively(c, what, async () => {
       const at = now();
       try {
@@ -1577,6 +1604,13 @@ export function createApp({
     });
   }
 
+  function busyMessage(key: string, what: ActionTarget): string {
+    let on = BUSY_NAMES[key] ?? key;
+    if (what.pulsar !== undefined) on = `the Pulsar ${what.pulsar} of ${what.proto}`;
+    else if (what.chart !== undefined) on = `the Chart ${what.chart} of ${what.proto}`;
+    return `An action is already running on ${on}: wait for it to end.`;
+  }
+
   /**
    * Runs run alone on what it acts on: one action at a time on the same Proto, Pulsar, the disk of Docker (DOCKER_DISK),
    * all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); 409 while another runs.
@@ -1584,25 +1618,7 @@ export function createApp({
   async function exclusively(c: Context<Env>, what: ActionTarget, run: () => Promise<Response>) {
     const key = actionKey(what);
     if (busy.has(key)) {
-      const on =
-        key === DOCKER_DISK
-          ? "the disk of Docker"
-          : key === ALL_PULSARS
-            ? "all the Pulsars"
-            : key === ALL_GUESTS
-              ? "the Guests"
-              : key === GITHUB_CONNECTIONS
-                ? "the GitHub connections"
-              : key === GLOBAL_SKILLS
-                ? "the global Skills"
-                : key === GLOBAL_CONFIG
-                ? "the global configuration of Claude"
-                : what.pulsar !== undefined
-                ? `the Pulsar ${what.pulsar} of ${what.proto}`
-                : what.chart !== undefined
-                ? `the Chart ${what.chart} of ${what.proto}`
-                : key;
-      return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
+      return c.json({ error: busyMessage(key, what) }, 409);
     }
     busy.add(key);
     try {

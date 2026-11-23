@@ -25,9 +25,9 @@ import { useAccountStore } from "@/stores/account";
 import { useSessionStore } from "@/stores/session";
 
 // The page Account (spec #195): the email of the owner, the only data of an account; the language and the
-// theme of this Device, kept on it; the GitHub connections (ADR 0035); and signing out this Device, or every Device after a confirmation, a
-// lost phone being signed out. The password of the Observatory is changed by the wizard, never here
-// (ADR 0017).
+// theme of this Device, kept on it; the GitHub connections (ADR 0035); and signing out this Device, or
+// every Device after a confirmation, a lost phone being signed out. The password of the Observatory is
+// changed by the wizard, never here (ADR 0017).
 const { t, locale } = useI18n();
 const account = useAccountStore();
 const session = useSessionStore();

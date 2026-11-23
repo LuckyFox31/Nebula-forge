@@ -1754,6 +1754,11 @@ const es: Messages = {
       install: "Último paso: instalar su App en GitHub y elegir sus repositorios.",
       active: "Sus Protos vuelven a alcanzar sus repositorios.",
     },
+    page: {
+      title: "Crear la GitHub App de {account}",
+      text: "GitHub abre su propia página, donde confirmas, y te trae de vuelta aquí. Su respuesta vale una hora.",
+      create: "Continuar en GitHub",
+    },
     back: {
       working: "Terminando con GitHub…",
       created: "La GitHub App de {account} está creada",
@@ -1761,6 +1766,8 @@ const es: Messages = {
       later: "Más tarde",
       failed: "La cuenta no está conectada",
       failedHint: "Si GitHub creó una App, bórrala allí antes de volver a empezar: su clave se ha perdido. Las Apps de una organización están en sus propios ajustes.",
+      retry: "Reintentar",
+      retryHint: "No se ha perdido nada: había otra acción en curso en las conexiones de GitHub. Vuelve a intentarlo en un momento, sin cerrar esta página.",
       account: "Volver a la cuenta",
       apps: "Mis GitHub Apps",
     },
