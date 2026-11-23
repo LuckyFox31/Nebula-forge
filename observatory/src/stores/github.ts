@@ -26,6 +26,12 @@ export const useGithubStore = defineStore("github", () => {
     refreshing.value = false;
   }
 
+  /** What a page that shows them opens with: the last known state at once, then that of GitHub. */
+  async function open() {
+    await load();
+    await refresh();
+  }
+
   /** Starts to connect an account: the page whose form asks GitHub for its App. The password goes to the API once. */
   async function start(request: ConnectionRequest & { password: string }): Promise<string> {
     return (await api<{ page: string }>("/github/connections", { method: "POST", body: request })).page;
@@ -36,5 +42,5 @@ export const useGithubStore = defineStore("github", () => {
     return (await api<{ connection: GithubConnection }>("/github/connections/return", { method: "POST", body })).connection;
   }
 
-  return { connections, error, refreshing, load, refresh, start, complete };
+  return { connections, error, refreshing, load, refresh, open, start, complete };
 });

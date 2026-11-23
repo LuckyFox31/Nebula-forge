@@ -1,11 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
 import { CONNECT_TEXTS } from "../server/github.ts";
 import { openStore, type Store } from "../server/store.ts";
+import { opensEveryRepository, sortedPermissions } from "../shared/github.ts";
 import { LOCALES } from "../src/i18n/locales.ts";
 import { captureReturn, readReturn } from "../src/lib/github-return.ts";
 import { connection, connectionStart, installFakeNebula, organizationConnection } from "./fake-nebula.ts";
@@ -105,7 +106,37 @@ describe("the list of the GitHub connections", () => {
     const session = await signIn();
     const response = await request("/api/github/connections", { session });
     expect(await response.json()).toEqual({ connections: [organizationConnection(), connection()] });
-    expect(fake.calls()).toEqual(["github connection list --json"]);
+    expect(calls("list")).toEqual(["github connection list --json"]);
+  });
+
+  it("is read again on GitHub behind a list when its last reading is old, never at each one", async () => {
+    const session = await signIn();
+    const list = async () => expect((await request("/api/github/connections", { session })).status).toBe(200);
+    const refreshed = (count: number) => vi.waitFor(() => expect(calls("refresh")).toHaveLength(count));
+    await list();
+    await refreshed(1);
+    await list();
+    time += 5 * 60 * 1000 - 1;
+    await list();
+    expect((await request("/api/github/connections/refresh", { method: "POST", session })).status).toBe(200);
+    await refreshed(2);
+    // Asked for in between: the next one is due later.
+    time += 5 * 60 * 1000 - 1;
+    await list();
+    expect(calls("refresh")).toHaveLength(2);
+    time += 1;
+    await list();
+    await refreshed(3);
+    expect(journal()).toEqual([]);
+  });
+
+  it("keeps the last known state, marked by the CLI, while GitHub is unreachable", async () => {
+    const stale = connection({ state: "active", protos: ["shop"], error: "GitHub does not answer" });
+    fake.setConnections([stale]);
+    const session = await signIn();
+    for (const [path, method] of [["/api/github/connections", "GET"], ["/api/github/connections/refresh", "POST"]] as const) {
+      expect(await (await request(path, { method, session })).json()).toEqual({ connections: [stale] });
+    }
   });
 
   it("is read again on GitHub when asked, whatever a return of GitHub says", async () => {
@@ -123,6 +154,23 @@ describe("the list of the GitHub connections", () => {
       expect((await request(path, { method, body: method === "POST" ? { password: vector.password, ...ACCOUNT } : undefined })).status).toBe(401);
     }
     expect(fake.calls()).toEqual([]);
+  });
+});
+
+describe("what is shown of a connection", () => {
+  it("points out one open to every repository, never the organization of the Protos", () => {
+    const all = { state: "active", repository_selection: "all" } as const;
+    expect(opensEveryRepository(connection(all))).toBe(true);
+    expect(opensEveryRepository(connection({ ...all, state: "suspended" }))).toBe(true);
+    expect(opensEveryRepository(connection({ ...all, state: "missing" }))).toBe(false);
+    expect(opensEveryRepository(connection({ ...all, repository_selection: "selected" }))).toBe(false);
+    expect(opensEveryRepository({ ...organizationConnection(), ...all })).toBe(false);
+  });
+
+  it("gives its permissions in order, those Nebula does not ask for last", () => {
+    const permissions = { zeta: "read", metadata: "read", administration: "write", contents: "write" };
+    expect(sortedPermissions(connection({ permissions })).map(([name]) => name)).toEqual(["contents", "administration", "metadata", "zeta"]);
+    expect(sortedPermissions(connection())).toEqual([]);
   });
 });
 

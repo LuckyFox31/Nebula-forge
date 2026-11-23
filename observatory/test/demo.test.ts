@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
-import { writeDemoState } from "../demo/state.ts";
+import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
@@ -22,7 +22,8 @@ import { createDemoMetrics } from "../demo/metrics.ts";
 import type { Sample } from "../shared/metrics.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
-import type { GithubConnections } from "../shared/github.ts";
+import { CONNECTION_STATES, type GithubConnections, opensEveryRepository } from "../shared/github.ts";
+import { DEMO_INSTALL, installConnection } from "../demo/github.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
 import type { Chart, ChartList } from "../shared/charts.ts";
@@ -700,7 +701,7 @@ describe("demo nebula CLI", () => {
     expect(shown("acme-studio", "atlas")?.status).toBe("installable");
     expect(shown("acme-studio", "nebula-config")?.status).toBe("forbidden");
     expect(shown("nebula-protos", "atlas")?.status).toBe("proto");
-    expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "side-project"]);
+    expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "design-lab", "old-client", "restored-org", "side-project"]);
     const plan = async (name: string, repository: string) => (await json<{ plan: InstallPlan }>(`/api/repositories/${name}/plan?repository=${encodeURIComponent(repository)}`)).plan;
     const taken = await plan("atlas", "acme-studio/atlas");
     expect([taken.installable, taken.proto_choice, taken.proto_error]).toEqual([true, true, expect.stringContaining("already exists")]);
@@ -797,11 +798,16 @@ describe("demo nebula CLI", () => {
 describe("the GitHub connections of the demo", () => {
   const list = async () => (await json<GithubConnections>("/api/github/connections")).connections;
 
-  it("show the organization managed, and connections active, suspended and interrupted", async () => {
+  it("show the organization managed with its Protos, every state, one open to every repository and one GitHub cannot be read for", async () => {
     const connections = await list();
     expect(connections.filter((each) => each.managed)).toHaveLength(1);
-    expect(new Set(connections.map((each) => each.state))).toEqual(new Set(["active", "suspended", "pending-install"]));
+    expect(new Set(connections.map((each) => each.state))).toEqual(new Set(CONNECTION_STATES));
     expect(new Set(connections.map((each) => each.kind))).toEqual(new Set(["organization", "user"]));
+    expect(connections.find((each) => each.managed)!.protos).toContain("shop");
+    expect(connections.some(opensEveryRepository)).toBe(true);
+    await request("/api/github/connections/refresh", { method: "POST" });
+    expect(new Set((await list()).map((each) => each.state))).toEqual(new Set(CONNECTION_STATES));
+    expect((await list()).some((each) => each.error !== null && each.state === "active")).toBe(true);
   });
 
   it("connect an account from the page to the installation, without GitHub", async () => {
@@ -814,7 +820,9 @@ describe("the GitHub connections of the demo", () => {
     const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await form.text())![1]!;
     expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
     expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "pending-install", level: "full" });
-    expect((await request("/api/github/connections/refresh", { method: "POST" })).status).toBe(200);
+    const made = (await list()).find((each) => each.account === "new-org")!;
+    expect(made.install_url).toBe(`${DEMO_INSTALL}?id=${made.id}`);
+    updateDemoState(process.env.NEBULA_DEMO_STATE!, (state) => installConnection(state, made.id));
     expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "active" });
     expect((await request("/api/github/connections", { method: "POST", body })).status).toBe(502);
   });

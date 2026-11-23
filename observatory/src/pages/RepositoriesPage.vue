@@ -24,6 +24,7 @@ import {
   type RepositoryFilter,
   type RepositoryKind,
 } from "@/lib/repository-kinds";
+import { useGithubStore } from "@/stores/github";
 
 // The repositories of the organization of the Protos and of the connected accounts (spec #174, spec #195, ADR 0035), with a
 // filter by account, the button that connects one, and where each chooses its repositories on GitHub; an account out of
@@ -35,6 +36,7 @@ import {
 const { t } = useI18n();
 /** No account of GitHub has that name. */
 const ALL_ACCOUNTS = "*";
+const github = useGithubStore();
 const list = ref<RepositoryList | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -50,10 +52,17 @@ const repositories = computed(() => ofAccount(everyRepository.value, account.val
 const typed = computed(() => matching(repositories.value, query.value));
 const accounts = computed(() => list.value?.connections ?? []);
 const several = computed(() => accounts.value.length > 1);
-/** The accounts shown: those out of reach, and where each chooses its repositories. */
+/** The accounts shown: those out of reach, and where that chosen chooses its repositories. */
 const shownAccounts = computed(() => accounts.value.filter((each) => account.value === null || each.account === account.value));
 const unreached = computed(() => shownAccounts.value.filter((each) => each.error));
-const manageable = computed(() => shownAccounts.value.filter((each) => each.manage_url));
+const manageable = computed(() =>
+  (account.value === null ? [] : shownAccounts.value)
+    .map((each) => {
+      const read = github.connections?.find((connection) => connection.id === each.id);
+      return { ...each, manage_url: read?.manage_url ?? read?.install_url ?? each.manage_url };
+    })
+    .filter((each) => each.manage_url),
+);
 const ready = computed(() => typed.value.filter(isReady));
 const counts = computed(() => filterCounts(repositories.value));
 const rows = computed(() => typed.value.filter((repository) => inFilter(repositoryKind(repository), filter.value)));
@@ -103,14 +112,17 @@ async function load() {
   loading.value = false;
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void github.open();
+});
 </script>
 
 <template>
   <div class="flex w-full flex-col gap-9">
     <header class="flex flex-wrap items-end gap-5">
       <div class="flex max-w-[760px] flex-col gap-3">
-        <MonoLabel>{{ list ? t("repositories.eyebrow", { account: account ?? accounts.map((each) => each.account).join(", ") }) : t("nav.repositories") }}</MonoLabel>
+        <MonoLabel>{{ list ? t("repositories.eyebrow", { account: account ?? (several ? t("repositories.allAccounts") : list.organization) }) : t("nav.repositories") }}</MonoLabel>
         <h1 class="m-0 font-display text-[38px] leading-none font-semibold tracking-[-0.035em] md:text-[56px]">
           <template v-if="list">
             {{ t("repositories.headlineCount", { n: repositories.length }, repositories.length) }},
@@ -156,7 +168,7 @@ onMounted(load);
         </ToggleGroup>
         <Button v-for="each in manageable" :key="each.id" variant="outline" size="sm" class="max-md:h-11" as-child>
           <a :href="each.manage_url!" target="_blank" rel="noopener noreferrer">
-            {{ account === null ? t("repositories.manageAccount", { account: each.account }) : t("repositories.manage") }}<ExternalLink />
+            {{ t("repositories.manage") }}<ExternalLink />
           </a>
         </Button>
       </div>

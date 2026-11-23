@@ -240,10 +240,10 @@ function findRepository(state: DemoState, name: string, full: string | undefined
 /** nebula proto repositories --json: an account out of reach hides none of the others. */
 export function listRepositories(state: DemoState): RepositoryList {
   const { connections } = listConnections(state);
-  const errors: Record<string, string> = { suspended: "is suspended on GitHub", "pending-install": "is not installed on it", missing: "is not installed on it" };
-  const accounts = connections.map(({ id, account, kind, managed, install_url, state: is }): RepositoryAccount => {
+  const errors: Record<string, string> = { suspended: "is suspended on GitHub", "pending-install": "is not installed on it", missing: "is not installed on it", "needs-key": "has no key here: the account must be reconnected" };
+  const accounts = connections.map(({ id, account, kind, managed, manage_url, install_url, state: is, error: unread }): RepositoryAccount => {
     const why = is ? errors[is] : undefined;
-    return { id, account, kind, managed, manage_url: install_url, error: why ? `the GitHub App of ${account} ${why}` : null };
+    return { id, account, kind, managed, manage_url: manage_url ?? install_url, error: why ? `the GitHub App of ${account} ${why}` : unread };
   });
   const reached = new Map(accounts.filter((account) => !account.error).map((account) => [account.account, account.id]));
   return {

@@ -319,6 +319,23 @@ class NebulaConnectedInstallTest(unittest.TestCase):
             self.assertIn(f"no token of {ORG}/forge", result.stderr)
         self.assertNotIn("ghs_", result.stderr)
 
+    def test_never_reads_skills_nor_answers_git_for_the_repositories_of_nebula_itself(self):
+        text = pathlib.Path(self.env["NEBULA_CONFIG"]).read_text().replace(FORGE, f"{ORG}/forge")
+        pathlib.Path(self.env["NEBULA_CONFIG"]).write_text(text)
+        self.grant("nebula-config")
+        # Of a connected account, and of the organization, whose token reads all of it.
+        for repository in (CONFIG, f"{ORG}/forge"):
+            with self.subTest(repository=repository):
+                result = self.nebula("skill", "inspect", f"https://github.com/{repository}")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"no token of {repository}", result.stderr)
+                result = subprocess.run([sys.executable, cli_tests.CLI, "github", "credential", "get"],
+                                        input=f"protocol=https\nhost=github.com\npath={repository}.git\n",
+                                        capture_output=True, text=True, cwd=self.root, env=self.env)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn(f"no token of {repository}", result.stderr)
+        self.assertEqual([call for call in self.calls() if call.startswith("gh ")], [])
+
 
 if __name__ == "__main__":
     unittest.main()
