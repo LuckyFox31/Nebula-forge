@@ -1118,7 +1118,7 @@ const en = {
     installProtoDescription: "Paste a repository or a folder of it: its Skills are read at its current commit, then copied into this Proto alone and frozen at that commit.",
     address: "Address of the repository or folder",
     addressPlaceholder: "owner/repository, or https://github.com/owner/repository/tree/main/skills",
-    addressHint: "Public repositories, and the private ones of the organization of the Protos.",
+    addressHint: "Public repositories, and the private ones of the organization of the Protos or granted by a connected account.",
     read: "Read",
     found: "no Skill found | {n} Skill found | {n} Skills found",
     all: "All those that can be installed",

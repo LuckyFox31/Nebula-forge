@@ -1116,7 +1116,7 @@ const es: Messages = {
     installProtoDescription: "Pegue un repositorio o una de sus carpetas: sus Skills se leen en su commit actual, y luego se copian solo en este Proto y se fijan en ese commit.",
     address: "Dirección del repositorio o de la carpeta",
     addressPlaceholder: "owner/repositorio, o https://github.com/owner/repositorio/tree/main/skills",
-    addressHint: "Los repositorios públicos, y los privados de la organización de los Protos.",
+    addressHint: "Los repositorios públicos, y los privados de la organización de los Protos o concedidos por una cuenta conectada.",
     read: "Leer",
     found: "ningún Skill encontrado | {n} Skill encontrado | {n} Skills encontrados",
     all: "Todos los que se pueden instalar",

@@ -1116,7 +1116,7 @@ const fr: Messages = {
     installProtoDescription: "Collez un dépôt ou l'un de ses dossiers : ses Skills sont lus à son commit actuel, puis copiés dans ce seul Proto et figés sur ce commit.",
     address: "Adresse du dépôt ou du dossier",
     addressPlaceholder: "owner/dépôt, ou https://github.com/owner/dépôt/tree/main/skills",
-    addressHint: "Les dépôts publics, et les dépôts privés de l'organisation des Protos.",
+    addressHint: "Les dépôts publics, et les dépôts privés de l'organisation des Protos ou accordés par un compte connecté.",
     read: "Lire",
     found: "aucun Skill trouvé | {n} Skill trouvé | {n} Skills trouvés",
     all: "Tous ceux qui peuvent être installés",

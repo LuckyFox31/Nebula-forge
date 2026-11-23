@@ -11,7 +11,9 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pathlib
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -598,6 +600,169 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.assertTrue(nebula.connection_token(connection, config, nebula.READ_PERMISSIONS)["token"].startswith("ghs_org"))
         with self.assertRaises(nebula.NebulaError):
             nebula.find_connection("0123456789ab", config)
+
+    # --- the private Skills and plugins of a connected account (#230) -------------
+
+    def remote(self, repository):
+        """A repository of GitHub that holds a Skill, tdd."""
+        bare = self.root / "remotes" / repository
+        bare.mkdir(parents=True)
+        self.commit_remote(repository, "Test first", "init", "--quiet", "--bare", "--initial-branch=main")
+        return bare
+
+    def commit_remote(self, repository, text, *init):
+        bare, work = self.root / "remotes" / repository, self.root / "work"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        if init:
+            subprocess.run(["git", *init, str(bare)], check=True)
+        subprocess.run([*git, "clone", "--quiet", str(bare), str(work)], check=True, capture_output=True)
+        try:
+            (work / "tdd").mkdir(exist_ok=True)
+            (work / "tdd/SKILL.md").write_text(f"---\nname: tdd\ndescription: {text}\n---\n")
+            subprocess.run([*git, "-C", str(work), "add", "."], check=True)
+            subprocess.run([*git, "-C", str(work), "commit", "--quiet", "-m", text], check=True)
+            subprocess.run([*git, "-C", str(work), "push", "--quiet", "origin", "HEAD:main"], check=True)
+        finally:
+            shutil.rmtree(work)
+
+    def connect_with(self, *granted, account="acme", app=APP, **fields):
+        self.connect(account, app)
+        self.install(account, app, granted=list(granted), **fields)
+
+    def gh_tokens(self):
+        """The token of each call of gh, after its first two words."""
+        path = pathlib.Path(f"{self.log}.tokens")
+        return [(line.split(" ")[0], " ".join(line.split(" ")[2:4])) for line in path.read_text().splitlines()]
+
+    def test_a_skill_of_a_granted_repository_is_read_with_a_token_of_it_alone(self):
+        self.connect_with("private")
+        self.remote("acme/private")
+        (self.protos / "shop").mkdir(parents=True)
+        for level in ("--proto", "shop"), ("--global",):
+            with self.subTest(level=level):
+                result = self.nebula("skill", "add", *level, "--skill=tdd", "--", "acme/private")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.commit_remote("acme/private", f"Better {level[0]}")
+                listed = json.loads(self.nebula("skill", "list", "--json", "--check", *level).stdout)
+                self.assertIsNone(listed["skills"][0]["latest_error"])
+                result = self.nebula("skill", "update", *level, "--", "tdd")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Updated the Skill tdd", result.stdout)
+                self.assertEqual(self.nebula("skill", "remove", *level, "--", "tdd").returncode, 0)
+        self.assertEqual({token for token, _ in self.gh_tokens()}, {"ghs_acme_private"})
+        self.assertEqual({json.dumps(body) for body in self.github.token_requests()},
+                         {json.dumps({"repositories": ["private"], "permissions": {"contents": "read"}})})
+
+    def test_the_name_of_the_account_is_read_whatever_its_case(self):
+        self.connect_with("private")
+        self.remote("ACME/private")
+        self.assertEqual(self.nebula("skill", "inspect", "ACME/private").returncode, 0)
+        self.assertEqual(self.gh_tokens()[0][0], "ghs_acme_private")
+
+    def test_a_repository_not_granted_is_refused_with_its_reason(self):
+        self.connect_with("private")
+        result = self.nebula("skill", "inspect", "acme/secret")
+        self.assert_refused(result, "cannot read acme/secret", "does not reach acme/secret",
+                            "choose its repositories on GitHub: https://github.com/apps/nebula-acme-app/installations/new")
+        result = self.nebula("skill", "inspect", "octocat/secret")
+        self.assert_refused(result, "octocat is no account connected to Nebula")
+
+    def test_a_connection_that_gives_no_token_says_why(self):
+        self.connect_with("private", suspended_at="2026-01-01T00:00:00Z")
+        self.assert_refused(self.nebula("skill", "inspect", "acme/private"), "suspended on GitHub")
+        self.install(granted=["private"], permissions={"metadata": "read"})
+        self.assert_refused(self.nebula("skill", "inspect", "acme/private"), "no permission to contents")
+        (self.connection_keys / self.keys()[0]).unlink()
+        self.assert_refused(self.nebula("skill", "inspect", "acme/private"), "must be reconnected")
+
+    def test_a_check_notes_the_reason_on_the_skill(self):
+        self.connect_with("private")
+        self.remote("acme/private")
+        self.assertEqual(self.nebula("skill", "add", "--global", "--skill=tdd", "--", "acme/private").returncode, 0)
+        self.install(granted=[])
+        shutil.rmtree(self.root / "remotes/acme/private")
+        listed = json.loads(self.nebula("skill", "list", "--json", "--check", "--global").stdout)
+        self.assertIn("does not reach acme/private", listed["skills"][0]["latest_error"])
+
+    def test_public_repositories_and_those_of_the_organization_are_read_as_before(self):
+        self.connect_with()
+        for repository in ("octocat/public", "acme/public", f"{ORG}/skills"):
+            with self.subTest(repository=repository):
+                self.remote(repository)
+                self.assertEqual(self.nebula("skill", "inspect", repository).returncode, 0)
+                self.assertTrue(self.gh_tokens()[-1][0].startswith("ghs_org_"))
+                self.assertEqual(self.github.token_requests()[-1], {"permissions": {"contents": "read"}})
+        # Connections that cannot be read change nothing of them.
+        (self.home / ".config/nebula/connections.json").write_text("{")
+        self.assertEqual(self.nebula("skill", "inspect", "octocat/public").returncode, 0)
+
+    def plugin_git(self):
+        """The environment of git in claude plugin, which runs nothing else."""
+        plugin = self.nebula("config", "plugin", "marketplace", "add", "--global", "--", "acme/tools",
+                             FAKE_CLAUDE_MARKETPLACES=json.dumps({"acme/tools": {"name": "acme", "plugins": {}}}))
+        self.assertEqual(plugin.returncode, 0, plugin.stderr)
+        call = json.loads(self.claude_calls.read_text().splitlines()[-1])
+        self.assertIsNone(call["gh_token"])
+        environment = {**self.env, "GIT_CONFIG_COUNT": str(len(call["git_config"])), "GIT_TERMINAL_PROMPT": "0"}
+        for index, (key, value) in enumerate(call["git_config"]):
+            environment |= {f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value}
+        return environment
+
+    def fill(self, environment, path, host="github.com", protocol="https"):
+        """What git itself gets for a repository: git credential fill."""
+        return subprocess.run(["git", "credential", "fill"], capture_output=True, text=True, env=environment,
+                              cwd=self.root, input=f"protocol={protocol}\nhost={host}\npath={path}\n\n")
+
+    def test_one_claude_plugin_gets_a_token_of_each_repository_of_each_account(self):
+        self.connect_with("market")
+        self.connect_with("plugin", account="octocat", app=APP + 1)
+        self.github.repositories = [{"name": "tools"}]
+        environment = self.plugin_git()
+        # Listing, adding: no token without git asking for one.
+        self.assertEqual(self.github.token_requests(), [])
+        for path, token, name in (("acme/market.git", "ghs_acme_market", "market"),
+                                  ("octocat/plugin", "ghs_octocat_plugin", "plugin"),
+                                  (f"{ORG}/tools.git/info/lfs", "ghs_tools_1", "tools")):
+            with self.subTest(path=path):
+                result = self.fill(environment, path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"password={token}\n", result.stdout)
+                self.assertEqual(self.github.token_requests()[-1],
+                                 {"repositories": [name], "permissions": {"contents": "read"}})
+
+    def test_the_helper_of_claude_plugin_gives_no_token_out_of_a_granted_repository(self):
+        self.connect_with("market")
+        environment = self.plugin_git()
+        for path, says in (("acme/secret.git", "does not reach acme/secret"), ("stranger/x", "no account connected"),
+                           (f"{ORG}/nope", f"does not reach {ORG}/nope"), ("acme", "names no repository"),
+                           ("", "names no repository"), ("acme/..", "names no repository")):
+            with self.subTest(path=path):
+                result = self.fill(environment, path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("password=ghs", result.stdout)
+                self.assertIn(says, result.stderr)
+        for asked in ({"host": "github.com.example"}, {"protocol": "http"}):
+            with self.subTest(asked=asked):
+                self.assertNotIn("ghs_", self.fill(environment, "acme/market", **asked).stdout)
+
+    def test_the_helper_refuses_other_hosts_and_stores_nothing(self):
+        self.connect_with("market")
+        for host, operation, status in (("example.com", "get", 1), ("github.com", "store", 0), ("github.com", "erase", 0)):
+            with self.subTest(host=host, operation=operation):
+                result = subprocess.run([sys.executable, cli_tests.CLI, "github", "credential", operation], text=True,
+                                        input=f"protocol=https\nhost={host}\npath=acme/market\n", capture_output=True,
+                                        env=self.env)
+                self.assertEqual((result.returncode, result.stdout), (status, ""))
+        self.assertEqual(self.github.token_requests(), [])
+
+    def test_claude_plugin_says_why_a_token_was_refused(self):
+        self.connect_with("market")
+        result = self.nebula(
+            "config", "plugin", "marketplace", "add", "--global", "--", "acme/secret",
+            FAKE_CLAUDE_PLUGIN_RUN="printf 'protocol=https\\nhost=github.com\\npath=acme/secret.git\\n\\n' | "
+                                   "git credential fill 2> /dev/null")
+        self.assert_refused(result, "Failed to clone", "the GitHub App of acme does not reach acme/secret")
+        self.assertNotIn("ghs_", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

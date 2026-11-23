@@ -1116,7 +1116,7 @@ const de: Messages = {
     installProtoDescription: "Fügen Sie ein Repository oder einen seiner Ordner ein: Seine Skills werden beim aktuellen Commit gelesen, dann nur in dieses Proto kopiert und auf diesem Commit fixiert.",
     address: "Adresse des Repositorys oder Ordners",
     addressPlaceholder: "owner/repository oder https://github.com/owner/repository/tree/main/skills",
-    addressHint: "Öffentliche Repositorys und die privaten der Organisation der Protos.",
+    addressHint: "Öffentliche Repositorys und die privaten der Organisation der Protos oder solche, die ein verbundenes Konto freigibt.",
     read: "Lesen",
     found: "kein Skill gefunden | {n} Skill gefunden | {n} Skills gefunden",
     all: "Alle, die installiert werden können",
