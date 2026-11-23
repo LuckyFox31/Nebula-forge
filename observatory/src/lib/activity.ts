@@ -42,7 +42,7 @@ type Verb =
   | "declare"
   | "save"
   | "rename"
-  | "connect"
+  | "connect" | "disconnect" | "forget" | "reconnect"
   | "docker"
   | "nebula";
 
@@ -112,6 +112,9 @@ const VERBS: Record<ActivityAction, Verb> = {
   "chart-remove": "remove",
   "connection-start": "start",
   "connection-complete": "connect",
+  "connection-disconnect": "disconnect",
+  "connection-forget": "forget",
+  "connection-reconnect": "reconnect",
   docker: "docker",
   nebula: "nebula",
   "install-clone": "install",

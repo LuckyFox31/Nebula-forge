@@ -10,7 +10,7 @@ import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
-import { completeConnection, listConnections, refreshConnections, startConnection } from "./github.ts";
+import { completeConnection, disconnectAccount, listConnections, reconnectAccount, reconnectWithKey, refreshConnections, startConnection } from "./github.ts";
 import type { ConnectionKind, ConnectionLevel } from "../shared/github.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
@@ -147,6 +147,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return json(refreshConnections(state, now));
     case "github connection start":
       return json(startConnection(state, names[0]!, option("kind") as ConnectionKind, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
+    case "github connection disconnect":
+      return json(disconnectAccount(state, names[0]!, flags.includes("--forget"), now));
+    case "github connection reconnect":
+      if (flags.includes("--key")) return json(reconnectWithKey(state, names[0]!, input, now));
+      return json(reconnectAccount(state, names[0]!, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
     case "github connection complete":
       return json(completeConnection(state, names[0]!, input, now));
     case "privileged approve":

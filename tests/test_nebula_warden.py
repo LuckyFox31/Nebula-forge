@@ -1438,6 +1438,8 @@ CONNECTION_COMMANDS = (
     ("github", "connection", "start", "acme", "--kind", "organization"),
     ("github", "connection", "start", "acme", "--kind=organization", "--origin=observatory"),
     ("github", "connection", "complete", "0123456789ab"), ("github", "connection", "refresh"),
+    ("github", "connection", "disconnect", "0123456789ab", "--forget"),
+    ("github", "connection", "reconnect", "0123456789ab"), ("github", "connection", "reconnect", "--key", "0123456789ab"),
 )
 CONNECTIONS_REFUSED = "the GitHub connections are managed by the owner of Nebula alone"
 

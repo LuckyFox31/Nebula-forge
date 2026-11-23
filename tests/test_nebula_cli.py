@@ -859,6 +859,9 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         self.codes = {}
         self.apps = {}
         self.public_apps = set()
+        # What GET /app says of each App, and its public keys, checked when there are some: {app id: {public key, ...}}.
+        self.described_apps = {}
+        self.app_keys = {}
         # The repositories each of those Apps was granted, as GitHub describes them: {app id: [...]}. Without them, any is.
         self.granted = {}
         self.down = {}
@@ -889,6 +892,31 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         parts = (self.headers.get("Authorization") or "")[7:].split(".")
         return jwt_part(parts[1])["iss"] if len(parts) == 3 else None
 
+    def signed(self):
+        """Whether the JWT is signed by a key of its App."""
+        content, _, signature = (self.headers.get("Authorization") or "")[7:].rpartition(".")
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "signature"
+            file.write_bytes(base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4)))
+            return any(subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public), "-signature", str(file)],
+                                      input=content.encode(), capture_output=True).returncode == 0
+                       for public in self.server.app_keys[self.app_id()])
+
+    def do_DELETE(self):
+        """Uninstalls an App."""
+        self.server.requests.append(("DELETE", self.path, self.headers.get("Authorization"), None))
+        if self.path in self.server.down:
+            self.answer(self.server.down[self.path], {"message": "Out of order"})
+            return
+        installations = self.server.apps.get(self.app_id(), [])
+        found = next((each for each in installations if self.path == f"/app/installations/{each['id']}"), None)
+        if found is None:
+            self.answer(404, {"message": "Not Found"})
+            return
+        installations.remove(found)
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         self.server.requests.append(("GET", self.path, self.headers.get("Authorization"), None))
         path, _, query = self.path.partition("?")
@@ -905,6 +933,12 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
             anyone = self.headers.get("Authorization") is None
             self.answer(*(200, {"slug": slug}) if anyone and slug in self.server.public_apps
                         else (404, {"message": "Not Found"}))
+            return
+        if path == "/app" and self.app_id() in self.server.described_apps and self.signed():
+            self.answer(200, self.server.described_apps[self.app_id()])
+            return
+        if path == "/app":
+            self.answer(401, {"message": "A JSON web token could not be decoded"})
             return
         if path == "/app/installations":
             installations = self.server.apps.get(self.app_id())

@@ -1,17 +1,20 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { ConnectionRequest, GithubConnection, GithubConnections } from "../../shared/github";
+import type { ConnectionRequest, DisconnectedAccount, Disconnection, GithubConnection, GithubConnections, Reconnection, ReconnectRequest } from "../../shared/github";
 import { api, errorMessage } from "@/lib/api";
 
 // The GitHub connections (ADR 0035): as the CLI last read them, or read again on GitHub.
 export const useGithubStore = defineStore("github", () => {
   const connections = ref<GithubConnection[] | null>(null);
+  const disconnected = ref<DisconnectedAccount[]>([]);
   const error = ref("");
   const refreshing = ref(false);
 
   async function read(request: Promise<GithubConnections>) {
     try {
-      connections.value = (await request).connections;
+      const read = await request;
+      connections.value = read.connections;
+      disconnected.value = read.disconnected ?? [];
       error.value = "";
     } catch (caught) {
       error.value = errorMessage(caught);
@@ -42,5 +45,19 @@ export const useGithubStore = defineStore("github", () => {
     return (await api<{ connection: GithubConnection }>("/github/connections/return", { method: "POST", body })).connection;
   }
 
-  return { connections, error, refreshing, load, refresh, open, start, complete };
+  /** Disconnects an account, or forgets it when its App cannot be uninstalled. */
+  async function disconnect(id: string, body: { password: string; forget: boolean }): Promise<Disconnection> {
+    const { disconnection } = await api<{ disconnection: Disconnection }>(`/github/connections/${id}/disconnect`, { method: "POST", body });
+    await load();
+    return disconnection;
+  }
+
+  /** Connects an account again: by a new key of its App, or by a new App, whose page it gives. */
+  async function reconnect(id: string, body: ReconnectRequest & { password: string }): Promise<Reconnection> {
+    const done = await api<Reconnection>(`/github/connections/${id}/reconnect`, { method: "POST", body });
+    if (done.connection) await load();
+    return done;
+  }
+
+  return { connections, disconnected, error, refreshing, load, refresh, open, start, complete, disconnect, reconnect };
 });

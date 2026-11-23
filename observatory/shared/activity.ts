@@ -193,9 +193,11 @@ export function isChartAction(action: ActivityAction): action is ChartAction {
 
 /**
  * The GitHub connections (ADR 0035), each on an account of GitHub (account): its start, and its completion with the code
- * of GitHub; a return of GitHub that is refused is a completion without an account. Never a code, a key nor a token.
+ * of GitHub; a return of GitHub that is refused is a completion without an account; its disconnection, forgotten when its
+ * App could stay installed on GitHub, and its reconnection, by a new key or the start of a new App. Never a code, a key nor
+ * a token.
  */
-export const CONNECTION_ACTIONS = ["connection-start", "connection-complete"] as const;
+export const CONNECTION_ACTIONS = ["connection-start", "connection-complete", "connection-disconnect", "connection-forget", "connection-reconnect"] as const;
 export type ConnectionAction = (typeof CONNECTION_ACTIONS)[number];
 
 /** Whether the action is on a GitHub connection. */
