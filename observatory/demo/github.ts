@@ -1,4 +1,4 @@
-import type { ConnectionKind, ConnectionLevel, ConnectionStart, GithubConnection, GithubConnections } from "../shared/github.ts";
+import { type ConnectionKind, type ConnectionLevel, type ConnectionStart, type GithubConnection, type GithubConnections, INSTALLED_PATH, isInstalled } from "../shared/github.ts";
 import { DemoError } from "./errors.ts";
 import type { DemoState } from "./state.ts";
 
@@ -7,13 +7,15 @@ import type { DemoState } from "./state.ts";
 
 /** Where the form of a connection posts, in place of GitHub: the demo server answers it (demo/main.ts). */
 export const DEMO_GITHUB = "/github/demo";
+/** Where the owner installs an App, in place of GitHub: the demo server installs it at once, and comes back. */
+export const DEMO_INSTALL = "/github/demo/install";
 
 const READ = { contents: "read", issues: "read", metadata: "read", pull_requests: "read" };
 const CONTRIBUTE = { contents: "write", issues: "write", metadata: "read", pull_requests: "write" };
 
 function connection(fields: Pick<GithubConnection, "id" | "account" | "account_id" | "kind" | "state"> & Partial<GithubConnection>): GithubConnection {
   const slug = `nebula-${fields.account}-${fields.id.slice(0, 6)}`;
-  const owner = fields.kind === "organization" ? `organizations/${fields.account}/` : "";
+  const installed = fields.state === "active" || fields.state === "suspended";
   return {
     managed: false,
     level: "contribute",
@@ -21,22 +23,30 @@ function connection(fields: Pick<GithubConnection, "id" | "account" | "account_i
     app: { id: 700 + (fields.account_id ?? 0), slug },
     permissions: fields.state === "pending-install" ? null : CONTRIBUTE,
     repository_selection: fields.state === "pending-install" ? null : "selected",
+    protos: [],
     connected_at: "2026-11-20T09:00:00Z",
     read_at: fields.state === "pending-install" ? null : "2026-11-23T09:00:00Z",
     error: null,
-    // No real page of GitHub opens from the demo: the App seems installed at once.
-    install_url: "/account/github/installed",
-    settings_url: `https://github.com/${owner}settings/apps/${slug}`,
+    // No real page of GitHub opens from the demo.
+    install_url: `${DEMO_INSTALL}?id=${fields.id}`,
+    manage_url: installed ? INSTALLED_PATH : null,
+    settings_url: INSTALLED_PATH,
+    permissions_url: INSTALLED_PATH,
     ...fields,
   };
 }
 
-/** The organization of the Protos, an organization connected, a personal account suspended, one interrupted before its installation. */
+const UNREACHABLE = "GitHub does not answer GET /app/installations?per_page=100: timed out";
+
+/** The organization of the Protos, then a connection of each state, one open to every repository and one GitHub cannot be read for. */
 export function seedConnections(): GithubConnection[] {
   return [
-    connection({ id: "organization", account: "nebula-protos", account_id: 40, kind: "organization", state: "active", managed: true, level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, settings_url: null, repository_selection: "all" }),
-    connection({ id: "3f2a9c1d0e8b", account: "acme-studio", account_id: 41, kind: "organization", state: "active", create_repositories: true }),
+    connection({ id: "organization", account: "nebula-protos", account_id: 40, kind: "organization", state: "active", managed: true, level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, manage_url: null, settings_url: null, permissions_url: null, permissions: { ...CONTRIBUTE, administration: "write", workflows: "write" }, repository_selection: "all" }),
+    connection({ id: "3f2a9c1d0e8b", account: "acme-studio", account_id: 41, kind: "organization", state: "active", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write" } }),
     connection({ id: "5d4c3b2a1908", account: "octocat", account_id: 42, kind: "user", state: "suspended", level: "read", permissions: READ }),
+    connection({ id: "1b2c3d4e5f60", account: "design-lab", account_id: 44, kind: "organization", state: "active", repository_selection: "all", error: UNREACHABLE }),
+    connection({ id: "2c3d4e5f6071", account: "old-client", account_id: 45, kind: "organization", state: "missing" }),
+    connection({ id: "4e5f60718293", account: "restored-org", account_id: 46, kind: "organization", state: "needs-key" }),
     connection({ id: "9a8b7c6d5e4f", account: "side-project", account_id: 43, kind: "organization", state: "pending-install", level: "full" }),
   ];
 }
@@ -44,17 +54,21 @@ export function seedConnections(): GithubConnection[] {
 const connections = (state: DemoState) => (state.connections ??= seedConnections());
 
 export function listConnections(state: DemoState): GithubConnections {
-  return { connections: connections(state) };
+  const ownedBy = (account: string) => state.protos.filter((proto) => proto.github?.startsWith(`https://github.com/${account}/`)).map((proto) => proto.name);
+  return { connections: connections(state).map((each) => ({ ...each, protos: ownedBy(each.account) })) };
 }
 
-/** Reads the connections again: in the demo, an App that waits to be installed is, from then on. */
+/** Reads the connections again: in the demo, what GitHub cannot be read for stays so. */
 export function refreshConnections(state: DemoState, now: number): GithubConnections {
-  for (const each of connections(state)) {
-    each.read_at = new Date(now).toISOString();
-    if (each.state !== "pending-install") continue;
-    Object.assign(each, { state: "active", permissions: each.level === "read" ? READ : CONTRIBUTE, repository_selection: "selected" });
-  }
+  for (const each of connections(state)) if (each.error === null) each.read_at = new Date(now).toISOString();
   return listConnections(state);
+}
+
+/** What the owner does on GitHub: installs the App of a connection, on repositories of its choice. */
+export function installConnection(state: DemoState, id: string) {
+  const found = connections(state).find((each) => each.id === id);
+  if (!found || isInstalled(found)) return;
+  Object.assign(found, { state: "active", permissions: found.level === "read" ? READ : CONTRIBUTE, repository_selection: "selected", manage_url: INSTALLED_PATH });
 }
 
 export function startConnection(state: DemoState, account: string, kind: ConnectionKind, level: ConnectionLevel, createRepositories: boolean, now: number): ConnectionStart {

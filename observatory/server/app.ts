@@ -77,6 +77,8 @@ const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /** How long a GitHub connection waits for GitHub to come back, as its code (ADR 0035). */
 const GITHUB_START_MS = 60 * 60 * 1000;
+/** How old the state of the GitHub connections may be before a list of them has it read again on GitHub. */
+const GITHUB_REFRESH_MS = 5 * 60 * 1000;
 const CHART_NAME_ERROR = "Give the name of a Chart: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit.";
 
 export interface AppOptions {
@@ -1230,9 +1232,32 @@ export function createApp({
 
   // The GitHub connections (ADR 0035), as the CLI last read them on GitHub; read again there, whatever a return of GitHub
   // after an installation or a change says: it carries no state, and nothing of it is trusted.
-  api.get("/github/connections", async (c) => c.json(await readJson<GithubConnections>(["github", "connection", "list", "--json"])));
+  // Neither a webhook nor a timer: listing them, as the Inbox of a Device does, has GitHub read again behind its back when
+  // the last reading is old; the answer is the last known state, which the CLI marks as such while GitHub is unreachable.
+  let refreshedAt = -Infinity;
+  let refreshing: Promise<unknown> | null = null;
+  function refreshConnections(): Promise<GithubConnections> {
+    refreshedAt = now();
+    // One at a time, each after the one before: an older reading never overwrites a newer one.
+    const previous = refreshing ?? Promise.resolve();
+    const refresh = previous.then(() => readJson<GithubConnections>(["github", "connection", "refresh", "--json"]));
+    const settled: Promise<unknown> = refresh
+      .catch(() => {})
+      .finally(() => {
+        if (refreshing === settled) refreshing = null;
+      });
+    refreshing = settled;
+    return refresh;
+  }
 
-  api.post("/github/connections/refresh", async (c) => c.json(await readJson<GithubConnections>(["github", "connection", "refresh", "--json"])));
+  api.get("/github/connections", async (c) => {
+    const connections = await readJson<GithubConnections>(["github", "connection", "list", "--json"]);
+    // Its failure is not that of the list, which a later one tries again.
+    if (refreshing === null && now() - refreshedAt >= GITHUB_REFRESH_MS) refreshConnections().catch(() => {});
+    return c.json(connections);
+  });
+
+  api.post("/github/connections/refresh", async (c) => c.json(await refreshConnections()));
 
   // Starts to connect an account, once the password is typed again: the CLI makes the manifest of its App, and the session
   // then opens the page whose form posts it to GitHub. The state of that form never reaches the interface.

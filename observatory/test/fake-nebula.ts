@@ -364,15 +364,18 @@ export function connection(fields: Partial<GithubConnection> = {}): GithubConnec
     connected_at: "2026-11-23T12:00:01Z",
     read_at: null,
     error: null,
+    protos: [],
     install_url: "https://github.com/apps/nebula-acme-1a2b3c/installations/new",
+    manage_url: null,
     settings_url: "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c",
+    permissions_url: "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c/permissions",
     ...fields,
   };
 }
 
 /** The connection of the organization of the Protos, managed by Ansible. */
 export function organizationConnection(): GithubConnection {
-  return connection({ id: "organization", account: "my-protos", account_id: 40, managed: true, state: "active", level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, settings_url: null });
+  return connection({ id: "organization", account: "my-protos", account_id: 40, managed: true, state: "active", level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, settings_url: null, permissions_url: null });
 }
 
 /** What nebula github connection start --json prints for acme. */

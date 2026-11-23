@@ -11,10 +11,10 @@ import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
 import { pastActivity } from "./activity.ts";
 import { DEMO_OWNER, seed, seedGuests } from "./data.ts";
-import { CONNECT_PAGE, RETURN_PATH } from "../shared/github.ts";
-import { DEMO_GITHUB } from "./github.ts";
+import { CONNECT_PAGE, INSTALLED_PATH, RETURN_PATH } from "../shared/github.ts";
+import { DEMO_GITHUB, DEMO_INSTALL, installConnection } from "./github.ts";
 import { createDemoMetrics } from "./metrics.ts";
-import { readDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
+import { readDemoState, updateDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
 
 // The demo mode of the Observatory (scripts/observatory-npm.sh run demo): the real server, createApp,
 // on the demo nebula CLI and demo metrics, and the interface served by the development server of
@@ -145,6 +145,12 @@ const server = createServer((request, response) => {
   if (request.url?.startsWith(`${DEMO_GITHUB}?`)) {
     const state = new URL(request.url, "http://localhost").searchParams.get("state") ?? "";
     response.writeHead(303, { Location: `${RETURN_PATH}?code=demo&state=${encodeURIComponent(state)}` });
+    return void response.end();
+  }
+  if (request.url?.startsWith(`${DEMO_INSTALL}?`)) {
+    const id = new URL(request.url, "http://localhost").searchParams.get("id") ?? "";
+    updateDemoState(statePath, (state) => installConnection(state, id));
+    response.writeHead(303, { Location: INSTALLED_PATH });
     return void response.end();
   }
   if (request.url?.startsWith("/api/") || request.url?.startsWith(CONNECT_PAGE)) return void api(request, response);
