@@ -9343,6 +9343,19 @@
             creates: "{{ verify_pulsar_pr_dir }}"
             executable: /bin/bash
 
+        # Cloned by hand, it has no link to its repository, so no token (ADR 0035): the migration makes it, again
+        # when a verification stopped halfway left that of a repository deleted since.
+        - name: As dev, link the test Proto of the draft pull requests to its repository
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, migrate, --relink, "{{ verify_pulsar_pr_proto }}"]
+          register: verify_pulsar_pr_link
+          changed_when: true
+          # Its exit status also says what is left to migrate on the other Protos.
+          failed_when: >-
+            verify_pulsar_pr_proto not in (verify_pulsar_pr_link.stdout_lines
+            | select('match', 'Linked to their repositories on GitHub: ') | first | default('')
+            | regex_replace('^[^:]*: ', '') | split(', '))
+
         - name: As dev, read the commit of main on GitHub, before the Pulses
           ansible.builtin.shell: >-
             token="$(nebula github token)" && GH_TOKEN="$token" exec
@@ -9623,6 +9636,14 @@
           loop: "{{ verify_pulsar_pr_report_files.files }}"
           loop_control:
             label: "{{ item.path | basename }}"
+
+        # Its link and the home of its enclosure go with it; its folder too, whatever happened, below.
+        - name: As dev, delete the test Proto of the draft pull requests
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_pulsar_pr_proto }}"]
+          register: verify_pulsar_pr_proto_delete
+          changed_when: verify_pulsar_pr_proto_delete.rc == 0
+          failed_when: verify_pulsar_pr_proto_delete.rc != 0 and verify_pulsar_pr_link.rc is defined
 
         - name: Remove the test Proto of the draft pull requests
           ansible.builtin.file:
