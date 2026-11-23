@@ -628,6 +628,7 @@ FAKE_CLAUDE = """\
 import json, os, subprocess, sys, time
 call = {"args": sys.argv[1:], "prompt": "" if sys.argv[1:2] == ["plugin"] else sys.stdin.read(), "cwd": os.getcwd(),
         "project": os.environ.get("COMPOSE_PROJECT_NAME"), "gh_token": os.environ.get("GH_TOKEN"),
+        "nebula_env": {key: value for key, value in os.environ.items() if key.startswith("NEBULA_CREDENTIAL")},
         "git_config": [[os.environ.get(f"GIT_CONFIG_KEY_{index}"), os.environ.get(f"GIT_CONFIG_VALUE_{index}")]
                        for index in range(int(os.environ.get("GIT_CONFIG_COUNT", "0")))]}
 with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as calls:
@@ -868,6 +869,12 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         # The repositories each of those Apps was granted, as GitHub describes them: {app id: [...]}. Without them, any is.
         self.granted = {}
         self.down = {}
+        # What GET /installation/repositories answers for a page, in place of the list: {page: the answer}.
+        self.pages = {}
+        # How far the clock of GitHub, in the header Date of its answers, is ahead of that of the server, in seconds.
+        self.clock = 0
+        # The status GitHub answers to a token limited to some ids.
+        self.refuse_ids = None
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
     @property
@@ -889,6 +896,9 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def date_time_string(self, timestamp=None):
+        return super().date_time_string((time.time() if timestamp is None else timestamp) + self.server.clock)
 
     def app_id(self):
         """The App whose JWT came with the request; None without one."""
@@ -952,14 +962,18 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         # Whatever the case of the name, as GitHub does.
         named = [repository for repository in self.server.repositories
                  if f"/repos/{ORG}/{repository['name']}".lower() == path.lower()]
-        if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
-            self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}, "repository_selection": "all",
+        page = int(parameters.get("page", 1))
+        if path == "/installation/repositories" and page in self.server.pages:
+            self.answer(200, self.server.pages[page])
+        elif self.path == f"/orgs/{ORG}/installation" and self.server.installed:
+            self.answer(200, {"id": INSTALLATION_ID, "account": self.server.accounts.get(ORG, {"login": ORG}),
+                              "repository_selection": "all",
                               "permissions": self.server.permissions})
         elif path == "/installation/repositories" and (self.headers.get("Authorization") or "")[7:] in self.server.scoped:
             listed = self.server.scoped[self.headers["Authorization"][7:]]
             self.answer(200, {"total_count": len(listed), "repositories": listed})
         elif path == "/installation/repositories":
-            size, page = int(parameters.get("per_page", 30)), int(parameters.get("page", 1))
+            size = int(parameters.get("per_page", 30))
             self.answer(200, {"total_count": len(self.server.repositories),
                               "repositories": self.server.repositories[(page - 1) * size:page * size]})
         elif self.server.fails:
@@ -979,6 +993,9 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/app-manifests/"):
             converted = self.server.codes.pop(self.path.split("/")[2], 404)
             self.answer(*(converted, {"message": "Not Found"}) if isinstance(converted, int) else (201, converted))
+            return
+        if self.server.refuse_ids and body.get("repository_ids"):
+            self.answer(self.server.refuse_ids, {"message": "Out of order"})
             return
         installation = next((installation for installation in self.server.apps.get(self.app_id(), [])
                              if self.path == f"/app/installations/{installation['id']}/access_tokens"), None)
@@ -2699,6 +2716,93 @@ class NebulaCliTest(unittest.TestCase):
         self.github.fails = None
         self.assertEqual(self.migrate().returncode, 0)
         self.assertEqual(list(self.links()), ["shop"])
+
+    def test_migrate_never_links_a_repository_of_nebula_itself(self):
+        config = pathlib.Path(self.env["NEBULA_CONFIG"])
+        with config.open("a") as settings:
+            settings.write(f"forbidden_repositories = {ORG}/forge, {ORG}/config\n")
+        self.add_migrated("forge", f"https://github.com/{ORG}/forge.git", 41)
+        for run in (self.migrate, lambda: self.migrate_relink("forge")):
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"  forge: {ORG}/forge is never the repository of a Proto", result.stdout)
+            self.assertEqual(self.links(), {})
+        # A link of before goes when asked.
+        self.link("forge", number=41)
+        self.assertEqual(self.migrate_relink("forge").returncode, 0)
+        self.assertEqual(self.links(), {})
+
+    # A Proto found local is recorded so by the platform: its enclosure writes its folder, and the origin with it.
+
+    def set_origin(self, name, origin):
+        self.env["FAKE_GIT_REMOTES"] = f"{name}={origin}"
+
+    def local(self):
+        return json.loads(self.links_file.read_text()).get("local", [])
+
+    def test_migrate_never_links_a_proto_created_local_whatever_its_origin_becomes(self):
+        self.assertEqual(self.nebula("proto", "create", "--local", "shop").returncode, 0)
+        self.assertEqual(self.local(), ["shop"])
+        self.github.repositories.append({"id": 41, "name": "shop", "owner": {"login": ORG}})
+        self.set_origin("shop", f"https://github.com/{ORG}/shop.git")
+        before = self.links_file.read_text()
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.links(), self.links_file.read_text()), ({}, before))
+        self.assertIn("  shop: it is recorded as local", result.stdout)
+        self.assertIn("nebula proto migrate --relink shop", result.stdout)
+        self.assertEqual(self.github.requests, [])
+        self.assertEqual(self.nebula("github", "token", "shop").stdout, "")
+        # Its owner alone decides.
+        result = self.migrate_relink("shop")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((list(self.links()), self.local()), (["shop"], []))
+
+    def test_migrate_records_the_protos_it_finds_local(self):
+        self.add_migrated("shop")
+        self.add_migrated("gitea", "https://git.example.com/me/gitea.git")
+        self.add_migrated("elsewhere", "https://github.com/someone/elsewhere.git")
+        # Links of before, without the list of the local Protos.
+        self.add_proto("blog")
+        self.link("blog")
+        links = self.links()
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual((self.local(), self.links()), (["elsewhere", "gitea", "shop"], links))
+        before = self.links_file.stat().st_mtime_ns
+        for number, name in enumerate(("shop", "gitea", "elsewhere"), 41):
+            self.github.repositories.append({"id": number, "name": name, "owner": {"login": ORG}})
+            self.set_origin(name, f"https://github.com/{ORG}/{name}.git")
+            self.assertEqual(self.migrate().returncode, 0)
+            self.assertEqual(self.links(), links)
+        self.assertEqual(self.links_file.stat().st_mtime_ns, before)
+
+    def test_a_proto_unlinked_when_asked_is_local(self):
+        self.add_proto("shop")
+        self.link("shop")
+        self.assertEqual(self.migrate_relink("shop").returncode, 0)
+        self.set_origin("shop", f"https://github.com/{ORG}/shop.git")
+        self.github.repositories.append({"id": 41, "name": "shop", "owner": {"login": ORG}})
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual((self.links(), self.local()), ({}, ["shop"]))
+
+    def test_a_proto_waiting_for_its_repository_is_not_local(self):
+        self.add_migrated("shop", f"https://github.com/{ORG}/shop.git")
+        self.assertEqual(self.migrate().returncode, 0)
+        self.github.repositories.append({"id": 41, "name": "shop", "owner": {"login": ORG}})
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertEqual(list(self.links()), ["shop"])
+
+    def test_the_record_of_a_local_proto_goes_with_it(self):
+        self.assertEqual(self.nebula("proto", "create", "--local", "shop").returncode, 0)
+        self.link("blog")
+        self.links_file.write_text(json.dumps({**json.loads(self.links_file.read_text()), "local": ["shop"]}))
+        result = self.nebula("proto", "delete", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((list(self.links()), self.local()), (["blog"], []))
+        # Of one that was removed by hand, a new Proto of GitHub inherits nothing.
+        self.links_file.write_text(json.dumps({"links": {}, "local": ["demo"]}))
+        self.assertEqual(self.nebula("proto", "create", "demo").returncode, 0)
+        self.assertEqual((list(self.links()), self.local()), (["demo"], []))
 
     def test_migrate_reports_links_it_cannot_read_and_keeps_them(self):
         self.add_migrated("shop", f"https://github.com/{ORG}/shop.git", 41)

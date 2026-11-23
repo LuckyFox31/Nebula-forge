@@ -95,6 +95,25 @@ class NebulaConnectedCreateTest(unittest.TestCase):
         (self.connection_keys / f"{ACME}.pem").unlink()
         self.assertEqual((self.accounts(), self.refusals()["acme"]), ([ORG], "unavailable"))
 
+    def test_the_nursery_learns_nothing_of_an_account_it_may_not_use(self):
+        self.read(ACME, permissions=connected_tests.CONTRIBUTE)
+        says = set()
+        for account in ("acme", "octocat", "stranger"):
+            self.installation()["permissions"] = connected_tests.CONTRIBUTE
+            result = self.create("shop", f"--account={account}", "--origin=nursery")
+            self.assert_not_created(result)
+            says.add(result.stderr.replace(account, "X"))
+        # As last read, it may be used; as GitHub says now, it may not.
+        self.read(ACME, permissions=CREATOR)
+        result = self.create("shop", "--account=acme", "--origin=nursery")
+        self.assert_not_created(result)
+        says.add(result.stderr.replace("acme", "X"))
+        self.assertEqual(len(says), 1, says)
+        self.assertIn("nebula proto accounts", says.pop())
+        # The owner is told why.
+        self.assert_not_created(self.create("shop", "--account=acme"), "Administration")
+        self.assert_not_created(self.create("shop", "--account=octocat"), "in an organization only")
+
     def refusals(self):
         result = self.nebula("github", "connection", "list", "--json")
         return {entry["account"]: entry["creation_refusal"] for entry in json.loads(result.stdout)["connections"]}

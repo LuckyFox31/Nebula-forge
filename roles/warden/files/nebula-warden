@@ -1516,7 +1516,7 @@ def nursery_command(_, arguments):
         return ["proto", "list", *(["--json", "--without-github"] if asked.json else [])], None, None, None, None
     if asked.action == "accounts":
         return ["proto", "accounts"], None, None, None, None
-    options = ["--local"] if asked.local else [f"--account={asked.account}"] if asked.account is not None else []
+    options = ["--local"] if asked.local else [f"--account={asked.account}", f"--origin={NURSERY_ROLE}"] if asked.account is not None else []
     return ["proto", "create", *options, "--", asked.name], "create", asked.name, None, None
 
 
@@ -1662,8 +1662,7 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
     def github_token(self):
         """The token of the GitHub App limited to the repository of the Proto of this socket, as the CLI makes it:
         kept until a few minutes before it ends, while the Proto keeps the same link and its connection does not
-        change. Its status, output and errors, as
-        those of a command."""
+        change. Its status, output and errors, as those of a command."""
         with self.token_lock:
             source = self.source()
             # Without a link, the CLI refuses: nothing kept is given.

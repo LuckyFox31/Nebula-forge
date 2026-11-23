@@ -335,6 +335,24 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.assert_refused(self.complete("fedcba987654"), "already connected", "second")
         self.assertEqual(self.keys(), [f"{number}.pem"])
 
+    def test_refuses_the_organization_of_the_protos_by_its_id_once_read(self):
+        self.refresh()
+        # Renamed on GitHub: the settings keep its former name.
+        self.github.accounts["renamed"] = {"id": 40, "login": "renamed", "type": "Organization"}
+        self.assert_refused(self.start("renamed"), "renamed is the organization of the Protos")
+        # Never read without an id of its account, its known one stays.
+        self.github.accounts[ORG] = {"login": ORG}
+        self.refresh()
+        self.assert_refused(self.start("renamed"), "renamed is the organization of the Protos")
+
+    def test_a_start_made_before_the_organization_was_read_does_not_connect_it(self):
+        self.github.accounts["renamed"] = {"id": 40, "login": "renamed", "type": "Organization"}
+        number = self.started("renamed")["id"]
+        self.refresh()
+        self.github.codes[CODE] = self.converted("renamed")
+        self.assert_refused(self.complete(number), "renamed is the organization of the Protos", "delete it there")
+        self.assertEqual(list(self.listed()), ["organization"])
+
     def test_a_new_start_replaces_the_one_before(self):
         first = self.started()["id"]
         second = self.started()["id"]
@@ -459,6 +477,27 @@ class NebulaConnectionsTest(unittest.TestCase):
                                 text=True, cwd=self.root, env={**self.env, "NEBULA_CONFIG": str(config)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("active (as last read: GitHub does not answer", result.stdout)
+
+    def test_a_key_refused_for_the_clock_of_the_server_is_no_loss(self):
+        number = self.connect()["id"]
+        self.install()
+        before = self.refresh()[number]
+        installations = self.github.apps.pop(APP)
+        self.github.down[f"/orgs/{ORG}/installation"] = 401
+        for seconds in (600, -600):
+            with self.subTest(seconds=seconds):
+                self.github.clock = seconds
+                entries = self.refresh()
+                self.assertEqual({**entries[number], "error": None}, before)
+                for entry in (entries[number], entries["organization"]):
+                    self.assertIn("the clock of this server", entry["error"])
+                self.assertEqual(entries["organization"]["state"], "active")
+        # A clock that tells the same time: the key is refused.
+        for seconds in (30, 0):
+            self.github.clock = seconds
+            entries = self.refresh()
+            self.assertEqual((entries[number]["state"], entries["organization"]["state"]), ("needs-key", "needs-key"))
+        self.github.apps[APP] = installations
 
     def test_the_last_state_stays_marked_until_github_is_read_again(self):
         number = self.connect()["id"]
@@ -1031,9 +1070,19 @@ class NebulaConnectionsTest(unittest.TestCase):
         listed = json.loads(self.nebula("skill", "list", "--json", "--check", "--global").stdout)
         self.assertIn("does not reach acme/private", listed["skills"][0]["latest_error"])
 
-    def test_public_repositories_and_those_of_the_organization_are_read_as_before(self):
+    def test_a_skill_of_the_organization_is_read_with_a_token_of_its_repository_alone(self):
+        self.github.repositories = [{"name": "skills"}]
+        self.remote(f"{ORG}/skills")
+        self.assertEqual(self.nebula("skill", "add", "--global", "--skill=tdd", "--", f"{ORG}/skills").returncode, 0)
+        listed = json.loads(self.nebula("skill", "list", "--json", "--check", "--global").stdout)
+        self.assertIsNone(listed["skills"][0]["latest_error"])
+        self.assertTrue(all(token.startswith("ghs_skills_") for token, _ in self.gh_tokens()), self.gh_tokens())
+        self.assertEqual({json.dumps(body) for body in self.github.token_requests()},
+                         {json.dumps({"repositories": ["skills"], "permissions": {"contents": "read"}})})
+
+    def test_public_repositories_are_read_as_before(self):
         self.connect_with()
-        for repository in ("octocat/public", "acme/public", f"{ORG}/skills"):
+        for repository in ("octocat/public", "acme/public", f"{ORG}/public"):
             with self.subTest(repository=repository):
                 self.remote(repository)
                 self.assertEqual(self.nebula("skill", "inspect", repository).returncode, 0)
@@ -1043,14 +1092,21 @@ class NebulaConnectionsTest(unittest.TestCase):
         (self.home / ".config/nebula/connections.json").write_text("{")
         self.assertEqual(self.nebula("skill", "inspect", "octocat/public").returncode, 0)
 
-    def plugin_git(self):
-        """The environment of git in claude plugin, which runs nothing else."""
-        plugin = self.nebula("config", "plugin", "marketplace", "add", "--global", "--", "acme/tools",
-                             FAKE_CLAUDE_MARKETPLACES=json.dumps({"acme/tools": {"name": "acme", "plugins": {}}}))
+    CATALOG = {"acme/market": {"name": "market", "plugins": {"lint": {"description": "Lints", "version": "1"}}},
+               "octocat/market": {"name": "octomarket", "plugins": {"lint": {"description": "Lints", "version": "1"}}},
+               f"{ORG}/market": {"name": "orgmarket", "plugins": {}}, "acme/tools": {"name": "acme", "plugins": {}}}
+
+    def plugin(self, *arguments, **env):
+        return self.nebula("config", "plugin", *arguments, FAKE_CLAUDE_MARKETPLACES=json.dumps(self.CATALOG), **env)
+
+    def plugin_git(self, *arguments, marketplace="acme/tools"):
+        """The environment of git in claude plugin, by default that of the addition of a marketplace."""
+        plugin = self.plugin(*(arguments or ("marketplace", "add", "--global", "--", marketplace)))
         self.assertEqual(plugin.returncode, 0, plugin.stderr)
         call = json.loads(self.claude_calls.read_text().splitlines()[-1])
         self.assertIsNone(call["gh_token"])
-        environment = {**self.env, "GIT_CONFIG_COUNT": str(len(call["git_config"])), "GIT_TERMINAL_PROMPT": "0"}
+        environment = {**self.env, **call["nebula_env"], "GIT_CONFIG_COUNT": str(len(call["git_config"])),
+                       "GIT_TERMINAL_PROMPT": "0"}
         for index, (key, value) in enumerate(call["git_config"]):
             environment |= {f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value}
         return environment
@@ -1060,16 +1116,28 @@ class NebulaConnectionsTest(unittest.TestCase):
         return subprocess.run(["git", "credential", "fill"], capture_output=True, text=True, env=environment,
                               cwd=self.root, input=f"protocol={protocol}\nhost={host}\npath={path}\n\n")
 
-    def test_one_claude_plugin_gets_a_token_of_each_repository_of_each_account(self):
-        self.connect_with("market")
-        self.connect_with("plugin", account="octocat", app=APP + 1)
-        self.github.repositories = [{"name": "tools"}]
-        environment = self.plugin_git()
-        # Listing, adding: no token without git asking for one.
-        self.assertEqual(self.github.token_requests(), [])
-        for path, token, name in (("acme/market.git", "ghs_acme_market", "market"),
-                                  ("octocat/plugin", "ghs_octocat_plugin", "plugin"),
-                                  (f"{ORG}/tools.git/info/lfs", "ghs_tools_1", "tools")):
+    def assert_no_credential(self, environment, *paths, says):
+        before = len(self.github.token_requests())
+        for path in paths:
+            with self.subTest(path=path):
+                result = self.fill(environment, path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("password=ghs", result.stdout)
+                self.assertIn(says, result.stderr)
+        self.assertEqual(len(self.github.token_requests()), before)
+
+    def test_one_claude_plugin_gets_a_token_of_each_repository_of_the_account_of_its_marketplace(self):
+        self.connect_with("market", "plugin")
+        self.connect_with("market", "plugin", account="octocat", app=APP + 1)
+        self.github.repositories = [{"name": "market"}, {"name": "tools"}]
+        for marketplace, path, token, name in (("acme/market", "acme/market.git", "ghs_acme_market", "market"),
+                                               ("acme/market", "ACME/plugin", "ghs_acme_plugin", "plugin"),
+                                               ("octocat/market", "octocat/plugin", "ghs_octocat_plugin", "plugin"),
+                                               (f"{ORG}/market", f"{ORG}/tools.git/info/lfs", "ghs_tools_1", "tools")):
+            before = len(self.github.token_requests())
+            environment = self.plugin_git(marketplace=marketplace)
+            # No token without git asking for one.
+            self.assertEqual(len(self.github.token_requests()), before)
             with self.subTest(path=path):
                 result = self.fill(environment, path)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -1077,11 +1145,76 @@ class NebulaConnectionsTest(unittest.TestCase):
                 self.assertEqual(self.github.token_requests()[-1],
                                  {"repositories": [name], "permissions": {"contents": "read"}})
 
+    def test_a_marketplace_gets_no_token_of_another_account(self):
+        # Its plugins, or a submodule: the catalog is written by whoever pushes to it.
+        self.connect_with("market")
+        self.connect_with("secret", account="octocat", app=APP + 1)
+        self.github.repositories = [{"name": "tools"}]
+        self.assert_no_credential(self.plugin_git(marketplace="acme/market"), "octocat/secret", f"{ORG}/tools", "stranger/x",
+                                  says="is not of acme, the account of the marketplace")
+        self.assert_no_credential(self.plugin_git(marketplace=f"{ORG}/market"), "acme/market",
+                                  says=f"is not of {ORG}, the account of the marketplace")
+        # A public marketplace: of its own account, which is not connected.
+        self.CATALOG = {**self.CATALOG, "stranger/market": {"name": "stranger", "plugins": {}}}
+        self.assert_no_credential(self.plugin_git(marketplace="stranger/market"), "acme/market", f"{ORG}/tools",
+                                  says="is not of stranger")
+
+    def test_a_plugin_of_a_marketplace_the_owner_added_is_read_in_its_account(self):
+        self.connect_with("market", "plugin")
+        for level in (("--global",), ("--proto", "shop")):
+            with self.subTest(level=level):
+                (self.protos / "shop").mkdir(parents=True, exist_ok=True)
+                self.assertEqual(self.plugin("marketplace", "add", *level, "--", "acme/market").returncode, 0)
+                for action in ("install", "update"):
+                    environment = self.plugin_git(action, *level, "--", "lint@market")
+                    self.assertIn("password=ghs_acme_plugin", self.fill(environment, "acme/plugin").stdout)
+                    self.assert_no_credential(environment, f"{ORG}/tools", says="is not of acme")
+                # Nothing to read on GitHub for the others.
+                environment = self.plugin_git("disable", *level, "--", "lint@market")
+                self.assert_no_credential(environment, "acme/plugin", says="only while its owner adds a marketplace")
+                self.assertEqual(self.plugin("marketplace", "remove", *level, "--", "market").returncode, 0)
+                self.assertNotIn("acme/market", self.skills_state.read_text() if self.skills_state.exists() else "")
+
+    def test_a_listing_gets_no_token(self):
+        self.connect_with("market")
+        self.assertEqual(self.plugin("marketplace", "add", "--global", "--", "acme/market").returncode, 0)
+        self.assert_no_credential(self.plugin_git("show", "--global"), "acme/market",
+                                  says="only while its owner adds a marketplace")
+
+    def test_a_marketplace_a_session_declared_gets_no_token(self):
+        self.connect_with("market", "secret")
+        shop = self.protos / "shop"
+        (shop / ".claude").mkdir(parents=True)
+        # As Claude Code knows it once its session declared it, and the owner never did.
+        declared = {"market": {"source": {"source": "github", "repo": "acme/market"}}}
+        (shop / ".claude/settings.json").write_text(json.dumps({"extraKnownMarketplaces": declared}))
+        state = self.home / ".claude/plugins/fake-state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"installed": [], "marketplaces": {
+            "market": {"repo": "acme/market", "installLocation": str(self.root / "market")}}}))
+        environment = self.plugin_git("install", "--proto", "shop", "--", "lint@market")
+        self.assert_no_credential(environment, "acme/secret", "acme/market", says="the marketplace market was not added by nebula")
+        self.assertEqual(self.plugin("uninstall", "--proto", "shop", "--", "lint@market").returncode, 0)
+        # Added by the owner, then declared elsewhere by the session.
+        self.assertEqual(self.plugin("marketplace", "add", "--proto", "shop", "--", "acme/market").returncode, 0)
+        declared["market"]["source"]["repo"] = "acme/secret"
+        (shop / ".claude/settings.json").write_text(json.dumps({"extraKnownMarketplaces": declared}))
+        environment = self.plugin_git("install", "--proto", "shop", "--", "lint@market")
+        self.assert_no_credential(environment, "acme/secret", says="is not the one nebula added")
+
+    def test_the_marketplaces_of_a_proto_are_forgotten_with_it(self):
+        self.connect_with("market")
+        for _ in range(2):
+            self.assertEqual(self.nebula("proto", "create", "--local", "shop").returncode, 0)
+            self.assertEqual(self.plugin("marketplace", "add", "--proto", "shop", "--", "acme/market").returncode, 0)
+            self.assertIn("acme/market", self.skills_state.read_text())
+            self.assertEqual(self.nebula("proto", "delete", "shop").returncode, 0)
+            self.assertNotIn("acme/market", self.skills_state.read_text())
+
     def test_the_helper_of_claude_plugin_gives_no_token_out_of_a_granted_repository(self):
         self.connect_with("market")
         environment = self.plugin_git()
-        for path, says in (("acme/secret.git", "does not reach acme/secret"), ("stranger/x", "no account connected"),
-                           (f"{ORG}/nope", f"does not reach {ORG}/nope"), ("acme", "names no repository"),
+        for path, says in (("acme/secret.git", "does not reach acme/secret"), ("acme", "names no repository"),
                            ("", "names no repository"), ("acme/..", "names no repository")):
             with self.subTest(path=path):
                 result = self.fill(environment, path)
