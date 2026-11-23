@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { RouterLink } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
 import { Building2, ExternalLink, KeyRound, Plus, RefreshCw, TriangleAlert, Unplug, UserRound } from "@lucide/vue";
 import { type GithubConnection, isInstalled, type LostAccount, opensEveryRepository, sortedPermissions } from "../../../shared/github";
 import ConnectAccountDialog from "@/components/github/ConnectAccountDialog.vue";
@@ -26,6 +26,23 @@ const disconnecting = ref<GithubConnection | null>(null);
 const reconnecting = ref<LostAccount | null>(null);
 
 onMounted(() => void github.open());
+
+// The Inbox and the page of a Proto lead to one connection: shown once it is listed.
+const route = useRoute();
+const asked = route.hash.slice(1);
+const showAsked = async () => {
+  if (!asked || (github.connections === null && !github.error)) return false;
+  await nextTick();
+  (document.getElementById(asked) ?? document.getElementById("account-github"))?.scrollIntoView({ block: "center" });
+  return true;
+};
+onMounted(async () => {
+  if (await showAsked()) return;
+  const stop = watch(
+    () => [github.connections, github.error],
+    async () => (await showAsked()) && stop(),
+  );
+});
 
 /** What a connection is: its kind, and until GitHub tells its permissions, what was chosen for it. */
 function description(connection: GithubConnection): string {
@@ -64,7 +81,7 @@ function hint(connection: GithubConnection): string | null {
     <p v-if="github.error" role="alert" class="m-0 text-sm break-words text-bad">{{ github.error }}</p>
     <Skeleton v-if="github.connections === null && !github.error" class="h-16" :aria-label="t('github.loading')" />
     <RowList v-else-if="github.connections">
-      <ListRow v-for="connection in github.connections" :key="connection.id">
+      <ListRow v-for="connection in github.connections" :id="`github-${connection.id}`" :key="connection.id">
         <template #icon><component :is="connection.kind === 'user' ? UserRound : Building2" /></template>
         <span class="flex flex-wrap items-center gap-2">
           <b class="break-all">{{ connection.account }}</b>
@@ -128,7 +145,7 @@ function hint(connection: GithubConnection): string | null {
           </Button>
         </template>
       </ListRow>
-      <ListRow v-for="gone in github.disconnected" :key="gone.id">
+      <ListRow v-for="gone in github.disconnected" :id="`github-${gone.id}`" :key="gone.id">
         <template #icon><component :is="gone.kind === 'user' ? UserRound : Building2" /></template>
         <span class="flex flex-wrap items-center gap-2">
           <b class="break-all">{{ gone.account }}</b>

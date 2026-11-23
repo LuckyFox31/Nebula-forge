@@ -1,6 +1,7 @@
 import { type ConnectionKind, type ConnectionLevel, type ConnectionStart, type CreatedProto, type CreationRefusal, type DisconnectedAccount, type Disconnection, type GithubConnection, type GithubConnections, INSTALLED_PATH, isInstalled, NOT_UNINSTALLED_STATUS } from "../shared/github.ts";
+import type { GithubLoss, ProtoGithubAccess } from "../shared/protos.ts";
 import { DemoError } from "./errors.ts";
-import type { DemoState } from "./state.ts";
+import type { DemoProto, DemoState } from "./state.ts";
 
 // The GitHub connections of the demo mode (ADR 0035): what nebula github connection does, GitHub being faked by the demo
 // server itself, which "creates" the App at DEMO_GITHUB and comes back.
@@ -118,11 +119,29 @@ export function reconnectAccount(state: DemoState, id: string, level: Connection
 }
 
 export function listConnections(state: DemoState): GithubConnections {
-  const ownedBy = (account: string) => state.protos.filter((proto) => proto.github?.startsWith(`https://github.com/${account}/`)).map((proto) => proto.name);
+  const ownedBy = ({ id, account }: GithubConnection) =>
+    state.protos.filter((proto) => proto.github_access?.connection === id || proto.github?.startsWith(`https://github.com/${account}/`)).map((proto) => proto.name);
   return {
-    connections: connections(state).map((each) => ({ ...each, creation_refusal: creationRefusal(each), protos: ownedBy(each.account) })),
+    connections: connections(state).map((each) => ({ ...each, creation_refusal: creationRefusal(each), protos: ownedBy(each) })),
     disconnected: disconnected(state).filter((each) => each.protos.length > 0),
   };
+}
+
+const LOSSES: Partial<Record<NonNullable<GithubConnection["state"]>, [GithubLoss, string]>> = {
+  "needs-key": ["needs-key", "nebula has no key of the GitHub App of {account} that GitHub accepts: the account must be reconnected"],
+  missing: ["missing", "the GitHub App of {account} is no longer installed on it"],
+  "pending-install": ["missing", "the GitHub App of {account} is no longer installed on it"],
+  suspended: ["suspended", "the GitHub App of {account} is suspended on GitHub"],
+};
+
+/** The access of a Proto to its repository: that of its connection when it is lost, else its own. */
+export function githubAccess(state: DemoState, { github_access: access }: DemoProto): ProtoGithubAccess | null {
+  if (!access) return null;
+  const lost = ([cause, reason]: [GithubLoss, string]): ProtoGithubAccess => ({ ...access, state: "lost", cause, reason: reason.replace("{account}", access.account!), since: null });
+  if (disconnected(state).some((each) => each.id === access.connection)) return lost(["disconnected", "{account} is disconnected: the account must be connected again"]);
+  const found = connections(state).find((each) => each.id === access.connection);
+  const loss = found?.state && LOSSES[found.state];
+  return loss ? lost(loss) : access;
 }
 
 /** Why no Proto can be created in an account, as the real CLI tells. */
@@ -144,6 +163,9 @@ export function createInAccount(state: DemoState, proto: string, account: string
   const repository = `${account}/${proto}`;
   create(repository);
   const access_error = found.repository_selection === "all" ? null : `${proto} is created, but the GitHub App of ${account} does not reach its repository ${repository}: grant it on GitHub. Until then, ${proto} cannot push to it nor pull from it`;
+  const made = state.protos.find((each) => each.name === proto)!;
+  const cause = access_error ? "repository" : null;
+  made.github_access = { connection: found.id, account, repository, state: cause ? "lost" : "active", cause, reason: access_error, since: cause && new Date().toISOString(), read_at: found.read_at, error: null, origin_outdated: false };
   return { proto, account, repository, access_error };
 }
 

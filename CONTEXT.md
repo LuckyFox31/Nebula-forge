@@ -23,7 +23,7 @@ Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la 
 _À éviter_ : historique, logs, journal d'audit
 
 **Inbox** :
-Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
+Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, une GitHub Connection à reconnecter, ou suspendue ou retirée alors qu'un Proto en dépend, un Proto qui a perdu l'accès à son propre dépôt, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
 _À éviter_ : Needs you, notifications, alertes, tâches
 
 **Eyepiece** (oculaire) :

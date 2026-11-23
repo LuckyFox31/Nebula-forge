@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Guest } from "../shared/guests.ts";
-import type { Proto, ProtoMemory } from "../shared/protos.ts";
+import type { GithubConnection } from "../shared/github.ts";
+import type { GithubLoss, Proto, ProtoMemory } from "../shared/protos.ts";
 import type { PulsarsOverview, PulseStatus, PulseSummary, RecentPulsar } from "../shared/pulsars.ts";
 import type { Sample, ServerMetrics } from "../shared/metrics.ts";
 import { failureStreak, nextPulse, pausedPulses, readHeadline, readInbox, readSky, SKY_STATES, type SkySnapshot, type SkyState } from "../src/lib/sky.ts";
@@ -79,7 +80,25 @@ function pulsars(list: RecentPulsar[], paused = false): PulsarsOverview {
 }
 
 function snapshot(fields: Partial<SkySnapshot> = {}): SkySnapshot {
-  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], ...fields };
+  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], connections: [], ...fields };
+}
+
+function connection(id: string, fields: Partial<GithubConnection> = {}): GithubConnection {
+  return {
+    id, account: `${id}-account`, account_id: 1, kind: "organization", managed: false, state: "active", level: "contribute", create_repositories: false, creation_refusal: null,
+    app: { id: 7, slug: "nebula" }, permissions: { contents: "write", metadata: "read" }, repository_selection: "selected", connected_at: null, read_at: "2026-10-24T21:40:00Z",
+    error: null, protos: [], install_url: null, manage_url: `https://github.com/${id}`, settings_url: null, permissions_url: null, delete_url: null,
+    ...fields,
+  };
+}
+
+function linked(name: string, connection: string, cause: GithubLoss | null, fields: Partial<NonNullable<Proto["github_access"]>> = {}): Proto {
+  return proto(name, {
+    github_access: {
+      connection, account: `${connection}-account`, repository: `${connection}/${name}`, state: cause ? "lost" : "active", cause, reason: null,
+      since: null, read_at: null, error: null, origin_outdated: false, ...fields,
+    },
+  });
 }
 
 const kinds = (shot: SkySnapshot) => readInbox(shot).map((item) => item.id);
@@ -87,7 +106,7 @@ const kinds = (shot: SkySnapshot) => readInbox(shot).map((item) => item.id);
 describe("Inbox", () => {
   it("is empty when nothing waits, and while nothing is read yet", () => {
     expect(readInbox(snapshot({ protos: [proto("shop")] }))).toEqual([]);
-    expect(readInbox(snapshot({ protos: null, pulsars: null, guests: null }))).toEqual([]);
+    expect(readInbox(snapshot({ protos: null, pulsars: null, guests: null, connections: null }))).toEqual([]);
     expect(readSky(snapshot()).inbox).toEqual([]);
   });
 
@@ -150,6 +169,68 @@ describe("Inbox", () => {
     expect(readInbox(snapshot({ guests }))).toEqual([{ kind: "guest-lost", id: "guest-lost:carol@friends.example", since: Date.parse(ended.expiresAt!), guest: ended }]);
   });
 
+  it("lists a connection to connect again, and one out of reach on which a Proto depends, once for all its Protos", () => {
+    const shot = snapshot({
+      connections: [
+        connection("restored", { state: "needs-key" }),
+        connection("acme", { state: "suspended", protos: ["atlas", "blog"] }),
+        connection("idle", { state: "suspended" }),
+        connection("removed", { state: "missing", protos: ["notes"] }),
+        connection("unused", { state: "missing" }),
+        connection("again", { state: "pending-install", permissions: null, protos: ["shop"] }),
+        connection("new", { state: "pending-install", permissions: null }),
+        connection("blind", { permissions: { metadata: "read" }, protos: ["sketch"] }),
+        connection("fine", { protos: ["first-light"] }),
+      ],
+      protos: [linked("atlas", "acme", "suspended"), linked("blog", "acme", "suspended"), linked("notes", "removed", "missing"), linked("shop", "again", "missing"), linked("sketch", "blind", "permissions"), linked("first-light", "fine", null)],
+    });
+    expect(readInbox(shot).map((item) => item.kind === "github-connection" && [item.connection, item.cause, item.protos])).toEqual([
+      ["acme", "suspended", ["atlas", "blog"]],
+      ["again", "missing", ["shop"]],
+      ["blind", "permissions", ["sketch"]],
+      ["removed", "missing", ["notes"]],
+      ["restored", "needs-key", []],
+    ]);
+  });
+
+  it("lists a connection Nebula no longer knows, from its Protos, and never twice what its connection says", () => {
+    const shot = snapshot({
+      connections: [connection("acme", { state: "suspended", protos: ["shop"] })],
+      // The loss of a repository, or of a connection, read before that of the connection.
+      protos: [linked("atlas", "ghost", "unknown-connection", { account: null }), linked("blog", "ghost", "unknown-connection", { account: null }), linked("shop", "acme", "repository"), linked("notes", "acme", "unknown-connection")],
+    });
+    expect(readInbox(shot)).toMatchObject([
+      { id: "github-connection:acme", protos: ["shop"] },
+      { id: "github-connection:ghost", account: "ghost", protos: ["atlas", "blog"] },
+    ]);
+  });
+
+  it("lists a Proto that lost its own repository, with where to grant it again", () => {
+    const since = "2026-10-24T18:00:00Z";
+    const shot = snapshot({
+      connections: [connection("acme", { protos: ["atlas", "blog", "shop"] })],
+      protos: [linked("atlas", "acme", "repository", { since }), linked("blog", "acme", "transferred"), linked("shop", "acme", "forbidden")],
+    });
+    expect(readInbox(shot)).toEqual([
+      { kind: "github-repository", id: "github-repository:atlas", since: Date.parse(since), proto: "atlas", account: "acme-account", cause: "repository", manageUrl: "https://github.com/acme" },
+      { kind: "github-repository", id: "github-repository:blog", since: null, proto: "blog", account: "acme-account", cause: "transferred", manageUrl: null },
+      { kind: "github-repository", id: "github-repository:shop", since: null, proto: "shop", account: "acme-account", cause: "forbidden", manageUrl: null },
+    ]);
+    // Granted again.
+    expect(readInbox({ ...shot, protos: [linked("atlas", "acme", null)] })).toEqual([]);
+  });
+
+  it("lists nothing of an outage of GitHub, of an account the owner disconnected, nor of a renamed repository", () => {
+    const error = "GitHub does not answer: timed out";
+    const shot = snapshot({
+      connections: [connection("acme", { protos: ["atlas"], error }), connection("organization", { managed: true, state: null, permissions: null, protos: ["blog"], error })],
+      protos: [linked("atlas", "acme", null, { error }), linked("blog", "organization", null, { state: null, error }), linked("notes", "gone", "disconnected"), linked("shop", "acme", null, { origin_outdated: true })],
+    });
+    expect(readInbox(shot)).toEqual([]);
+    // A loss known before the outage stays, and says it is the last known state.
+    expect(readInbox({ ...shot, connections: [connection("acme", { state: "suspended", protos: ["atlas"], error })] })).toMatchObject([{ cause: "suspended", error }]);
+  });
+
   it("sorts from the most serious kind to the least, then the fuller Proto, then the oldest", () => {
     const shot = snapshot({
       protos: [
@@ -163,13 +244,17 @@ describe("Inbox", () => {
       ],
       pulsars: pulsars([pulsar([pulse("failure", 5), pulse("failure", 65), pulse("failure", 125)])]),
       guests: [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }],
+      connections: [connection("acme", { state: "needs-key" }), connection("fine")],
     });
+    shot.protos!.push(linked("sketch", "fine", "repository"));
     expect(kinds(shot)).toEqual([
       "memory-killed:atlas",
       "privilege-request:shop",
       "privilege-request:atlas",
       "memory-near:notes",
       "memory-near:blog",
+      "github-connection:acme",
+      "github-repository:sketch",
       "pulsar-failing:atlas.health",
       "guest-lost:carol@friends.example",
     ]);

@@ -85,7 +85,7 @@ async function create() {
     <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
       <div v-if="outOfReach" class="grid min-w-0 gap-4">
         <DialogHeader>
-          <DialogTitle class="px-6 sm:pl-0">{{ t("newProto.outOfReach", { proto: outOfReach.proto }) }}</DialogTitle>
+          <DialogTitle class="px-6 wrap-anywhere sm:pl-0">{{ t("newProto.outOfReach", { proto: outOfReach.proto }) }}</DialogTitle>
           <DialogDescription>{{ t("newProto.outOfReachHint") }}</DialogDescription>
         </DialogHeader>
         <p class="m-0 flex items-start gap-2.5 rounded-xl bg-warn-soft px-3.5 py-3 text-[13px] leading-normal text-ink" role="status">
