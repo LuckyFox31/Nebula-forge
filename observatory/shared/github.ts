@@ -42,6 +42,45 @@ export interface GithubConnection {
   settings_url: string | null;
   /** The permissions of its App; GitHub then asks to approve a change on its installation. */
   permissions_url: string | null;
+  /** Where its App is deleted, by its owner alone; null when managed. */
+  delete_url: string | null;
+}
+
+/** An account disconnected on which a Proto depends: connected again, its Protos find their links. */
+export interface DisconnectedAccount {
+  id: string;
+  account: string;
+  account_id: number;
+  kind: ConnectionKind;
+  level: ConnectionLevel;
+  create_repositories: boolean;
+  app: { id: number; slug: string };
+  disconnected_at: string | null;
+  /** false when it was forgotten: its App may still be installed on GitHub. */
+  uninstalled: boolean;
+  protos: string[];
+  settings_url: string;
+  delete_url: string;
+}
+
+/** What nebula github connection disconnect --json prints; error: why its App, forgotten, could not be uninstalled. */
+export interface Disconnection extends DisconnectedAccount {
+  error: string | null;
+}
+
+/** An account to connect again: its key is lost, or it is disconnected. */
+export type LostAccount = GithubConnection | DisconnectedAccount;
+
+/** The exit status of nebula github connection disconnect when it erased nothing, its App not uninstalled. */
+export const NOT_UNINSTALLED_STATUS = 10;
+
+/** The body of POST /api/github/connections/:id/reconnect, besides the password: a new key of its App, or a new App. */
+export type ReconnectRequest = { key: string } | { level: ConnectionLevel; createRepositories: boolean };
+
+/** What it answers: the connection, by a key; the page its new App starts from, otherwise. */
+export interface Reconnection {
+  connection?: GithubConnection;
+  page?: string;
 }
 
 /** The permissions Nebula asks for, in the order they are shown; GitHub may name others. */
@@ -63,6 +102,8 @@ export function sortedPermissions(connection: GithubConnection): [string, string
 
 export interface GithubConnections {
   connections: GithubConnection[];
+  /** Absent from a CLI of before. */
+  disconnected?: DisconnectedAccount[];
 }
 
 /** What nebula github connection start --json prints. */

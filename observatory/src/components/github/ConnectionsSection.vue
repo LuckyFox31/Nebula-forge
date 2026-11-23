@@ -2,9 +2,11 @@
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { Building2, ExternalLink, Plus, RefreshCw, TriangleAlert, UserRound } from "@lucide/vue";
-import { type GithubConnection, isInstalled, opensEveryRepository, sortedPermissions } from "../../../shared/github";
+import { Building2, ExternalLink, KeyRound, Plus, RefreshCw, TriangleAlert, Unplug, UserRound } from "@lucide/vue";
+import { type GithubConnection, isInstalled, type LostAccount, opensEveryRepository, sortedPermissions } from "../../../shared/github";
 import ConnectAccountDialog from "@/components/github/ConnectAccountDialog.vue";
+import DisconnectDialog from "@/components/github/DisconnectDialog.vue";
+import ReconnectDialog from "@/components/github/ReconnectDialog.vue";
 import StateBadge from "@/components/StateBadge.vue";
 import { ListRow, RowList, SectionHeader } from "@/components/equinox";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +22,8 @@ defineProps<{ index: number }>();
 const { t, te } = useI18n();
 const github = useGithubStore();
 const connecting = ref(false);
+const disconnecting = ref<GithubConnection | null>(null);
+const reconnecting = ref<LostAccount | null>(null);
 
 onMounted(() => void github.open());
 
@@ -105,16 +109,55 @@ function hint(connection: GithubConnection): string | null {
             <span class="block">{{ t("github.approve") }}</span>
           </span>
         </template>
-        <template v-if="connection.manage_url && isInstalled(connection)" #actions>
-          <Button as="a" :href="connection.manage_url" variant="outline" size="sm" class="max-md:h-11" :aria-label="t('github.manageAccount', { account: connection.account })">
+        <template v-if="!connection.managed" #actions>
+          <Button v-if="connection.manage_url && isInstalled(connection)" as="a" :href="connection.manage_url" variant="outline" size="sm" class="max-md:h-11" :aria-label="t('github.manageAccount', { account: connection.account })">
             <ExternalLink aria-hidden="true" />
             {{ t("github.manage") }}
           </Button>
-        </template>
-        <template v-else-if="(connection.state === 'pending-install' || connection.state === 'missing') && connection.install_url" #actions>
-          <Button as="a" :href="connection.install_url" size="sm" class="max-md:h-11">
+          <Button v-else-if="(connection.state === 'pending-install' || connection.state === 'missing') && connection.install_url" as="a" :href="connection.install_url" size="sm" class="max-md:h-11">
             <ExternalLink aria-hidden="true" />
             {{ t("github.resume") }}
+          </Button>
+          <Button v-else-if="connection.state === 'needs-key'" size="sm" class="max-md:h-11" :aria-label="t('github.reconnect.account', { account: connection.account })" @click="reconnecting = connection">
+            <KeyRound aria-hidden="true" />
+            {{ t("github.reconnect.open") }}
+          </Button>
+          <Button variant="destructive" size="sm" class="max-md:h-11" :aria-label="t('github.disconnect.account', { account: connection.account })" @click="disconnecting = connection">
+            <Unplug aria-hidden="true" />
+            {{ t("github.disconnect.open") }}
+          </Button>
+        </template>
+      </ListRow>
+      <ListRow v-for="gone in github.disconnected" :key="gone.id">
+        <template #icon><component :is="gone.kind === 'user' ? UserRound : Building2" /></template>
+        <span class="flex flex-wrap items-center gap-2">
+          <b class="break-all">{{ gone.account }}</b>
+          <StateBadge state="disconnected" :label="t('github.disconnected.label')" />
+        </span>
+        <template #description>
+          {{ t("github.disconnected.hint") }}
+          <span v-if="!gone.uninstalled" class="mt-2 flex items-start gap-2 text-warn">
+            <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ t("github.disconnected.installed") }}</span>
+          </span>
+          <span class="mt-2 flex flex-wrap items-center gap-x-2">
+            <span>{{ t("github.disconnected.protos") }}</span>
+            <RouterLink
+              v-for="proto in gone.protos"
+              :key="proto"
+              :to="{ name: 'proto', params: { name: proto } }"
+              class="inline-flex min-h-11 items-center font-medium break-all md:min-h-0"
+            >{{ proto }}</RouterLink>
+          </span>
+          <a :href="gone.delete_url" class="mt-1 inline-flex min-h-11 items-center gap-1.5 md:min-h-0">
+            {{ t("github.disconnect.delete") }}
+            <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+          </a>
+        </template>
+        <template #actions>
+          <Button size="sm" class="max-md:h-11" :aria-label="t('github.reconnect.account', { account: gone.account })" @click="reconnecting = gone">
+            <KeyRound aria-hidden="true" />
+            {{ t("github.reconnect.open") }}
           </Button>
         </template>
       </ListRow>
@@ -130,5 +173,7 @@ function hint(connection: GithubConnection): string | null {
       </Button>
     </div>
     <ConnectAccountDialog v-model:open="connecting" />
+    <DisconnectDialog v-model:connection="disconnecting" />
+    <ReconnectDialog v-model:account="reconnecting" />
   </section>
 </template>

@@ -558,6 +558,353 @@ class NebulaConnectionsTest(unittest.TestCase):
                          ("connection-complete", "octocat", "failed"))
         self.assert_no_secret(json.dumps(self.activity_entries()))
 
+    # --- disconnect (#231) --------------------------------------------------------------
+
+    def linked(self, number, *protos):
+        for index, proto in enumerate(protos):
+            (self.protos / proto).mkdir(exist_ok=True)
+            links = json.loads(self.links_file.read_text())["links"] if self.links_file.exists() else {}
+            links[proto] = {"connection": number, "repository_id": 900 + index}
+            self.links_file.write_text(json.dumps({"links": links}))
+
+    def connected(self, account="acme", app=APP):
+        """A connection installed, on which a Proto depends."""
+        number = self.connect(account, app)["id"]
+        self.install(account, app)
+        self.refresh(number)
+        self.linked(number, "shop")
+        return number
+
+    def disconnect(self, number, *options, **env):
+        return self.nebula("github", "connection", "disconnect", "--json", "--origin=observatory", *options, "--", number,
+                           **env)
+
+    def access(self, proto="shop"):
+        access = json.loads(self.nebula("proto", "show", "--json", proto).stdout)["github_access"]
+        return access["state"], access["cause"], access["account"]
+
+    def disconnected(self):
+        result = self.nebula("github", "connection", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {entry["id"]: entry for entry in json.loads(result.stdout)["disconnected"]}
+
+    def assert_nothing_erased(self, number, before):
+        self.assertEqual(self.keys(), [f"{number}.pem"])
+        self.assertEqual(json.loads(self.connections_file.read_text())["connections"][number], before)
+        self.assertEqual(self.disconnected(), {})
+
+    def entry(self, number):
+        return json.loads(self.connections_file.read_text())["connections"][number]
+
+    def test_disconnects_an_account_by_uninstalling_its_app(self):
+        number = self.connected()
+        links, (proto,) = self.links_file.read_text(), list(self.protos.iterdir())
+        result = self.disconnect(number)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual({key: answer[key] for key in ("id", "account", "uninstalled", "error", "protos", "delete_url")},
+                         {"id": number, "account": "acme", "uninstalled": True, "error": None, "protos": ["shop"],
+                          "delete_url": "https://github.com/organizations/acme/settings/apps/nebula-acme-app/advanced"})
+        deleted = [(method, path) for method, path, *_ in self.github.requests if method == "DELETE"]
+        self.assertEqual(deleted, [("DELETE", f"/app/installations/{5000 + APP}")])
+        self.assertEqual((self.github.apps[APP], self.keys()), ([], []))
+        self.assertEqual(list(self.listed()), ["organization"])
+        self.assertEqual(self.disconnected()[number]["protos"], ["shop"])
+        # Neither the Proto nor its link goes.
+        self.assertTrue(proto.exists())
+        self.assertEqual(self.links_file.read_text(), links)
+        result = self.nebula("github", "token", "shop")
+        self.assert_refused(result, "acme, which is disconnected")
+        self.assertEqual(self.access(), ("lost", "disconnected", "acme"))
+        self.assertEqual(list(self.refresh()), ["organization"])
+        self.assert_refused(self.disconnect(number), "disconnected already")
+
+    def test_an_app_already_uninstalled_is_a_success(self):
+        for case in ("not installed", "gone meanwhile", "app deleted"):
+            with self.subTest(case=case):
+                number = self.connected()
+                if case == "not installed":
+                    self.github.apps[APP] = []
+                elif case == "gone meanwhile":
+                    self.github.down[f"/app/installations/{5000 + APP}"] = 404
+                else:
+                    self.github.down["/app/installations"] = 404
+                result = self.disconnect(number)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["uninstalled"])
+                self.assertEqual(self.keys(), [])
+                self.github.down.clear()
+
+    def test_any_other_failure_erases_nothing(self):
+        number = self.connected()
+        before = self.entry(number)
+        for path in ("/app/installations", f"/app/installations/{5000 + APP}"):
+            for status in (401, 403, 422, 429, 500, 503):
+                with self.subTest(path=path, status=status):
+                    self.github.down = {path: status}
+                    result = self.disconnect(number)
+                    self.assertEqual(result.returncode, 10, result.stdout)
+                    self.assertIn(f"HTTP {status}", result.stderr)
+                    self.assertIn("stays installed on GitHub", result.stderr)
+                    self.assert_nothing_erased(number, before)
+        self.github.down.clear()
+        config = self.root / "down.conf"
+        config.write_text((self.root / "nebula.conf").read_text().replace(self.github.url, "http://127.0.0.1:9"))
+        self.assertEqual(self.disconnect(number, NEBULA_CONFIG=str(config)).returncode, 10)
+        for answer in ({}, [{"account": {"id": 41}}]):
+            self.github.apps[APP] = answer
+            self.assertEqual(self.disconnect(number).returncode, 10)
+        self.assert_nothing_erased(number, before)
+
+    def test_forgets_an_app_it_cannot_uninstall_when_asked(self):
+        number = self.connected()
+        self.github.down["/app/installations"] = 503
+        result = self.disconnect(number, "--forget")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertFalse(answer["uninstalled"])
+        self.assertIn("HTTP 503", answer["error"])
+        self.assertEqual(self.keys(), [])
+        self.assertIs(self.disconnected()[number]["uninstalled"], False)
+
+    def test_forgetting_uninstalls_the_app_when_it_can(self):
+        number = self.connected()
+        answer = json.loads(self.disconnect(number, "--forget").stdout)
+        self.assertEqual((answer["uninstalled"], answer["error"], self.github.apps[APP]), (True, None, []))
+
+    def test_a_connection_without_its_key_is_only_forgotten(self):
+        number = self.connected()
+        before = self.entry(number)
+        (self.connection_keys / f"{number}.pem").unlink()
+        result = self.disconnect(number)
+        self.assertEqual(result.returncode, 10)
+        self.assertIn("no key", result.stderr)
+        self.assertEqual(self.entry(number), before)
+        self.assertEqual(self.disconnect(number, "--forget").returncode, 0)
+
+    def test_the_organization_of_the_protos_is_never_disconnected_nor_reconnected(self):
+        for result in (self.disconnect("organization"), self.disconnect("organization", "--forget"),
+                       self.reconnect("organization"), self.paste("organization", cli_tests.app_key()[0])):
+            self.assert_refused(result, "managed by Ansible")
+        self.assertEqual(self.github.requests, [])
+        self.assert_refused(self.disconnect("0123456789ab"), "no connection")
+        self.assert_refused(self.reconnect("0123456789ab"), "no connection")
+
+    def test_a_start_under_way_does_not_connect_again_an_account_disconnected(self):
+        number = self.connected()
+        (self.connection_keys / f"{number}.pem").unlink()
+        request = json.loads(self.reconnect(number).stdout)["id"]
+        self.assertEqual(self.disconnect(number, "--forget").returncode, 0)
+        self.github.codes[CODE] = self.converted()
+        self.assert_refused(self.complete(request), "start again")
+
+    # --- reconnect (#231) ---------------------------------------------------------------
+
+    def reconnect(self, number, *options):
+        return self.nebula("github", "connection", "reconnect", "--json", "--origin=observatory", *options, "--", number)
+
+    def paste(self, number, key, *options):
+        return subprocess.run([sys.executable, cli_tests.CLI, "github", "connection", "reconnect", "--key", "--json",
+                               "--origin=observatory", *options, "--", number], input=key, capture_output=True, text=True,
+                              cwd=self.root, env=self.env)
+
+    def new_key(self, account="acme", app=APP, **fields):
+        """A new key the owner made on GitHub for an App."""
+        key, public = cli_tests.app_key.__wrapped__()
+        self.github.app_keys[app] = {public}
+        self.github.described_apps[app] = {"id": app, "slug": f"nebula-{account}-app",
+                                           "owner": dict(self.github.accounts[account]), **fields}
+        self.addCleanup(shutil.rmtree, public.parent)
+        return key
+
+    def shop_token(self):
+        result = self.nebula("github", "token", "shop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.github.token_requests()[-1]
+
+    def test_after_a_restore_each_connection_is_to_connect_again_and_a_key_of_its_app_does(self):
+        number, other = self.connected(), self.connect("octocat", APP + 1)["id"]
+        shutil.rmtree(self.connection_keys)
+        self.assertEqual({entry["state"] for entry in self.listed().values() if not entry["managed"]}, {"needs-key"})
+        self.assert_refused(self.start(), "already connected", f"nebula github connection reconnect {number}")
+        key = self.new_key()
+        # As a phone pastes it.
+        result = self.paste(number, "  " + key.replace("\n", "\r\n") + "\n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["id"], answer["state"], answer["protos"]), (number, "active", ["shop"]))
+        path = self.connection_keys / f"{number}.pem"
+        self.assertEqual((path.read_text(), self.keys()), (key, [f"{number}.pem"]))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.connection_keys.stat().st_mode), 0o700)
+        self.assertEqual(self.shop_token()["repository_ids"], [900])
+        self.assertEqual(self.listed()[other]["state"], "needs-key")
+        for text in (result.stdout, result.stderr, self.connections_file.read_text(), self.log.read_text()):
+            self.assertNotIn(key.splitlines()[1], text)
+
+    def test_an_account_disconnected_finds_its_links_again_with_the_same_app(self):
+        number = self.connected()
+        self.assertEqual(self.disconnect(number).returncode, 0)
+        result = self.paste(number, self.new_key())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["state"], "pending-install")
+        self.assertEqual(self.disconnected(), {})
+        self.install()
+        self.assertEqual(self.refresh(number)[number]["state"], "active")
+        self.assertEqual(self.shop_token()["repository_ids"], [900])
+        self.assertEqual(self.access(), ("active", None, "acme"))
+
+    def test_a_loss_noted_goes_once_reconnected(self):
+        number = self.connected()
+        repository = {"id": 900, "name": "shop", "owner": dict(self.github.accounts["acme"])}
+        self.github.granted[APP] = []
+        self.refresh(number)
+        self.assertEqual(self.access(), ("lost", "repository", "acme"))
+        self.assertEqual(self.disconnect(number).returncode, 0)
+        self.assertEqual(self.access(), ("lost", "disconnected", "acme"))
+        self.assertEqual(self.paste(number, self.new_key()).returncode, 0)
+        self.assertEqual(self.access(), ("lost", "missing", "acme"))
+        self.install()
+        self.github.granted[APP] = [repository]
+        self.refresh(number)
+        self.assertEqual(self.access(), ("active", None, "acme"))
+
+    def test_an_account_disconnected_finds_its_links_again_with_a_new_app(self):
+        for again in ("start", "reconnect"):
+            with self.subTest(again=again):
+                number = self.connected()
+                self.assertEqual(self.disconnect(number).returncode, 0)
+                result = self.start() if again == "start" else self.reconnect(number)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.github.codes[CODE] = self.converted(app=APP + 5, slug="nebula-acme-new")
+                result = self.complete(json.loads(result.stdout)["id"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                answer = json.loads(result.stdout)
+                self.assertEqual((answer["id"], answer["app"]["slug"], answer["protos"]),
+                                 (number, "nebula-acme-new", ["shop"]))
+                self.assertEqual((self.keys(), self.disconnected()), ([f"{number}.pem"], {}))
+                self.install(app=APP + 5)
+                self.assertEqual(self.refresh(number)[number]["state"], "active")
+                self.assertEqual(self.shop_token()["repository_ids"], [900])
+                self.assertEqual(self.disconnect(number).returncode, 0)
+                # Another round, from a connection of the first App.
+                self.connections_file.unlink()
+                self.links_file.unlink()
+
+    def test_a_lost_key_is_replaced_by_a_new_app_of_the_same_level(self):
+        number = self.connect("acme", APP, "--level=read", "--create-repositories")["id"]
+        self.install()
+        self.linked(number, "shop")
+        self.assert_refused(self.reconnect(number), "nothing to connect again")
+        (self.connection_keys / f"{number}.pem").write_text("broken")
+        start = json.loads(self.reconnect(number).stdout)
+        self.assertEqual(start["manifest"]["default_permissions"], {**READ, "administration": "write"})
+        start = json.loads(self.reconnect(number, "--level=contribute").stdout)
+        self.assertEqual(start["manifest"]["default_permissions"], CONTRIBUTE)
+        self.github.codes[CODE] = self.converted(app=APP + 1)
+        result = self.complete(start["id"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = self.listed()
+        self.assertEqual(sorted(entries), sorted([number, "organization"]))
+        self.assertEqual((entries[number]["state"], entries[number]["app"]["id"], entries[number]["level"]),
+                         ("pending-install", APP + 1, "contribute"))
+        self.install(app=APP + 1)
+        self.assertEqual(self.shop_token()["repository_ids"], [900])
+
+    def test_a_key_github_refuses_needs_a_new_one(self):
+        number = self.connected()
+        installations = self.github.apps.pop(APP)
+        result = self.reconnect(number)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.github.apps[APP] = installations
+        self.github.down["/app/installations"] = 503
+        self.assert_refused(self.reconnect(number), "HTTP 503")
+
+    def test_another_account_under_the_same_name_inherits_nothing(self):
+        number = self.connected()
+        self.assertEqual(self.disconnect(number).returncode, 0)
+        former = self.github.accounts["acme"]
+        self.github.accounts["acme"] = {"id": 666, "login": "acme", "type": "Organization"}
+        self.assert_refused(self.reconnect(number), "another one", "inherits nothing")
+        self.assert_refused(self.paste(number, self.new_key(owner=self.github.accounts["acme"])), "belongs to acme")
+        self.assertEqual(self.keys(), [])
+        answer = self.connect("acme", APP + 1)
+        self.install("acme", APP + 1)
+        self.assertNotEqual(answer["id"], number)
+        self.assertEqual(answer["protos"], [])
+        self.assert_refused(self.nebula("github", "token", "shop"), "disconnected")
+        # The account itself, under its new name.
+        self.github.accounts["acme-inc"] = {**former, "login": "acme-inc"}
+        self.assertEqual(self.connect("acme-inc", APP + 2)["id"], number)
+
+    def test_an_app_given_to_another_account_gives_it_no_link(self):
+        number = self.connected()
+        (self.connection_keys / f"{number}.pem").unlink()
+        start = json.loads(self.reconnect(number).stdout)
+        self.github.codes[CODE] = self.converted("octocat")
+        self.assert_refused(self.complete(start["id"]), "belongs to octocat")
+        before = self.entry(number)
+        for fields in ({"owner": dict(self.github.accounts["octocat"])}, {"owner": {"login": "acme"}}, {"owner": None},
+                       {"id": APP + 9}, {"slug": "../x"}):
+            with self.subTest(fields=fields):
+                result = self.paste(number, self.new_key(**fields))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual((self.keys(), self.entry(number)), ([], before))
+
+    def test_refuses_a_key_that_is_not_of_the_app(self):
+        number = self.connected()
+        kept = (self.connection_keys / f"{number}.pem").read_text()
+        self.new_key()
+        other = cli_tests.app_key.__wrapped__()[0]
+        asked = len(self.github.requests)
+        encrypted = other.replace("-----\n", "-----\nProc-Type: 4,ENCRYPTED\n", 1)
+        garbage = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n"
+        for key in ("", "ghp_token", encrypted, other[:200], other + other, garbage, "x" * 20000):
+            with self.subTest(key=key[:20]):
+                self.assert_refused(self.paste(number, key), "no private key")
+        self.assertEqual(len(self.github.requests), asked)
+        result = self.paste(number, other)
+        self.assert_refused(result, "does not accept this key", "nothing was kept")
+        self.assertNotIn(other.splitlines()[1], result.stdout + result.stderr)
+        right = self.new_key()
+        self.github.public_apps.add("nebula-acme-app")
+        self.assert_refused(self.paste(number, right), "is public")
+        self.github.public_apps.clear()
+        for path in ("/app", "/apps/nebula-acme-app", "/app/installations"):
+            self.github.down = {path: 503}
+            self.assert_refused(self.paste(number, right), "HTTP 503")
+        self.github.down = {}
+        self.assertEqual((self.connection_keys / f"{number}.pem").read_text(), kept)
+        self.assertEqual(self.keys(), [f"{number}.pem"])
+
+    def test_a_key_is_never_an_argument(self):
+        self.assertEqual(self.nebula("github", "connection", "reconnect", "--key=x", "0123456789ab").returncode, 2)
+        self.assertEqual(self.nebula("github", "connection", "reconnect", "0123456789ab", "x").returncode, 2)
+        self.assert_refused(self.paste("0123456789ab", "x", "--level=read"), "go with a new App")
+
+    def test_disconnecting_and_reconnecting_from_a_terminal_is_in_activity(self):
+        number = self.connected()
+        self.github.down["/app/installations"] = 503
+        self.assertEqual(self.nebula("github", "connection", "disconnect", number).returncode, 10)
+        del self.github.down["/app/installations"]
+        result = self.nebula("github", "connection", "disconnect", number)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in ("Disconnected acme", "shop", "nebula-acme-app/advanced"):
+            self.assertIn(text, result.stdout)
+        self.assertIn("disconnected, on which depend shop", self.nebula("github", "connection", "list").stdout)
+        self.assertEqual(self.nebula("github", "connection", "reconnect", number).returncode, 0)
+        key = self.new_key()
+        self.assertEqual(self.paste(number, key, "--origin=cli").returncode, 0)
+        (self.connection_keys / f"{number}.pem").unlink()
+        self.assertEqual(self.nebula("github", "connection", "disconnect", "--forget", number).returncode, 0)
+        self.assertEqual(self.nebula("github", "connection", "disconnect", "organization").returncode, 1)
+        entries = self.activity_entries()
+        self.assertEqual([(entry["action"], entry["account"], entry["result"]) for entry in entries], [
+            ("connection-disconnect", "acme", "failed"), ("connection-disconnect", "acme", "succeeded"),
+            ("connection-reconnect", "acme", "succeeded"), ("connection-reconnect", "acme", "succeeded"),
+            ("connection-forget", "acme", "succeeded"), ("connection-disconnect", ORG, "failed")])
+        self.assertNotIn(key.splitlines()[1], json.dumps(entries))
+
     # --- the seam of the platform: a token of a connection -----------------------------
 
     def module(self):
