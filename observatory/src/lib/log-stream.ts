@@ -107,9 +107,18 @@ export function useLogStream(proto: string, service: string) {
     paused.value = false;
   }
 
+  // As liveStream does: a page kept aside by the browser holds no stream.
+  function reopen({ persisted }: PageTransitionEvent) {
+    if (persisted && state.value !== "ended" && state.value !== "failed") open();
+  }
+
   open();
+  window.addEventListener("pagehide", close);
+  window.addEventListener("pageshow", reopen);
   onUnmounted(() => {
     left = true;
+    window.removeEventListener("pagehide", close);
+    window.removeEventListener("pageshow", reopen);
     close();
   });
 

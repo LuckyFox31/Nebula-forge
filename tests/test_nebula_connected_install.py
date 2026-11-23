@@ -109,6 +109,26 @@ class NebulaConnectedInstallTest(unittest.TestCase):
         self.assertEqual({json.dumps(body["permissions"]) for body in self.github.token_requests()}, {'{"contents": "read"}'})
         self.assertEqual([call for call in self.calls() if call.startswith("gh ")], [])
 
+    def answer_pages(self, *pages):
+        self.github.scoped = {}
+        self.github.pages = {number: {"total_count": total, "repositories": batch}
+                             for number, (total, batch) in enumerate(pages, 1)}
+
+    def test_an_incomplete_list_is_an_error_never_a_shorter_one(self):
+        self.grant("shop")
+        [shop] = self.github.granted[APPS[ACME]]
+        full = [{**shop, "id": number, "name": f"r{number}"} for number in range(1, 101)]
+        for pages in ([(2, [shop])], [(None, [shop])], [(101, full), (101, [])], [(2, [shop, "x"])], [(2, [shop, shop])],
+                      [(101, full), (102, [shop])], [(101, full), (101, full[:1])], [(0, [shop])]):
+            with self.subTest(pages=[(total, len(batch)) for total, batch in pages]):
+                self.answer_pages(*pages)
+                errors = {entry["account"]: entry["error"] for entry in self.listed()[0]["connections"]}
+                self.assertIn("not the whole list of the repositories of acme", errors["acme"])
+        # A whole one, whatever the size of its pages.
+        self.answer_pages((101, full[:60]), (101, [*full[60:], shop]))
+        listed, _ = self.listed()
+        self.assertEqual({entry["account"]: entry["error"] for entry in listed["connections"]}["acme"], None)
+
     def test_an_account_out_of_reach_hides_none_of_the_others(self):
         self.github.repositories.append(install_tests.repository("blog"))
         self.grant("shop")
@@ -306,6 +326,37 @@ class NebulaConnectedInstallTest(unittest.TestCase):
 
     def change_installation(self, **fields):
         self.github.apps[APPS[ACME]][0].update(fields)
+
+    def test_an_incomplete_list_is_never_a_loss(self):
+        self.installed()
+        self.refresh()
+        before = self.access()
+        self.assertEqual(before["state"], "active")
+        for pages in ([(1, [])], [(None, [])]):
+            self.github.pages = {1: {"total_count": pages[0][0], "repositories": pages[0][1]}}
+            self.refresh()
+            access = self.access()
+            self.assertEqual((access["state"], access["cause"]), ("active", None))
+            self.assertIn("not the whole list", access["error"])
+
+    def test_a_loss_is_confirmed_by_a_token_of_the_repository_alone(self):
+        number = self.installed()
+        # A list that says it is whole, and is not.
+        self.github.pages = {1: {"total_count": 0, "repositories": []}}
+        self.refresh()
+        access = self.access()
+        self.assertEqual((access["state"], access["cause"], access["error"]), ("active", None, None))
+        self.assertEqual(self.github.token_requests()[-1],
+                         {"repository_ids": [number], "permissions": {"contents": "read"}})
+        # GitHub that does not answer confirms nothing.
+        self.github.granted[APPS[ACME]].clear()
+        self.github.refuse_ids = 503
+        self.refresh()
+        self.assertEqual(self.access()["state"], "active")
+        self.assertIn("HTTP 503", self.access()["error"])
+        self.github.refuse_ids = None
+        self.refresh()
+        self.assertEqual((self.access()["state"], self.access()["cause"]), ("lost", "repository"))
 
     def test_the_address_of_the_proto_is_that_of_its_link_never_of_its_origin(self):
         self.installed()

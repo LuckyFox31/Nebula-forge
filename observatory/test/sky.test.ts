@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Guest } from "../shared/guests.ts";
-import type { GithubConnection } from "../shared/github.ts";
+import type { DisconnectedAccount, GithubConnection } from "../shared/github.ts";
 import type { GithubLoss, Proto, ProtoMemory } from "../shared/protos.ts";
 import type { PulsarsOverview, PulseStatus, PulseSummary, RecentPulsar } from "../shared/pulsars.ts";
 import type { Sample, ServerMetrics } from "../shared/metrics.ts";
@@ -80,7 +80,7 @@ function pulsars(list: RecentPulsar[], paused = false): PulsarsOverview {
 }
 
 function snapshot(fields: Partial<SkySnapshot> = {}): SkySnapshot {
-  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], connections: [], ...fields };
+  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], disconnected: [], connections: [], ...fields };
 }
 
 function connection(id: string, fields: Partial<GithubConnection> = {}): GithubConnection {
@@ -220,11 +220,28 @@ describe("Inbox", () => {
     expect(readInbox({ ...shot, protos: [linked("atlas", "acme", null)] })).toEqual([]);
   });
 
-  it("lists nothing of an outage of GitHub, of an account the owner disconnected, nor of a renamed repository", () => {
+  it("lists an account the owner disconnected while a Proto depends on it, once for all its Protos", () => {
+    const gone = (id: string, protos: string[]): DisconnectedAccount => ({
+      id, account: `${id}-account`, account_id: 7, kind: "organization", level: "contribute", create_repositories: false,
+      app: { id: 1, slug: "nebula-gone" }, disconnected_at: "2026-10-24T18:00:00Z", uninstalled: true, protos,
+      settings_url: "https://github.com/gone", delete_url: "https://github.com/gone/advanced",
+    });
+    const protos = [linked("notes", "gone", "disconnected"), linked("sketch", "gone", "disconnected")];
+    const shot = snapshot({ protos, disconnected: [gone("gone", ["notes", "sketch"]), gone("unused", [])] });
+    expect(readInbox(shot)).toEqual([
+      { kind: "github-connection", id: "github-connection:gone", since: Date.parse("2026-10-24T18:00:00Z"), connection: "gone", account: "gone-account", managed: false, cause: "disconnected", protos: ["notes", "sketch"], error: null },
+    ]);
+    expect(readHeadline({ ...shot, listening: null })).toMatchObject({ state: "calm", kinds: [{ kind: "github-connection", count: 1 }] });
+    // Connected again, or without a Proto that depends on it any more.
+    expect(readInbox({ ...shot, protos: [linked("notes", "gone", null)], disconnected: [], connections: [connection("gone", { protos: ["notes"] })] })).toEqual([]);
+    expect(readInbox({ ...shot, protos: [], disconnected: [gone("gone", [])] })).toEqual([]);
+  });
+
+  it("lists nothing of an outage of GitHub, nor of a renamed repository", () => {
     const error = "GitHub does not answer: timed out";
     const shot = snapshot({
       connections: [connection("acme", { protos: ["atlas"], error }), connection("organization", { managed: true, state: null, permissions: null, protos: ["blog"], error })],
-      protos: [linked("atlas", "acme", null, { error }), linked("blog", "organization", null, { state: null, error }), linked("notes", "gone", "disconnected"), linked("shop", "acme", null, { origin_outdated: true })],
+      protos: [linked("atlas", "acme", null, { error }), linked("blog", "organization", null, { state: null, error }), linked("shop", "acme", null, { origin_outdated: true })],
     });
     expect(readInbox(shot)).toEqual([]);
     // A loss known before the outage stays, and says it is the last known state.

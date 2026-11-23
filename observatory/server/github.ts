@@ -1,42 +1,10 @@
 import type { ConnectionStart } from "../shared/github.ts";
+import { isLocale, MESSAGES } from "../src/i18n/locales.ts";
 
 // The page a GitHub connection starts from (ADR 0035): a form that posts the manifest of the App to GitHub. The only
 // document of the Observatory that may submit one there: rendered here, out of the interface, with a content security
-// policy of its own and no script, in the language and the theme the interface gives in the address.
-
-interface PageTexts {
-  title: string;
-  text: string;
-  create: string;
-  back: string;
-}
-
-export const CONNECT_TEXTS: Record<"en" | "fr" | "es" | "de", PageTexts> = {
-  en: {
-    title: "Create the GitHub App of {account}",
-    text: "GitHub opens its own page, where you confirm, then brings you back here. Its answer is good for an hour.",
-    create: "Continue on GitHub",
-    back: "Back to Account",
-  },
-  fr: {
-    title: "Créer la GitHub App de {account}",
-    text: "GitHub ouvre sa propre page, où vous confirmez, puis vous ramène ici. Sa réponse vaut une heure.",
-    create: "Continuer sur GitHub",
-    back: "Retour au compte",
-  },
-  es: {
-    title: "Crear la GitHub App de {account}",
-    text: "GitHub abre su propia página, donde confirmas, y te trae de vuelta aquí. Su respuesta vale una hora.",
-    create: "Continuar en GitHub",
-    back: "Volver a la cuenta",
-  },
-  de: {
-    title: "GitHub App von {account} erstellen",
-    text: "GitHub öffnet eine eigene Seite, auf der du bestätigst, und bringt dich dann hierher zurück. Die Antwort gilt eine Stunde.",
-    create: "Weiter zu GitHub",
-    back: "Zurück zum Konto",
-  },
-};
+// policy of its own and no script, in the language and the theme the interface gives in the address, with its texts
+// (src/i18n, which has no Vue in it).
 
 /** The content security policy of that page: no script, and its form to GitHub alone (githubUrl; "" for this server). */
 export function connectPolicy(githubUrl: string) {
@@ -57,8 +25,8 @@ const DARK = "--bg:#0e0c22;--raise:#17143a;--ink:#f3f1ff;--mute:#a8a3c7;--line:#
 const LIGHT = "--bg:#f6f4fb;--raise:#fff;--ink:#14112e;--mute:#4e4970;--line:#d9d4ec;--strong:#14112e;--on-strong:#fff;--link:#4a3db8;color-scheme:light";
 
 export function connectPage(start: Pick<ConnectionStart, "account" | "action" | "manifest">, state: string, language: string | undefined, theme: string | undefined): string {
-  const lang = language !== undefined && Object.hasOwn(CONNECT_TEXTS, language) ? (language as keyof typeof CONNECT_TEXTS) : "en";
-  const texts = CONNECT_TEXTS[lang];
+  const lang = isLocale(language) ? language : "en";
+  const { page: texts, back } = MESSAGES[lang].github;
   const title = escapeHtml(texts.title.replace("{account}", start.account));
   const colors = theme === "dark" ? `:root{${DARK}}` : theme === "light" ? `:root{${LIGHT}}` : `:root{${LIGHT}}@media (prefers-color-scheme:dark){:root{${DARK}}}`;
   return `<!doctype html>
@@ -87,7 +55,7 @@ a{display:block;padding:12px 0;text-align:center;color:var(--link)}
 <input type="hidden" name="manifest" value="${escapeHtml(JSON.stringify(start.manifest))}">
 <button type="submit">${escapeHtml(texts.create)}</button>
 </form>
-<a href="/account">${escapeHtml(texts.back)}</a>
+<a href="/account">${escapeHtml(back.account)}</a>
 </main>
 </body>
 </html>

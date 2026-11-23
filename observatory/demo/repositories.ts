@@ -23,9 +23,9 @@ import { DemoError } from "./errors.ts";
 import { listConnections } from "./github.ts";
 import { DEMO_DOMAIN, type DemoState } from "./state.ts";
 
-// The repositories of the organization of the Protos and of the connected accounts (ADR 0035) in the demo, as nebula proto repositories lists them, and what each
-// brings to its installation, as nebula proto install --plan reads it (spec #174): journal has a valid Blueprint, recipes
-// an invalid one, kanban one of a newer version. An installation creates the Proto and runs its steps, writing the .env
+// The repositories of the organization of the Protos and of the connected accounts (ADR 0035) in the demo, as nebula proto
+// repositories lists them, and what each brings to its installation, as nebula proto install --plan reads it (spec #174):
+// journal has a valid Blueprint, recipes an invalid one, kanban one of a newer version. An installation creates the Proto and runs its steps, writing the .env
 // and the MCP tokens of the selection, never kept with the installation, creating the Pulsars of the Blueprint, paused
 // unless ticked, and its request for a Privileged Proto, never granted; the step a repository names fails once, to show
 // a step run again.

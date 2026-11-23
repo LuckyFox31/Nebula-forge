@@ -22,9 +22,8 @@ backup_cache_dir: /var/cache/nebula-backup
 # (claude role) with the global Skills, what Nebula knows of the Skills (nebula_cli role, ADR 0021),
 # the homes of the enclosures, with the history of the sessions of each Proto (nebula_cli role, ADR 0027),
 # the Privileged Protos and their requests (nebula_cli role, ADR 0030), the GitHub connections without
-# their keys (ADR 0035), the ceilings of memory of the Protos (ADR 0032),
-# and the mark that First Light was created once
-# (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
+# their keys (ADR 0035), the ceilings of memory of the Protos (ADR 0032), and the mark that First Light
+# was created once (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
 # The reports of the Pulses are not: they only tell what happened. The data of the named Docker
 # volumes is added at every run, but for anonymous volumes and volumes named after an exclusion
 # without a dot below (shop_node_modules).

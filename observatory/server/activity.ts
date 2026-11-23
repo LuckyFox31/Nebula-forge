@@ -69,9 +69,8 @@ type ColumnKind = "text" | "list" | "number";
  * the marketplace of an action on one, who asked for it (ActivityOrigin, the Observatory when absent), the reason of a
  * request for a Privileged Proto, the variable of the .env of an action on one (never its value), the Chart of an action
  * on one, with its new name when renamed, the bytes a clean of Docker freed, and the account of an action on a GitHub
- * connection. The nebula CLI and the warden write in
- * this journal too, by the names of these columns, once the Observatory created them; freed is written by the
- * Observatory alone. A new column goes at the end: the table, the select, the insert and the entries follow this list.
+ * connection. The nebula CLI and the warden write in this journal too, by the names of these columns, once the
+ * Observatory created them; freed is written by the Observatory alone. A new column goes at the end: the table, the select, the insert and the entries follow this list.
  */
 const ADDED_COLUMNS = [
   { name: "volumes", kind: "list" },

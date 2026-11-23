@@ -1756,6 +1756,11 @@ const en = {
       install: "One step left: install its App on GitHub, and choose its repositories.",
       active: "Its Protos reach their repositories again.",
     },
+    page: {
+      title: "Create the GitHub App of {account}",
+      text: "GitHub opens its own page, where you confirm, then brings you back here. Its answer is good for an hour.",
+      create: "Continue on GitHub",
+    },
     back: {
       working: "Finishing with GitHub…",
       created: "The GitHub App of {account} is created",
@@ -1763,6 +1768,8 @@ const en = {
       later: "Later",
       failed: "The account is not connected",
       failedHint: "If GitHub created an App, delete it there before starting again: its key is lost. The Apps of an organization are in its own settings.",
+      retry: "Try again",
+      retryHint: "Nothing is lost: another action was running on the GitHub connections. Try again in a moment, without closing this page.",
       account: "Back to Account",
       apps: "My GitHub Apps",
     },
@@ -1851,6 +1858,7 @@ const en = {
         missing: "The GitHub App of {account} is not installed",
         suspended: "The GitHub App of {account} is suspended",
         permissions: "The GitHub App of {account} may no longer read its repositories",
+        disconnected: "{account} is disconnected",
         "unknown-connection": "Nebula no longer knows the connection {account}",
       },
       protos: "Protos without access: {protos} | Proto without access: {protos} | Protos without access: {protos}",

@@ -1754,6 +1754,11 @@ const de: Messages = {
       install: "Noch ein Schritt: Installiere die App auf GitHub und wähle ihre Repositorys.",
       active: "Seine Protos erreichen ihre Repositorys wieder.",
     },
+    page: {
+      title: "GitHub App von {account} erstellen",
+      text: "GitHub öffnet eine eigene Seite, auf der du bestätigst, und bringt dich dann hierher zurück. Die Antwort gilt eine Stunde.",
+      create: "Weiter zu GitHub",
+    },
     back: {
       working: "Abschluss mit GitHub…",
       created: "Die GitHub App von {account} ist erstellt",
@@ -1761,6 +1766,8 @@ const de: Messages = {
       later: "Später",
       failed: "Das Konto ist nicht verbunden",
       failedHint: "Falls GitHub eine App erstellt hat, lösche sie dort, bevor du neu beginnst: Ihr Schlüssel ist verloren. Die Apps einer Organisation sind in deren eigenen Einstellungen.",
+      retry: "Erneut versuchen",
+      retryHint: "Nichts ist verloren: Eine andere Aktion lief gerade für die GitHub-Verbindungen. Versuche es gleich noch einmal, ohne diese Seite zu schließen.",
       account: "Zurück zum Konto",
       apps: "Meine GitHub Apps",
     },
@@ -1849,6 +1856,7 @@ const de: Messages = {
         missing: "Die GitHub-App von {account} ist nicht installiert",
         suspended: "Die GitHub-App von {account} ist gesperrt",
         permissions: "Die GitHub-App von {account} darf ihre Repositories nicht mehr lesen",
+        disconnected: "{account} ist getrennt",
         "unknown-connection": "Nebula kennt die Verbindung {account} nicht mehr",
       },
       protos: "Protos ohne Zugriff: {protos} | Proto ohne Zugriff: {protos} | Protos ohne Zugriff: {protos}",

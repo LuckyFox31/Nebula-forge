@@ -19,8 +19,8 @@ import { useProtosStore } from "@/stores/protos";
 // history) so that the headline follows each sample on every page; the Pulsars of every Proto, which
 // no stream sends, are read here, once a minute (a Pulse ends on its own), when the Protos change and
 // after each action on a Pulsar; the GitHub connections too, which the server has GitHub read again when
-// its last reading is old (ADR 0035), and when the access of a Proto changes. A clock ticks every few seconds: a sample that stops coming is a lost
-// signal within moments of its 3 minutes.
+// its last reading is old (ADR 0035), and when the access of a Proto changes. A clock ticks every few
+// seconds: a sample that stops coming is a lost signal within moments of its 3 minutes.
 
 /** How often the Pulsars and the GitHub connections are read again. */
 const REFRESH_MS = 60_000;
@@ -72,6 +72,7 @@ export const useSkyStore = defineStore("sky", () => {
       pulsars: pulsars.value,
       guests: guests.view?.guests ?? null,
       connections: github.connections,
+      disconnected: github.disconnected,
     };
     return override.value ? override.value(read) : read;
   });

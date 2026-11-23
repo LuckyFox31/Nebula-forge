@@ -1,5 +1,5 @@
 import { hasLostAccess, type Guest } from "../../shared/guests.ts";
-import type { GithubConnection } from "../../shared/github.ts";
+import type { DisconnectedAccount, GithubConnection } from "../../shared/github.ts";
 import type { Sample } from "../../shared/metrics.ts";
 import { type GithubLoss, NEAR_MEMORY_LIMIT, type PrivilegeRequest, type Proto } from "../../shared/protos.ts";
 import type { PulsarsOverview, PulseSummary } from "../../shared/pulsars.ts";
@@ -41,6 +41,8 @@ export interface SkySnapshot {
   guests: Guest[] | null;
   /** The GitHub connections (ADR 0035), as last read on GitHub. */
   connections: GithubConnection[] | null;
+  /** The accounts the owner disconnected, on which Protos depend. */
+  disconnected: DisconnectedAccount[];
 }
 
 /**
@@ -90,9 +92,9 @@ export interface MemoryKilledItem extends InboxBase {
 }
 
 /** Why Nebula reaches nothing of a whole connection, or may read nothing of it. */
-export type ConnectionLoss = Extract<GithubLoss, "needs-key" | "missing" | "suspended" | "permissions" | "unknown-connection">;
+export type ConnectionLoss = Extract<GithubLoss, "needs-key" | "missing" | "suspended" | "permissions" | "disconnected" | "unknown-connection">;
 
-/** A GitHub connection to connect again, or one out of reach on which Protos depend: a single item, whatever their number. */
+/** A GitHub connection to connect again, or one out of reach or disconnected on which Protos depend: a single item, whatever their number. */
 export interface GithubConnectionItem extends InboxBase {
   kind: "github-connection";
   connection: string;
@@ -405,17 +407,22 @@ function connectionLoss(connection: GithubConnection): ConnectionLoss | null {
 
 /**
  * The items of GitHub: one for a connection, which names its Protos, then one for a Proto whose connection is well, and
- * which lost its own repository. An account the owner disconnected has none: it is their act, and the page of each Proto
- * says why it has no access.
+ * which lost its own repository. An account the owner disconnected has one while a Proto depends on it: its Protos wait
+ * for it to be connected again.
  */
 function readGithub(snapshot: SkySnapshot): InboxItem[] {
   const items = new Map<string, GithubConnectionItem>();
-  const add = (item: Omit<GithubConnectionItem, "kind" | "id" | "since">) =>
+  const add = (item: Omit<GithubConnectionItem, "kind" | "id" | "since"> & { since?: number | null }) =>
     items.set(item.connection, { kind: "github-connection", id: `github-connection:${item.connection}`, since: null, ...item });
   const connections = snapshot.connections ?? [];
   for (const each of connections) {
     const cause = connectionLoss(each);
     if (cause) add({ connection: each.id, account: each.account, managed: each.managed, cause, protos: each.protos, error: each.error });
+  }
+  for (const each of snapshot.disconnected) {
+    if (each.protos.length === 0) continue;
+    const since = each.disconnected_at ? Date.parse(each.disconnected_at) : null;
+    add({ connection: each.id, account: each.account, managed: false, cause: "disconnected", protos: each.protos, error: null, since });
   }
   const own: GithubRepositoryItem[] = [];
   for (const { name, github_access: access } of snapshot.protos ?? []) {

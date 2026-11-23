@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.ts";
 import { openActivityStore, type ActivityStore } from "../server/activity.ts";
-import { CONNECT_TEXTS } from "../server/github.ts";
 import { openStore, type Store } from "../server/store.ts";
 import { opensEveryRepository, sortedPermissions } from "../shared/github.ts";
-import { LOCALES } from "../src/i18n/locales.ts";
+import { LOCALES, MESSAGES } from "../src/i18n/locales.ts";
 import { captureReturn, readReturn } from "../src/lib/github-return.ts";
 import { connection, connectionStart, disconnectedAccount, installFakeNebula, organizationConnection } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
@@ -49,6 +48,7 @@ beforeEach(() => {
     remoteAddress: () => "172.18.0.2",
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
+    githubReturnWaitMs: 2000,
   });
 });
 
@@ -363,11 +363,15 @@ describe("the page that posts to GitHub", () => {
     expect((await request("/github/connect/3f2a9c1d0e8b", { session })).status).toBe(303);
   });
 
-  it("is in the four languages", () => {
-    expect(Object.keys(CONNECT_TEXTS).sort()).toEqual([...LOCALES].sort());
-    for (const texts of Object.values(CONNECT_TEXTS)) {
-      expect(texts.title).toContain("{account}");
-      for (const text of Object.values(texts)) expect(text).not.toBe("");
+  it("is in the four languages, with the texts of the interface", async () => {
+    const session = await signIn();
+    await started(session);
+    for (const locale of LOCALES) {
+      const html = await (await request(`/github/connect/3f2a9c1d0e8b?lang=${locale}`, { session })).text();
+      const texts = MESSAGES[locale].github.page;
+      expect(html).toContain(`<html lang="${locale}">`);
+      expect(html).toContain(texts.title.replace("{account}", "acme"));
+      for (const text of [texts.text, texts.create, MESSAGES[locale].github.back.account]) expect(html).toContain(text);
     }
   });
 });
@@ -429,8 +433,42 @@ describe("the return of GitHub", () => {
     const state = await started(session);
     fake.setDelay(0.3);
     const statuses = (await Promise.all([comeBack(session, { code: CODE, state }), comeBack(session, { code: CODE, state })])).map((response) => response.status);
-    expect(statuses.sort()).toEqual([200, 409]);
+    expect(statuses.sort()).toEqual([200, 400]);
     expect(calls("complete")).toHaveLength(1);
+  });
+
+  it("waits for the action under way on the connections", async () => {
+    const session = await signIn();
+    const state = await started(session);
+    fake.setConnectionStart(connectionStart({ id: "aaaaaaaaaaaa", account: "other" }));
+    fake.setDelay(0.3);
+    const other = start(session, { account: "other" });
+    await vi.waitFor(() => expect(calls("start")).toHaveLength(2));
+    expect((await comeBack(session, { code: CODE, state })).status).toBe(200);
+    expect((await other).status).toBe(200);
+    expect(fake.connectionCode()).toBe(CODE);
+  });
+
+  it("keeps its state when that action is too long, for the page to try again with its code", async () => {
+    app = createApp({ store, activity, passwordDigest: vector.digest, now: () => time, remoteAddress: () => "172.18.0.2", codeServerUrl: "https://code.example.com", metrics: noMetrics, githubReturnWaitMs: 100 });
+    const session = await signIn();
+    const state = await started(session);
+    fake.setConnectionStart(connectionStart({ id: "aaaaaaaaaaaa", account: "other" }));
+    fake.setDelay(0.8);
+    const other = start(session, { account: "other" });
+    await vi.waitFor(() => expect(calls("start")).toHaveLength(2));
+    const response = await comeBack(session, { code: CODE, state });
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toContain("already running on the GitHub connections");
+    expect(journal()[0]).toMatchObject({ action: "connection-complete", result: "failed", error: expect.stringContaining("already running") as string });
+    expect(calls("complete")).toEqual([]);
+    await other;
+    fake.setDelay(0);
+    expect((await comeBack(session, { code: CODE, state })).status).toBe(200);
+    expect(JSON.stringify(journal())).not.toContain(CODE);
+    for (const file of ["observatory.db", "observatory.db-wal", "activity.db", "activity.db-wal"]) {
+      expect(readFileSync(join(directory, file)).includes(CODE)).toBe(false);
+    }
   });
 
   it("refuses a state more than an hour old", async () => {

@@ -5888,7 +5888,7 @@
             src: "{{ nebula_cli_links_file }}"
           register: verify_github_links
 
-        # Its enclosure writes its folder: an origin gives nothing.
+        # Its enclosure writes its folder: recorded as local by the platform, an origin gives it nothing.
         - name: From the enclosure of the local test Proto, name the repository of A as its origin
           ansible.builtin.command:
             argv: [docker, exec, "--workdir={{ nebula_cli_protos_dir }}/{{ verify_github_local }}", "{{ verify_github_local_name }}",
@@ -5938,6 +5938,8 @@
           vars:
             verify_github_links_before: "{{ (verify_github_links.content | b64decode | from_json).links }}"
             verify_github_links_after: "{{ (verify_github_links_again.content | b64decode | from_json).links }}"
+            verify_github_local_before: "{{ (verify_github_links.content | b64decode | from_json).local | default([]) }}"
+            verify_github_local_after: "{{ (verify_github_links_again.content | b64decode | from_json).local | default([]) }}"
             verify_github_first_linked: >-
               {{ verify_github_migrate.stdout_lines | select('match', 'Linked to their repositories on GitHub: ')
                  | first | default('') | regex_replace('^[^:]*: ', '') | split(', ') }}
@@ -5957,6 +5959,10 @@
               - verify_github_links_before[verify_github_b].repository_id | string == verify_github_ids.results[1].stdout
               - verify_github_links_before[verify_github_a].connection == 'organization'
               - verify_github_local not in verify_github_links_before
+              # Recorded as local by the platform, before and after its enclosure sets its origin, and B never was.
+              - verify_github_local in verify_github_local_before
+              - verify_github_local in verify_github_local_after
+              - verify_github_b not in verify_github_local_after
               # Nothing linked a second time, the origin of the local Proto included.
               - verify_github_migrate_again.stdout_lines | select('match', 'Linked to|Unlinked from') | list == []
               - verify_github_links_after == verify_github_links_before
@@ -5974,7 +5980,8 @@
               {{ verify_github_migrate.rc }} {{ verify_github_migrate.stdout }} {{ verify_github_migrate.stderr }}; again, which
               should change no link: {{ verify_github_migrate_again.rc }} {{ verify_github_migrate_again.stdout }}
               {{ verify_github_migrate_again.stderr }} (links {{ 'the same' if verify_github_links_after == verify_github_links_before
-              else 'changed' }}); the token of {{ verify_github_local }} in its enclosure, then its origin set to the
+              else 'changed' }}; local Protos: {{ verify_github_local_before }} then {{ verify_github_local_after }}); the token
+              of {{ verify_github_local }} in its enclosure, then its origin set to the
               repository of {{ verify_github_a }}: {{ verify_github_local_refused.results | map(attribute='rc') | list }}; the tokens
               of both Protos reach {{ verify_github_linked.results | map(attribute='stdout') | list }}
               {{ verify_github_linked.results | map(attribute='stderr') | list }}

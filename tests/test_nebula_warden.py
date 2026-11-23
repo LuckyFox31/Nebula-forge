@@ -1921,8 +1921,10 @@ class NurseryCommands(CommandsTest):
             (("proto", "create", "notes"), ["proto", "create", "--", "notes"]),
             (("proto", "create", "--local", "notes"), ["proto", "create", "--local", "--", "notes"]),
             (("proto", "create", "--", "notes"), ["proto", "create", "--", "notes"]),
-            (("proto", "create", "--account", "acme", "notes"), ["proto", "create", "--account=acme", "--", "notes"]),
-            (("proto", "create", "notes", "--account=acme"), ["proto", "create", "--account=acme", "--", "notes"]),
+            (("proto", "create", "--account", "acme", "notes"),
+             ["proto", "create", "--account=acme", "--origin=nursery", "--", "notes"]),
+            (("proto", "create", "notes", "--account=acme"),
+             ["proto", "create", "--account=acme", "--origin=nursery", "--", "notes"]),
             (("proto", "accounts"), ["proto", "accounts"]),
             (("proto", "list",), ["proto", "list"]),
             # Without the repositories of the Protos: the Nursery sees into none.

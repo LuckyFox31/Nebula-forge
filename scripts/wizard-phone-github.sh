@@ -586,7 +586,8 @@ stage "Link the Protos to their repositories"
 say "On the server, as dev: ${BOLD}nebula proto migrate${RESET}. It links each Proto to $ORG/<proto>, when that"
 say "repository exists and is its origin, and reports the others. Without a link, a Proto has no token:"
 say "its git push fails until then."
-note "A local Proto, without a repository, is no error. Run again, it changes nothing."
+note "A local Proto, without a repository, is no error. It is recorded as local: an origin set later links it to"
+note "nothing, only ${BOLD}nebula proto migrate --relink <proto>${RESET}${DIM} does. Run again, the migration changes nothing."
 say ""
 MIGRATED=failed
 while :; do
@@ -609,7 +610,7 @@ say ""
 say "The Protos with a repository of GitHub as their origin, and without a link:"
 UNLINKED=$(as_dev "$NEBULA proto list --json" | json '", ".join(p["name"] for p in d["protos"] if p["github"] and not p["github_access"])' || true)
 say "    ${BOLD}${UNLINKED:-none}${RESET}"
-note "Those have no token: the report says why (another origin, a repository deleted or renamed)."
+note "Those have no token: the report says why (local before, another origin, a repository deleted or renamed)."
 say ""
 confirm "Is every Proto you push to GitHub linked, now or by an earlier run?" || MIGRATED=failed
 result "nebula proto migrate links the Protos to their repositories, with its report, and changes nothing again" "$MIGRATED"
@@ -909,6 +910,10 @@ done
 activity "e[\"action\"] == \"connection-disconnect\" and e[\"result\"] == \"succeeded\" and (e.get(\"account\") or \"\").lower() == \"$TEST_ORG\".lower()" \
   || { warn "Activity holds no disconnection of $TEST_ORG."; CUT=failed; }
 as_dev "$NEBULA github token" >/dev/null 2>&1 || { warn "The organization of the Protos gives no token any more."; CUT=failed; }
+say ""
+say "On your phone, the ${BOLD}Inbox${RESET}: a single entry says that $TEST_ORG is disconnected, names its three Protos, and"
+say "its ${BOLD}Reconnect${RESET} leads to it in Account. Do not reconnect it."
+confirm "Does the Inbox say it, in a single entry?" || CUT=failed
 confirm "Is the GitHub App deleted on GitHub (${APP_PAGE:-the settings of $TEST_ORG})?" \
   || SKIPPED+=("delete the GitHub App of Nebula in $TEST_ORG: ${APP_PAGE:-https://github.com/organizations/$TEST_ORG/settings/apps}")
 result "$TEST_ORG disconnected from the phone: its App uninstalled, its key deleted, its Protos running without token" "$CUT"
@@ -929,6 +934,7 @@ if confirm "Delete these Protos now?"; then
   for proto in "${PROTOS[@]}"; do
     if [[ "$AFTER" == *"\"$proto\""* ]]; then warn "The link of $proto remains."; CLEANED=failed; fi
   done
+  confirm "Is $TEST_ORG gone from the Inbox, no Proto depending on it any more?" || CLEANED=failed
   [[ "$CLEANED" == held ]] && printf '  %s✓%s What this run left on the server is removed.\n' "$GREEN" "$RESET"
 else
   CLEANED=failed
