@@ -848,6 +848,9 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         # What each token limited to some repositories reaches.
         self.scoped = {}
         self.installed = True
+        # What the installation on ORG really has.
+        self.permissions = {"administration": "write", "contents": "write", "issues": "write", "metadata": "read",
+                            "pull_requests": "write", "workflows": "write"}
         # The repositories of ORG the installation reaches, as GitHub describes them: GET /installation/repositories
         # gives them by page, GET /repos/ORG/<name> each one.
         self.repositories = []
@@ -951,7 +954,7 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
                  if f"/repos/{ORG}/{repository['name']}".lower() == path.lower()]
         if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
             self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}, "repository_selection": "all",
-                              "permissions": {"administration": "write", "contents": "write"}})
+                              "permissions": self.server.permissions})
         elif path == "/installation/repositories" and (self.headers.get("Authorization") or "")[7:] in self.server.scoped:
             listed = self.server.scoped[self.headers["Authorization"][7:]]
             self.answer(200, {"total_count": len(listed), "repositories": listed})
@@ -1406,6 +1409,17 @@ class NebulaCliTest(unittest.TestCase):
             "repository_ids": [number],
             "permissions": {"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"},
         }])
+
+    def test_github_token_of_a_proto_stays_within_what_the_installation_really_has(self):
+        self.add_proto("shop")
+        self.link("shop")
+        self.github.permissions = {"administration": "write", "contents": "read", "issues": "write", "metadata": "read"}
+        self.assertEqual(self.nebula("github", "token", "shop").returncode, 0)
+        self.assertEqual(self.github.token_requests()[0]["permissions"], {"contents": "read", "issues": "write"})
+        self.github.permissions = {"issues": "write"}
+        result = self.nebula("github", "token", "shop")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("no permission to read the contents", result.stderr)
 
     def test_github_token_of_a_proto_ignores_where_its_folder_says_its_repository_is(self):
         # Its enclosure writes its folder: an origin set to the repository of another Proto changes nothing.
@@ -2837,6 +2851,7 @@ class NebulaCliTest(unittest.TestCase):
             "session": "active",
             "session_started": None,
             "github": f"https://github.com/{ORG}/shop",
+            "github_access": None,
             "privileged": False,
             "privileged_request": None,
             "code_server": "stopped",

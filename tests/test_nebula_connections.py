@@ -579,6 +579,10 @@ class NebulaConnectionsTest(unittest.TestCase):
         return self.nebula("github", "connection", "disconnect", "--json", "--origin=observatory", *options, "--", number,
                            **env)
 
+    def access(self, proto="shop"):
+        access = json.loads(self.nebula("proto", "show", "--json", proto).stdout)["github_access"]
+        return access["state"], access["cause"], access["account"]
+
     def disconnected(self):
         result = self.nebula("github", "connection", "list", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -611,6 +615,7 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.assertEqual(self.links_file.read_text(), links)
         result = self.nebula("github", "token", "shop")
         self.assert_refused(result, "acme, which is disconnected")
+        self.assertEqual(self.access(), ("lost", "disconnected", "acme"))
         self.assertEqual(list(self.refresh()), ["organization"])
         self.assert_refused(self.disconnect(number), "disconnected already")
 
@@ -747,6 +752,22 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.install()
         self.assertEqual(self.refresh(number)[number]["state"], "active")
         self.assertEqual(self.shop_token()["repository_ids"], [900])
+        self.assertEqual(self.access(), ("active", None, "acme"))
+
+    def test_a_loss_noted_goes_once_reconnected(self):
+        number = self.connected()
+        repository = {"id": 900, "name": "shop", "owner": dict(self.github.accounts["acme"])}
+        self.github.granted[APP] = []
+        self.refresh(number)
+        self.assertEqual(self.access(), ("lost", "repository", "acme"))
+        self.assertEqual(self.disconnect(number).returncode, 0)
+        self.assertEqual(self.access(), ("lost", "disconnected", "acme"))
+        self.assertEqual(self.paste(number, self.new_key()).returncode, 0)
+        self.assertEqual(self.access(), ("lost", "missing", "acme"))
+        self.install()
+        self.github.granted[APP] = [repository]
+        self.refresh(number)
+        self.assertEqual(self.access(), ("active", None, "acme"))
 
     def test_an_account_disconnected_finds_its_links_again_with_a_new_app(self):
         for again in ("start", "reconnect"):

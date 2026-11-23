@@ -113,6 +113,8 @@ describe("demo nebula CLI", () => {
     expect(protos.some((proto) => proto.error !== null)).toBe(true);
     expect(protos.some((proto) => proto.previews.length > 1)).toBe(true);
     expect(protos.some((proto) => proto.github === null)).toBe(true);
+    expect(protos.some((proto) => proto.github_access?.state === "lost")).toBe(true);
+    expect(protos.some((proto) => proto.github_access?.origin_outdated)).toBe(true);
     expect(protos.every((proto) => proto.codeServerUrl.startsWith(`https://code.example.com/${proto.name}/?folder=`))).toBe(true);
     expect(new Set(protos.map((proto) => proto.code_server))).toEqual(new Set(["running", "stopped"]));
     expect(nursery.session).toBe("active");

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
 import type { Proto } from "../../../shared/protos";
+import GithubAccessCard from "@/components/proto-page/GithubAccessCard.vue";
 import PrivilegedCard from "@/components/privileged/PrivilegedCard.vue";
 import ProtoActivity from "@/components/proto-page/ProtoActivity.vue";
 import ProtoResources from "@/components/proto-page/ProtoResources.vue";
@@ -52,6 +53,7 @@ const sessionText = computed(() => {
     <ProtoActivity :name="proto.name" />
 
     <template #aside>
+      <GithubAccessCard :proto="proto" />
       <SideCard id="proto-session" :title="t('proto.sessionTitle')">
         <template #aside><Badge :variant="sessionChip.variant">{{ sessionChip.label }}</Badge></template>
         <p class="m-0 text-[13px] leading-normal text-mute">{{ sessionText }}</p>

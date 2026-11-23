@@ -283,6 +283,180 @@ class NebulaConnectedInstallTest(unittest.TestCase):
         self.assertIn("Kept its link to a repository of a connected account: boutique", result.stdout)
         self.assertEqual(self.links(), links)
 
+    # --- the life of a connected Proto (ticket #228) ----------------------------
+
+    def installed(self):
+        number = self.grant("shop")
+        self.assertEqual(self.install("boutique", None, "--repository=acme/shop").returncode, 0)
+        return number
+
+    def refresh(self):
+        self.assertEqual(self.nebula("github", "connection", "refresh").returncode, 0)
+
+    def access(self):
+        """What nebula proto list says of the access of boutique, without a request to GitHub."""
+        requests = len(self.github.requests)
+        result = self.nebula("proto", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.github.requests), requests)
+        return next(proto for proto in json.loads(result.stdout)["protos"] if proto["name"] == "boutique")["github_access"]
+
+    def token(self):
+        return self.nebula("github", "token", "boutique")
+
+    def change_installation(self, **fields):
+        self.github.apps[APPS[ACME]][0].update(fields)
+
+    def test_the_address_of_the_proto_is_that_of_its_link_never_of_its_origin(self):
+        self.installed()
+        self.env["FAKE_GIT_REMOTES"] = "boutique=https://github.com/evil/elsewhere"
+        proto = json.loads(self.nebula("proto", "show", "boutique", "--json").stdout)
+        self.assertEqual(proto["github"], "https://github.com/acme/shop")
+        self.assertEqual((proto["github_access"]["account"], proto["github_access"]["repository"],
+                          proto["github_access"]["state"], proto["github_access"]["origin_outdated"]),
+                         ("acme", "acme/shop", "active", True))
+        # The Nursery learns neither.
+        listed = json.loads(self.nebula("proto", "list", "--json", "--without-github").stdout)["protos"][0]
+        self.assertEqual((listed["github"], listed["github_access"]), (None, None))
+
+    def test_a_repository_taken_out_then_granted_again_needs_no_installation(self):
+        self.installed()
+        granted = self.github.granted[APPS[ACME]][:]
+        self.refresh()
+        self.assertEqual((self.access()["state"], self.access()["cause"]), ("active", None))
+        links = self.links()
+        for tell in (self.refresh, self.token):
+            with self.subTest(tell=tell.__name__):
+                self.github.granted[APPS[ACME]].clear()
+                tell()
+                lost = self.access()
+                self.assertEqual((lost["state"], lost["cause"]), ("lost", "repository"))
+                self.assertIn("no longer reaches its repository", lost["reason"])
+                self.assertIsNotNone(lost["since"])
+                tell()
+                self.assertEqual(self.access()["since"], lost["since"])
+                self.assertIn("No access to its repository on GitHub", self.nebula("proto", "show", "boutique").stdout)
+                self.assertIn("no longer reaches", self.token().stderr)
+                self.github.granted[APPS[ACME]].extend(granted)
+                tell()
+                self.assertEqual((self.access()["state"], self.access()["cause"]), ("active", None))
+                self.assertEqual(self.token().returncode, 0)
+        self.assertEqual(self.links(), links)
+
+    def test_a_lost_connection_is_the_loss_of_its_protos_until_it_is_back(self):
+        self.installed()
+        key = self.connection_keys / f"{ACME}.pem"
+        pem, installation = key.read_text(), dict(self.github.apps[APPS[ACME]][0])
+        for cause, lose in (("suspended", lambda: self.change_installation(suspended_at="2026-11-23T00:00:00Z")),
+                            ("missing", lambda: self.github.apps[APPS[ACME]].clear()),
+                            ("permissions", lambda: self.change_installation(permissions={"metadata": "read"})),
+                            ("needs-key", key.unlink)):
+            with self.subTest(cause=cause):
+                lose()
+                self.refresh()
+                self.assertEqual((self.access()["state"], self.access()["cause"]), ("lost", cause))
+                result = self.token()
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("acme", result.stderr)
+                self.github.apps[APPS[ACME]] = [dict(installation)]
+                key.write_text(pem)
+                self.refresh()
+                self.assertEqual((self.access()["state"], self.token().returncode), ("active", 0))
+
+    def test_an_outage_of_github_is_never_a_loss(self):
+        self.installed()
+        self.refresh()
+        before = self.access()
+        paths = ("/app/installations", f"/app/installations/{5000 + APPS[ACME]}/access_tokens",
+                 "/installation/repositories")
+        for path in paths:
+            for status in (403, 429, 500, 503):
+                with self.subTest(path=path, status=status):
+                    self.github.down = {path: status}
+                    self.refresh()
+                    access = self.access()
+                    self.assertEqual((access["state"], access["cause"]), ("active", None))
+                    self.assertIn(f"HTTP {status}", access["error"])
+                    self.token()
+                    self.assertEqual((self.access()["state"], self.access()["cause"]), ("active", None))
+        # Nor the end of one.
+        self.github.down = {}
+        self.github.granted[APPS[ACME]].clear()
+        self.refresh()
+        self.github.down = {"/installation/repositories": 503}
+        self.refresh()
+        self.assertEqual(self.access()["cause"], "repository")
+        self.assertEqual(before["account"], "acme")
+
+    def test_a_renamed_repository_is_followed_and_its_origin_to_correct(self):
+        self.installed()
+        self.env["FAKE_GIT_REMOTES"] = "boutique=https://github.com/acme/shop.git"
+        self.refresh()
+        self.assertFalse(self.access()["origin_outdated"])
+        self.github.granted[APPS[ACME]][0]["name"] = "store"
+        self.refresh()
+        self.assertEqual((self.access()["repository"], self.access()["origin_outdated"]), ("acme/store", True))
+        shown = self.nebula("proto", "show", "boutique").stdout
+        self.assertIn("GitHub: https://github.com/acme/store", shown)
+        self.assertIn("git remote set-url origin https://github.com/acme/store", shown)
+        self.env["FAKE_GIT_REMOTES"] = "boutique=git@github.com:acme/store.git"
+        self.assertFalse(self.access()["origin_outdated"])
+
+    def test_a_transferred_repository_is_told(self):
+        for tell in (self.refresh, self.token):
+            with self.subTest(tell=tell.__name__):
+                if not self.links():
+                    self.installed()
+                self.github.granted[APPS[ACME]][0]["owner"] = {"id": 99, "login": "someone"}
+                tell()
+                access = self.access()
+                self.assertEqual((access["state"], access["cause"], access["repository"]),
+                                 ("lost", "transferred", "acme/shop"))
+                self.github.granted[APPS[ACME]][0]["owner"] = ACCOUNTS[ACME]
+                tell()
+                self.assertEqual(self.access()["state"], "active")
+
+    def test_a_repository_created_again_under_the_same_name_inherits_nothing(self):
+        number = self.installed()
+        self.github.granted[APPS[ACME]][0]["id"] = number + 1
+        self.refresh()
+        self.assertEqual(self.access()["cause"], "repository")
+        self.assertEqual((self.token().returncode, self.token().stdout), (1, ""))
+
+    def test_a_pulse_without_access_fails_before_it_starts_and_its_pulsar_stays(self):
+        self.installed()
+        (self.home / "pulses").mkdir(exist_ok=True)
+        self.assertEqual(self.nebula("pulsar", "create", "boutique", "nightly", "--shell", "true", "--schedule",
+                                     "daily").returncode, 0)
+        self.github.granted[APPS[ACME]].clear()
+        self.assertEqual(self.nebula("pulse", "run", "boutique", "nightly").returncode, 1)
+        report = json.loads(self.nebula("pulse", "list", "--json").stdout)["pulses"][0]
+        report = json.loads(self.nebula("pulse", "show", report["id"], "--json").stdout)
+        self.assertEqual((report["status"], report["exit_code"]), ("failure", None))
+        self.assertIn("no longer reaches", report["output"])
+        self.assertEqual([call for call in self.calls() if call.startswith("docker run") and "nebula-nightly" in call], [])
+        pulsar = json.loads(self.nebula("pulsar", "list", "--json").stdout)["pulsars"][0]
+        self.assertTrue(pulsar["enabled"])
+
+    def test_a_pulsar_that_may_modify_is_refused_on_a_connection_that_reads(self):
+        self.installed()
+        create = ("pulsar", "create", "boutique", "nightly", "--shell", "true", "--schedule", "daily")
+        self.change_installation(permissions={"contents": "read", "pull_requests": "read", "metadata": "read"})
+        self.refresh()
+        result = self.nebula(*create, "--modify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot write on the repository of boutique (contents, pull_requests)", result.stderr)
+        self.assertEqual(self.nebula(*create).returncode, 0)
+        self.assertEqual(self.nebula("pulsar", "edit", "boutique", "nightly", "--modify").returncode, 1)
+        # Made while it could write: its Pulse follows what GitHub gives now.
+        self.change_installation(permissions=CONTRIBUTE)
+        self.refresh()
+        self.assertEqual(self.nebula("pulsar", "edit", "boutique", "nightly", "--modify").returncode, 0)
+        self.change_installation(permissions={"contents": "write", "pull_requests": "read"})
+        self.assertEqual(self.nebula("pulse", "run", "boutique", "nightly").returncode, 1)
+        report = json.loads(self.nebula("pulse", "list", "--json").stdout)["pulses"][0]
+        self.assertIn("(pull_requests)", json.loads(self.nebula("pulse", "show", report["id"], "--json").stdout)["output"])
+
     # --- the repositories of Nebula itself --------------------------------------
 
     def test_never_installs_the_repositories_of_nebula_itself(self):

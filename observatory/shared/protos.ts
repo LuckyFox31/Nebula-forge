@@ -32,8 +32,10 @@ export interface CliProto {
   session: string;
   /** When its active session started, in UTC; null otherwise, absent from an older CLI. */
   session_started?: string | null;
-  /** Its repository on GitHub; null without a remote there. */
+  /** Its repository on GitHub: the one it is linked to, else its remote; null without one. */
   github: string | null;
+  /** Its access to the repository it is linked to (ADR 0035); null without a link, absent from an older CLI. */
+  github_access?: ProtoGithubAccess | null;
   /** Whether it is a Privileged Proto (ADR 0030); absent from an older CLI. */
   privileged?: boolean;
   /** The request to make it one, waiting for the owner; null without one, absent from an older CLI. */
@@ -42,6 +44,31 @@ export interface CliProto {
   code_server?: CodeServerState;
   /** Its memory, its enclosure and its containers together (ADR 0032); absent from an older CLI. */
   memory?: ProtoMemory | null;
+}
+
+/** Why a Proto has no access to its repository, as GitHub says it: an outage of GitHub never is a cause. */
+export const GITHUB_LOSSES = ["needs-key", "missing", "suspended", "permissions", "disconnected", "unknown-connection", "repository", "transferred", "forbidden"] as const;
+export type GithubLoss = (typeof GITHUB_LOSSES)[number];
+
+/** The access of a Proto to the repository it is linked to, as nebula proto list --json gives it, as last read on GitHub. */
+export interface ProtoGithubAccess {
+  /** The id of its connection. */
+  connection: string;
+  /** null when nebula no longer knows the connection. */
+  account: string | null;
+  /** Its full name as last read; null until it is. */
+  repository: string | null;
+  state: "active" | "lost" | null;
+  cause: GithubLoss | null;
+  /** The cause in the words of the CLI. */
+  reason: string | null;
+  /** When the loss of a repository was seen. */
+  since: string | null;
+  read_at: string | null;
+  /** Why GitHub could not be read since: its state is the last known one, never a loss. */
+  error: string | null;
+  /** Whether the origin of its folder names another repository: it was renamed on GitHub. */
+  origin_outdated: boolean;
 }
 
 /** The memory of a Proto, as nebula proto list --json gives it, in bytes. */
