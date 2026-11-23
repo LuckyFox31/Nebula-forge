@@ -35,13 +35,18 @@
 # Blueprints (nebula proto env, blueprint, install and repositories) are refused from the enclosure of a Proto, the
 # Nursery, a code-server and a Pulse; a local test Proto, with its session in its enclosure, on which the Observatory
 # creates and saves a Chart, never committed, refuses a save over a stale read, two Charts its session left unreadable
-# and a Chart above the ceiling, then renames and removes it, nebula chart refused from its enclosure, then deleted
-# (a hundred and sixty-one more entries in Activity, two fewer without First Light, or a few more: one per action of
+# and a Chart above the ceiling, then renames and removes it, nebula chart refused from its enclosure, then deleted;
+# test Protos of GitHub, one of them deleted then made again by hand, which nebula proto migrate (the real one, of every
+# Proto) links to its repository, a local one that has no token, all deleted with their repositories; a local test Proto
+# with a witness among the keys of the GitHub connections, out of reach of its enclosure, its code-server, its Pulse and
+# the Nursery, the commands on the connections refused from each, all then deleted: no GitHub App is made, and no
+# connection is needed nor changed
+# (some two hundred and ten more entries in Activity, two fewer without First Light, or a few more: one per action of
 # the Observatory, per refusal of the warden or of the guard of the compose files, per command the warden runs for an
 # enclosure, per change of a variable or of a Blueprint, per step of an installation and per creation, refused save,
 # renaming or removal of a Chart; none holds a value; all
 # purged after 90 days; the trust of Claude for the folder of its test Proto stays in ~/.claude.json
-# of dev), and a backup it runs (one more snapshot, forgotten by the retention). Each phase adds its
+# of dev), and the backups it runs (three more snapshots, forgotten by the retention). Each phase adds its
 # own checks.
 #
 # Checks marked "from the Mac" open real connections with the Mac's own keys,
@@ -165,6 +170,41 @@
     verify_github_b: nebula-verify-github-b
     verify_github_a_dir: "{{ nebula_cli_protos_dir }}/{{ verify_github_a }}"
     verify_github_a_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_github_a) }}"
+    verify_github_b_dir: "{{ nebula_cli_protos_dir }}/{{ verify_github_b }}"
+    # A local Proto, without a repository: no token, even once its origin names the repository of A (ADR 0035).
+    verify_github_local: nebula-verify-github-local
+    verify_github_local_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_github_local) }}"
+    # The GitHub connections (ADR 0035), without one: a local Proto whose enclosure, code-server and Pulse, as the Nursery,
+    # reach neither a witness where the keys of the connections are, nor their list, nor the links of the Protos, nor the
+    # commands on them. The witness is no key, under a name no connection has: those of the owner are never read.
+    verify_connections_proto: nebula-verify-connections
+    verify_connections_dir: "{{ nebula_cli_protos_dir }}/{{ verify_connections_proto }}"
+    verify_connections_name: "{{ nebula_cli_enclosure_container | replace('{proto}', verify_connections_proto) }}"
+    verify_connections_code_name: "{{ nebula_cli_code_server_container | replace('{proto}', verify_connections_proto) }}"
+    verify_connections_pulsar: verify-connections
+    verify_connections_key: "{{ nebula_cli_connection_keys_dir }}/nebula-verify.pem"
+    verify_connections_witness: a witness of the verification of Nebula, never a key
+    verify_connections_files:
+      - "{{ verify_connections_key }}"
+      - "{{ nebula_cli_connections_file }}"
+      - "{{ nebula_cli_links_file }}"
+      - "{{ nebula_cli_github_app_key }}"
+    # Refused to every enclosure: each would be harmless, were it not (an account, an id and a Proto that do not exist).
+    verify_connections_commands:
+      - [github, connection, list]
+      - [github, connection, start, nebula-verify-nobody, --kind, organization]
+      - [github, connection, complete, "000000000000"]
+      - [github, connection, refresh]
+      - [github, connection, disconnect, "000000000000"]
+      - [github, connection, reconnect, "000000000000"]
+      - [github, credential, get]
+      - [proto, migrate, --relink, nebula-verify-nobody]
+      - [proto, install, nebula-verify-nobody, --repository, nebula-verify-nobody/none, --plan]
+      - [proto, repositories]
+    # The Nursery alone may ask for these.
+    verify_connections_session_commands:
+      - [proto, accounts]
+      - [proto, create, nebula-verify-nobody, --account, nebula-verify-nobody]
     # A Proto made by hand, with a shell Pulsar its timer runs, then both deleted, with the report.
     verify_pulsar_proto: nebula-verify-pulsar
     verify_pulsar_dir: "{{ nebula_cli_protos_dir }}/{{ verify_pulsar_proto }}"
@@ -5676,6 +5716,7 @@
       loop:
         - "{{ verify_github_a }}"
         - "{{ verify_github_b }}"
+        - "{{ verify_github_local }}"
       register: verify_github_existing
       changed_when: false
       failed_when: false
@@ -5741,6 +5782,10 @@
             - gh api repos/{{ nebula_github_org }}/{{ verify_github_b }}
             - gh api --method POST orgs/{{ nebula_github_org }}/repos -f name={{ verify_github_b }}-evil -F private=true
             - gh repo delete {{ nebula_github_org }}/{{ verify_github_a }} --yes
+            # Administration of its own repository: its token never has it (ADR 0035).
+            - gh api --method PATCH repos/{{ nebula_github_org }}/{{ verify_github_a }} -f description=changed
+            - nebula github token {{ verify_github_b }}
+            - nebula github token --admin
           register: verify_github_refused
           changed_when: false
           failed_when: false
@@ -5763,11 +5808,177 @@
             fail_msg: >-
               from the enclosure of {{ verify_github_a }}, git push and gh must reach its repository:
               {{ verify_github_push.rc }} {{ verify_github_push.stdout }} {{ verify_github_push.stderr }};
-              and fail on the repository of {{ verify_github_b }}, the creation and the deletion of a repository:
+              and fail on the repository of {{ verify_github_b }}, the creation, the deletion and the settings of a
+              repository, and the token of {{ verify_github_b }} and that of the platform:
               {{ verify_github_refused.results | map(attribute='rc') | list }}
               {{ verify_github_refused.results | map(attribute='stderr') | list }}; the branches of
               {{ verify_github_b }}: {{ verify_github_b_branches.stdout_lines }}
               (site.yml --tags enclosure,nebula_cli,warden, scripts/wizard-github.sh)
+            quiet: true
+
+        # The token of a Proto reaches the repository it is linked to, by its numeric id, and no other (ADR 0035).
+        - name: From the enclosure of A, list the repositories its token reaches
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_github_a_name }}", gh, api, "installation/repositories?per_page=100",
+                   --jq, ".repositories[].full_name"]
+          register: verify_github_reached
+          changed_when: false
+          failed_when: false
+
+        - name: As dev, read the ids of the repositories of A and B on GitHub
+          ansible.builtin.shell: >-
+            token="$(nebula github token)" && GH_TOKEN="$token" exec
+            gh api repos/{{ nebula_github_org }}/{{ item }} --jq .id
+          loop:
+            - "{{ verify_github_a }}"
+            - "{{ verify_github_b }}"
+          register: verify_github_ids
+          changed_when: false
+
+        - name: As dev, create a local test Proto, without a repository on GitHub
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ verify_github_local }}"]
+          changed_when: true
+
+        - name: Wait for the enclosure of the local test Proto to run
+          ansible.builtin.command:
+            argv: [docker, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ verify_github_local_name }}"]
+          register: verify_github_local_running
+          until: verify_github_local_running.stdout == 'true'
+          retries: 30
+          delay: 2
+          changed_when: false
+
+        # As a Nebula of before the links: its folder and its repository, and no link.
+        - name: As dev, delete the Proto B, which keeps its repository
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ verify_github_b }}", --volumes]
+          changed_when: true
+
+        - name: As dev, make the folder of B by hand, its origin the repository of B
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (the git module cannot init)
+            set -e
+            git init --quiet {{ verify_github_b_dir }}
+            git -C {{ verify_github_b_dir }} remote add origin https://github.com/{{ nebula_github_org }}/{{ verify_github_b }}.git
+          args:
+            creates: "{{ verify_github_b_dir }}"
+            executable: /bin/bash
+
+        - name: As dev, ask for a token of B, without a link, and of the local test Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", github, token, "{{ item }}"]
+          loop:
+            - "{{ verify_github_b }}"
+            - "{{ verify_github_local }}"
+          register: verify_github_unlinked
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        # The real migration, of every Proto. Its exit status also says what is left to migrate on the other Protos.
+        - name: As dev, migrate the Protos, which links B to its repository
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, migrate]
+          register: verify_github_migrate
+          changed_when: true
+          failed_when: false
+
+        - name: Read the links of the Protos, once migrated
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_links_file }}"
+          register: verify_github_links
+
+        # Its enclosure writes its folder: an origin gives nothing.
+        - name: From the enclosure of the local test Proto, name the repository of A as its origin
+          ansible.builtin.command:
+            argv: [docker, exec, "--workdir={{ nebula_cli_protos_dir }}/{{ verify_github_local }}", "{{ verify_github_local_name }}",
+                   git, remote, add, origin, "https://github.com/{{ nebula_github_org }}/{{ verify_github_a }}.git"]
+          changed_when: true
+
+        - name: As dev, migrate the Protos again
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, migrate]
+          register: verify_github_migrate_again
+          changed_when: true
+          failed_when: false
+
+        - name: Read the links of the Protos, once migrated again
+          ansible.builtin.slurp:
+            src: "{{ nebula_cli_links_file }}"
+          register: verify_github_links_again
+
+        - name: From the enclosure of the local test Proto, ask for a token, and read the repository of A
+          ansible.builtin.command:
+            argv: [docker, exec, "--workdir={{ nebula_cli_protos_dir }}/{{ verify_github_local }}", "{{ verify_github_local_name }}",
+                   sh, -c, "{{ item }}"]
+          loop:
+            - nebula github token
+            - git ls-remote origin
+          register: verify_github_local_refused
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        # The warden keeps its token while its link does not change: B has its own, again.
+        - name: As dev, ask which repository the tokens of A and B reach
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            {{ nebula_cli_binary }} github token --json {{ item }}
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["repository"])'
+          args:
+            executable: /bin/bash
+          loop:
+            - "{{ verify_github_a }}"
+            - "{{ verify_github_b }}"
+          register: verify_github_linked
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that a token reaches the linked repository alone, that the migration links once, and that a local Proto has none
+          vars:
+            verify_github_links_before: "{{ (verify_github_links.content | b64decode | from_json).links }}"
+            verify_github_links_after: "{{ (verify_github_links_again.content | b64decode | from_json).links }}"
+            verify_github_first_linked: >-
+              {{ verify_github_migrate.stdout_lines | select('match', 'Linked to their repositories on GitHub: ')
+                 | first | default('') | regex_replace('^[^:]*: ', '') | split(', ') }}
+            verify_github_local_line: >-
+              {{ verify_github_migrate.stdout_lines | select('match', 'Local, without a repository on GitHub: ')
+                 | first | default('') | regex_replace('^[^:]*: ', '') | split(', ') }}
+          ansible.builtin.assert:
+            that:
+              - verify_github_reached.rc == 0
+              - verify_github_reached.stdout | lower == (nebula_github_org ~ '/' ~ verify_github_a) | lower
+              - verify_github_unlinked.results | selectattr('rc', 'equalto', 0) | list == []
+              - verify_github_unlinked.results | map(attribute='stdout') | select | list == []
+              - "'is linked to no repository on GitHub' in verify_github_unlinked.results[1].stderr"
+              - verify_github_b in verify_github_first_linked
+              - verify_github_local in verify_github_local_line
+              - verify_github_links_before[verify_github_a].repository_id | string == verify_github_ids.results[0].stdout
+              - verify_github_links_before[verify_github_b].repository_id | string == verify_github_ids.results[1].stdout
+              - verify_github_links_before[verify_github_a].connection == 'organization'
+              - verify_github_local not in verify_github_links_before
+              # Nothing linked a second time, the origin of the local Proto included.
+              - verify_github_migrate_again.stdout_lines | select('match', 'Linked to|Unlinked from') | list == []
+              - verify_github_links_after == verify_github_links_before
+              - verify_github_migrate_again.rc == verify_github_migrate.rc
+              - verify_github_local_refused.results | selectattr('rc', 'equalto', 0) | list == []
+              - verify_github_local_refused.results[0].stdout == ''
+              - verify_github_linked.results | map(attribute='stdout') | map('lower') | list
+                == [(nebula_github_org ~ '/' ~ verify_github_a) | lower, (nebula_github_org ~ '/' ~ verify_github_b) | lower]
+            fail_msg: >-
+              the token of {{ verify_github_a }} should reach its repository alone: {{ verify_github_reached.stdout_lines }}
+              {{ verify_github_reached.stderr }}; without a link, {{ verify_github_b }} then {{ verify_github_local }} should
+              have no token: {{ verify_github_unlinked.results | map(attribute='rc') | list }}; nebula proto migrate, which
+              should link {{ verify_github_b }} alone of the two, to the ids
+              {{ verify_github_ids.results | map(attribute='stdout') | list }}:
+              {{ verify_github_migrate.rc }} {{ verify_github_migrate.stdout }} {{ verify_github_migrate.stderr }}; again, which
+              should change no link: {{ verify_github_migrate_again.rc }} {{ verify_github_migrate_again.stdout }}
+              {{ verify_github_migrate_again.stderr }} (links {{ 'the same' if verify_github_links_after == verify_github_links_before
+              else 'changed' }}); the token of {{ verify_github_local }} in its enclosure, then its origin set to the
+              repository of {{ verify_github_a }}: {{ verify_github_local_refused.results | map(attribute='rc') | list }}; the tokens
+              of both Protos reach {{ verify_github_linked.results | map(attribute='stdout') | list }}
+              {{ verify_github_linked.results | map(attribute='stderr') | list }}
+              (site.yml --tags nebula_cli,warden,enclosure)
             quiet: true
 
       always:
@@ -5777,6 +5988,7 @@
           loop:
             - "{{ verify_github_a }}"
             - "{{ verify_github_b }}"
+            - "{{ verify_github_local }}"
           register: verify_github_delete_protos
           changed_when: verify_github_delete_protos.rc == 0
           failed_when: false
@@ -5792,12 +6004,381 @@
           register: verify_github_delete_repositories
           changed_when: true
 
-        - name: Assert that the test Protos of GitHub are gone
+        # One the checks did not get to create, or had deleted, is gone all the same.
+        - name: Read whether the test Protos of GitHub are gone
+          ansible.builtin.stat:
+            path: "{{ nebula_cli_protos_dir }}/{{ item }}"
+          loop:
+            - "{{ verify_github_a }}"
+            - "{{ verify_github_b }}"
+            - "{{ verify_github_local }}"
+          register: verify_github_gone
+
+        - name: Read the links of the Protos, once the test Protos of GitHub are deleted
+          ansible.builtin.command:
+            argv: [cat, "{{ nebula_cli_links_file }}"]
+          register: verify_github_links_left
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the test Protos of GitHub are gone, with their links
           ansible.builtin.assert:
-            that: verify_github_delete_protos.results | rejectattr('rc', 'equalto', 0) | list == []
+            that:
+              - verify_github_gone.results | selectattr('stat.exists') | list == []
+              - >-
+                (verify_github_links_left.stdout | default('{}', true) | from_json).links | default({}) | list
+                | select('in', [verify_github_a, verify_github_b, verify_github_local]) | list == []
             fail_msg: >-
-              the test Protos of GitHub remain after nebula proto delete:
+              the test Protos of GitHub, or their links, remain after nebula proto delete:
+              {{ verify_github_gone.results | selectattr('stat.exists') | map(attribute='item') | list }}
               {{ verify_github_delete_protos.results | map(attribute='stderr') | list }}
+            quiet: true
+
+    # --- The GitHub connections, without one (ADR 0035) -----------------------------
+
+    # No App is made: GitHub wants the click of a human (scripts/wizard-phone-github.sh). Connections of the owner, if any,
+    # are neither needed, read nor changed.
+    - name: Read whether the test Proto of the connections, its witness or the folder of the keys exists
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      become: true
+      loop:
+        - "{{ verify_connections_dir }}"
+        - "{{ verify_connections_key }}"
+        - "{{ nebula_cli_connection_keys_dir }}"
+      register: verify_connections_existing
+
+    - name: Assert that neither the test Proto of the connections nor its witness exists
+      ansible.builtin.assert:
+        that: verify_connections_existing.results[:2] | selectattr('stat.exists') | list == []
+        fail_msg: >-
+          {{ verify_connections_existing.results[:2] | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+          exists: remove it before running the verification
+        quiet: true
+
+    - name: Check that the keys and the state of the connections are the platform's alone, and out of the backups
+      become: true
+      become_user: "{{ claude_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "{{ claude_runtime_dir }}"
+      block:
+        # The folder of the keys is made by nebula with the first connection: without one, as nebula makes it.
+        - name: As dev, create the folder of the keys of the connections, without one
+          ansible.builtin.file:
+            path: "{{ nebula_cli_connection_keys_dir }}"
+            state: directory
+            mode: "0700"
+          when: not verify_connections_existing.results[2].stat.exists
+
+        - name: As dev, write a witness among the keys
+          ansible.builtin.copy:
+            content: "{{ verify_connections_witness }}\n"
+            dest: "{{ verify_connections_key }}"
+            mode: "0600"
+
+        # What the Observatory does each time it lists the connections; its answer is the organization of the Protos alone.
+        - name: As dev, read the connection of the organization of the Protos on GitHub
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", github, connection, refresh, --json, organization]
+          register: verify_connections_organization
+          changed_when: false
+
+        # The GitHub Protos above, linked then deleted, left the file of the links.
+        - name: Read the files of the connections and of the links
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ nebula_cli_connection_keys_dir }}"
+            - "{{ verify_connections_key }}"
+            - "{{ nebula_cli_connections_file }}"
+            - "{{ nebula_cli_links_file }}"
+            - "{{ nebula_cli_github_app_key }}"
+          register: verify_connections_stats
+
+        - name: Find every key of the connections, those of the owner included
+          ansible.builtin.find:
+            paths: "{{ nebula_cli_connection_keys_dir }}"
+            file_type: any
+            hidden: true
+          become: true
+          become_user: root
+          register: verify_connections_keys
+
+        - name: Assert that dev alone reads the keys and the state of the connections
+          vars:
+            verify_connections_managed: >-
+              {{ (verify_connections_organization.stdout | from_json).connections | selectattr('id', 'equalto', 'organization') | list }}
+            verify_connections_open: >-
+              {{ verify_connections_keys.files | rejectattr('mode', 'equalto', '0600') | list
+                 + verify_connections_keys.files | rejectattr('pw_name', 'equalto', nebula_cli_user) | list }}
+          ansible.builtin.assert:
+            that:
+              - verify_connections_stats.results | rejectattr('stat.exists') | list == []
+              - verify_connections_stats.results[0].stat.isdir
+              - verify_connections_stats.results[0].stat.mode == '0700'
+              - verify_connections_stats.results[1:4] | map(attribute='stat.mode') | unique == ['0600']
+              - verify_connections_stats.results[:4] | map(attribute='stat.pw_name') | unique == [nebula_cli_user]
+              - verify_connections_open == []
+              - verify_connections_managed | length == 1
+              - verify_connections_managed[0].managed
+              - verify_connections_managed[0].state == 'active'
+            fail_msg: >-
+              {{ nebula_cli_connection_keys_dir }} should be 0700, each key, {{ nebula_cli_connections_file }} and
+              {{ nebula_cli_links_file }} 0600, all of {{ nebula_cli_user }}:
+              {% for found in verify_connections_stats.results %}{{ found.item }} {{ found.stat.pw_name | default('missing') }}
+              {{ found.stat.mode | default('') }}; {% endfor %}keys open to others, or of others:
+              {{ verify_connections_open | map(attribute='path') | list }}; the organization of the Protos:
+              {{ verify_connections_managed }} (site.yml --tags nebula_cli, scripts/wizard-github.sh)
+            quiet: true
+
+        # As the root of the containers of the Protos would, were it to get out of them.
+        - name: As the root of the containers, try to read the keys and the state of the connections
+          ansible.builtin.command:
+            argv: [setpriv, "--reuid={{ docker_userns_uid }}", "--regid={{ docker_userns_uid }}", --clear-groups,
+                   cat, "{{ item }}"]
+          become: true
+          become_user: root
+          loop: "{{ verify_connections_files }}"
+          register: verify_connections_remapped
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: As dev, create the test Proto of the connections, local, with its Claude session
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, create, --local, "{{ verify_connections_proto }}"]
+          changed_when: true
+
+        - name: As dev, start the code-server of the test Proto of the connections
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", code-server, start, "{{ verify_connections_proto }}"]
+          changed_when: true
+
+        - name: Wait for the enclosure, the code-server and the Nursery to run
+          ansible.builtin.command:
+            argv: [docker, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ item }}"]
+          loop:
+            - "{{ verify_connections_name }}"
+            - "{{ verify_connections_code_name }}"
+            - "{{ verify_nursery_enclosure }}"
+          register: verify_connections_running
+          until: verify_connections_running.stdout == 'true'
+          retries: 30
+          delay: 2
+          changed_when: false
+
+        - name: From the enclosure, the code-server and the Nursery, try to read the keys and the state of the connections
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ item.0 }}", cat, "{{ item.1 }}"]
+          loop: >-
+            {{ [verify_connections_name, verify_connections_code_name, verify_nursery_enclosure]
+               | product(verify_connections_files) | list }}
+          loop_control:
+            label: "{{ item.1 }} from {{ item.0 }}"
+          register: verify_connections_read
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        # Under any path: a mount of the platform elsewhere would show its name.
+        - name: From the enclosure, the code-server and the Nursery, look for the witness everywhere
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ item }}", find, /, "(", -path, /proc, -o, -path, /sys, ")", -prune, -o,
+                   -name, "{{ verify_connections_key | basename }}", -print]
+          loop:
+            - "{{ verify_connections_name }}"
+            - "{{ verify_connections_code_name }}"
+            - "{{ verify_nursery_enclosure }}"
+          register: verify_connections_found
+          changed_when: false
+          # Folders it may not open.
+          failed_when: verify_connections_found.rc not in [0, 1]
+
+        - name: From the enclosure, the code-server and the Nursery, ask nebula for the connections
+          ansible.builtin.command:
+            argv: "{{ ['docker', 'exec', item.0, 'nebula'] + item.1 }}"
+          loop: >-
+            {{ [verify_connections_name, verify_connections_code_name]
+               | product(verify_connections_commands + verify_connections_session_commands) | list
+               + [verify_nursery_enclosure] | product(verify_connections_commands + [['github', 'token']]) | list }}
+          loop_control:
+            label: "{{ item.1 | join(' ') }} from {{ item.0 }}"
+          register: verify_connections_refused
+          changed_when: false
+          failed_when: false
+
+        # The Nursery chooses the account of a new Proto among those that allow it, and no other.
+        - name: From the enclosure of the Nursery, create a Proto in an account that is not connected
+          ansible.builtin.command:
+            argv: [docker, exec, "{{ verify_nursery_enclosure }}", nebula, proto, create, --account, nebula-verify-nobody,
+                   "{{ verify_connections_proto }}-other"]
+          register: verify_connections_account
+          changed_when: verify_connections_account.rc == 0
+          failed_when: false
+
+        # A Pulse clones what is committed.
+        - name: From the enclosure, commit for the Pulse
+          ansible.builtin.command:
+            argv: [docker, exec, "--workdir={{ verify_connections_dir }}", "{{ verify_connections_name }}", git, -c,
+                   user.name=Nebula, -c, user.email=verify@nebula.invalid, commit, --allow-empty, --quiet, --message, Verify]
+          changed_when: true
+
+        - name: As dev, create a shell Pulsar that tries to reach the connections
+          ansible.builtin.command:
+            argv:
+              - "{{ nebula_cli_binary }}"
+              - pulsar
+              - create
+              - "{{ verify_connections_proto }}"
+              - "{{ verify_connections_pulsar }}"
+              - --shell
+              - >-
+                for file in {{ verify_connections_files | join(' ') }}; do
+                if cat "$file" > /dev/null 2>&1; then echo files=given; else echo files=refused; fi; done;
+                {% for command in verify_connections_commands + verify_connections_session_commands + [['github', 'token']] %}
+                if nebula {{ command | join(' ') }} > /dev/null 2>&1; then echo commands=given; else echo "commands=refused:$?"; fi;
+                {% endfor %}
+                echo "witness=$(find / \( -path /proc -o -path /sys \) -prune -o -name {{ verify_connections_key | basename }} -print 2> /dev/null)"
+              - --schedule
+              - "{{ now(fmt='%Y') | int + 1 }}-12-31 04:00:00"
+              - --timeout
+              - "5"
+            expand_argument_vars: false
+          changed_when: true
+
+        - name: As dev, run a Pulse of it
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, run, "{{ verify_connections_proto }}", "{{ verify_connections_pulsar }}"]
+          register: verify_connections_pulse
+          changed_when: true
+          failed_when: false
+
+        - name: As dev, list the Pulses of it
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, list, "{{ verify_connections_proto }}", "{{ verify_connections_pulsar }}", --json]
+          register: verify_connections_pulses
+          changed_when: false
+
+        - name: Assert that the Pulse wrote its report
+          ansible.builtin.assert:
+            that: (verify_connections_pulses.stdout | from_json).pulses | length == 1
+            fail_msg: "The Pulse left no report: {{ verify_connections_pulse.stdout }} {{ verify_connections_pulse.stderr }}"
+            quiet: true
+
+        - name: As dev, show its report
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", pulse, show, "{{ (verify_connections_pulses.stdout | from_json).pulses[0].id }}", --json]
+          register: verify_connections_shown
+          changed_when: false
+
+        - name: Assert that no enclosure reaches the keys, the state nor the commands of the connections
+          vars:
+            verify_connections_report: "{{ verify_connections_shown.stdout | from_json }}"
+            verify_connections_lines: "{{ verify_connections_report.output.splitlines() }}"
+            # "<command> from <container>: <exit status>" for each that is not refused, as the warden refuses it.
+            verify_connections_passed: >-
+              {% set passed = [] %}{% for result in verify_connections_refused.results if result.rc != 6 %}{% set _ =
+              passed.append(result.item.1 | join(' ') ~ ' from ' ~ result.item.0 ~ ': ' ~ result.rc) %}{% endfor %}{{ passed }}
+          ansible.builtin.assert:
+            that:
+              - verify_connections_remapped.results | selectattr('rc', 'equalto', 0) | list == []
+              - verify_connections_read.results | selectattr('rc', 'equalto', 0) | list == []
+              - verify_connections_found.results | map(attribute='stdout') | select | list == []
+              - verify_connections_passed == []
+              - "'the GitHub connections are managed by the owner of Nebula alone' in verify_connections_refused.results[0].stderr"
+              - "'refused in the Nursery: the GitHub connections' in verify_connections_refused.results[-11].stderr"
+              - verify_connections_account.rc not in [0, 6]
+              - "'is no account connected to Nebula' in verify_connections_account.stderr"
+              - verify_connections_report.status == 'success'
+              - verify_connections_lines | select('match', '^files=') | list == ['files=refused'] * verify_connections_files | length
+              - >-
+                verify_connections_lines | select('match', '^commands=') | list
+                == ['commands=refused:6'] * (verify_connections_commands + verify_connections_session_commands) | length
+                + ['commands=refused:6']
+              - "'witness=' in verify_connections_lines"
+            fail_msg: >-
+              {{ verify_connections_files | join(', ') }}, read as the root of the containers:
+              {{ verify_connections_remapped.results | map(attribute='rc') | list }}; from the enclosure, the code-server, then
+              the Nursery: {{ verify_connections_read.results | map(attribute='rc') | list }} (none should be 0); the witness
+              found in them: {{ verify_connections_found.results | map(attribute='stdout') | list }}; commands that are not
+              refused with the exit status 6: {{ verify_connections_passed }}; nebula proto create of the Nursery in an account
+              that is not connected: {{ verify_connections_account.rc }} {{ verify_connections_account.stderr }}; the Pulse:
+              {{ verify_connections_report.status }} {{ verify_connections_lines }}
+              (site.yml --tags nebula_cli,warden,enclosure)
+            quiet: true
+
+        # The very service the timer starts, while the witness is among the keys.
+        - name: Back up now, the witness among the keys of the connections
+          ansible.builtin.command:  # noqa: command-instead-of-module (waits for a run already started by the timer, the module does not)
+            cmd: systemctl start {{ backup_unit }}.service
+          become: true
+          become_user: root
+          changed_when: true
+
+        - name: List the folder of the connections in the latest snapshot
+          ansible.builtin.command:
+            argv: ["{{ backup_binary }}", restic, ls, --recursive, --tag, "{{ backup_tag }}", latest,
+                   "{{ nebula_cli_connection_keys_dir | dirname }}"]
+          become: true
+          become_user: root
+          register: verify_connections_backup
+          changed_when: false
+
+        - name: Assert that the backup holds the connections and the links, and none of the keys
+          ansible.builtin.assert:
+            that:
+              - nebula_cli_connections_file in verify_connections_backup.stdout_lines
+              - nebula_cli_links_file in verify_connections_backup.stdout_lines
+              - verify_connections_backup.stdout_lines | select('match', nebula_cli_connection_keys_dir | regex_escape) | list == []
+            fail_msg: >-
+              the latest snapshot should hold {{ nebula_cli_connections_file }} and {{ nebula_cli_links_file }}, and nothing of
+              {{ nebula_cli_connection_keys_dir }} (site.yml --tags backup): {{ verify_connections_backup.stdout_lines }}
+            quiet: true
+
+      always:
+        - name: Remove the witness
+          ansible.builtin.file:
+            path: "{{ verify_connections_key }}"
+            state: absent
+
+        # Never with a key in it: one of a connection made meanwhile stays, with its folder.
+        - name: Remove the folder of the keys, when the verification made it
+          ansible.builtin.command:
+            argv: [rmdir, --ignore-fail-on-non-empty, "{{ nebula_cli_connection_keys_dir }}"]
+          changed_when: true
+          when: not verify_connections_existing.results[2].stat.exists
+
+        # With its enclosure, its code-server, its Pulsar and its report; the other one, had the Nursery created it.
+        - name: As dev, delete the test Protos of the connections
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, delete, "{{ item }}", --volumes]
+          loop:
+            - "{{ verify_connections_proto }}"
+            - "{{ verify_connections_proto }}-other"
+          register: verify_connections_delete
+          changed_when: verify_connections_delete.rc == 0
+          failed_when: false
+
+        - name: Read whether what the check of the connections made is gone
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          become: true
+          become_user: root
+          loop:
+            - "{{ verify_connections_key }}"
+            - "{{ verify_connections_dir }}"
+            - "{{ verify_connections_dir }}-other"
+            - "{{ nebula_cli_enclosures_dir }}/{{ verify_connections_proto }}"
+          register: verify_connections_gone
+
+        - name: Assert that what the check of the connections made is gone
+          ansible.builtin.assert:
+            that: verify_connections_gone.results | selectattr('stat.exists') | list == []
+            fail_msg: >-
+              {{ verify_connections_gone.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }} remains:
+              {{ verify_connections_delete.results | map(attribute='stderr') | list }}
             quiet: true
 
     # --- userns-remap: the volumes and the folders of the Protos --------------------
