@@ -159,11 +159,29 @@ class NebulaConnectedCreateTest(unittest.TestCase):
         self.assertIn("https://github.com/organizations/acme/settings/installations/5777", result.stderr)
 
     def test_an_access_that_could_not_be_checked_is_no_access_lost(self):
-        # GitHub answers the repository of somebody else to the check.
-        self.grant("shop", owner={"id": 99, "login": "someone"})
+        # GitHub answers the check without saying which repository it is of.
+        self.grant("shop", owner={})
         error = json.loads(self.create("shop", "--account=acme").stdout)["access_error"]
         self.assertIn("could not check its access", error)
         self.assertNotIn("grant it", error)
+
+    def test_a_repository_that_is_of_another_account_by_then_is_no_repository_to_grant(self):
+        self.grant("shop", owner={"id": 99, "login": "someone"})
+        error = json.loads(self.create("shop", "--account=acme").stdout)["access_error"]
+        self.assertIn("transferred", error)
+        self.assertNotIn("grant it", error)
+
+    def access(self, proto):
+        listed = json.loads(self.nebula("proto", "list", "--json").stdout)["protos"]
+        entry = next(entry["github_access"] for entry in listed if entry["name"] == proto)
+        return entry["state"], entry["cause"], entry["repository"]
+
+    def test_its_access_is_known_at_once(self):
+        self.create("blog", "--account=acme")
+        self.assertEqual(self.access("blog"), ("lost", "repository", "acme/blog"))
+        self.grant("shop")
+        self.create("shop", "--account=acme")
+        self.assertEqual(self.access("shop"), ("active", None, "acme/shop"))
 
     def test_the_organization_of_the_protos_is_the_default(self):
         for name, options in (("one", ()), ("two", (f"--account={ORG}",))):

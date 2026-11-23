@@ -127,6 +127,18 @@ describe("list of the Protos", () => {
     expect(protos[0]!.github).toBeNull();
   });
 
+  it("gives the access of each Proto to its repository as the CLI tells it, without reading GitHub", async () => {
+    const { cookie } = await signIn();
+    const github_access = {
+      connection: "3f2a9c1d0e8b", account: "acme", repository: "acme/shop", state: "lost", cause: "repository", reason: "out of reach",
+      since: "2026-11-23T12:00:01Z", read_at: "2026-11-23T12:00:01Z", error: null, origin_outdated: false,
+    } as const;
+    fake.setProtos([proto({ github_access }), proto({ name: "blog", github_access: null })]);
+    const { protos } = (await (await request("/api/protos", { cookie })).json()) as { protos: { github_access: unknown }[] };
+    expect(protos.map((entry) => entry.github_access)).toEqual([github_access, null]);
+    expect(fake.calls()).toEqual(["proto list --json"]);
+  });
+
   it("gives the message of the CLI when it fails", async () => {
     const { cookie } = await signIn();
     fake.setFailure("cannot read the settings of nebula in /etc/nebula/nebula.conf");

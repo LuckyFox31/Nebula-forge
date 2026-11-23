@@ -425,6 +425,7 @@ class WardenTest(unittest.TestCase):
             command_timeout = 3
             privileged_file = {self.root / "privileged.json"}
             links_file = {self.root / "links.json"}
+            connections_file = {self.root / "connections.json"}
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -1688,6 +1689,44 @@ class Commands(CommandsTest):
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("shop is linked to no repository", result.stderr)
 
+    def test_forgets_a_token_at_once_when_the_connection_or_the_access_of_the_proto_changes(self):
+        number = "aaaaaaaaaaaa"
+        entry = {"account": "acme", "state": "active", "permissions": {"contents": "write"}, "read_at": "1"}
+
+        def write(connection, access=None):
+            (self.root / "links.json").write_text(json.dumps({
+                "links": {"shop": {"connection": number, "repository_id": 1}},
+                "access": {"shop": {"repository": "acme/shop", **(access or {})}}}))
+            (self.root / "connections.json").write_text(json.dumps({
+                "connections": {number: connection, "bbbbbbbbbbbb": {"read_at": "2"}}, "requests": {}}))
+
+        def asked():
+            before = len(self.cli_called()) if self.cli_calls.exists() else 0
+            self.assertEqual(self.nebula("github", "token").returncode, 0)
+            return len(self.cli_called()) - before
+
+        self.answer_token()
+        write(entry)
+        self.assertEqual(asked(), 1)
+        # Read again, or a GitHub that does not answer: the same token, without asking GitHub.
+        for same in ({**entry, "read_at": "2"}, {**entry, "read_error": "GitHub does not answer"}):
+            write(same)
+            self.assertEqual(asked(), 0)
+        write(entry, {"repository": "acme/store"})
+        self.assertEqual(asked(), 0)
+        for changed in ({**entry, "permissions": {"contents": "read"}}, {**entry, "state": "suspended"},
+                        {**entry, "app_id": 778}):
+            with self.subTest(changed=changed):
+                write(changed)
+                self.assertEqual((asked(), asked()), (1, 0))
+        write(entry, {"cause": "repository"})
+        self.assertEqual(asked(), 1)
+        write(entry)
+        self.assertEqual(asked(), 1)
+        # Unreadable: nothing kept is given.
+        (self.root / "connections.json").write_text("{")
+        self.assertEqual((asked(), asked()), (1, 1))
+
     def test_gives_the_session_the_token_of_the_repository_of_its_proto(self):
         self.answer_token()
         result = self.nebula("github", "token")
@@ -1884,7 +1923,8 @@ class NurseryCommands(CommandsTest):
             (("proto", "create", "notes", "--account=acme"), ["proto", "create", "--account=acme", "--", "notes"]),
             (("proto", "accounts"), ["proto", "accounts"]),
             (("proto", "list",), ["proto", "list"]),
-            (("proto", "list", "--json"), ["proto", "list", "--json"]),
+            # Without the repositories of the Protos: the Nursery sees into none.
+            (("proto", "list", "--json"), ["proto", "list", "--json", "--without-github"]),
         )
         for arguments, relayed in cases:
             with self.subTest(arguments=arguments):
@@ -2052,7 +2092,7 @@ class PulseCommands(CommandsTest):
                 self.assertCommandRefused(*arguments, proto="shop.nightly",
                                           says=["refused in the Pulse shop.nightly", "runner of Nebula alone"])
         entries = self.activity_entries()
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 11)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_refuses_the_github_connections(self):
