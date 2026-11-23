@@ -841,6 +841,35 @@ describe("the GitHub connections of the demo", () => {
     expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "active" });
     expect((await request("/api/github/connections", { method: "POST", body })).status).toBe(502);
   });
+
+  const gone = async () => (await json<GithubConnections>("/api/github/connections")).disconnected!;
+  const post = (id: string, verb: string, body: object) => request(`/api/github/connections/${id}/${verb}`, { method: "POST", body: { password: vector.password, ...body } });
+  const id = async (account: string) => (await list()).find((each) => each.account === account)!.id;
+
+  it("disconnect an account, and forget one GitHub cannot be told of", async () => {
+    expect((await gone()).map((each) => each.account)).toEqual(["former-client"]);
+    expect((await post(await id("acme-studio"), "disconnect", { forget: false })).status).toBe(200);
+    const refused = await post(await id("design-lab"), "disconnect", { forget: false });
+    expect(await refused.json()).toMatchObject({ notUninstalled: true });
+    expect((await post(await id("design-lab"), "disconnect", { forget: true })).status).toBe(200);
+    expect((await post("organization", "disconnect", { forget: true })).status).toBe(502);
+    expect((await list()).map((each) => each.account)).not.toContain("design-lab");
+  });
+
+  it("connect an account again under its id, by a key of its App", async () => {
+    const former = (await gone())[0]!;
+    expect((await post(former.id, "reconnect", { key: "nothing" })).status).toBe(502);
+    expect((await post(former.id, "reconnect", { key: "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----" })).status).toBe(200);
+    expect((await list()).find((each) => each.id === former.id)).toMatchObject({ account: "former-client", state: "pending-install" });
+  });
+
+  it("connect an account again under its id, by a new App", async () => {
+    const restored = await id("restored-org");
+    const { page } = (await (await post(restored, "reconnect", { level: "read", createRepositories: false })).json()) as { page: string };
+    const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await (await request(page)).text())![1]!;
+    expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
+    expect((await list()).find((each) => each.id === restored)).toMatchObject({ state: "pending-install", level: "read" });
+  });
 });
 
 describe("the Activity of the demo", () => {

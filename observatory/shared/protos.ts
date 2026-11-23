@@ -47,7 +47,7 @@ export interface CliProto {
 }
 
 /** Why a Proto has no access to its repository, as GitHub says it: an outage of GitHub never is a cause. */
-export const GITHUB_LOSSES = ["needs-key", "missing", "suspended", "permissions", "unknown-connection", "repository", "transferred", "forbidden"] as const;
+export const GITHUB_LOSSES = ["needs-key", "missing", "suspended", "permissions", "disconnected", "unknown-connection", "repository", "transferred", "forbidden"] as const;
 export type GithubLoss = (typeof GITHUB_LOSSES)[number];
 
 /** The access of a Proto to the repository it is linked to, as nebula proto list --json gives it, as last read on GitHub. */

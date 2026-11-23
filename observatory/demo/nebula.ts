@@ -29,7 +29,7 @@ try {
       (args[0] === "config" && (args[1] === "write" || (args[1] === "mcp" && args[2] === "set"))) ||
       (args[0] === "proto" && args[1] === "env" && args[2] === "set") ||
       (args[0] === "chart" && args[1] === "write") ||
-      (args[0] === "github" && args[2] === "complete") ||
+      (args[0] === "github" && (args[2] === "complete" || args.includes("--key"))) ||
       (args[0] === "proto" && args[1] === "blueprint" && args[2] === "declare" && args.includes("--mode=default")) ||
       (args[0] === "proto" && args[1] === "install" && (args.includes("--accept") || args.includes("--check")));
     if (reads) for await (const chunk of process.stdin) input += chunk;

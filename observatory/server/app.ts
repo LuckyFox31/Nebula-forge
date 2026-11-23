@@ -41,7 +41,7 @@ import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
-import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type CreatedProto, type GithubConnection, type GithubConnections, RETURN_VALUE } from "../shared/github.ts";
+import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type CreatedProto, type Disconnection, type GithubConnection, type GithubConnections, NOT_UNINSTALLED_STATUS, RETURN_VALUE } from "../shared/github.ts";
 import { connectPage, connectPolicy } from "./github.ts";
 import { FULL_NAME, INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
@@ -77,6 +77,8 @@ const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /** How long a GitHub connection waits for GitHub to come back, as its code (ADR 0035). */
 const GITHUB_START_MS = 60 * 60 * 1000;
+/** How long a private key its owner pastes may be: one of GitHub has less than 2000 characters. */
+const MAX_KEY_LENGTH = 10_000;
 const WRONG_REPOSITORY = "Give the repository as <account>/<repository>.";
 /** How old the state of the GitHub connections may be before a list of them has it read again on GitHub. */
 const GITHUB_REFRESH_MS = 5 * 60 * 1000;
@@ -1305,10 +1307,71 @@ export function createApp({
       { action: "connection-start", proto: null, service: null, account: name },
       async () => {
         const start = await readJson<ConnectionStart>(["github", "connection", "start", "--json", OBSERVATORY_ORIGIN_OPTION, ...options, "--", name]);
-        if (!start.action.startsWith(`${githubUrl}/`)) throw new Error(`The CLI gave a start that is not on GitHub: ${start.action}`);
-        const time = now();
-        store.keepGithubStart(start, c.get("session").id, time + GITHUB_START_MS, time);
-        return { page: `${CONNECT_PAGE}${start.id}` };
+        return { page: keepStart(c, start) };
+      },
+      nebulaFailure,
+    );
+  });
+
+  /** Keeps a start of the CLI for its session, and gives the page it goes on from. */
+  function keepStart(c: Context<Env>, start: ConnectionStart): string {
+    if (!start.action.startsWith(`${githubUrl}/`)) throw new Error(`The CLI gave a start that is not on GitHub: ${start.action}`);
+    const time = now();
+    store.keepGithubStart(start, c.get("session").id, time + GITHUB_START_MS, time);
+    return `${CONNECT_PAGE}${start.id}`;
+  }
+
+  /** The account of a connection, or of a disconnected one, for Activity; null for one the CLI does not know. */
+  async function connectionAccount(id: string): Promise<string | null> {
+    const { connections, disconnected = [] } = await readJson<GithubConnections>(["github", "connection", "list", "--json"]);
+    return [...connections, ...disconnected].find((each) => each.id === id)?.account ?? null;
+  }
+
+  // Disconnects an account, once the password is typed again: the CLI uninstalls its App on GitHub, then deletes its key.
+  // When GitHub could not be told, nothing is erased and the answer says so (notUninstalled), unless forget asks for it.
+  api.post("/github/connections/:id/disconnect", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { forget } = (await c.req.json()) as Record<string, unknown>;
+    if (typeof forget !== "boolean") return c.json({ error: "Say whether to forget the account when its App cannot be uninstalled." }, 400);
+    const id = c.req.param("id");
+    const account = await connectionAccount(id);
+    if (account === null) return c.json({ error: "No such GitHub connection." }, 404);
+    return perform(
+      c,
+      { action: forget ? "connection-forget" : "connection-disconnect", proto: null, service: null, account },
+      async () => ({
+        disconnection: await readJson<Disconnection>(["github", "connection", "disconnect", "--json", OBSERVATORY_ORIGIN_OPTION, ...(forget ? ["--forget"] : []), "--", id]),
+      }),
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === NOT_UNINSTALLED_STATUS ? { notUninstalled: true } : {} } : null),
+    );
+  });
+
+  // Connects again an account whose key is lost, or that was disconnected, once the password is typed again: by a new key
+  // of its App, which goes to the CLI on its input and never in Activity, or by a new App, which starts as any connection.
+  api.post("/github/connections/:id/reconnect", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { key, level, createRepositories } = (await c.req.json()) as Record<string, unknown>;
+    const byKey = key !== undefined;
+    if (
+      byKey
+        ? typeof key !== "string" || key.trim() === "" || key.length > MAX_KEY_LENGTH
+        : typeof createRepositories !== "boolean" || !(CONNECTION_LEVELS as readonly unknown[]).includes(level)
+    ) {
+      return c.json({ error: "Give a private key of its App, or the level of a new App and whether it creates repositories." }, 400);
+    }
+    const id = c.req.param("id");
+    const account = await connectionAccount(id);
+    if (account === null) return c.json({ error: "No such GitHub connection." }, 404);
+    const command = ["github", "connection", "reconnect", "--json", OBSERVATORY_ORIGIN_OPTION];
+    return perform(
+      c,
+      { action: "connection-reconnect", proto: null, service: null, account },
+      async () => {
+        if (byKey) return { connection: await readJson<GithubConnection>([...command, "--key", "--", id], key as string) };
+        const options = [`--level=${level as string}`, ...(createRepositories ? ["--create-repositories"] : [])];
+        return { page: keepStart(c, await readJson<ConnectionStart>([...command, ...options, "--", id])) };
       },
       nebulaFailure,
     );

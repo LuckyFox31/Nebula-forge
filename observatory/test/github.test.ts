@@ -9,7 +9,7 @@ import { openStore, type Store } from "../server/store.ts";
 import { opensEveryRepository, sortedPermissions } from "../shared/github.ts";
 import { LOCALES } from "../src/i18n/locales.ts";
 import { captureReturn, readReturn } from "../src/lib/github-return.ts";
-import { connection, connectionStart, installFakeNebula, organizationConnection } from "./fake-nebula.ts";
+import { connection, connectionStart, disconnectedAccount, installFakeNebula, organizationConnection } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The GitHub connections (ADR 0035, ticket #225): the owner connects an account once the password is typed again, from a
@@ -217,6 +217,105 @@ describe("starting a connection", () => {
       expect((await start(session)).status).toBe(500);
       expect((await request("/github/connect/3f2a9c1d0e8b", { session })).status).toBe(303);
     }
+  });
+});
+
+describe("disconnecting an account", () => {
+  const disconnect = (session: Session, body: object = {}, id = "3f2a9c1d0e8b") =>
+    request(`/api/github/connections/${id}/disconnect`, { method: "POST", session, body: { password: vector.password, forget: false, ...body } });
+
+  beforeEach(() => {
+    fake.setConnections([organizationConnection(), connection({ state: "active", protos: ["shop"] })], [disconnectedAccount()]);
+    fake.setConnection({ ...disconnectedAccount({ id: "3f2a9c1d0e8b", account: "acme" }), error: null });
+  });
+
+  it("runs the CLI once the password is typed again, and gives where its App is deleted", async () => {
+    const session = await signIn();
+    const response = await disconnect(session);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ disconnection: { account: "acme", uninstalled: true, delete_url: disconnectedAccount().delete_url } });
+    expect(calls("disconnect")).toEqual(["github connection disconnect --json --origin=observatory -- 3f2a9c1d0e8b"]);
+    expect(journal()).toMatchObject([{ action: "connection-disconnect", account: "acme", proto: null, origin: "observatory", result: "succeeded" }]);
+  });
+
+  it("never runs without the password, a wrong one, a session, or for a connection there is not", async () => {
+    const session = await signIn();
+    expect((await disconnect(session, { password: "" })).status).toBe(400);
+    expect((await disconnect(session, { password: "not the password" })).status).toBe(403);
+    expect((await disconnect(session, { forget: "yes" })).status).toBe(400);
+    expect((await disconnect(session, {}, "000000000000")).status).toBe(404);
+    expect((await disconnect(session, {}, "--forget")).status).toBe(404);
+    expect((await request("/api/github/connections/3f2a9c1d0e8b/disconnect", { method: "POST", body: { password: vector.password, forget: true } })).status).toBe(401);
+    expect(calls("disconnect")).toEqual([]);
+    expect(journal()).toEqual([]);
+  });
+
+  it("says when nothing was erased, and forgets only when asked", async () => {
+    const session = await signIn();
+    // The list is read before the CLI fails: the failure is of the disconnection alone.
+    fake.setDisconnectFailure("nothing was erased, the GitHub App of acme could not be uninstalled: HTTP 503", 10);
+    const response = await disconnect(session);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ notUninstalled: true, error: expect.stringContaining("nothing was erased") });
+    expect(journal()).toMatchObject([{ action: "connection-disconnect", account: "acme", result: "failed" }]);
+    fake.setDisconnectFailure("the connection of the organization of the Protos is managed by Ansible", 1);
+    const other = (await (await disconnect(session)).json()) as object;
+    expect(other).not.toHaveProperty("notUninstalled");
+    fake.setDisconnectFailure("", 0);
+    expect((await disconnect(session, { forget: true })).status).toBe(200);
+    expect(calls("disconnect").at(-1)).toBe("github connection disconnect --json --origin=observatory --forget -- 3f2a9c1d0e8b");
+    expect(journal()[0]).toMatchObject({ action: "connection-forget", account: "acme", result: "succeeded" });
+  });
+});
+
+describe("connecting an account again", () => {
+  const KEY = "-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n-----END RSA PRIVATE KEY-----\n";
+  const reconnect = (session: Session, body: object, id = "5d4c3b2a1908") =>
+    request(`/api/github/connections/${id}/reconnect`, { method: "POST", session, body: { password: vector.password, ...body } });
+
+  beforeEach(() => {
+    fake.setConnections([organizationConnection(), connection({ state: "needs-key" })], [disconnectedAccount()]);
+    fake.setConnection(connection({ id: "5d4c3b2a1908", account: "globex", state: "active" }));
+  });
+
+  it("gives the new key of its App to the CLI on its input, never in an argument nor in Activity", async () => {
+    const session = await signIn();
+    const response = await reconnect(session, { key: KEY });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ connection: { account: "globex", state: "active" } });
+    expect(fake.connectionCode()).toBe(KEY);
+    expect(calls("reconnect")).toEqual(["github connection reconnect --json --origin=observatory --key -- 5d4c3b2a1908"]);
+    expect(journal()).toMatchObject([{ action: "connection-reconnect", account: "globex", result: "succeeded" }]);
+    expect(text + fake.calls().join() + JSON.stringify(journal())).not.toContain("MIIEsecret");
+  });
+
+  it("starts a new App from the page of its session, as any connection", async () => {
+    const session = await signIn();
+    const response = await reconnect(session, { level: "read", createRepositories: true }, "3f2a9c1d0e8b");
+    expect(response.status).toBe(200);
+    const { page } = (await response.json()) as { page: string };
+    expect(calls("reconnect")).toEqual(["github connection reconnect --json --origin=observatory --level=read --create-repositories -- 3f2a9c1d0e8b"]);
+    const state = /state=([A-Za-z0-9_-]+)"/.exec(await (await request(page, { session })).text())![1]!;
+    expect((await comeBack(session, { code: CODE, state })).status).toBe(200);
+    expect(journal()).toMatchObject([{ action: "connection-complete", account: "acme" }, { action: "connection-reconnect", account: "acme" }]);
+  });
+
+  it("refuses without the password, a key or choices, or for an account it does not know", async () => {
+    const session = await signIn();
+    expect((await reconnect(session, { key: KEY, password: "not the password" })).status).toBe(403);
+    for (const body of [{}, { key: "" }, { key: 1 }, { key: "x".repeat(10_001) }, { level: "admin", createRepositories: false }, { level: "read" }]) {
+      expect((await reconnect(session, body)).status).toBe(400);
+    }
+    expect((await reconnect(session, { key: KEY }, "000000000000")).status).toBe(404);
+    expect(calls("reconnect")).toEqual([]);
+  });
+
+  it("never sends its form anywhere but to GitHub", async () => {
+    fake.setConnectionStart(connectionStart({ action: "https://evil.example/new" }));
+    const session = await signIn();
+    expect((await reconnect(session, { level: "read", createRepositories: false })).status).toBe(500);
+    expect((await request("/github/connect/3f2a9c1d0e8b", { session })).status).toBe(303);
   });
 });
 

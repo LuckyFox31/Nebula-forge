@@ -27,7 +27,8 @@ Left out:
   rebuilds them when it starts;
 - anonymous Docker volumes, and named volumes named after a dependency (`shop_node_modules`);
 - the claude.ai login of `dev`: log in again with `scripts/wizard-claude.sh`;
-- the keys of the GitHub Apps of the GitHub connections: their accounts are connected again.
+- the keys of the GitHub Apps of the GitHub connections: after a restoration, Account in the Observatory lists each of
+  them as to reconnect, by a new private key of its App or a new App, and its Protos keep their repositories.
 
 The backup runs at 03:00 (server time), and at boot when the server was off at that time. It keeps
 the last snapshot of each of the last 7 days, 4 weeks and 6 months. When it fails, your phone gets a

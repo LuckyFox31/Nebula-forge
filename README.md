@@ -205,7 +205,7 @@ becomes your Nebula again.
   nebula github token [<proto>]                   # a token of the GitHub App, one hour: the repository of the
                                                   # Proto alone, or the whole organization read only
   nebula github token --admin                     # every permission of the App: create, delete repositories
-  nebula github connection list|start|complete|refresh
+  nebula github connection list|start|complete|refresh|disconnect|reconnect
                                                   # the accounts of GitHub connected, each by its own private App
   nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
                                                   # volume; --dry-run: the space it would free, in JSON

@@ -87,6 +87,7 @@ const past = [
   { at: now - 15 * MINUTE, action: "skill-update", proto: "shop", service: null, skills: ["review-checklist"], result: "succeeded", error: null },
   // The owner connected an organization, then could not do it twice.
   { at: now - 14 * MINUTE, action: "connection-complete", proto: null, service: null, account: "acme-studio", result: "succeeded", error: null },
+  { at: now - 50 * MINUTE, action: "connection-disconnect", proto: null, service: null, account: "former-client", result: "succeeded", error: null },
   { at: now - 13 * MINUTE, action: "connection-start", proto: null, service: null, account: "acme-studio", result: "failed", error: "acme-studio is already connected (3f2a9c1d0e8b)" },
   { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
 ] as const;
