@@ -586,7 +586,8 @@ stage "Link the Protos to their repositories"
 say "On the server, as dev: ${BOLD}nebula proto migrate${RESET}. It links each Proto to $ORG/<proto>, when that"
 say "repository exists and is its origin, and reports the others. Without a link, a Proto has no token:"
 say "its git push fails until then."
-note "A local Proto, without a repository, is no error. Run again, it changes nothing."
+note "A local Proto, without a repository, is no error. It is recorded as local: an origin set later links it to"
+note "nothing, only ${BOLD}nebula proto migrate --relink <proto>${RESET}${DIM} does. Run again, the migration changes nothing."
 say ""
 MIGRATED=failed
 while :; do
@@ -609,7 +610,7 @@ say ""
 say "The Protos with a repository of GitHub as their origin, and without a link:"
 UNLINKED=$(as_dev "$NEBULA proto list --json" | json '", ".join(p["name"] for p in d["protos"] if p["github"] and not p["github_access"])' || true)
 say "    ${BOLD}${UNLINKED:-none}${RESET}"
-note "Those have no token: the report says why (another origin, a repository deleted or renamed)."
+note "Those have no token: the report says why (local before, another origin, a repository deleted or renamed)."
 say ""
 confirm "Is every Proto you push to GitHub linked, now or by an earlier run?" || MIGRATED=failed
 result "nebula proto migrate links the Protos to their repositories, with its report, and changes nothing again" "$MIGRATED"
