@@ -694,6 +694,34 @@ describe("demo nebula CLI", () => {
     expect(pulsars.every((pulsar) => pulsar.next === null)).toBe(true);
   });
 
+  it("lists those of the connected accounts, and installs one under another name, a failed step run again (ADR 0035)", async () => {
+    const listed = await json<RepositoryList>("/api/repositories");
+    const shown = (account: string, name: string) => listed.repositories.find((each) => each.account === account && each.name === name);
+    expect(shown("acme-studio", "atlas")?.status).toBe("installable");
+    expect(shown("acme-studio", "nebula-config")?.status).toBe("forbidden");
+    expect(shown("nebula-protos", "atlas")?.status).toBe("proto");
+    expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "side-project"]);
+    const plan = async (name: string, repository: string) => (await json<{ plan: InstallPlan }>(`/api/repositories/${name}/plan?repository=${encodeURIComponent(repository)}`)).plan;
+    const taken = await plan("atlas", "acme-studio/atlas");
+    expect([taken.installable, taken.proto_choice, taken.proto_error]).toEqual([true, true, expect.stringContaining("already exists")]);
+    expect((await plan("boutique", "acme-studio/storefront")).previews.map((preview) => [preview.subdomain, preview.after_proto])).toEqual([
+      ["boutique", true],
+      ["boutique-api", true],
+    ]);
+    const check = await request("/api/repositories/atlas/check", { method: "POST", body: { selection: {} } });
+    expect(((await check.json()) as { check: SelectionCheck }).check.proto_error).toContain("already exists");
+    const refused = await request("/api/repositories/atlas/install", { method: "POST", body: { password: vector.password, repository: "acme-studio/storefront" } });
+    expect(refused.status).toBe(502);
+    const installed = await request("/api/repositories/boutique/install", { method: "POST", body: { password: vector.password, repository: "acme-studio/storefront" } });
+    const { result } = (await installed.json()) as { result: InstallResult };
+    expect([result.proto, result.repository, result.complete]).toEqual(["boutique", "acme-studio/storefront", false]);
+    const retried = await request("/api/repositories/boutique/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
+    expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const after = (await json<RepositoryList>("/api/repositories")).repositories.find((each) => each.name === "storefront");
+    expect([after?.status, after?.proto, after?.install?.complete]).toEqual(["proto", "boutique", true]);
+    expect((await plan("again", "acme-studio/storefront")).proto).toBe("boutique");
+  });
+
   it("lists the repositories, reviews one and installs it as a Proto, a failed step run again", async () => {
     const { repositories } = await json<RepositoryList>("/api/repositories");
     const status = (name: string) => repositories.find((repository) => repository.name === name)?.status;
@@ -719,6 +747,7 @@ describe("demo nebula CLI", () => {
     const freed = await request("/api/repositories/journal/check", { method: "POST", body: { selection: free } });
     expect(((await freed.json()) as { check: SelectionCheck }).check).toEqual({
       proto: "journal",
+      proto_error: null,
       previews: [{ service: "api", subdomain: "journal-api", subdomain_error: null }],
       memory_max_error: null,
     });

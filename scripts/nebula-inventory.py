@@ -118,7 +118,7 @@ def placeholder(value):
     value = value.strip()
     if not value or "REPLACE_WITH" in value or "AAAA..." in value or value == "my-protos":
         return True
-    if value.endswith("/my-nebula-backups"):
+    if value.endswith("/my-nebula-backups") or value.startswith("my-account/"):
         return True
     if value == "example.com" or value.endswith((".example.com", "@example.com")):
         return True

@@ -856,6 +856,8 @@ class FakeGitHubApi(http.server.ThreadingHTTPServer):
         self.codes = {}
         self.apps = {}
         self.public_apps = set()
+        # The repositories each of those Apps was granted, as GitHub describes them: {app id: [...]}. Without them, any is.
+        self.granted = {}
         self.down = {}
         super().__init__(("127.0.0.1", 0), FakeGitHubApiHandler)
 
@@ -940,9 +942,22 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         installation = next((installation for installation in self.server.apps.get(self.app_id(), [])
                              if self.path == f"/app/installations/{installation['id']}/access_tokens"), None)
         if installation is not None:
-            self.answer(201, {"token": f"ghs_{installation['account']['login']}", "expires_at": "2099-01-01T00:00:00Z",
-                              "permissions": body.get("permissions"),
-                              "repositories": [{"id": number} for number in body.get("repository_ids") or []]})
+            login, granted = installation["account"]["login"], self.server.granted.get(self.app_id())
+            ids = body.get("repository_ids") or []
+            token = f"ghs_{login}"
+            if granted is None:
+                described = [{"id": number, "name": f"repository-{number}", "owner": {"login": login}} for number in ids]
+            else:
+                described = [repository for repository in granted if not ids or repository["id"] in ids]
+                if ids and len(described) != len(ids):
+                    self.answer(422, {"message": "There is at least one repository that does not exist or is not "
+                                                 "accessible to the parent installation."})
+                    return
+                self.server.tokens.append(token)
+                token = f"{token}_{len(self.server.tokens)}"
+                self.server.scoped[token] = described
+            self.answer(201, {"token": token, "expires_at": "2099-01-01T00:00:00Z",
+                              "permissions": body.get("permissions"), **({"repositories": described} if ids else {})})
             return
         if self.path != f"/app/installations/{INSTALLATION_ID}/access_tokens":
             self.answer(404, {"message": "Not Found"})

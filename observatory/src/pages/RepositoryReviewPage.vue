@@ -13,7 +13,6 @@ import {
   type InstallStep,
   type InstallStepName,
   type PlanToken,
-  type Repository,
 } from "../../shared/repositories";
 import { MonoLabel } from "@/components/equinox";
 import BlueprintSection from "@/components/repositories/BlueprintSection.vue";
@@ -21,6 +20,7 @@ import EnclosureCodeSection from "@/components/repositories/EnclosureCodeSection
 import InstallPanel from "@/components/repositories/InstallPanel.vue";
 import McpServersSection from "@/components/repositories/McpServersSection.vue";
 import PreviewsMemorySection from "@/components/repositories/PreviewsMemorySection.vue";
+import ProtoNameField from "@/components/repositories/ProtoNameField.vue";
 import PulsarsSection from "@/components/repositories/PulsarsSection.vue";
 import SkillsSection from "@/components/repositories/SkillsSection.vue";
 import ValuesSection from "@/components/repositories/ValuesSection.vue";
@@ -33,6 +33,7 @@ import {
   initialPreviews,
   missingTokens,
   missingVariables,
+  renamedPreviews,
   selectedEnv,
   selectedMemory,
   selectedPreviews,
@@ -53,7 +54,14 @@ import { panelPhase, resultSteps, reviewSteps, runningSteps, stepOrder } from "@
 // repository is read before this screen (ADR 0033).
 const { t } = useI18n();
 const route = useRoute();
-const name = computed(() => String(route.params.repository));
+const account = computed(() => String(route.params.account));
+/** The repository, and its account. */
+const repository = computed(() => String(route.params.repository));
+const fullName = computed(() => `${account.value}/${repository.value}`);
+/** The name of the Proto: chosen here in a connected account, that of the repository in the organization of the Protos. */
+const chosenName = ref("");
+const name = computed(() => result.value?.proto ?? (plan.value?.proto_choice && plan.value.installable ? chosenName.value : (plan.value?.proto ?? repository.value)));
+const nameBlocked = ref(false);
 const plan = ref<InstallPlan | null>(null);
 const result = ref<InstallResult | null>(null);
 const error = ref("");
@@ -134,7 +142,9 @@ const panelSteps = computed(() => {
   return reviewSteps(order, planBare.value);
 });
 const blocker = computed(() =>
-  planMissing.value.length ? t("repositories.valuesMissing", { names: planMissing.value.join(", ") }) : settingsWait.value ? t("repositories.settingsWait") : "",
+  nameBlocked.value
+    ? t("repositories.protoNameWait")
+    : planMissing.value.length ? t("repositories.valuesMissing", { names: planMissing.value.join(", ") }) : settingsWait.value ? t("repositories.settingsWait") : "",
 );
 const retryBlocker = computed(() =>
   retryMissing.value.length
@@ -152,7 +162,10 @@ async function load() {
   error.value = "";
   failure.value = "";
   try {
-    const read = (await api<{ plan: InstallPlan }>(`/repositories/${encodeURIComponent(name.value)}/plan`)).plan;
+    const path = `/repositories/${encodeURIComponent(repository.value)}/plan?repository=${encodeURIComponent(fullName.value)}`;
+    const read = (await api<{ plan: InstallPlan }>(path)).plan;
+    chosenName.value = read.proto;
+    nameBlocked.value = read.proto_error !== null;
     selection.value = { ...read.selection };
     installedHere.value = false;
     retrySource.value = null;
@@ -165,8 +178,8 @@ async function load() {
     settingsBlocked.value = false;
     // Already a Proto: the result of its installation, while it keeps one.
     if (read.status === "proto") {
-      const { repositories } = await api<{ repositories: Repository[] }>("/repositories");
-      result.value = repositories.find((repository) => repository.name === name.value)?.install ?? null;
+      const { install: saved } = await api<{ install: InstallResult | null }>(`/repositories/${encodeURIComponent(read.proto)}/install`);
+      result.value = saved;
     }
     plan.value = read;
     await loadRetrySource();
@@ -226,11 +239,11 @@ function retrySelection(): Partial<InstallSelection> {
 }
 
 /** Reads, every second while a request runs, the installation as the CLI saved it after its last step. */
-function follow() {
+function follow(proto: string) {
   clearInterval(poll);
   poll = setInterval(async () => {
     try {
-      const { install: saved } = await api<{ install: InstallResult | null }>(`/repositories/${encodeURIComponent(name.value)}/install`);
+      const { install: saved } = await api<{ install: InstallResult | null }>(`/repositories/${encodeURIComponent(proto)}/install`);
       if (busy.value) progress.value = saved?.steps ?? null;
     } catch {
       // A reading missed: the next one tells it, and the answer of the installation ends it.
@@ -241,6 +254,7 @@ function follow() {
 /** Installs the repository, or runs a failed step again (step); the password and the values go to the API once, never kept. */
 async function install(step: InstallStepName | null = null) {
   if (busy.value || !password.value) return;
+  const proto = name.value;
   const typed = password.value;
   password.value = "";
   runBefore.value = step && result.value ? structuredClone(result.value.steps) : null;
@@ -248,12 +262,12 @@ async function install(step: InstallStepName | null = null) {
   progress.value = step ? runBefore.value : null;
   busy.value = true;
   failure.value = "";
-  follow();
+  follow(proto);
   try {
-    const path = `/repositories/${encodeURIComponent(name.value)}/install${step ? "/retry" : ""}`;
+    const path = `/repositories/${encodeURIComponent(proto)}/install${step ? "/retry" : ""}`;
     const answer = await api<{ result: InstallResult; error?: string }>(path, {
       method: "POST",
-      body: { password: typed, selection: step ? retrySelection() : reviewedSelection(), ...(step ? { step } : {}) },
+      body: { password: typed, selection: step ? retrySelection() : reviewedSelection(), ...(step ? { step } : { repository: fullName.value }) },
     });
     if (!step) installedHere.value = true;
     result.value = answer.result;
@@ -270,7 +284,8 @@ async function install(step: InstallStepName | null = null) {
   busy.value = false;
 }
 
-watch(name, load);
+watch(chosenName, (proto) => (previewChoices.value = renamedPreviews(previewChoices.value, proto)));
+watch(fullName, load);
 onMounted(load);
 onBeforeUnmount(() => clearInterval(poll));
 </script>
@@ -281,8 +296,8 @@ onBeforeUnmount(() => clearInterval(poll));
       <RouterLink :to="{ name: 'repositories' }" class="inline-flex min-h-9 items-center gap-2 self-start text-sm text-link no-underline hover:underline">
         <ArrowLeft class="size-4" aria-hidden="true" />{{ t("repositories.back") }}
       </RouterLink>
-      <MonoLabel>{{ t("repositories.reviewEyebrow", { repository: plan?.repository ?? name }) }}</MonoLabel>
-      <h1 class="m-0 font-display text-[38px] leading-none font-semibold tracking-[-0.035em] break-all md:text-[56px]">{{ t("repositories.reviewTitle", { name }) }}</h1>
+      <MonoLabel>{{ t("repositories.reviewEyebrow", { repository: plan?.repository ?? fullName }) }}</MonoLabel>
+      <h1 class="m-0 font-display text-[38px] leading-none font-semibold tracking-[-0.035em] break-all md:text-[56px]">{{ t("repositories.reviewTitle", { name: repository }) }}</h1>
       <p v-if="reviewing" class="m-0 text-[15px] leading-relaxed text-mute">
         {{ t("repositories.reviewRead") }} <span class="eq-mono text-ink">{{ (plan?.commit ?? "").slice(0, 12) }}</span> {{ t("repositories.reviewDescription") }}
       </p>
@@ -309,6 +324,14 @@ onBeforeUnmount(() => clearInterval(poll));
         </div>
 
         <template v-if="reviewing">
+          <ProtoNameField
+            v-if="plan.proto_choice"
+            :key="plan.repository"
+            v-model="chosenName"
+            v-model:blocked="nameBlocked"
+            :plan-error="plan.proto_error"
+            :locked="locked"
+          />
           <BlueprintSection v-model:bare="bare" :name="name" :blueprint="planBlueprint" :locked="busy || (locked && !pendingSecret.includes('env'))" />
           <ValuesSection
             v-if="!planBare || planTokens.length"
@@ -328,7 +351,7 @@ onBeforeUnmount(() => clearInterval(poll));
             v-model:memory-mode="memoryMode"
             v-model:memory-size="memorySize"
             v-model:blocked="settingsBlocked"
-            :repository="plan.proto"
+            :proto="name"
             :domain="plan.domain"
             :plan-previews="plan.previews"
             :suggested-memory="plan.memory_max"

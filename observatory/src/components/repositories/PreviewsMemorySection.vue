@@ -17,7 +17,8 @@ import { checkedPreviews, selectedMemory, type MemoryMode, type PreviewChoice } 
 // reserved, or a ceiling the server cannot give, is told before the installation: the plan says it of the suggestions,
 // then the CLI checks again what the owner types (nebula proto install --check), and the installation waits for it.
 const props = defineProps<{
-  repository: string;
+  /** The name of the Proto it would be, checked with them. */
+  proto: string;
   /** Unchangeable: the installation runs, or ran with these. */
   locked?: boolean;
   domain: string;
@@ -66,13 +67,19 @@ function scheduleCheck() {
 
 async function check() {
   const current = ++generation;
+  // Its name is told missing above.
+  if (!props.proto) {
+    checking.value = false;
+    refreshBlocked();
+    return;
+  }
   const memory = selectedMemory(memoryMode.value, memorySize.value);
   const selection = {
     previews: checkedPreviews(previews.value).filter((preview) => preview.subdomain),
     memory_max: typeof memory === "string" && !memory ? true : memory,
   };
   try {
-    const { check: answer } = await api<{ check: SelectionCheck }>(`/repositories/${encodeURIComponent(props.repository)}/check`, {
+    const { check: answer } = await api<{ check: SelectionCheck }>(`/repositories/${encodeURIComponent(props.proto)}/check`, {
       method: "POST",
       body: { selection },
     });
@@ -112,6 +119,7 @@ function setMemoryMode(mode: MemoryMode) {
   scheduleCheck();
 }
 
+watch(() => props.proto, scheduleCheck);
 watch(memorySize, () => memoryMode.value === "change" && scheduleCheck());
 refreshBlocked();
 onBeforeUnmount(() => clearTimeout(timer));

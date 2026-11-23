@@ -11,7 +11,7 @@ import type { Chart, ChartList, ChartSummary } from "../shared/charts.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
 import type { ConnectionStart, GithubConnection } from "../shared/github.ts";
-import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type SelectionCheck } from "../shared/repositories.ts";
+import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type RepositoryAccount, type SelectionCheck } from "../shared/repositories.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
@@ -470,7 +470,10 @@ export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
 /** A repository of the organization, as nebula proto repositories --json lists it: installable by default. */
 export function repository(fields: Partial<Repository> = {}): Repository {
   return {
+    id: 1296269,
     name: "notes",
+    account: "my-protos",
+    connection: "organization",
     url: "https://github.com/my-protos/notes",
     description: "Notes",
     private: true,
@@ -478,6 +481,7 @@ export function repository(fields: Partial<Repository> = {}): Repository {
     default_branch: "main",
     status: "installable",
     reason: null,
+    proto: null,
     install: null,
     ...fields,
   };
@@ -487,7 +491,10 @@ export function repository(fields: Partial<Repository> = {}): Repository {
 export function installPlan(fields: Partial<InstallPlan> = {}): InstallPlan {
   return {
     proto: "notes",
+    proto_error: null,
+    proto_choice: false,
     repository: "my-protos/notes",
+    account: "my-protos",
     url: "https://github.com/my-protos/notes",
     default_branch: "main",
     commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
@@ -752,8 +759,8 @@ export function installFakeNebula(directory: string) {
       }
     },
     /** What proto repositories --json prints. */
-    setRepositories(repositories: Repository[]) {
-      writeFileSync(files.repositories, JSON.stringify({ organization: "my-protos", repositories }));
+    setRepositories(repositories: Repository[], connections: RepositoryAccount[] = []) {
+      writeFileSync(files.repositories, JSON.stringify({ organization: "my-protos", connections, repositories }));
     },
     /** What proto install --plan --json prints. */
     setPlan(plan: InstallPlan) {
@@ -891,7 +898,7 @@ export function installFakeNebula(directory: string) {
   fake.setPlan(installPlan());
   fake.setInstall(installResult());
   fake.setProgress(null);
-  fake.setCheck({ proto: "notes", previews: [], memory_max_error: null });
+  fake.setCheck({ proto: "notes", proto_error: null, previews: [], memory_max_error: null });
   fake.setBlueprint(protoBlueprint());
   fake.setCharts(chartList());
   fake.setChart(chart());

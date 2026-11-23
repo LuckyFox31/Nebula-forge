@@ -70,7 +70,7 @@ the secrets encrypted by Ansible Vault and the Vault password in the macOS Keych
 - **Cloudflare Zero Trust**, free plan (the wizard walks you through turning it on).
 - **A GitHub account**. Nebula asks you to create a GitHub organization dedicated to your Protos
   (free), and creates a GitHub App there in one click: the server reaches that organization, and the
-  accounts you connect yourself later, on the repositories you choose, and the session of each Proto only the repository of its Proto.
+  accounts you connect yourself later, on the repositories you choose, installed as Protos under the name you choose, and the session of each Proto only the repository of its Proto.
 - **A Claude subscription** (Pro or Max). Remote Control needs a claude.ai login: an API key does not
   do.
 - **An S3-compatible object storage** for the backups. The wizard walks you through OVHcloud Object

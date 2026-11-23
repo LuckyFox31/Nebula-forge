@@ -76,15 +76,15 @@
                                  Previews, its folder and what nebula knows of its Skills; its volumes
                                  only with --volumes; never its repository
     nebula proto repositories [--json]
-                                 list the repositories of the organization of the Protos and whether each can be
-                                 installed as a Proto, without reading what they hold: see
-                                 nebula proto repositories --help
-    nebula proto install <name> --plan [--json]
-                                 read the repository <organization>/<name> and print what installing it would
-                                 bring: hooks, plugins and marketplaces of its .claude/settings.json, servers of
-                                 its .mcp.json and their tokens, Skills, CLAUDE.md, its Blueprint checked; changes
-                                 nothing: see nebula proto install --help
-    nebula proto install <name> --accept [--json]
+                                 list the repositories of the organization of the Protos and of every connected
+                                 account, and whether each can be installed as a Proto, without reading what they
+                                 hold: see nebula proto repositories --help
+    nebula proto install <name> [--repository <account>/<repository>] --plan [--json]
+                                 read the repository, <organization>/<name> unless given, of a connected account
+                                 then, and print what installing it as the Proto <name> would bring: hooks,
+                                 plugins and marketplaces of its .claude/settings.json, servers of its .mcp.json and
+                                 their tokens, Skills, CLAUDE.md, its Blueprint checked; changes nothing: see nebula proto install --help
+    nebula proto install <name> [--repository <account>/<repository>] --accept [--json]
                                  install it as a Proto: its folder cloned from the existing repository, given to
                                  the containers, trusted, the variables of its Blueprint in its .env, the MCP tokens
                                  of the selection its own, the MCP servers of the selection approved, its Claude
@@ -100,8 +100,9 @@
                                  print the installation of the Proto of that name as saved after each step, while
                                  it runs or once it stopped, or none; reads nothing on GitHub, changes nothing
     nebula proto install <name> --check [--json]
-                                 check the subdomains and the ceiling of memory of the selection read in JSON on
-                                 stdin against the state of Nebula, as the review does; changes nothing
+                                 check the name of the Proto, and the subdomains and the ceiling of memory of the
+                                 selection read in JSON on stdin, against the state of Nebula, as the review
+                                 does; changes nothing
     nebula session start <proto>
                                  start the Claude session of a Proto, or the Nursery (nursery)
     nebula session stop <proto>  stop it until started again or the server boots; never the Nursery
@@ -656,6 +657,8 @@ def load_config():
             "proto_memory_default": section.get("proto_memory_default", DEFAULT_PROTO_MEMORY),
             "connections_file": pathlib.Path(section.get(
                 "connections_file", str(pathlib.Path.home() / ".config/nebula/connections.json"))),
+            "forbidden_repositories": frozenset(name.strip().lower() for name in
+                                                section.get("forbidden_repositories", "").split(",") if name.strip()),
             "connection_keys_dir": pathlib.Path(section.get(
                 "connection_keys_dir", str(pathlib.Path.home() / ".config/nebula/connection-keys"))),
             "observatory_url": section.get("observatory_url", f"https://nebula.{section['domain']}").rstrip("/"),
@@ -1039,7 +1042,20 @@ def installation_token(installation, jwt, account, config, permissions=None, rep
     if not isinstance(answer, dict) or not all(isinstance(answer.get(key), str) for key in ("token", "expires_at")):
         raise NebulaError("GitHub gave the GitHub App no token")
     token = {"token": answer["token"], "expires_at": answer["expires_at"]}
-    return token if repository_id is None else {**token, "repositories": answer.get("repositories")}
+    if repository_id is None:
+        return token
+    repositories = answer.get("repositories")
+    if not isinstance(repositories, list):
+        # GitHub did not say which ones the token reaches: asked with the token itself.
+        repositories = reached_repositories(token["token"], account, config)
+    for repository in repositories:
+        full_name = repository_full_name(repository)
+        if full_name is None:
+            raise NebulaError(f"GitHub does not say which repository the token of {proto or account} reaches "
+                              f"(id {repository_id})")
+        if is_forbidden(full_name, config):
+            raise NebulaError(f"nebula gives no token of {full_name}: {FORBIDDEN_REASON}")
+    return {**token, "repositories": repositories}
 
 
 def github_environment(token, *git_settings):
@@ -1058,29 +1074,31 @@ def proto_github_token(proto, config):
     """The token of the repository a Proto is linked to (ADR 0035), by its id: never after what its folder says, which
     its enclosure writes. Returns {"token", "expires_at", "repository"}, its full name as GitHub gives it now."""
     existing_proto(proto, config)
-    org = config["github_org"]
     link = read_links(config).get(proto)
     if link is None:
         raise NebulaError(f"{proto} is linked to no repository on GitHub, so it has no token: it is a local Proto, or "
-                          f"nebula proto migrate, run as dev, links it to {org}/{proto} when that repository exists "
-                          "and is its origin")
-    if link["connection"] != ORGANIZATION_CONNECTION:
+                          f"nebula proto migrate, run as dev, links it to {config['github_org']}/{proto} when that "
+                          "repository exists and is its origin")
+    connection = next((each for each, _ in all_connections(config) if each.id == link["connection"]), None)
+    if connection is None:
         raise NebulaError(f"{proto} is linked to a repository of the connection {link['connection']}, which nebula does "
                           "not know, so it has no token")
-    number = link["repository_id"]
-    token = github_token(config, permissions=PROTO_PERMISSIONS, repository_id=number, proto=proto)
+    return repository_token(connection, link["repository_id"], config, PROTO_PERMISSIONS, proto)
+
+
+def repository_token(connection, number, config, permissions, proto):
+    """A token of a single repository of a connection, by its id, for a Proto, refused when it is no longer of the account
+    of the connection. Returns {"token", "expires_at", "repository"}, its full name as GitHub gives it now."""
+    token = connection_token(connection, config, permissions, number, proto)
     repositories = token.pop("repositories")
-    if not isinstance(repositories, list):
-        # GitHub did not say which ones the token reaches: asked with the token itself.
-        repositories = reached_repositories(token["token"], org, config)
     repository = next((repository for repository in repositories if numeric_id(repository) == number), None)
-    owner, name = repository_owner(repository), (repository or {}).get("name")
-    if len(repositories) != 1 or owner is None or not isinstance(name, str):
+    full_name = repository_full_name(repository)
+    if len(repositories) != 1 or full_name is None:
         raise NebulaError(f"GitHub does not say which repository the token of {proto} reaches (id {number})")
-    if owner.lower() != org.lower():
-        raise NebulaError(f"the repository of {proto} is now {owner}/{name}, no longer of {org}: it was transferred, so "
-                          f"{proto} has no token")
-    return {**token, "repository": f"{owner}/{name}"}
+    if not is_of_account(repository, connection):
+        raise NebulaError(f"the repository of {proto} is now {full_name}, no longer of {connection.account}: it was "
+                          f"transferred, so {proto} has no token")
+    return {**token, "repository": full_name}
 
 
 def print_github_token(proto, admin, as_json, config):
@@ -3059,6 +3077,30 @@ def repository_owner(answer):
     return login if isinstance(login, str) and login else None
 
 
+def repository_full_name(answer):
+    """The <account>/<name> of the repository GitHub describes; None when it does not say."""
+    owner, name = repository_owner(answer), answer.get("name") if isinstance(answer, dict) else None
+    return f"{owner}/{name}" if owner is not None and isinstance(name, str) and name else None
+
+
+def is_of_account(repository, connection):
+    """Whether the repository GitHub describes is of the account of a connection: by the id of the account, which a new
+    name does not change, else by its name."""
+    owner = numeric_id(repository.get("owner")) if isinstance(repository, dict) else None
+    if owner is not None and connection.account_id is not None:
+        return owner == connection.account_id
+    return (repository_owner(repository) or connection.account).lower() == connection.account.lower()
+
+
+# nebula-forge and the configuration repository (forbidden_repositories of the settings): never a Proto, never a token of
+# one, even when granted on GitHub. A token that reads a whole account is of the platform alone.
+FORBIDDEN_REASON = "Nebula is built from it, and a session that writes in it could change the whole server (ADR 0035)"
+
+
+def is_forbidden(full_name, config):
+    return full_name.lower() in config["forbidden_repositories"]
+
+
 @contextlib.contextmanager
 def links_lock(config):
     """One change of the links at a time: each reads the file before it writes it."""
@@ -3164,10 +3206,13 @@ def migrate_links(relink, config):
         links = read_links(config)
     except NebulaError as error:
         return [f"Left to link: {error}"], True
-    token, linked, unlinked, local, refused, left = None, [], [], [], [], []
+    token, linked, unlinked, local, kept, refused, left = None, [], [], [], [], [], []
     for folder in proto_folders(config["protos_dir"]):
         proto = folder.name
         if not NAME_PATTERN.fullmatch(proto) or proto == NURSERY or (proto in links and proto != relink):
+            continue
+        if links.get(proto, {}).get("connection", ORGANIZATION_CONNECTION) != ORGANIZATION_CONNECTION:
+            kept.append(proto)
             continue
         origin = github_name(folder)
         try:
@@ -3194,6 +3239,8 @@ def migrate_links(relink, config):
         lines.append(f"Unlinked from its repository: {', '.join(unlinked)}")
     if local:
         lines.append(f"Local, without a repository on GitHub: {', '.join(local)}")
+    if kept:
+        lines.append(f"Kept its link to a repository of a connected account: {', '.join(kept)}")
     if refused:
         lines += ["Not linked to a repository, so without a token of GitHub:", *refused]
     if left:
@@ -3217,6 +3264,7 @@ def migrate_links(relink, config):
 # The rest of nebula reaches them by three functions: find_connection, connection_token and read_connection.
 CONNECTION_ID = re.compile(r"[0-9a-f]{12}")
 GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+GITHUB_REPOSITORY_NAME = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
 GITHUB_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 GITHUB_WEB = "https://github.com"
 # The kinds of accounts, with what GitHub calls them, and how nebula does.
@@ -8814,7 +8862,7 @@ def change_plugin(action, plugin, proto, config):
     plugin_done(f"{PLUGIN_DONE[action]} the plugin {plugin}", proto)
 
 
-# --- nebula proto install: a repository of the organization of the Protos as a Proto (spec #174) ---------------------
+# --- nebula proto install: a repository of a GitHub connection as a Proto (spec #174) --------------------------------
 
 # Who asks for the steps of an installation, as Activity notes them: nebula writes each one itself, whoever called it.
 BLUEPRINT_ORIGIN = "blueprint"
@@ -8827,19 +8875,32 @@ PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 INSTALL_STATUSES = ("pending", "done", "failed", "skipped")
 
 REPOSITORIES_JSON_FORMAT = """\
-JSON format (--json), the repositories of the organization the GitHub App reaches, sorted by name. Fields may be
+JSON format (--json), the repositories the GitHub App of each connection reaches, sorted by name. Fields may be
 added, never renamed nor removed:
   {"organization": "my-protos",
+   "connections": [{                      that of the organization of the Protos, then in order of the accounts
+     "id": "3f2a9c1d0e8b",                organization for that of the organization of the Protos
+     "account": "acme",
+     "kind": "organization",              or user, a personal account
+     "managed": false,                    whether Ansible manages it
+     "manage_url": "https://github.com/apps/nebula-acme-1a2b3c/installations/new",
+                                          where its repositories are chosen on GitHub; null when managed
+     "error": null}],                     why its repositories cannot be listed, while the others are; null otherwise
    "repositories": [{
+     "id": 1296269,                       its numeric id on GitHub
      "name": "shop",
+     "account": "my-protos",              the account it is of, and its connection
+     "connection": "organization",
      "url": "https://github.com/my-protos/shop",
      "description": "A shop",            or null
      "private": true,
      "archived": false,
      "default_branch": "main",
      "status": "installable",            installable; proto: already a Proto, never installed again; invalid: its
-                                         name is no name of a Proto, reserved, or the subdomain of a Preview;
-                                         archived
+                                         name is no name of a Proto, reserved, or the subdomain of a Preview, which
+                                         a repository of a connected account never is, the name of its Proto being
+                                         chosen; forbidden: nebula-forge or the configuration repository; archived
+     "proto": null,                      the Proto it is the repository of; null without one
      "reason": null,                     why it cannot be installed, and how to fix it on GitHub; null when it can
      "install": null}]}                  the result of its installation, as nebula proto install --accept --json
                                          prints it, while the Proto keeps one: null otherwise
@@ -8848,10 +8909,16 @@ nebula never reads what a repository holds to list it: nebula proto install --pl
 """
 
 INSTALL_JSON_FORMAT = """\
-JSON format of --plan --json: what installing the repository <organization>/<name> would bring, read from its default
-branch; nothing is changed. Fields may be added, never renamed nor removed:
-  {"proto": "shop",
+JSON format of --plan --json: what installing the repository as the Proto <name> would bring, read from its default
+branch; nothing is changed. The repository is <organization>/<name>, or that of --repository <account>/<repository>, where
+a Proto of a connected account has the name chosen, and one of the organization that of its repository. Fields may be
+added, never renamed nor removed:
+  {"proto": "shop",                      the name given; already a Proto, that of the Proto it is the repository of
+   "proto_error": null,                  why no new Proto can have that name (taken, reserved, invalid), in a connected
+                                         account; null when it can
+   "proto_choice": false,                whether that name is chosen: in a connected account only
    "repository": "my-protos/shop",
+   "account": "my-protos",
    "url": "https://github.com/my-protos/shop",
    "default_branch": "main",
    "commit": "0123abcd...",               null when it cannot be installed: then nothing is read
@@ -8889,6 +8956,7 @@ branch; nothing is changed. Fields may be added, never renamed nor removed:
    "previews": [{"service": "web", "port": 3000,
                  "subdomain": "shop",     the subdomain its Blueprint suggests, else the name of the Proto for the
                                           first Preview, <proto>-<service> after
+                 "after_proto": true,     whether it comes from the name of the Proto, not from its Blueprint
                  "subdomain_error": null}],
                                           why nebula proto expose would refuse that subdomain: reserved, given to
                                           another of its Previews, or taken by another Proto or its Previews; null
@@ -9011,12 +9079,11 @@ def reached_repositories(token, org, config):
         page += 1
 
 
-def organization_repositories(token, config):
-    """Every repository of the organization of the Protos the GitHub App reaches, with a token that reads."""
-    org = config["github_org"]
-    return [repository for repository in reached_repositories(token, org, config)
-            if isinstance(repository.get("name"), str)
-            and (repository_owner(repository) or org).lower() == org.lower()]
+def account_repositories(connection, config):
+    """Every repository of the account of a connection its GitHub App reaches, with a token that reads."""
+    token = connection_token(connection, config, READ_PERMISSIONS)["token"]
+    return [repository for repository in reached_repositories(token, connection.account, config)
+            if isinstance(repository.get("name"), str) and is_of_account(repository, connection)]
 
 
 def preview_subdomains(config):
@@ -9025,57 +9092,141 @@ def preview_subdomains(config):
             for proto in proto_folders(config["protos_dir"]) for host in read_previews(proto)}
 
 
-def installability(name, archived, config, subdomains, linked):
-    """Whether the repository of that name can be installed as a Proto: its status, and the reason it cannot. Its
-    name is that of the Proto, and of its first Preview (ADR 0028): nebula never renames a repository. linked: the Proto
-    linked to it, if any (ADR 0035), another one when the repository was renamed."""
-    if (config["protos_dir"] / name).exists():
-        return "proto", f"{name} is already a Proto: delete it before installing its repository again"
-    if linked:
-        return "proto", f"it is the repository of the Proto {linked}: a repository is that of a single Proto"
+class ProtoNames(typing.NamedTuple):
+    """What the names and the repositories of the Protos are, read once for every repository of a list."""
+
+    subdomains: dict
+    links: dict
+    installing: dict
+
+
+def read_proto_names(config):
+    """installing: {the id of a repository: the Proto it is being installed as}, whose link could not be written yet."""
+    links, installing = read_links(config), {}
+    for folder in proto_folders(config["protos_dir"]):
+        try:
+            record = read_install(folder.name, config) if folder.name not in links else None
+        except NebulaError:
+            record = None
+        if record and record.get("repository_id") is not None:
+            installing[record["repository_id"]] = folder.name
+    return ProtoNames(preview_subdomains(config), links, installing)
+
+
+def proto_name_error(name, config):
+    """Why no new Proto can have that name, taken, reserved or invalid; None when it can."""
     try:
-        check_label(name)
+        check_available(name, config)
     except NebulaError as error:
-        return "invalid", f"{error}. A Proto is named after its repository: rename the repository on GitHub"
-    if name in subdomains:
-        return "invalid", (f"'{name}' is the subdomain of a Preview of {subdomains[name]}: rename the repository on "
-                           "GitHub, or stop that Preview")
-    if archived:
-        return "archived", "it is archived: unarchive it on GitHub to install it"
-    return "installable", None
+        return str(error)
+    return None
 
 
-def describe_repository(repository, config, subdomains, links):
+def installability(repository, connection, config, names):
+    """Whether a repository can be installed as a Proto: its status, the reason it cannot, and the Proto it is the
+    repository of, if any (ADR 0035), of any name. In the organization of the Protos, its name is also that of the Proto,
+    and of its first Preview (ADR 0028): nebula never renames a repository. In a connected account, that name is chosen."""
+    name, number = repository["name"], numeric_id(repository)
+    proto = linked_proto(number, names.links, config) or names.installing.get(number)
+    if is_forbidden(f"{connection.account}/{name}", config):
+        return "forbidden", f"never a Proto: {FORBIDDEN_REASON}", proto
+    if proto and (proto != name or not connection.managed):
+        return "proto", f"it is the repository of the Proto {proto}: a repository is that of a single Proto", proto
+    if connection.managed:
+        if (config["protos_dir"] / name).exists():
+            if proto is None and (name in names.links or name in names.installing.values()):
+                return "invalid", (f"the Proto {name} exists, of another repository: rename the repository on GitHub, or "
+                                   "delete that Proto"), None
+            return "proto", f"{name} is already a Proto: delete it before installing its repository again", name
+        try:
+            check_label(name)
+        except NebulaError as error:
+            return "invalid", f"{error}. A Proto is named after its repository: rename the repository on GitHub", None
+        if name in names.subdomains:
+            return "invalid", (f"'{name}' is the subdomain of a Preview of {names.subdomains[name]}: rename the "
+                               "repository on GitHub, or stop that Preview"), None
+    if repository.get("archived") is True:
+        return "archived", "it is archived: unarchive it on GitHub to install it", None
+    return "installable", None, None
+
+
+def describe_repository(repository, connection, config, names):
     name = repository["name"]
-    linked = linked_proto(numeric_id(repository), links, config)
-    status, reason = installability(name, repository.get("archived") is True, config, subdomains, linked)
+    status, reason, proto = installability(repository, connection, config, names)
     try:
-        record = read_install(linked or name, config) if status == "proto" else None
+        record = read_install(proto, config) if proto else None
     except NebulaError:
         record = None
-    return {"name": name, "url": repository.get("html_url") or f"https://github.com/{config['github_org']}/{name}",
+    return {"id": numeric_id(repository), "name": name, "account": connection.account, "connection": connection.id,
+            "url": repository.get("html_url") or f"https://github.com/{connection.account}/{name}",
             "description": repository.get("description") if isinstance(repository.get("description"), str) else None,
             "private": repository.get("private") is True, "archived": repository.get("archived") is True,
             "default_branch": repository.get("default_branch") if isinstance(repository.get("default_branch"), str)
             else None,
-            "status": status, "reason": reason, "install": install_result(record) if record else None}
+            "status": status, "reason": reason, "proto": proto,
+            "install": install_result(record) if record else None}
 
 
 def list_repositories(as_json, config):
-    org = config["github_org"]
-    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-    subdomains, links = preview_subdomains(config), read_links(config)
-    entries = sorted((describe_repository(repository, config, subdomains, links)
-                      for repository in organization_repositories(token, config)), key=lambda entry: entry["name"])
+    """Those of every connection: an account whose repositories cannot be listed says why, and hides none of the others."""
+    names, entries, connections = read_proto_names(config), [], []
+    for connection, _ in all_connections(config):
+        error = None
+        try:
+            entries += [describe_repository(repository, connection, config, names)
+                        for repository in account_repositories(connection, config)]
+        except NebulaError as refusal:
+            error = str(refusal)
+        connections.append({"id": connection.id, "account": connection.account, "kind": connection.kind,
+                            "managed": connection.managed,
+                            "manage_url": install_url(connection.slug) if connection.slug else None, "error": error})
+    entries.sort(key=lambda entry: (entry["name"], entry["account"].lower()))
     if as_json:
-        print(json.dumps({"organization": org, "repositories": entries}, indent=2))
+        print(json.dumps({"organization": config["github_org"], "connections": connections, "repositories": entries},
+                         indent=2))
         return
+    for connection in connections:
+        if connection["error"]:
+            print(f"Cannot list the repositories of {connection['account']}: {connection['error']}", file=sys.stderr)
     if not entries:
-        print(f"The GitHub App reaches no repository of {org}")
+        print("No GitHub App reaches a repository")
         return
-    rows = [("REPOSITORY", "STATUS", "REASON")]
-    rows += [(entry["name"], entry["status"], entry["reason"] or "-") for entry in entries]
+    rows = [("REPOSITORY", "STATUS", "PROTO", "REASON")]
+    rows += [(f"{entry['account']}/{entry['name']}", entry["status"], entry["proto"] or "-", entry["reason"] or "-")
+             for entry in entries]
     print_table(rows)
+
+
+def find_repository(name, repository, config):
+    """The repository nebula proto install names, as GitHub describes it, with its connection, and the token of the
+    organization it was read with, None in a connected account: --repository <account>/<repository>, else
+    <organization>/<name>."""
+    organization = find_connection(ORGANIZATION_CONNECTION, config)
+    if repository is None:
+        connection, wanted = organization, name
+    else:
+        account, _, wanted = repository.partition("/")
+        if not GITHUB_LOGIN.fullmatch(account) or not GITHUB_REPOSITORY_NAME.fullmatch(wanted):
+            raise NebulaError(f"'{repository}' is no repository: give <account>/<repository>")
+        connection = next((connection for connection, _ in all_connections(config)
+                           if connection.account.lower() == account.lower()), None)
+        if connection is None:
+            raise NebulaError(f"no connection reaches {account}: see nebula github connection list")
+    if connection.managed:
+        token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+        return connection, repository_metadata(wanted, token, config), token
+    # Never by its name alone, which answers for any public repository of the account: among those granted.
+    found = next((each for each in account_repositories(connection, config) if each["name"].lower() == wanted.lower()),
+                 None)
+    if found is None or numeric_id(found) is None:
+        raise NebulaError(f"the GitHub App of {connection.account} reaches no repository {wanted}: grant it on GitHub, "
+                          f"{install_url(connection.slug)}")
+    return connection, found, None
+
+
+def check_organization_name(name, connection, metadata):
+    if connection.managed and name != metadata["name"]:
+        raise NebulaError(f"in {connection.account}, a Proto is named after its repository: {metadata['name']}")
 
 
 def repository_metadata(name, token, config):
@@ -9331,6 +9482,7 @@ def plan_settings(plan, config):
         return {"previews": [], "memory_max": None, "memory_max_error": None}
     chosen = suggested_subdomains(plan["proto"], blueprint["previews"])
     previews = [{"service": preview["service"], "port": preview["port"], "subdomain": chosen[preview["service"]],
+                 "after_proto": preview["subdomain"] is None,
                  "subdomain_error": preview_subdomain_error(plan["proto"], preview["service"],
                                                             chosen[preview["service"]], chosen, config)}
                 for preview in blueprint["previews"]]
@@ -9339,16 +9491,27 @@ def plan_settings(plan, config):
             "memory_max_error": memory_error(memory, config) if memory else None}
 
 
-def plan_install(name, as_json, config):
+def read_only_token(connection, number, full_name, proto, config, token=None):
+    """The name a repository has now, to clone it by, and a token that reads it: of it alone, by its id, in a connected
+    account; on the whole organization of the Protos otherwise, that given or a new one."""
+    if connection.managed:
+        return full_name, token or github_token(config, permissions=READ_PERMISSIONS)["token"]
+    token = repository_token(connection, number, config, READ_PERMISSIONS, proto)
+    return token["repository"], token["token"]
+
+
+def plan_install(name, repository, as_json, config):
     """nebula proto install --plan: reads the repository in a throwaway clone and tells what installing it would
     bring. Changes nothing."""
-    org = config["github_org"]
-    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-    metadata = repository_metadata(name, token, config)
-    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config),
-                                    linked_proto(metadata["id"], read_links(config), config))
-    url = metadata.get("html_url") or f"https://github.com/{org}/{name}"
-    plan = {"proto": name, "repository": f"{org}/{name}", "url": url,
+    connection, metadata, token = find_repository(name, repository, config)
+    status, reason, proto = installability(metadata, connection, config, read_proto_names(config))
+    if status == "installable":
+        check_organization_name(name, connection, metadata)
+    full_name = f"{connection.account}/{metadata['name']}"
+    url = metadata.get("html_url") or f"https://github.com/{full_name}"
+    plan = {"proto": proto or name, "repository": full_name, "account": connection.account, "url": url,
+            "proto_choice": not connection.managed,
+            "proto_error": proto_name_error(name, config) if status == "installable" and not connection.managed else None,
             "default_branch": metadata.get("default_branch"), "commit": None, "status": status, "reason": reason,
             "installable": status == "installable", "steps": [step.name for step in INSTALL_STEPS],
             "selection": default_selection(), "claude_md": None, "hooks": [], "plugins": [], "marketplaces": [],
@@ -9357,7 +9520,8 @@ def plan_install(name, as_json, config):
     if plan["installable"]:
         with tempfile.TemporaryDirectory(prefix="nebula-install-") as temporary:
             clone = pathlib.Path(temporary) / "repository"
-            result = run("gh", "repo", "clone", plan["repository"], str(clone), "--", "--quiet", "--depth", "1",
+            current, token = read_only_token(connection, metadata["id"], full_name, plan["repository"], config, token)
+            result = run("gh", "repo", "clone", current, str(clone), "--", "--quiet", "--depth", "1",
                          env=github_environment(token))
             if result.returncode != 0:
                 raise NebulaError(f"cannot read {plan['repository']}: {result.stderr.strip()}")
@@ -9377,6 +9541,8 @@ def print_plan(plan):
     if not plan["installable"]:
         print(f"Cannot be installed: {plan['reason']}")
         return
+    if plan["proto_error"]:
+        print(f"Give the Proto another name: {plan['proto_error']}")
     print(f"Installs the Proto {plan['proto']} from {(plan['commit'] or '')[:12]}: {', '.join(plan['steps'])}")
     print(f"CLAUDE.md: {plan['claude_md']['url'] if plan['claude_md'] else 'none'}")
     for hook in plan["hooks"]:
@@ -9557,6 +9723,11 @@ class Installation(typing.NamedTuple):
     read: dict
 
 
+def installed_connection(installation):
+    """The connection of the repository installed; that of the organization before the connections."""
+    return installation.record.get("connection", ORGANIZATION_CONNECTION)
+
+
 def link_installed(installation):
     """Links the Proto installed to its repository (ADR 0035), unless it is already: the clone alone is no link."""
     repository_id = installation.record.get("repository_id")
@@ -9564,8 +9735,9 @@ def link_installed(installation):
         raise NebulaError(f"this installation was started before the links of the Protos: nebula proto migrate links "
                           f"{installation.proto} to its repository")
     link = read_links(installation.config).get(installation.proto)
-    if link is None or link["repository_id"] != repository_id:
-        write_link(installation.proto, repository_id, installation.config)
+    connection = installed_connection(installation)
+    if link is None or (link["repository_id"], link["connection"]) != (repository_id, connection):
+        write_link(installation.proto, repository_id, installation.config, connection)
 
 
 def install_clone(installation):
@@ -9579,14 +9751,17 @@ def install_clone(installation):
     forget_oom_kills(installation.proto, config)
     forget_proto_tokens(installation.proto, config)
     forget_link(installation.proto, config)
-    result = run("gh", "repo", "clone", installation.repository, str(folder), env=read_environment(config))
+    connection = find_connection(installed_connection(installation), config)
+    repository, token = read_only_token(connection, installation.record.get("repository_id"), installation.repository,
+                                        installation.proto, config)
+    result = run("gh", "repo", "clone", repository, str(folder), env=github_environment(token))
     if result.returncode != 0:
-        raise NebulaError(f"could not clone {installation.repository} into {folder}: {result.stderr.strip()}")
+        raise NebulaError(f"could not clone {repository} into {folder}: {result.stderr.strip()}")
     commit = run("git", "-C", str(folder), "rev-parse", "HEAD")
     if commit.returncode == 0:
         installation.record["commit"] = commit.stdout.strip()
     link_installed(installation)
-    return f"Cloned {installation.repository} into {folder}"
+    return f"Cloned {repository} into {folder}"
 
 
 def install_folder(installation):
@@ -9901,17 +10076,19 @@ INSTALL_STEPS = (
 INSTALL_STEP_NAMES = tuple(step.name for step in INSTALL_STEPS)
 
 
-def new_install(name, selection, config):
-    """The record of a new installation, once the repository is known to be installable."""
-    org = config["github_org"]
-    token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-    metadata = repository_metadata(name, token, config)
-    status, reason = installability(name, metadata.get("archived") is True, config, preview_subdomains(config),
-                                    linked_proto(metadata["id"], read_links(config), config))
+def new_install(name, repository, selection, config):
+    """The record of a new installation, once the repository is known to be installable, and the name free."""
+    connection, metadata, _ = find_repository(name, repository, config)
+    full_name = f"{connection.account}/{metadata['name']}"
+    status, reason, _ = installability(metadata, connection, config, read_proto_names(config))
     if status != "installable":
-        raise NebulaError(f"cannot install {org}/{name}: {reason}")
+        raise NebulaError(f"cannot install {full_name}: {reason}")
+    check_organization_name(name, connection, metadata)
+    if error := proto_name_error(name, config):
+        raise NebulaError(f"cannot install {full_name} as {name}: {error}")
     forget_install(name, config)
-    return {"proto": name, "repository": f"{org}/{name}", "repository_id": metadata["id"], "commit": None,
+    return {"proto": name, "repository": full_name, "connection": connection.id, "repository_id": metadata["id"],
+            "commit": None,
             "selection": {**default_selection(), **selection},
             "steps": [{"name": step, "status": "pending", "message": None, "error": None} for step in INSTALL_STEP_NAMES]}
 
@@ -9945,9 +10122,12 @@ def check_settings(name, selection, config):
 
 
 CHECK_JSON_FORMAT = """\
-JSON format of --check --json: the selection read on stdin checked against the state of Nebula, as --accept would
-check it before any step; nothing is changed nor read on GitHub. Fields may be added, never renamed nor removed:
+JSON format of --check --json: the name of the Proto and the selection read on stdin checked against the state of Nebula,
+as --accept would check them before any step; nothing is changed nor read on GitHub. Fields may be added, never renamed
+nor removed:
   {"proto": "shop",
+   "proto_error": null,                   why no new Proto can have that name: taken, reserved or invalid; null when it
+                                          can
    "previews": [{"service": "web",        each Preview the selection gives a subdomain
                  "subdomain": "shop",
                  "subdomain_error": null}],
@@ -9960,12 +10140,13 @@ check it before any step; nothing is changed nor read on GitHub. Fields may be a
 
 def check_install(name, text, as_json, config):
     """nebula proto install --check: what the review asks while its owner changes a subdomain or a ceiling."""
-    check_label(name)
     selection = {**default_selection(), **read_selection(text)}
     previews, memory = settings_errors(name, selection, config)
+    proto = proto_name_error(name, config)
     if as_json:
-        print(json.dumps({"proto": name, "previews": previews, "memory_max_error": memory}, indent=2))
+        print(json.dumps({"proto": name, "proto_error": proto, "previews": previews, "memory_max_error": memory}, indent=2))
         return
+    print(f"Proto {name}: {proto or 'free'}")
     for preview in previews:
         print(f"Preview of {preview['service']} on {preview['subdomain']}: {preview['subdomain_error'] or 'free'}")
     if isinstance(selection["memory_max"], str):
@@ -9993,13 +10174,13 @@ def saved_selection(selection):
     return {key: value for key, value in selection.items() if key not in SECRET_SELECTION_KEYS}
 
 
-def install(name, text, retry, as_json, config):
+def install(name, repository, text, retry, as_json, config):
     """nebula proto install --accept: runs the steps of the installation, or a failed one again (retry) and those that
     waited for it. The result is saved once the folder of the Proto exists, and printed step by step."""
     given = read_selection(text)
     with install_lock(config):
         if retry is None:
-            record = new_install(name, given, config)
+            record = new_install(name, repository, given, config)
             selection = record["selection"]
             chosen = set(INSTALL_STEP_NAMES)
         else:
@@ -10262,16 +10443,19 @@ def parse_arguments():
         help="delete its volumes too, and the data they hold; default: they stay",
     )
     repositories_parser = actions.add_parser(
-        "repositories", help="list the repositories of the organization of the Protos, and whether each can be "
+        "repositories", help="list the repositories of every GitHub connection, and whether each can be "
                              "installed as a Proto",
         epilog=REPOSITORIES_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     repositories_parser.add_argument("--json", action="store_true", help="print them in JSON: format below")
     install_parser = actions.add_parser(
-        "install", help="install a repository of the organization of the Protos as a Proto, after its review",
+        "install", help="install a repository of a GitHub connection as a Proto, after its review",
         epilog=INSTALL_JSON_FORMAT + "\n" + CHECK_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    install_parser.add_argument("name", help="the name of the repository in the organization, that of the Proto")
+    install_parser.add_argument("name", help="the name of the Proto: in the organization of the Protos, that of its repository")
+    install_parser.add_argument("--repository", metavar="ACCOUNT/REPOSITORY",
+                                help="with --plan or --accept: the repository, of a connected account; default: that of "
+                                     "the name of the Proto in the organization of the Protos")
     install_mode = install_parser.add_mutually_exclusive_group(required=True)
     install_mode.add_argument("--plan", action="store_true",
                               help="change nothing: read the repository and print what installing it would bring")
@@ -10890,17 +11074,23 @@ def main():
         elif arguments.command == "proto" and arguments.action == "install" and arguments.plan:
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
-            plan_install(arguments.name, arguments.json, config)
+            plan_install(arguments.name, arguments.repository, arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install" and arguments.progress:
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
+            if arguments.repository:
+                raise NebulaError("--repository goes with --plan or --accept")
             show_install_progress(arguments.name, arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install" and arguments.check:
             if arguments.retry:
                 raise NebulaError("--retry goes with --accept")
+            if arguments.repository:
+                raise NebulaError("--repository goes with --plan or --accept")
             check_install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.json, config)
         elif arguments.command == "proto" and arguments.action == "install":
-            install(arguments.name, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
+            if arguments.retry and arguments.repository:
+                raise NebulaError("--repository goes with a new installation: --retry takes up that of the Proto")
+            install(arguments.name, arguments.repository, "" if sys.stdin.isatty() else sys.stdin.read(), arguments.retry, arguments.json,
                     config)
         elif arguments.command == "proto" and arguments.action == "blueprint":
             if arguments.blueprint_action == "show":

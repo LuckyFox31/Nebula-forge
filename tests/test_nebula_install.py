@@ -778,8 +778,8 @@ memory_max: 2G
         plan = self.plan("shop")
         self.assertEqual(plan["steps"], STEPS)
         self.assertEqual(plan["previews"], [
-            {"service": "web", "port": 3000, "subdomain": "shop", "subdomain_error": None},
-            {"service": "api", "port": 8000, "subdomain": "blog",
+            {"service": "web", "port": 3000, "subdomain": "shop", "after_proto": True, "subdomain_error": None},
+            {"service": "api", "port": 8000, "subdomain": "blog", "after_proto": False,
              "subdomain_error": "'blog' is the name of the Proto blog, kept for its first Preview"},
         ])
         self.assertEqual((plan["memory_max"], plan["memory_max_error"], plan["domain"]), ("2G", None, "example.com"))
