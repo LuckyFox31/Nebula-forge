@@ -911,7 +911,8 @@ class FakeGitHubApiHandler(http.server.BaseHTTPRequestHandler):
         named = [repository for repository in self.server.repositories
                  if f"/repos/{ORG}/{repository['name']}".lower() == path.lower()]
         if self.path == f"/orgs/{ORG}/installation" and self.server.installed:
-            self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}})
+            self.answer(200, {"id": INSTALLATION_ID, "account": {"login": ORG}, "repository_selection": "all",
+                              "permissions": {"administration": "write", "contents": "write"}})
         elif path == "/installation/repositories" and (self.headers.get("Authorization") or "")[7:] in self.server.scoped:
             listed = self.server.scoped[self.headers["Authorization"][7:]]
             self.answer(200, {"total_count": len(listed), "repositories": listed})

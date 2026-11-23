@@ -27,14 +27,38 @@ export interface GithubConnection {
   level: ConnectionLevel | null;
   create_repositories: boolean;
   app: { id: number | string; slug: string | null };
+  /** Those its installation really has, as last read. */
   permissions: Record<string, string> | null;
   repository_selection: "all" | "selected" | null;
   connected_at: string | null;
   read_at: string | null;
   /** Why the last refresh could not read it: its state is the last known one. */
   error: string | null;
+  /** The Protos linked to one of its repositories. */
+  protos: string[];
   install_url: string | null;
+  /** Its installation: its repositories, and the changes of permissions to approve; null when not installed. */
+  manage_url: string | null;
   settings_url: string | null;
+  /** The permissions of its App; GitHub then asks to approve a change on its installation. */
+  permissions_url: string | null;
+}
+
+/** The permissions Nebula asks for, in the order they are shown; GitHub may name others. */
+export const CONNECTION_PERMISSIONS = ["contents", "pull_requests", "issues", "workflows", "administration", "metadata"] as const;
+
+/** Whether its App is on its account now: its permissions and its repositories are those it really has. */
+export const isInstalled = (connection: GithubConnection) => connection.state === "active" || connection.state === "suspended";
+
+/** Whether it is open to every repository of its account, to point out; the organization of the Protos is, on purpose. */
+export const opensEveryRepository = (connection: GithubConnection) =>
+  !connection.managed && isInstalled(connection) && connection.repository_selection === "all";
+
+/** Its permissions as shown: those Nebula knows first, then the others by name. */
+export function sortedPermissions(connection: GithubConnection): [string, string][] {
+  const known = CONNECTION_PERMISSIONS as readonly string[];
+  const rank = (name: string) => (known.includes(name) ? known.indexOf(name) : known.length);
+  return Object.entries(connection.permissions ?? {}).sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 export interface GithubConnections {

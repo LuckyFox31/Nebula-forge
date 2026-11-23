@@ -381,6 +381,96 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.github.apps[APP] = []
         self.assertEqual(self.refresh(number)[number]["state"], "missing")
 
+    def test_gives_the_addresses_of_github_where_the_access_changes(self):
+        number, personal = self.connect()["id"], self.connect("octocat", APP + 1)["id"]
+        settings = "https://github.com/organizations/acme/settings"
+        entry = self.listed()[number]
+        self.assertEqual((entry["manage_url"], entry["permissions_url"]),
+                         (None, f"{settings}/apps/nebula-acme-app/permissions"))
+        # GitHub gives the new name of an App, and of an account.
+        self.github.accounts["acme"]["login"] = "acme-inc"
+        self.install(app_slug="nebula-renamed")
+        self.install("octocat", APP + 1)
+        entries = self.refresh()
+        settings = "https://github.com/organizations/acme-inc/settings"
+        self.assertEqual((entries[number]["manage_url"], entries[number]["permissions_url"]),
+                         (f"{settings}/installations/{5000 + APP}", f"{settings}/apps/nebula-renamed/permissions"))
+        self.assertEqual(entries[personal]["manage_url"], f"https://github.com/settings/installations/{5001 + APP}")
+        self.assertEqual((entries["organization"]["manage_url"], entries["organization"]["permissions_url"]), (None, None))
+        # Nothing to manage once it is uninstalled.
+        self.github.apps[APP] = []
+        self.assertIsNone(self.refresh()[number]["manage_url"])
+
+    def test_lists_the_protos_that_depend_on_each_connection(self):
+        number = self.connect()["id"]
+        for proto in ("shop", "blog", "api"):
+            (self.protos / proto).mkdir()
+        self.links_file.write_text(json.dumps({"links": {
+            "shop": {"connection": number, "repository_id": 1}, "api": {"connection": number, "repository_id": 2},
+            "blog": {"connection": "organization", "repository_id": 3}, "gone": {"connection": number, "repository_id": 4}}}))
+        for entries in (self.listed(), self.refresh()):
+            self.assertEqual((entries[number]["protos"], entries["organization"]["protos"]), (["api", "shop"], ["blog"]))
+
+    def test_tells_an_app_open_to_every_repository(self):
+        number = self.connect()["id"]
+        self.install(repository_selection="all")
+        self.assertEqual(self.refresh()[number]["repository_selection"], "all")
+
+    def test_follows_the_permissions_the_owner_changes(self):
+        number = self.connect()["id"]
+        for permissions in (CONTRIBUTE, READ, {**FULL, "administration": "write"}):
+            self.install(permissions=permissions)
+            self.refresh()
+            self.assertEqual(self.listed()[number]["permissions"], permissions)
+
+    def test_a_connection_never_installed_waits_for_it_even_after_a_key_refused(self):
+        number = self.connect()["id"]
+        installations = self.github.apps.pop(APP)
+        self.assertEqual(self.refresh()[number]["state"], "needs-key")
+        self.github.apps[APP] = installations
+        self.assertEqual(self.refresh()[number]["state"], "pending-install")
+
+    def test_no_failure_of_github_is_a_loss_of_access(self):
+        number = self.connect()["id"]
+        self.install()
+        before = self.refresh()[number]
+        for status in (403, 429, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.github.down["/app/installations"] = status
+                self.github.down[f"/orgs/{ORG}/installation"] = status
+                entries = self.refresh()
+                self.assertEqual({**entries[number], "error": None}, before)
+                self.assertEqual(entries["organization"]["state"], "active")
+                for entry in (entries[number], entries["organization"]):
+                    self.assertIn(f"HTTP {status}", entry["error"])
+        self.github.down.clear()
+        # An answer that tells nothing, then no answer at all.
+        installations = self.github.apps[APP]
+        for answer in ({}, [{**installations[0], "permissions": None}]):
+            self.github.apps[APP] = answer
+            self.assertEqual({**self.refresh()[number], "error": None}, before)
+            self.assertIsNotNone(self.listed()[number]["error"])
+        self.github.apps[APP] = installations
+        config = self.root / "down.conf"
+        config.write_text((self.root / "nebula.conf").read_text().replace(self.github.url, "http://127.0.0.1:9"))
+        result = subprocess.run([sys.executable, cli_tests.CLI, "github", "connection", "refresh"], capture_output=True,
+                                text=True, cwd=self.root, env={**self.env, "NEBULA_CONFIG": str(config)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("active (as last read: GitHub does not answer", result.stdout)
+
+    def test_the_last_state_stays_marked_until_github_is_read_again(self):
+        number = self.connect()["id"]
+        self.install()
+        self.refresh()
+        self.github.down["/app/installations"] = 503
+        self.refresh()
+        entry = self.listed()[number]
+        self.assertEqual((entry["state"], entry["permissions"]), ("active", CONTRIBUTE))
+        self.assertIn("HTTP 503", entry["error"])
+        self.github.down.clear()
+        self.refresh()
+        self.assertIsNone(self.listed()[number]["error"])
+
     def test_ignores_an_installation_on_another_account(self):
         number = self.connect()["id"]
         self.install("octocat")
