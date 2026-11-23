@@ -85,7 +85,7 @@ function snapshot(fields: Partial<SkySnapshot> = {}): SkySnapshot {
 
 function connection(id: string, fields: Partial<GithubConnection> = {}): GithubConnection {
   return {
-    id, account: `${id}-account`, account_id: 1, kind: "organization", managed: false, state: "active", level: "contribute", create_repositories: false,
+    id, account: `${id}-account`, account_id: 1, kind: "organization", managed: false, state: "active", level: "contribute", create_repositories: false, creation_refusal: null,
     app: { id: 7, slug: "nebula" }, permissions: { contents: "write", metadata: "read" }, repository_selection: "selected", connected_at: null, read_at: "2026-10-24T21:40:00Z",
     error: null, protos: [], install_url: null, manage_url: `https://github.com/${id}`, settings_url: null, permissions_url: null, delete_url: null,
     ...fields,

@@ -15,7 +15,7 @@ L'application maison de supervision et de pilotage de Nebula, servie sur `nebula
 _À éviter_ : Dashboard, Observatoire, Nebula (pour désigner l'application), panneau d'admin
 
 **Nursery** (de *stellar nursery*, pouponnière d'étoiles) :
-La session Claude permanente depuis laquelle on fait naître de nouveaux Protos : un guichet, dans sa propre enceinte, qui crée les Protos (dépôt, dossier, enceinte et session) et les liste, sans jamais voir leur contenu (ADR 0029).
+La session Claude permanente depuis laquelle on fait naître de nouveaux Protos : un guichet, dans sa propre enceinte, qui crée les Protos (dépôt, dossier, enceinte et session) et les liste, sans jamais voir leur contenu (ADR 0029). Ils naissent dans l'organisation des Protos, ou dans une organisation connectée qui permet la création, dont elle n'apprend que le nom (ADR 0035).
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :

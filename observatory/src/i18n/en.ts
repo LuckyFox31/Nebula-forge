@@ -338,6 +338,17 @@ const en = {
     hint: "Lowercase letters, digits and dashes: it is also the subdomain of its first Preview.",
     create: "Create",
     cancel: "Cancel",
+    account: "Create it in",
+    defaultAccount: "The organization of the Protos, by default.",
+    refusals: {
+      "personal-account": "GitHub lets an App create repositories in an organization only. On a personal account, create the repository on GitHub, grant it, then install it.",
+      unavailable: "Its GitHub App is not active: see the GitHub section of Account.",
+      permission: "Its GitHub App may not create repositories (Administration): change its permissions on GitHub.",
+    },
+    outOfReach: "{proto} cannot reach its repository yet",
+    outOfReachHint: "The Proto is created. Grant its repository to the GitHub App, and nothing else is needed.",
+    grant: "Grant on GitHub",
+    close: "Close",
   },
   empty: {
     title: "No Protos yet",

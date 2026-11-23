@@ -336,6 +336,17 @@ const fr: Messages = {
     hint: "Lettres minuscules, chiffres et tirets : c'est aussi le sous-domaine de sa première Preview.",
     create: "Créer",
     cancel: "Annuler",
+    account: "Le créer dans",
+    defaultAccount: "L'organisation des Protos, par défaut.",
+    refusals: {
+      "personal-account": "GitHub ne laisse une App créer des dépôts que dans une organisation. Pour un compte personnel, créez le dépôt sur GitHub, accordez-le, puis installez-le.",
+      unavailable: "Sa GitHub App n'est pas active : voir la section GitHub d'Account.",
+      permission: "Sa GitHub App ne peut pas créer de dépôts (Administration) : modifiez ses permissions sur GitHub.",
+    },
+    outOfReach: "{proto} n'atteint pas encore son dépôt",
+    outOfReachHint: "Le Proto est créé. Accordez son dépôt à la GitHub App, rien d'autre n'est nécessaire.",
+    grant: "Accorder sur GitHub",
+    close: "Fermer",
   },
   empty: {
     title: "Aucun Proto pour l'instant",
@@ -580,7 +591,7 @@ const fr: Messages = {
       renamed: "Renommé",
       keeps: "Il continue de tourner : sa session, ses conteneurs et ses Previews sont intacts. Seuls git push et ses Pulses échouent, et tout reprend dès que l'accès revient.",
       restore: "Voir les connexions GitHub",
-      renamedHint: "Son dépôt est maintenant {repository} sur GitHub, et Nebula le suit. Corrige l'origin de son dossier, dans sa session ou son code-server :",
+      renamedHint: "Son dépôt est maintenant {repository} sur GitHub, et Nebula le suit. Corrigez l'origin de son dossier, dans sa session ou son code-server :",
       causes: {
         "needs-key": "Nebula n'a aucune clé que GitHub accepte pour l'App de {account} : le compte est à reconnecter.",
         missing: "L'App GitHub n'est plus installée sur {account}.",

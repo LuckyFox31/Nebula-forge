@@ -13,6 +13,10 @@ export type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 export const CONNECTION_STATES = ["pending-install", "active", "suspended", "missing", "needs-key"] as const;
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
+/** Why no Proto can be created in an account, as last read on GitHub. */
+export const CREATION_REFUSALS = ["personal-account", "unavailable", "permission"] as const;
+export type CreationRefusal = (typeof CREATION_REFUSALS)[number];
+
 /** A connection, as nebula github connection list --json gives it. */
 export interface GithubConnection {
   /** organization for that of the organization of the Protos. */
@@ -26,6 +30,8 @@ export interface GithubConnection {
   state: ConnectionState | null;
   level: ConnectionLevel | null;
   create_repositories: boolean;
+  /** Why no Proto can be created in it; null when one can be, always so in the organization of the Protos. */
+  creation_refusal: CreationRefusal | null;
   app: { id: number | string; slug: string | null };
   /** Those its installation really has, as last read. */
   permissions: Record<string, string> | null;
@@ -104,6 +110,16 @@ export interface GithubConnections {
   connections: GithubConnection[];
   /** Absent from a CLI of before. */
   disconnected?: DisconnectedAccount[];
+}
+
+/** What nebula proto create --json prints. */
+export interface CreatedProto {
+  proto: string;
+  /** null for a local Proto. */
+  account: string | null;
+  repository: string | null;
+  /** Why its access to its new repository is missing, or could not be checked; the Proto exists all the same. */
+  access_error: string | null;
 }
 
 /** What nebula github connection start --json prints. */
