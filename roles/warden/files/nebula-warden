@@ -194,6 +194,10 @@ PRIVILEGED_REASON = ("the owner of Nebula approves, refuses, grants and revokes 
 # ask for: the CLI makes it, the warden keeps it until this many seconds before it ends, then asks for another.
 GITHUB_TOKEN = ("github", "token")
 GITHUB_REASON = "a session gets the token of the repository of {proto} alone, by nebula github token"
+# The GitHub connections (ADR 0035): refused to every enclosure, by name.
+CONNECTION_WORDS = ["github", "connection"]
+CONNECTION_REASON = ("the GitHub connections are managed by the owner of Nebula alone, from the Observatory, with the "
+                     "password, or from a terminal")
 TOKEN_MARGIN = 10 * 60
 # Why anything else is refused, unless a reason of its own is below.
 NOTHING_ELSE = "nebula offers nothing else here"
@@ -1396,6 +1400,8 @@ def platform_reason(proto, arguments):
     if not words:
         return None
     if words[0] == "github":
+        if words[:2] == CONNECTION_WORDS:
+            return CONNECTION_REASON
         return None if tuple(words) == GITHUB_TOKEN else GITHUB_REASON.format(proto=proto)
     if words[0] == "privileged":
         return privileged_reason(words)
@@ -1469,7 +1475,7 @@ def nursery_reason(arguments):
     if not words:
         return None
     if words[0] == "github":
-        return NURSERY_GITHUB_REASON
+        return CONNECTION_REASON if words[:2] == CONNECTION_WORDS else NURSERY_GITHUB_REASON
     if words[0] == "privileged":
         return privileged_reason(words)
     if words[0] != "proto":

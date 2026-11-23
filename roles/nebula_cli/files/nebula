@@ -127,6 +127,19 @@
     nebula github token --admin [--json]
                                  the same on the whole organization with every permission of the App, creating
                                  and deleting repositories included: for the platform alone
+    nebula github connection list [--json]
+                                 list the GitHub connections (ADR 0035), that of the organization of the Protos
+                                 included, as last read: see nebula github connection list --help
+    nebula github connection start <account> --kind organization|user [--level read|contribute|full]
+                                 [--create-repositories] [--origin O] [--json]
+                                 start to connect an account of GitHub by a private GitHub App of its own: print the
+                                 page to open on a Device, whose form asks GitHub for that App, or its manifest in JSON
+    nebula github connection complete <id> [--origin O] [--json]
+                                 end it, within the hour: exchange the code GitHub gave for the App, read on stdin,
+                                 never given as an argument (or the whole address GitHub came back to); check that the
+                                 App is private and belongs to the account, then keep its key, which nebula never prints
+    nebula github connection refresh [<id>] [--json]
+                                 read the state of the connections again on GitHub, or of one
     nebula privileged list [--json]
                                  list the Privileged Protos and the requests to make a Proto one: see
                                  nebula privileged list --help
@@ -277,7 +290,9 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import getpass
 import hashlib
+import html
 import io
 import json
 import os
@@ -639,6 +654,11 @@ def load_config():
             "managed_settings": managed_settings(section["managed_settings"], path),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "proto_memory_default": section.get("proto_memory_default", DEFAULT_PROTO_MEMORY),
+            "connections_file": pathlib.Path(section.get(
+                "connections_file", str(pathlib.Path.home() / ".config/nebula/connections.json"))),
+            "connection_keys_dir": pathlib.Path(section.get(
+                "connection_keys_dir", str(pathlib.Path.home() / ".config/nebula/connection-keys"))),
+            "observatory_url": section.get("observatory_url", f"https://nebula.{section['domain']}").rstrip("/"),
             "links_file": pathlib.Path(section.get("links_file", str(pathlib.Path.home() / ".config/nebula/links.json"))),
             "limits_file": pathlib.Path(section.get("limits_file", str(pathlib.Path.home() / ".config/nebula/limits.json"))),
             "cgroup_root": pathlib.Path(section.get("cgroup_root", "/sys/fs/cgroup")),
@@ -932,14 +952,17 @@ def base64url(data):
 
 
 def app_jwt(config):
-    """The JWT the GitHub App signs with its private key, RS256, by openssl: the standard library of Python signs
+    """The JWT of the GitHub App of the organization of the Protos."""
+    return signed_jwt(config["github_app_id"], config["github_app_key"])
+
+
+def signed_jwt(app_id, key):
+    """The JWT a GitHub App signs with its private key, a file, RS256, by openssl: the standard library of Python signs
     nothing."""
     now = int(time.time())
-    app_id = config["github_app_id"]
     claims = {"iat": now - JWT_CLOCK_DRIFT, "exp": now + JWT_LIFETIME, "iss": int(app_id) if app_id.isdigit() else app_id}
     signed = ".".join(base64url(json.dumps(part, separators=(",", ":")).encode())
                       for part in ({"alg": "RS256", "typ": "JWT"}, claims))
-    key = config["github_app_key"]
     try:
         result = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=signed.encode(),
                                 capture_output=True)
@@ -959,17 +982,19 @@ class GitHubRefusal(NebulaError):
         self.status = status
 
 
-def app_request(method, path, jwt, config, body=None):
-    """A request of the GitHub App to the API of GitHub: its answer, as JSON."""
+def app_request(method, path, jwt, config, body=None, shown=None):
+    """A request of a GitHub App to the API of GitHub, or an anonymous one without a JWT nor a token: its answer, as
+    JSON, None without one. shown: the path its errors name, for one that holds a secret."""
     request = urllib.request.Request(
         config["github_api"] + path, method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {jwt}",
+        headers={"Accept": "application/vnd.github+json", **({"Authorization": f"Bearer {jwt}"} if jwt else {}),
                  "X-GitHub-Api-Version": GITHUB_API_VERSION, "User-Agent": "nebula",
                  **({} if body is None else {"Content-Type": "application/json"})},
     )
     try:
         with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT) as response:
-            return json.loads(response.read())
+            data = response.read()
+            return json.loads(data) if data else None
     except urllib.error.HTTPError as error:
         try:
             message = json.loads(error.read()).get("message") or error.reason
@@ -977,7 +1002,7 @@ def app_request(method, path, jwt, config, body=None):
             message = error.reason
         raise GitHubRefusal(error.code, f"{message} (HTTP {error.code})") from None
     except (urllib.error.URLError, OSError, ValueError) as error:
-        raise NebulaError(f"GitHub does not answer {method} {path}: {getattr(error, 'reason', error)}") from None
+        raise NebulaError(f"GitHub does not answer {method} {shown or path}: {getattr(error, 'reason', error)}") from None
 
 
 def github_token(config, permissions=None, repository_id=None, proto=None):
@@ -995,15 +1020,21 @@ def github_token(config, permissions=None, repository_id=None, proto=None):
         raise NebulaError(f"GitHub refuses the GitHub App: {error}") from None
     except (KeyError, TypeError):
         raise NebulaError(f"GitHub gives no installation of the GitHub App on {org}") from None
+    return installation_token(installation, jwt, org, config, permissions, repository_id, proto)
+
+
+def installation_token(installation, jwt, account, config, permissions=None, repository_id=None, proto=None):
+    """A token of that installation of a GitHub App, on this account, as github_token gives it."""
     body = {**({} if repository_id is None else {"repository_ids": [repository_id]}),
             **({"permissions": permissions} if permissions else {})}
     try:
         answer = app_request("POST", f"/app/installations/{installation}/access_tokens", jwt, config, body)
     except GitHubRefusal as error:
         if repository_id is not None and error.status == 422:
-            raise NebulaError(f"GitHub refuses a token of the repository of {proto} (id {repository_id}): the GitHub App "
-                              "no longer reaches it (deleted, transferred, or taken out of its installation), or lacks "
-                              f"a permission on {org}. GitHub says: {error}") from None
+            owner = f"of {proto} (id {repository_id})" if proto else f"of id {repository_id}"
+            raise NebulaError(f"GitHub refuses a token of the repository {owner}: the GitHub App no longer reaches it "
+                              "(deleted, transferred, or taken out of its installation), or lacks a permission on "
+                              f"{account}. GitHub says: {error}") from None
         raise NebulaError(f"GitHub refuses a token to the GitHub App: {error}") from None
     if not isinstance(answer, dict) or not all(isinstance(answer.get(key), str) for key in ("token", "expires_at")):
         raise NebulaError("GitHub gave the GitHub App no token")
@@ -1574,10 +1605,10 @@ def masked(text):
 
 
 def record_activity(action, proto, service, origin, error, config, reason=None, what=None, variable=None, chart=None,
-                    renamed=None):
+                    renamed=None, account=None):
     """Writes an action in Activity, failed with its error or succeeded without, with the reason of a request for a
-    Privileged Proto, the name of the variable of the .env it changes, never its value, or the name of the Chart, and
-    its new name when renamed: the journal of the Observatory, which creates it and its columns. A journal that cannot
+    Privileged Proto, the name of the variable of the .env it changes, never its value, or the name of the Chart,
+    its new name when renamed, or the account of GitHub: the journal of the Observatory, which creates it and its columns. A journal that cannot
     be written changes nothing of the action."""
     path = config["activity_file"]
     columns = {"at": int(time.time() * 1000), "action": action, "proto": proto, "service": service, "origin": origin,
@@ -1589,6 +1620,8 @@ def record_activity(action, proto, service, origin, error, config, reason=None, 
         columns["chart"] = chart
     if renamed is not None:
         columns["renamed"] = renamed
+    if account is not None:
+        columns["account"] = account
     try:
         with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5)) as db, db:
             db.execute(
@@ -3166,6 +3199,553 @@ def migrate_links(relink, config):
     if left:
         lines += ["Left to link:", *left]
     return lines, bool(left)
+
+# --- The GitHub connections (ADR 0035) -------------------------------------------------------------------
+
+# A GitHub connection gives Nebula repositories of an account of GitHub, an organization or a personal account, chosen on
+# GitHub, through a private GitHub App of its own, made by the owner from a manifest. A private App is installed on the
+# account it belongs to alone. Their list is in a file of the platform, written by nebula alone and backed up; the key of
+# each App in a folder of its own, readable by dev alone, out of the backups and of every enclosure:
+#   {"connections": {"<id>": {"account", "account_id", "kind", "app_id", "slug", "level", "create_repositories",
+#                             "connected_at", then as last read on GitHub: "state", "permissions",
+#                             "repository_selection", "read_at"}},
+#    "requests": {"<id>": {"account", "account_id", "kind", "level", "create_repositories", "at"}}}
+# A request is a start not completed yet: it becomes the connection of the same id, and is worth an hour, as the code of
+# GitHub. The connection of the organization of the Protos, which Ansible sets up, is not in it, but for what was read of
+# it: its App and its key are those of the settings.
+#
+# The rest of nebula reaches them by three functions: find_connection, connection_token and read_connection.
+CONNECTION_ID = re.compile(r"[0-9a-f]{12}")
+GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+GITHUB_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+GITHUB_WEB = "https://github.com"
+# The kinds of accounts, with what GitHub calls them, and how nebula does.
+CONNECTION_KINDS = {"organization": ("Organization", "an organization"), "user": ("User", "a personal account")}
+METADATA = {"metadata": "read"}
+CONNECTION_LEVELS = {
+    "read": {**METADATA, "contents": "read", "pull_requests": "read", "issues": "read"},
+    "contribute": {**METADATA, "contents": "write", "pull_requests": "write", "issues": "write"},
+    "full": {**METADATA, "contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"},
+}
+DEFAULT_LEVEL = "contribute"
+PERMISSION_RANKS = ("read", "write", "admin")
+# pending-install: its App is on no account yet; missing: it is no more; needs-key: the server has no key GitHub accepts
+# (after a restore). GitHub that does not answer is no state: the last one read stays.
+CONNECTION_STATES = ("pending-install", "active", "suspended", "missing", "needs-key")
+CONNECTION_START_LIFETIME = datetime.timedelta(hours=1)
+CONNECTION_ORIGINS = ("cli", "observatory")
+# Where GitHub comes back to: the Observatory; or, for a terminal, the Device itself, on a port where nothing answers,
+# for the owner to copy the address. The name of an App has 34 characters at most.
+RETURN_PATH = "/account/github/return"
+INSTALLED_PATH = "/account/github/installed"
+TERMINAL_RETURN = "http://127.0.0.1:8717/nebula"
+APP_NAME_LIMIT = 34
+MANIFEST_CODE = re.compile(r"[A-Za-z0-9_-]{1,1000}")
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:RSA )?PRIVATE KEY-----\n.+\n-----END (?:RSA )?PRIVATE KEY-----\n?", re.DOTALL)
+CONNECTIONS_JSON_FORMAT = """\
+With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
+never renamed nor removed; a start and a completion print one entry, or what is said below:
+
+  {"connections": [                     that of the organization of the Protos, then in order of the accounts
+    {"id": "3f2a9c1d0e8b",              organization for that of the organization of the Protos
+     "account": "acme",
+     "account_id": 41,                  its numeric id on GitHub; null when not known
+     "kind": "organization",            or user, a personal account
+     "managed": false,                  whether Ansible manages it: neither changed nor disconnected by nebula
+     "state": "active",                 as last read on GitHub: pending-install, active, suspended, missing or
+                                        needs-key; null for the organization while never read
+     "level": "contribute",             read, contribute or full, as chosen at its start; null when managed
+     "create_repositories": false,      whether it was started with the creation of repositories
+     "app": {"id": 777, "slug": "nebula-acme-1a2b3c"},
+                                        slug null when managed
+     "permissions": {"contents": "write"},
+                                        those of the installation, as last read; null when never read
+     "repository_selection": "selected",
+                                        all for every repository of the account; null when never read
+     "connected_at": "2026-11-23T12:00:01Z",
+     "read_at": "2026-11-23T12:00:01Z", when GitHub last told its state; null when never
+     "error": null,                     why refresh could not read it: its state is the last known one
+     "install_url": "https://github.com/apps/nebula-acme-1a2b3c/installations/new",
+                                        where the owner installs the App and chooses its repositories; null when
+                                        managed
+     "settings_url": "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c"}]}
+                                        the settings of the App; null when managed
+
+nebula github connection start --json prints {"id", "account", "kind", "action", "manifest", "expires_at"}: the id to
+complete it with, and the address of GitHub a form posts the manifest to (its field manifest, in JSON, with a state in the
+address).
+"""
+
+
+class Connection(typing.NamedTuple):
+    """A GitHub connection, the organization of the Protos included, with the App it goes through."""
+
+    id: str
+    account: str
+    account_id: int | None
+    kind: str
+    managed: bool
+    app_id: str
+    key: pathlib.Path
+    slug: str | None
+
+
+@contextlib.contextmanager
+def connections_lock(config):
+    """One change of the GitHub connections at a time: each reads the file before it writes it."""
+    path = config["connections_file"]
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(f"{path}.lock", "w")
+    except OSError as error:
+        raise NebulaError(f"cannot write the lock of the GitHub connections: {error}; run nebula as dev") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def valid_connection(number, entry):
+    if not isinstance(entry, dict) or entry.get("state") not in (None, *CONNECTION_STATES):
+        return False
+    if number == ORGANIZATION_CONNECTION:
+        return True
+    return (CONNECTION_ID.fullmatch(number) and valid_request(number, entry) and isinstance(entry.get("slug"), str)
+            and GITHUB_SLUG.fullmatch(entry["slug"]) and numeric_id({"id": entry.get("app_id")}) is not None
+            and entry.get("state") is not None)
+
+
+def valid_request(number, entry):
+    return (CONNECTION_ID.fullmatch(number) and isinstance(entry, dict) and isinstance(entry.get("account"), str)
+            and GITHUB_LOGIN.fullmatch(entry["account"]) and numeric_id({"id": entry.get("account_id")}) is not None
+            and entry.get("kind") in CONNECTION_KINDS and entry.get("level") in CONNECTION_LEVELS
+            and isinstance(entry.get("create_repositories"), bool))
+
+
+def read_connections(config):
+    """The state of the GitHub connections: {"connections", "requests"}. Never empty in place of connections that
+    cannot be read: an account could be connected twice."""
+    path = config["connections_file"]
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {"connections": {}, "requests": {}}
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"cannot read the GitHub connections in {path}: {error}") from None
+    if (not isinstance(state, dict)
+            or not all(isinstance(state.get(key), dict) for key in ("connections", "requests"))
+            or not all(valid_connection(number, entry) for number, entry in state["connections"].items())
+            or not all(valid_request(number, entry) for number, entry in state["requests"].items())):
+        raise NebulaError(f"cannot read the GitHub connections in {path}: each must have its account, its App and its "
+                          "state, by its id")
+    return state
+
+
+def save_connections(state, config):
+    path = config["connections_file"]
+    try:
+        write_atomically(path, json.dumps(state, indent=2) + "\n", 0o600)
+    except OSError as error:
+        raise NebulaError(f"cannot write the GitHub connections in {path}: {error}; run nebula as dev") from None
+
+
+def connection_key(number, config):
+    return config["connection_keys_dir"] / f"{number}.pem"
+
+
+def connection_of(number, entry, config):
+    if number == ORGANIZATION_CONNECTION:
+        return Connection(number, config["github_org"], entry.get("account_id"), "organization", True,
+                          config["github_app_id"], config["github_app_key"], None)
+    return Connection(number, entry["account"], entry["account_id"], entry["kind"], False, str(entry["app_id"]),
+                      connection_key(number, config), entry["slug"])
+
+
+def all_connections(config, state=None):
+    """Every connection, that of the organization of the Protos first, each with its entry in the state."""
+    entries = (state or read_connections(config))["connections"]
+    others = sorted((number for number in entries if number != ORGANIZATION_CONNECTION),
+                    key=lambda number: entries[number]["account"].lower())
+    return [(connection_of(number, entries.get(number, {}), config), entries.get(number, {}))
+            for number in (ORGANIZATION_CONNECTION, *others)]
+
+
+def find_connection(number, config):
+    """The connection of that id, as a link gives it, organization included."""
+    found = next((connection for connection, _ in all_connections(config) if connection.id == number), None)
+    if found is None:
+        raise NebulaError(f"no connection '{number}': see nebula github connection list")
+    return found
+
+
+def connection_installation(connection, jwt, config):
+    """The installation of the App of a connection on its own account, as GitHub describes it; None when it has none."""
+    if connection.managed:
+        try:
+            return app_request("GET", f"/orgs/{urllib.parse.quote(connection.account)}/installation", jwt, config)
+        except GitHubRefusal as error:
+            if error.status == 404:
+                return None
+            raise
+    answer = app_request("GET", "/app/installations?per_page=100", jwt, config)
+    if not isinstance(answer, list):
+        raise NebulaError(f"GitHub gave no list of the installations of the GitHub App of {connection.account}")
+    for installation in answer:
+        account = installation.get("account") if isinstance(installation, dict) else None
+        if numeric_id(account) == connection.account_id:
+            return installation
+    return None
+
+
+def granted_permissions(asked, real):
+    """The permissions asked that the installation has, each at the lesser of both."""
+    granted = {}
+    for name, level in asked.items():
+        ranks = [PERMISSION_RANKS.index(value) if value in PERMISSION_RANKS else -1 for value in (level, real.get(name))]
+        if min(ranks) >= 0:
+            granted[name] = PERMISSION_RANKS[min(ranks)]
+    return granted
+
+
+def connection_token(connection, config, permissions, repository_id=None, proto=None):
+    """A token of a connection, as github_token gives one, valid one hour, on its account alone: what is asked, within
+    what its installation really has. What each permission allows stays to check by the caller: one may be missing."""
+    if connection.managed:
+        return github_token(config, permissions, repository_id, proto)
+    if not connection.key.is_file():
+        raise NebulaError(f"nebula has no key of the GitHub App of {connection.account}: the account must be reconnected")
+    jwt = signed_jwt(connection.app_id, connection.key)
+    try:
+        installation = connection_installation(connection, jwt, config)
+    except GitHubRefusal as error:
+        raise NebulaError(f"GitHub refuses the GitHub App of {connection.account}: {error}") from None
+    if installation is None:
+        raise NebulaError(f"the GitHub App of {connection.account} is not installed on it: "
+                          f"{install_url(connection.slug)}")
+    if installation.get("suspended_at"):
+        raise NebulaError(f"the GitHub App of {connection.account} is suspended on GitHub")
+    granted = granted_permissions(permissions, installation.get("permissions") or {})
+    if not granted:
+        raise NebulaError(f"the GitHub App of {connection.account} has no permission to {', '.join(permissions)}")
+    return installation_token(installation["id"], jwt, connection.account, config, granted, repository_id, proto)
+
+
+def read_connection(connection, entry, config):
+    """What GitHub says of a connection now: the fields of its entry it changes, its state among them. Raises
+    NebulaError when GitHub does not tell, which is no state."""
+    if not connection.managed and not connection.key.is_file():
+        return {"state": "needs-key"}
+    try:
+        installation = connection_installation(connection, signed_jwt(connection.app_id, connection.key), config)
+    except GitHubRefusal as error:
+        if error.status in (401, 404):
+            # The key is revoked, or the App deleted.
+            return {"state": "needs-key", "read_at": utc_now()}
+        raise
+    if installation is None:
+        never = entry.get("state") == "pending-install"
+        return {"state": "pending-install" if never else "missing", "read_at": utc_now()}
+    account, permissions = installation.get("account"), installation.get("permissions")
+    selection = installation.get("repository_selection")
+    fields = {"state": "suspended" if installation.get("suspended_at") else "active",
+              "permissions": permissions if isinstance(permissions, dict) else None,
+              "repository_selection": selection if selection in ("all", "selected") else None, "read_at": utc_now()}
+    if connection.managed:
+        return {**fields, "account_id": numeric_id(account)}
+    login = account.get("login")
+    # The account may have a new name: its id tells it is the same.
+    return {**fields, "account": login} if isinstance(login, str) and GITHUB_LOGIN.fullmatch(login) else fields
+
+
+def install_url(slug):
+    return f"{GITHUB_WEB}/apps/{slug}/installations/new"
+
+
+def app_settings_url(kind, account, slug=None):
+    """The settings of an App of the account on GitHub; of all its Apps without a slug."""
+    owner = f"/organizations/{account}" if kind == "organization" else ""
+    return f"{GITHUB_WEB}{owner}/settings/apps" + (f"/{slug}" if slug else "")
+
+
+def describe_connection(connection, entry, error=None):
+    state = entry.get("state")
+    if not connection.managed and not connection.key.is_file():
+        state = "needs-key"
+    app_id = int(connection.app_id) if connection.app_id.isdigit() else connection.app_id
+    return {
+        "id": connection.id, "account": connection.account, "account_id": connection.account_id, "kind": connection.kind,
+        "managed": connection.managed, "state": state, "level": entry.get("level"),
+        "create_repositories": entry.get("create_repositories", False),
+        "app": {"id": app_id, "slug": connection.slug},
+        "permissions": entry.get("permissions"), "repository_selection": entry.get("repository_selection"),
+        "connected_at": entry.get("connected_at"), "read_at": entry.get("read_at"), "error": error,
+        "install_url": install_url(connection.slug) if connection.slug else None,
+        "settings_url": (app_settings_url(connection.kind, connection.account, connection.slug)
+                         if connection.slug else None),
+    }
+
+
+def print_connections(described, as_json):
+    if as_json:
+        print(json.dumps({"connections": described}, indent=2))
+        return
+    print_table([("ID", "ACCOUNT", "KIND", "STATE")] + [
+        (entry["id"], entry["account"], entry["kind"],
+         ("managed" if entry["managed"] else entry["state"])
+         + (f" (as last read: {entry['error']})" if entry["error"] else ""))
+        for entry in described])
+
+
+def list_connections(as_json, config):
+    print_connections([describe_connection(*pair) for pair in all_connections(config)], as_json)
+
+
+def refresh_connections(number, as_json, config):
+    """Reads the state of the connections on GitHub, or of one; what GitHub does not tell keeps its last state."""
+    if number is not None:
+        find_connection(number, config)
+    read, errors = {}, {}
+    for connection, entry in all_connections(config):
+        if number not in (None, connection.id):
+            continue
+        try:
+            read[connection.id] = read_connection(connection, entry, config)
+        except NebulaError as error:
+            errors[connection.id] = str(error)
+    with connections_lock(config):
+        state = read_connections(config)
+        for key, fields in read.items():
+            # One that went meanwhile does not come back.
+            if key in state["connections"] or key == ORGANIZATION_CONNECTION:
+                state["connections"][key] = {**state["connections"].get(key, {}), **fields}
+        save_connections(state, config)
+    print_connections([describe_connection(connection, entry, errors.get(connection.id))
+                       for connection, entry in all_connections(config, state) if number in (None, connection.id)], as_json)
+
+
+def check_unconnected(account, account_id, state, config):
+    """Refuses an account that has its connection already, by its id on GitHub."""
+    if account.lower() == config["github_org"].lower():
+        raise NebulaError(f"{account} is the organization of the Protos: it is connected already, by the GitHub App "
+                          "Ansible manages")
+    for connection, entry in all_connections(config, state):
+        if not connection.managed and connection.account_id == account_id:
+            rest = (f"; its GitHub App waits to be installed: {install_url(connection.slug)}"
+                    if entry["state"] == "pending-install" else "")
+            raise NebulaError(f"{connection.account} is already connected ({connection.id}){rest}")
+
+
+def live_requests(state):
+    """The starts less than an hour old."""
+    oldest = datetime.datetime.now(datetime.timezone.utc) - CONNECTION_START_LIFETIME
+    live = {}
+    for number, request in state["requests"].items():
+        try:
+            at = datetime.datetime.fromisoformat(str(request.get("at")))
+        except ValueError:
+            continue
+        if at.tzinfo is not None and at > oldest:
+            live[number] = request
+    return live
+
+
+def read_account(account, kind, config):
+    """The name and the numeric id of an account of GitHub, read anonymously, which must be of that kind."""
+    try:
+        answer = app_request("GET", f"/users/{urllib.parse.quote(account, safe='')}", None, config)
+    except GitHubRefusal as error:
+        if error.status == 404:
+            raise NebulaError(f"GitHub has no account {account}") from None
+        raise NebulaError(f"GitHub refuses to read the account {account}: {error}") from None
+    login, number = answer.get("login") if isinstance(answer, dict) else None, numeric_id(answer)
+    if not isinstance(login, str) or not GITHUB_LOGIN.fullmatch(login) or number is None:
+        raise NebulaError(f"GitHub says nothing of the account {account}")
+    found = next((key for key, (word, _) in CONNECTION_KINDS.items() if word == answer.get("type")), None)
+    if found != kind:
+        what = CONNECTION_KINDS[found][1] if found else f"a {answer.get('type')}"
+        raise NebulaError(f"{login} is {what} on GitHub, not {CONNECTION_KINDS[kind][1]}")
+    return login, number
+
+
+def connection_action(action, account, origin, config, run_action):
+    """Runs an action on the GitHub connections, written in Activity with its account, unless the Observatory asked, which
+    writes it itself."""
+    recorded = origin not in SELF_RECORDING_ORIGINS
+    try:
+        result = run_action()
+    except NebulaError as error:
+        if recorded:
+            record_activity(f"connection-{action}", None, None, origin, str(error).split("\n")[0], config,
+                            account=account())
+        raise
+    if recorded:
+        record_activity(f"connection-{action}", None, None, origin, None, config, account=account())
+    return result
+
+
+def start_connection(account, kind, level, create_repositories, origin, as_json, config):
+    request = connection_action("start", lambda: account, origin, config,
+                                lambda: request_connection(account, kind, level, create_repositories, origin, config))
+    if as_json:
+        print(json.dumps(request, indent=2))
+        return
+    action = html.escape(f"{request['action']}?state={request['id']}")
+    manifest = html.escape(json.dumps(request["manifest"]))
+    print("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Nebula</title>\n"
+          f"<form method=\"post\" action=\"{action}\">\n"
+          f"<input type=\"hidden\" name=\"manifest\" value=\"{manifest}\">\n"
+          f"<button>Create the GitHub App of {html.escape(request['account'])}</button>\n</form></html>")
+    print(f"Open the page printed here on a Device: nebula github connection start ... > connect.html, then open "
+          f"connect.html. GitHub then comes back to {TERMINAL_RETURN}, where nothing answers: copy that address, and "
+          f"within the hour give it to nebula github connection complete {request['id']}", file=sys.stderr)
+
+
+def request_connection(account, kind, level, create_repositories, origin, config):
+    if not GITHUB_LOGIN.fullmatch(account):
+        raise NebulaError(f"'{account}' is not the name of an account of GitHub")
+    if create_repositories and kind != "organization":
+        raise NebulaError("GitHub lets an App create repositories in an organization only: for a personal account, "
+                          "create the repository on GitHub, then give the App access to it")
+    check_unconnected(account, None, read_connections(config), config)
+    login, account_id = read_account(account, kind, config)
+    number = secrets.token_hex(6)
+    with connections_lock(config):
+        state = read_connections(config)
+        check_unconnected(login, account_id, state, config)
+        # A new start replaces the one before.
+        state["requests"] = {key: request for key, request in live_requests(state).items()
+                             if request["account_id"] != account_id}
+        state["requests"][number] = {"account": login, "account_id": account_id, "kind": kind, "level": level,
+                                     "create_repositories": create_repositories, "at": utc_now()}
+        save_connections(state, config)
+    suffix = f"-{secrets.token_hex(3)}"
+    url = config["observatory_url"]
+    manifest = {
+        "name": f"nebula-{login}"[:APP_NAME_LIMIT - len(suffix)] + suffix,
+        "url": url,
+        # GitHub asks for an address even when the hook is inactive: Nebula takes none.
+        "hook_attributes": {"url": url, "active": False},
+        "redirect_url": url + RETURN_PATH if origin == "observatory" else TERMINAL_RETURN,
+        "setup_url": url + INSTALLED_PATH,
+        "setup_on_update": True,
+        "public": False,
+        "default_permissions": {**CONNECTION_LEVELS[level],
+                                **({"administration": "write"} if create_repositories else {})},
+        "default_events": [],
+    }
+    expires = datetime.datetime.now(datetime.timezone.utc) + CONNECTION_START_LIFETIME
+    return {"id": number, "account": login, "kind": kind, "action": f"{app_settings_url(kind, login)}/new",
+            "manifest": manifest, "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def manifest_code(text, number):
+    """The code GitHub gave, alone or in the address it came back to, whose state is then that of the start."""
+    text = text.strip()
+    if text.startswith(("http://", "https://")):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query)
+        if query.get("state") != [number]:
+            raise NebulaError(f"the state of this address is not that of {number}: give the one GitHub came back to")
+        text = (query.get("code") or [""])[0]
+    if not MANIFEST_CODE.fullmatch(text):
+        raise NebulaError("this is no code of GitHub: nothing was sent; start again")
+    mask(text)
+    return text
+
+
+def complete_connection(number, text, origin, as_json, config):
+    request = read_connections(config)["requests"].get(number)
+    connection, entry = connection_action("complete", lambda: request and request["account"], origin, config,
+                                          lambda: exchange_code(number, text, config))
+    described = describe_connection(connection, entry)
+    if as_json:
+        print(json.dumps(described, indent=2))
+        return
+    print(f"Created the GitHub App {connection.slug} of {connection.account}. Install it, on the repositories you choose "
+          f"(Only select repositories): {described['install_url']}")
+
+
+def exchange_code(number, text, config):
+    """Ends a start: exchanges the code of GitHub for the App, checks it, then keeps its key and the connection."""
+    code = manifest_code(text, number)
+    with connections_lock(config):
+        state = read_connections(config)
+        requests = live_requests(state)
+        request = requests.pop(number, None)
+        # Used once, whatever comes next: the code of GitHub is too.
+        state["requests"] = requests
+        save_connections(state, config)
+    if request is None:
+        raise NebulaError(f"no start {number} waits for GitHub: it was completed, replaced, or is more than an hour old; "
+                          "start again, and if GitHub made an App, delete it there, its key is lost")
+    account, kind = request["account"], request["kind"]
+    keys = config["connection_keys_dir"]
+    try:
+        keys.mkdir(mode=0o700, parents=True, exist_ok=True)
+        keys.chmod(0o700)
+    except OSError as error:
+        raise NebulaError(f"cannot write the keys of the GitHub connections in {keys}: {error}; run nebula as dev. If "
+                          f"GitHub made an App, delete it there: {app_settings_url(kind, account)}") from None
+    try:
+        app = app_request("POST", f"/app-manifests/{code}/conversions", None, config, body={},
+                          shown="the exchange of the code")
+    except NebulaError as error:
+        what = "GitHub refuses the code" if isinstance(error, GitHubRefusal) else "could not exchange the code"
+        raise NebulaError(f"{what}: {error}. If GitHub made an App for {account}, delete it there, its key is lost, then "
+                          f"start again: {app_settings_url(kind, account)}") from None
+    app = app if isinstance(app, dict) else {}
+    mask(*(value for key in ("pem", "client_secret", "webhook_secret") if isinstance(value := app.get(key), str)))
+    slug = app.get("slug") if isinstance(app.get("slug"), str) and GITHUB_SLUG.fullmatch(app["slug"]) else None
+    owner = app.get("owner") if isinstance(app.get("owner"), dict) else {}
+    # Where the App is: the settings of its owner, which may be another account than the one asked for.
+    login = owner.get("login") if isinstance(owner.get("login"), str) and GITHUB_LOGIN.fullmatch(owner["login"]) else account
+    owner_kind = next((key for key, (word, _) in CONNECTION_KINDS.items() if word == owner.get("type")), kind)
+    where = app_settings_url(owner_kind, login, slug) + ("/advanced" if slug else "")
+    delete = f"The App {slug or ''} exists on GitHub and nebula keeps nothing of it: delete it there, then start again: {where}"
+    try:
+        check_app(app, slug, owner, request, config)
+        with connections_lock(config):
+            state = read_connections(config)
+            check_unconnected(account, request["account_id"], state, config)
+            entry = {**{key: request[key] for key in ("account", "account_id", "kind", "level", "create_repositories")},
+                     "app_id": app["id"], "slug": slug, "connected_at": utc_now(), "state": "pending-install"}
+            keep_connection(number, entry, app["pem"], state, config)
+    except NebulaError as error:
+        raise NebulaError(f"{error}. {delete}") from None
+    return connection_of(number, entry, config), entry
+
+
+def check_app(app, slug, owner, request, config):
+    """Refuses what GitHub made when it is no App of the account asked for, or not a private one."""
+    if slug is None or numeric_id(app) is None or not isinstance(app.get("pem"), str) or not PRIVATE_KEY.fullmatch(app["pem"]):
+        raise NebulaError("GitHub gave no usable App: its id, its name or its key is missing")
+    account, number, login = request["account"], numeric_id(owner), owner.get("login")
+    same = number == request["account_id"] if number is not None else (
+        isinstance(login, str) and login.lower() == account.lower())
+    if not same:
+        raise NebulaError(f"the App {slug} belongs to {login or 'no account GitHub names'}, not to {account}")
+    try:
+        app_request("GET", f"/apps/{slug}", None, config)
+    except GitHubRefusal as error:
+        if error.status == 404:
+            return
+        raise NebulaError(f"could not tell that the App {slug} is private: {error}") from None
+    except NebulaError as error:
+        raise NebulaError(f"could not tell that the App {slug} is private: {error}") from None
+    raise NebulaError(f"the App {slug} is public, anybody could install it: nebula takes a private one only")
+
+
+def keep_connection(number, entry, pem, state, config):
+    """Writes the key of a connection, readable by dev alone, then the connection: never one without the other."""
+    key = connection_key(number, config)
+    try:
+        write_atomically(key, pem, 0o600)
+    except OSError as error:
+        raise NebulaError(f"could not keep the key of the App {entry['slug']} in {key}: {error}") from None
+    try:
+        state["connections"][number] = entry
+        save_connections(state, config)
+    except NebulaError:
+        key.unlink(missing_ok=True)
+        raise
 
 # --- The Privileged Protos (ADR 0030) ------------------------------------------------------------------
 
@@ -9740,7 +10320,7 @@ def parse_arguments():
     code_server_start.add_argument("--json", action="store_true",
                                    help='print {"proto", "url", "running"} in JSON, for the Observatory')
     code_server_actions.add_parser("stop", help="stop it now").add_argument("proto")
-    github = commands.add_parser("github", help="GitHub, through the GitHub App of the platform (ADR 0028)")
+    github = commands.add_parser("github", help="GitHub, through the GitHub Apps of the platform (ADR 0028, ADR 0035)")
     github_actions = github.add_subparsers(dest="action", required=True)
     token_parser = github_actions.add_parser(
         "token", help="print a token of the GitHub App, valid one hour: limited to the repository of a Proto, or on "
@@ -9752,6 +10332,35 @@ def parse_arguments():
                                    "included; for the platform alone")
     token_parser.add_argument("--json", action="store_true",
                               help='print {"token", "expires_at", "repository"} in JSON, repository with a Proto only')
+    connection_actions = github_actions.add_parser(
+        "connection", help="the GitHub connections: the accounts of GitHub Nebula reaches, each by its own App (ADR 0035)",
+    ).add_subparsers(dest="connection_action", required=True)
+    connection_list = connection_actions.add_parser(
+        "list", help="list them, as last read on GitHub", epilog=CONNECTIONS_JSON_FORMAT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    connection_start = connection_actions.add_parser(
+        "start", help="start to connect an account: its App, made on GitHub from a manifest",
+        epilog=CONNECTIONS_JSON_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    connection_start.add_argument("account", help="the name of the organization or of the personal account on GitHub")
+    connection_start.add_argument("--kind", choices=tuple(CONNECTION_KINDS), required=True)
+    connection_start.add_argument("--level", choices=tuple(CONNECTION_LEVELS), default=DEFAULT_LEVEL,
+                                  help=f"what its App may do; default: {DEFAULT_LEVEL}; full adds the workflows")
+    connection_start.add_argument("--create-repositories", action="store_true",
+                                  help="also create repositories, which lets its key delete them: an organization only")
+    connection_complete = connection_actions.add_parser(
+        "complete", help="end a start with the code of GitHub, read on stdin, never an argument",
+    )
+    connection_refresh = connection_actions.add_parser("refresh", help="read their state again on GitHub, or that of one")
+    connection_complete.add_argument("id")
+    connection_refresh.add_argument("id", nargs="?")
+    for connection_parser in (connection_list, connection_start, connection_complete, connection_refresh):
+        connection_parser.add_argument("--json", action="store_true",
+                                       help="print JSON: see nebula github connection list --help")
+    for connection_parser in (connection_start, connection_complete):
+        connection_parser.add_argument("--origin", choices=CONNECTION_ORIGINS, default=DEFAULT_ORIGIN,
+                                       help="who asks, as Activity notes it; default: cli")
     privileged = commands.add_parser("privileged", help="the Privileged Protos, which have the rights of Docker whole on "
                                                         "their own project (ADR 0030)")
     privileged_actions = privileged.add_subparsers(dest="action", required=True)
@@ -10149,7 +10758,7 @@ def parse_arguments():
             setattr(arguments, field, pulsar)
     if arguments.command == "skill" and arguments.action == "update" and (arguments.source is None) == (not arguments.names):
         skill_update_parser.error("give the Skills to update, or --source and no Skill")
-    if arguments.command == "github" and arguments.admin and arguments.proto:
+    if arguments.command == "github" and arguments.action == "token" and arguments.admin and arguments.proto:
         token_parser.error("--admin is for the whole organization: give no Proto with it")
     if arguments.action == "expose" and arguments.propose and (
         arguments.subdomain is not None or arguments.port is not None
@@ -10239,6 +10848,17 @@ def main():
             start_code_server(arguments.proto, arguments.idle_timeout, arguments.json, config)
         elif arguments.command == "code-server":
             stop_code_server(arguments.proto, config)
+        elif arguments.command == "github" and arguments.action == "connection":
+            if arguments.connection_action == "list":
+                list_connections(arguments.json, config)
+            elif arguments.connection_action == "start":
+                start_connection(arguments.account, arguments.kind, arguments.level, arguments.create_repositories,
+                                 arguments.origin, arguments.json, config)
+            elif arguments.connection_action == "complete":
+                text = (getpass.getpass("Code or address of GitHub: ") if sys.stdin.isatty() else sys.stdin.read())
+                complete_connection(arguments.id, text, arguments.origin, arguments.json, config)
+            else:
+                refresh_connections(arguments.id, arguments.json, config)
         elif arguments.command == "github":
             print_github_token(arguments.proto, arguments.admin, arguments.json, config)
         elif arguments.command == "privileged" and arguments.action == "list":

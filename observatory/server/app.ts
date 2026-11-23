@@ -17,6 +17,7 @@ import {
   actionKey,
   CODE_SERVER_ACTIONS,
   DOCKER_DISK,
+  GITHUB_CONNECTIONS,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
   OBSERVATORY_ORIGIN_OPTION,
@@ -40,6 +41,8 @@ import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
+import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type GithubConnection, type GithubConnections, RETURN_VALUE } from "../shared/github.ts";
+import { connectPage, connectPolicy } from "./github.ts";
 import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
 import {
@@ -72,6 +75,8 @@ import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./stor
 const SESSION_COOKIE = "__Host-observatory_session";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+/** How long a GitHub connection waits for GitHub to come back, as its code (ADR 0035). */
+const GITHUB_START_MS = 60 * 60 * 1000;
 const CHART_NAME_ERROR = "Give the name of a Chart: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit.";
 
 export interface AppOptions {
@@ -107,7 +112,12 @@ export interface AppOptions {
   guests?: GuestsOptions;
   /** Reads the disk of the server, before and after a clean of Docker: the root filesystem by default, as the metrics. */
   disk?: () => Promise<DiskUse>;
+  /** GitHub, the only site the page of a GitHub connection posts to; "" for this server itself, in the demo mode. */
+  githubUrl?: string;
 }
+
+/** A return of GitHub whose state is not one this session waits for. */
+class ReturnRefusal extends Error {}
 
 type Env = { Variables: { session: Session; ended: boolean } };
 
@@ -126,6 +136,7 @@ export function createApp({
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
   guests,
   disk = () => readDisk("/"),
+  githubUrl = "https://github.com",
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -133,23 +144,24 @@ export function createApp({
   // The Protos an action runs on: a second one waits for it to end (spec #42, no double launch).
   const busy = new Set<string>();
 
-  app.use(
-    secureHeaders({
-      contentSecurityPolicy: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        // Excalidraw reads an image inserted in a Chart from a blob: URL, to scale it down before keeping it.
-        imgSrc: ["'self'", "data:", "blob:"],
-        connectSrc: ["'self'"],
-        frameAncestors: ["'none'"],
-        baseUri: ["'none'"],
-        formAction: ["'self'"],
-      },
-      xFrameOptions: "DENY",
-      referrerPolicy: "no-referrer",
-    }),
-  );
+  const pageHeaders = { xFrameOptions: "DENY", referrerPolicy: "no-referrer" };
+  const connectHeaders = secureHeaders({ ...pageHeaders, contentSecurityPolicy: connectPolicy(githubUrl) });
+  const interfaceHeaders = secureHeaders({
+    ...pageHeaders,
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      // Excalidraw reads an image inserted in a Chart from a blob: URL, to scale it down before keeping it.
+      imgSrc: ["'self'", "data:", "blob:"],
+      connectSrc: ["'self'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'self'"],
+    },
+  });
+  // Every document but the page a GitHub connection starts from, which has its own policy: no other posts to GitHub.
+  app.use((c, next) => (c.req.path.startsWith(CONNECT_PAGE) ? connectHeaders(c, next) : interfaceHeaders(c, next)));
 
   const api = new Hono<Env>();
 
@@ -1216,6 +1228,61 @@ export function createApp({
     );
   }
 
+  // The GitHub connections (ADR 0035), as the CLI last read them on GitHub; read again there, whatever a return of GitHub
+  // after an installation or a change says: it carries no state, and nothing of it is trusted.
+  api.get("/github/connections", async (c) => c.json(await readJson<GithubConnections>(["github", "connection", "list", "--json"])));
+
+  api.post("/github/connections/refresh", async (c) => c.json(await readJson<GithubConnections>(["github", "connection", "refresh", "--json"])));
+
+  // Starts to connect an account, once the password is typed again: the CLI makes the manifest of its App, and the session
+  // then opens the page whose form posts it to GitHub. The state of that form never reaches the interface.
+  api.post("/github/connections", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { account, kind, level, createRepositories } = (await c.req.json()) as Record<string, unknown>;
+    if (
+      typeof account !== "string" || account.trim() === "" || typeof createRepositories !== "boolean" ||
+      !(CONNECTION_KINDS as readonly unknown[]).includes(kind) || !(CONNECTION_LEVELS as readonly unknown[]).includes(level)
+    ) {
+      return c.json({ error: "Give the account of GitHub, its kind, its level, and whether to create repositories." }, 400);
+    }
+    const name = account.trim();
+    const options = [`--kind=${kind as string}`, `--level=${level as string}`, ...(createRepositories ? ["--create-repositories"] : [])];
+    return perform(
+      c,
+      { action: "connection-start", proto: null, service: null, account: name },
+      async () => {
+        const start = await readJson<ConnectionStart>(["github", "connection", "start", "--json", OBSERVATORY_ORIGIN_OPTION, ...options, "--", name]);
+        if (!start.action.startsWith(`${githubUrl}/`)) throw new Error(`The CLI gave a start that is not on GitHub: ${start.action}`);
+        const time = now();
+        store.keepGithubStart(start, c.get("session").id, time + GITHUB_START_MS, time);
+        return { page: `${CONNECT_PAGE}${start.id}` };
+      },
+      nebulaFailure,
+    );
+  });
+
+  // GitHub came back with the code of an App it made, through a page of the interface that took the code and the state
+  // out of its address: the state must be one this session waits for, used once. The code goes to the CLI on its input.
+  api.post("/github/connections/return", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { code?: unknown; state?: unknown } | null;
+    const what: ActionTarget = { action: "connection-complete", proto: null, service: null };
+    return perform(
+      c,
+      what,
+      async () => {
+        const { code, state } = body ?? {};
+        const start = typeof state === "string" && RETURN_VALUE.test(state) ? store.takeGithubStart(state, c.get("session").id, now()) : null;
+        if (start === null) throw new ReturnRefusal("This return of GitHub is refused: this session waits for no such answer (already used, more than an hour old, or of another session).");
+        what.account = start.account;
+        if (typeof code !== "string" || !RETURN_VALUE.test(code)) throw new ReturnRefusal("This return of GitHub is refused: it has no code.");
+        const connection = await readJson<GithubConnection>(["github", "connection", "complete", "--json", OBSERVATORY_ORIGIN_OPTION, "--", start.id], code);
+        return { connection };
+      },
+      (error) => (error instanceof ReturnRefusal ? { status: 400, body: {} } : nebulaFailure(error)),
+    );
+  });
+
   /**
    * The journal, a page at a time (spec #195): limit entries (ACTIVITY_MAX_PAGE at most; without it, the newest 1000 as
    * the journal always gave them), after the cursor next of the page before, newest or oldest first, filtered by Proto
@@ -1331,9 +1398,9 @@ export function createApp({
     );
   }
 
-  /** What a reading command of the CLI prints in JSON. */
-  async function readJson<T>(args: string[]): Promise<T> {
-    const output = await runNebula(cli, args);
+  /** What a command of the CLI prints in JSON, with input on its standard input if given. */
+  async function readJson<T>(args: string[], input?: string): Promise<T> {
+    const output = await runNebula(cli, args, input);
     try {
       return JSON.parse(output) as T;
     } catch {
@@ -1355,6 +1422,11 @@ export function createApp({
       },
       (error) => (error instanceof NebulaError ? { status: 502, body: fieldOf ? { field: fieldOf(error.message) } : {} } : null),
     );
+  }
+
+  /** How the failure of the CLI is answered: its message as is. */
+  function nebulaFailure(error: unknown) {
+    return error instanceof NebulaError ? { status: 502 as const, body: {} } : null;
   }
 
   /** How the failure of a write over a file read before (--expect) is answered: changed when the file changed since. */
@@ -1404,6 +1476,8 @@ export function createApp({
             ? "all the Pulsars"
             : key === ALL_GUESTS
               ? "the Guests"
+              : key === GITHUB_CONNECTIONS
+                ? "the GitHub connections"
               : key === GLOBAL_SKILLS
                 ? "the global Skills"
                 : key === GLOBAL_CONFIG
@@ -1478,6 +1552,16 @@ export function createApp({
   api.all("*", (c) => c.json({ error: "Not found." }, 404));
 
   app.route("/api", api);
+
+  // The page a GitHub connection starts from, for the session that started it.
+  app.get(`${CONNECT_PAGE}:id`, (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    const session = token ? store.touchSession(token, now()) : null;
+    const start = session ? store.githubStart(c.req.param("id"), session.id, now()) : null;
+    if (start === null) return c.redirect("/account", 303);
+    c.header("Cache-Control", "no-store");
+    return c.html(connectPage(start, start.state, c.req.query("lang"), c.req.query("theme")));
+  });
 
   if (publicDir) {
     // Built files have the digest of their content in their name: the browser keeps them.

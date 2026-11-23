@@ -59,6 +59,9 @@ export const router = createRouter({
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
     // The account of the owner: their email, the language and the theme of the Device, and signing out.
     { path: "/account", name: "account", component: () => import("@/pages/AccountPage.vue") },
+    // Where GitHub comes back to when an account is connected (ADR 0035), its code out of the address already.
+    { path: "/account/github/return", name: "account-github-return", component: () => import("@/pages/GithubReturnPage.vue") },
+    { path: "/account/github/installed", name: "account-github-installed", component: () => import("@/pages/GithubReturnPage.vue") },
     { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],

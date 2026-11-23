@@ -1432,6 +1432,16 @@ class PulseScope(PulseObjects):
         self.assertEqual(self.docker.containers[session]["NetworkSettings"]["Networks"], {})
 
 
+# The GitHub connections (ADR 0035), the owner's alone.
+CONNECTION_COMMANDS = (
+    ("github", "connection"), ("github", "connection", "list", "--json"), ("github", "--json", "connection", "list"),
+    ("github", "connection", "start", "acme", "--kind", "organization"),
+    ("github", "connection", "start", "acme", "--kind=organization", "--origin=observatory"),
+    ("github", "connection", "complete", "0123456789ab"), ("github", "connection", "refresh"),
+)
+CONNECTIONS_REFUSED = "the GitHub connections are managed by the owner of Nebula alone"
+
+
 class CommandsTest(WardenTest):
     """A socket of commands, as the nebula of an enclosure reaches it."""
 
@@ -1558,6 +1568,12 @@ class Commands(CommandsTest):
         self.assertEqual(len(self.activity_entries()), 24)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop", CONNECTIONS_REFUSED])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
@@ -1807,6 +1823,12 @@ class CodeServerCommands(CommandsTest):
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "code-server", "failed")})
 
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop+code-server", says=[CONNECTIONS_REFUSED])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "code-server", "failed")})
+
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
                           ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
@@ -1911,6 +1933,12 @@ class NurseryCommands(CommandsTest):
         self.assertEqual(len(self.activity_entries()), 20)
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=[CONNECTIONS_REFUSED])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
                           ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
@@ -1996,6 +2024,12 @@ class PulseCommands(CommandsTest):
         entries = self.activity_entries()
         self.assertEqual(len(entries), 10)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop.nightly", says=["refused in the Pulse shop.nightly"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),

@@ -22,6 +22,7 @@ import { createDemoMetrics } from "../demo/metrics.ts";
 import type { Sample } from "../shared/metrics.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
+import type { GithubConnections } from "../shared/github.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
 import type { Chart, ChartList } from "../shared/charts.ts";
@@ -64,6 +65,7 @@ beforeEach(async () => {
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
     guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
+    githubUrl: "",
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -760,6 +762,32 @@ describe("demo nebula CLI", () => {
     expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
     const after = await json<RepositoryList>("/api/repositories");
     expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
+  });
+});
+
+describe("the GitHub connections of the demo", () => {
+  const list = async () => (await json<GithubConnections>("/api/github/connections")).connections;
+
+  it("show the organization managed, and connections active, suspended and interrupted", async () => {
+    const connections = await list();
+    expect(connections.filter((each) => each.managed)).toHaveLength(1);
+    expect(new Set(connections.map((each) => each.state))).toEqual(new Set(["active", "suspended", "pending-install"]));
+    expect(new Set(connections.map((each) => each.kind))).toEqual(new Set(["organization", "user"]));
+  });
+
+  it("connect an account from the page to the installation, without GitHub", async () => {
+    const body = { password: vector.password, account: "new-org", kind: "organization", level: "full", createRepositories: true };
+    const started = await request("/api/github/connections", { method: "POST", body });
+    expect(started.status).toBe(200);
+    const { page } = (await started.json()) as { page: string };
+    const form = await request(page);
+    expect(form.headers.get("Content-Security-Policy")).toContain("form-action 'self'");
+    const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await form.text())![1]!;
+    expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
+    expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "pending-install", level: "full" });
+    expect((await request("/api/github/connections/refresh", { method: "POST" })).status).toBe(200);
+    expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "active" });
+    expect((await request("/api/github/connections", { method: "POST", body })).status).toBe(502);
   });
 });
 

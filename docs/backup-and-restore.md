@@ -14,6 +14,7 @@ before it leaves. Setting it up: `scripts/wizard-backup.sh`.
 | The configuration of Claude (settings, memory, sessions) and the global Skills | `/home/dev/.claude`, `/home/dev/.claude.json` |
 | What Nebula knows of the Skills it installed: their source, commit and digest | `/home/dev/.config/nebula/skills.json` |
 | The repository on GitHub each Proto is linked to | `/home/dev/.config/nebula/links.json` |
+| The GitHub connections, without the keys of their Apps | `/home/dev/.config/nebula/connections.json` |
 | The data of the named Docker volumes, in the storage of Docker under userns-remap | `/var/lib/docker/400000.400000/volumes/<volume>/_data` |
 | The mark that First Light was created once | `/var/lib/nebula/first-light-created` |
 | The witness file, rewritten before each backup | `/var/lib/nebula-backup/witness` |
@@ -25,7 +26,8 @@ Left out:
   `roles/backup/defaults/main.yml`), and every directory tagged as a cache (`CACHEDIR.TAG`). A Proto
   rebuilds them when it starts;
 - anonymous Docker volumes, and named volumes named after a dependency (`shop_node_modules`);
-- the claude.ai login of `dev`: log in again with `scripts/wizard-claude.sh`.
+- the claude.ai login of `dev`: log in again with `scripts/wizard-claude.sh`;
+- the keys of the GitHub Apps of the GitHub connections: their accounts are connected again.
 
 The backup runs at 03:00 (server time), and at boot when the server was off at that time. It keeps
 the last snapshot of each of the last 7 days, 4 weeks and 6 months. When it fails, your phone gets a
