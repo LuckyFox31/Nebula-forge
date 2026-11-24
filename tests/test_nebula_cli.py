@@ -5383,7 +5383,7 @@ class NebulaCliTest(unittest.TestCase):
         # A tag is never trusted: a build of a Proto can give it to its own image (ADR 0036).
         for content in ("nebula-enclosure:0123456789ab\n", ""):
             self.enclosure_image_file.write_text(content)
-            result = self.nebula("pulse", "run", "shop", "nightly")
+            result = self.pulse("run", "shop", "nightly")
             self.assertEqual(result.returncode, 1)
             self.assertIn("does not hold the id of the image of the enclosures", self.report()["output"])
             self.assertFalse([call for call in self.calls() if call.startswith("docker run ") and "nebula-enclosure:" in call])
