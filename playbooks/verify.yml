@@ -3892,7 +3892,7 @@
                   web:
                     image: {{ verify_docker_test_image }}
                     user: root
-                    ports: ["127.0.0.1::80", "8083:81", "0.0.0.0:8084:82"]
+                    ports: ["127.0.0.1::80", "8083:81"]
                     volumes: [./data:/data, cache:/cache]
                 volumes:
                   cache: {}
@@ -3902,6 +3902,7 @@
                   root:
                     image: {{ verify_docker_test_image }}
                     privileged: true
+                    ports: ["0.0.0.0:8084:80"]
                     volumes: [/var/run/docker.sock:/var/run/docker.sock]
           loop_control:
             label: "{{ item.name }}"
@@ -3950,7 +3951,7 @@
             verify_warden_publishers: "{{ verify_warden_ports.stdout | from_json | selectattr('PublishedPort') | list }}"
           ansible.builtin.assert:
             that:
-              - verify_warden_publishers | map(attribute='TargetPort') | sort == [80, 81, 82]
+              - verify_warden_publishers | map(attribute='TargetPort') | sort == [80, 81]
               - verify_warden_publishers | map(attribute='URL') | unique | list == ['127.0.0.1']
             fail_msg: "the compose file of {{ verify_warden_proto }} publishes {{ verify_warden_publishers }} (site.yml --tags warden)"
             quiet: true
@@ -4023,6 +4024,7 @@
               - verify_warden_privileged.rc != 0
               - "'root: privileged: gives the container root on the server; remove it' in verify_warden_privileged.stderr"
               - "verify_warden_privileged.stderr is search('root: volumes: /var/run/docker.sock: mounts .*the socket of Docker')"
+              - "'root: ports: 80/tcp: is published on 0.0.0.0' in verify_warden_privileged.stderr"
               - "'Privileged Proto' in verify_warden_privileged.stderr"
               - verify_warden_refused.results[1].rc != 0
               - "'is not of the Proto ' ~ verify_warden_proto in verify_warden_refused.results[1].stderr"

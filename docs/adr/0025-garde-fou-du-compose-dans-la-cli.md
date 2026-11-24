@@ -15,6 +15,6 @@ Chaque refus est inscrit dans l'Activity avec son origine (`cli`, `eyepiece`, `o
 
 ## Consequences
 
-- Les compose ordinaires passent sans changement : montages dans le Proto, volumes nommés, ports publiés (liés au loopback, ADR 0006), `build`, `user`, `env_file`, `healthcheck`, `depends_on`.
+- Les compose ordinaires passent sans changement : montages dans le Proto, volumes nommés, ports publiés (liés au loopback, ADR 0006, dont la révision refuse une adresse explicite hors loopback), `build`, `user`, `env_file`, `healthcheck`, `depends_on`.
 - La CLI et l'Observatory partagent la table `activity` : un changement de ses colonnes touche les deux. Si la base ou sa colonne `origin` n'existe pas encore, l'Observatory n'ayant pas démarré depuis sa mise à jour, le refus tient mais n'est pas inscrit, et la CLI le dit sur sa sortie d'erreur.
 - Les liens symboliques sont résolus au moment du contrôle : un lien changé entre le contrôle et le `up` n'est pas vu. Comme un `docker` lancé à la main par `dev` (ADR 0003), cela relève du proxy Docker de la phase 14.

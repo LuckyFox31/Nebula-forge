@@ -2069,39 +2069,34 @@ class NebulaCliTest(unittest.TestCase):
         # on proxy until recreated.
         self.assertNotIn("proxy", self.override("shop"))
 
-    def migrate_container(self, bindings, ports=None, publish_all=False, **env):
+    def migrate_container(self, bindings, publish_all=False, **env):
         if not (self.protos / "shop").exists():
             self.add_compose_proto("shop")
-        container = {"Name": "/shop-web-1", "HostConfig": {"PortBindings": bindings, "PublishAllPorts": publish_all},
-                     "NetworkSettings": {"Ports": ports or {}}}
+        container = {"Name": "/shop-web-1", "HostConfig": {"PortBindings": bindings, "PublishAllPorts": publish_all}}
         return self.migrate(FAKE_CONTAINERS="abc", FAKE_CONTAINER=json.dumps(container), **env)
 
     def test_migrate_reports_the_ports_published_out_of_loopback_and_recreates_nothing(self):
-        for bindings, publish_all in (({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}, False),
+        for bindings, publish_all in (({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}, False), ({"80/tcp": None}, False),
                                       ({"80/tcp": [{"HostIp": "127.0.0.1"}, {"HostIp": "::"}]}, False), ({}, True)):
             with self.subTest(bindings=bindings, publish_all=publish_all):
-                result = self.migrate_container(bindings, publish_all=publish_all)
+                result = self.migrate_container(bindings, publish_all)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("published out of loopback", result.stdout)
                 self.assertIn("  shop: shop-web-1", result.stdout)
                 self.assertEqual([call for call in self.compose_calls() if " config " not in call], [])
 
     def test_migrate_says_nothing_of_the_ports_published_on_loopback(self):
-        result = self.migrate_container({"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "81/tcp": [{"HostIp": "::1"}]},
-                                        {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "9000/tcp": None})
+        result = self.migrate_container({"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "81/tcp": [{"HostIp": "::1"}]})
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("out of loopback", result.stdout)
 
-    def test_migrate_only_mentions_the_published_ports_of_a_privileged_proto(self):
+    def test_migrate_leaves_a_privileged_proto_the_addresses_it_chose(self):
         self.privileged_file.parent.mkdir(parents=True, exist_ok=True)
         self.privileged_file.write_text(json.dumps({"privileged": {"shop": {"since": 0, "reason": ""}}, "requests": {}}))
-        asked = {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}
-        result = self.migrate_container(asked, {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]})
+        result = self.migrate_container({"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]})
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Privileged Protos that publish ports out of loopback, left as they are:\n  shop: shop-web-1", result.stdout)
-        # On a network of Docker that publishes on loopback by default.
-        result = self.migrate_container(asked, {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
         self.assertNotIn("out of loopback", result.stdout)
+        self.assertEqual(self.migrate_container({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}).returncode, 1)
 
     def test_migrate_reports_a_compose_file_it_cannot_read(self):
         lab = self.add_compose_proto("lab")
@@ -3014,6 +3009,11 @@ class NebulaCliTest(unittest.TestCase):
             "the root of the server": ({"volumes": [self.bind("/", "/host")]}, "web: volumes: /: "),
             "a folder of the server": ({"volumes": [self.bind("/etc", "/etc")]}, "web: volumes: /etc: "),
             "volumes_from a container": ({"volumes_from": ["container:traefik"]}, "web: volumes_from: "),
+            "a port on every address": ({"ports": [{"target": 80, "published": "8080", "protocol": "tcp", "host_ip": "0.0.0.0"}]},
+                                        "web: ports: 80/tcp: is published on 0.0.0.0"),
+            "a port on every IPv6 address": ({"ports": [{"target": 53, "protocol": "udp", "host_ip": "::"}]},
+                                             "web: ports: 53/udp: is published on ::"),
+            "a port on WireGuard": ({"ports": [{"target": 80, "host_ip": "10.8.0.1"}]}, "web: ports: 80/tcp: "),
         }
         for case, (settings, line) in refused.items():
             with self.subTest(case=case):
@@ -3095,6 +3095,7 @@ class NebulaCliTest(unittest.TestCase):
             "a named volume": {"volumes": [{"type": "volume", "source": "data", "target": "/var/lib/data", "volume": {}}]},
             "an anonymous volume": {"volumes": [{"type": "volume", "target": "/cache", "volume": {}}]},
             "a tmpfs": {"volumes": [{"type": "tmpfs", "target": "/tmp"}]},
+            "a port on loopback": {"ports": [{"target": 80, "published": "8080", "host_ip": "127.0.0.1"}, {"target": 81, "host_ip": "::1"}]},
             "a published port": {"ports": [{"mode": "ingress", "target": 3000, "published": "3000", "protocol": "tcp"}]},
             "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}},
             "root": {"user": "root"},

@@ -1010,7 +1010,7 @@ class CreationPolicy(ProtoObjects):
         (self.shop / "inside").symlink_to(self.shop / "node_modules")
         for host in (
             {},
-            {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}},
+            {"PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}},
             {"Binds": [f"{self.shop}:/app", "shop_data:/var/lib/data", f"{self.shop}/inside:/cache"]},
             {"Mounts": [{"Type": "tmpfs", "Target": "/run"}, {"Type": "volume", "Target": "/anon"},
                         {"Type": "bind", "Source": f"{self.shop}/src", "Target": "/src"},
@@ -1304,7 +1304,7 @@ class PulseObjects(ProtoObjects):
 
 
 class PublishedPorts(PulseObjects):
-    """The published ports (ADR 0006): on loopback, whatever the address asked and the network of the container."""
+    """The published ports (ADR 0006): on loopback, whatever the network of the container."""
 
     def published(self, proto="shop", exposed=None, **host):
         folder = pathlib.Path(os.path.realpath(self.protos_dir / proto))
@@ -1313,28 +1313,35 @@ class PublishedPorts(PulseObjects):
         self.assertEqual(self.request("POST", f"{API}/containers/create?name={proto}-web-1", body, proto=proto)[0], 201)
         return self.docker.received("POST", "/containers/create")[-1][3]["HostConfig"]
 
-    def test_publishes_on_loopback_whatever_the_address_asked(self):
-        for asked, kept in (("", "127.0.0.1"), (None, "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("10.8.0.1", "127.0.0.1"),
-                            ("::", "::1"), ("fd00::1", "::1"), ("::ffff:0.0.0.0", "127.0.0.1"), ("not an address", "127.0.0.1"),
-                            ("127.0.0.1", "127.0.0.1"), ("127.0.0.2", "127.0.0.2"), ("::1", "::1")):
-            with self.subTest(asked=asked):
-                host = self.published(PortBindings={"80/tcp": [{"HostIp": asked, "HostPort": "8080"}]})
-                self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": kept, "HostPort": "8080"}]})
-        host = self.published(PortBindings={"53/udp": [{"HostPort": "5353"}]})
-        self.assertEqual(host["PortBindings"], {"53/udp": [{"HostIp": "127.0.0.1", "HostPort": "5353"}]})
+    def test_publishes_on_loopback_a_port_without_an_address(self):
+        for binding in ({"HostIp": "", "HostPort": "8080"}, {"HostIp": None, "HostPort": "8080"}, {"HostPort": "8080"}):
+            with self.subTest(binding=binding):
+                self.assertEqual(self.published(PortBindings={"80/tcp": [binding]})["PortBindings"],
+                                 {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
+
+    def test_keeps_the_addresses_of_loopback_as_asked(self):
+        for address in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"):
+            with self.subTest(address=address):
+                asked = {"80/tcp": [{"HostIp": address, "HostPort": "8080"}]}
+                self.assertEqual(self.published(PortBindings=asked)["PortBindings"], asked)
         self.assertEqual(self.activity_entries(), [])
 
-    def test_asks_once_for_the_same_port_of_loopback(self):
-        host = self.published(PortBindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"},
-                                                       {"HostIp": "10.8.0.1", "HostPort": "8080"}, {"HostIp": "", "HostPort": "8081"}]})
-        self.assertEqual(host["PortBindings"]["80/tcp"], [{"HostIp": "127.0.0.1", "HostPort": "8080"}, {"HostIp": "::1", "HostPort": "8080"},
-                                                          {"HostIp": "127.0.0.1", "HostPort": "8081"}])
+    def test_refuses_any_other_address_and_says_why(self):
+        for address in ("0.0.0.0", "::", "10.8.0.1", "203.0.113.7", "fd00::1", "::ffff:0.0.0.0", "::ffff:10.8.0.1", "localhost"):
+            with self.subTest(address=address):
+                message = self.assertRefused("POST", "/containers/create?name=shop-web-1", compose_container(
+                    "shop", "web", self.shop, PortBindings={"81/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8081"}],
+                                                            "80/tcp": [{"HostIp": address, "HostPort": "8080"}]}))
+                self.assertIn(f"web: ports: 80/tcp: is published on {address}, where the other Protos and the Devices reach "
+                              "it; remove the address, or write 127.0.0.1: a Preview shows the port", message)
+                self.assertNotIn("81/tcp", message)
+                self.assertIn("Privileged Proto", message)
 
     def test_publishes_on_loopback_a_port_without_binding(self):
         for bindings in ([], None, [None], [{}]):
             with self.subTest(bindings=bindings):
                 self.assertEqual(self.published(PortBindings={"80/tcp": bindings})["PortBindings"],
-                                 {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+                                 {"80/tcp": [{"HostIp": "127.0.0.1"}]})
 
     def test_publishes_all_the_ports_of_the_container_and_of_its_image_on_loopback(self):
         self.docker.add_image("busybox:1.37")
@@ -1349,13 +1356,13 @@ class PublishedPorts(PulseObjects):
     def test_leaves_a_container_that_publishes_nothing_as_it_is(self):
         self.assertEqual(self.published(exposed={"80/tcp": {}})["PortBindings"], {})
 
-    def test_leaves_the_ports_of_a_privileged_proto_as_asked(self):
+    def test_a_privileged_proto_chooses_its_addresses_and_its_ports_without_one_stay_on_loopback(self):
         self.make_privileged("shop")
-        asked = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
-        host = self.published(PortBindings=asked, PublishAllPorts=True)
-        self.assertEqual((host["PortBindings"], host["PublishAllPorts"]), (asked, True))
-        self.assertEqual(self.published("blog", PortBindings=asked)["PortBindings"],
-                         {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
+        host = self.published(exposed={"9000/tcp": {}}, PublishAllPorts=True,
+                              PortBindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "", "HostPort": "8081"}]})
+        self.assertFalse(host["PublishAllPorts"])
+        self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "127.0.0.1", "HostPort": "8081"}],
+                                                "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
 
     def test_publishes_the_ports_of_a_pulse_on_loopback(self):
         body = compose_container(self.PROJECT, "web", self.clone, PortBindings={"80/tcp": [{"HostIp": "", "HostPort": ""}]})

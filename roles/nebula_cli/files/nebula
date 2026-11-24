@@ -237,8 +237,8 @@ Before it launches the compose file of a Proto (expose, start, restart, and unex
 the service), nebula reads it as Docker Compose merges it, override included, and refuses what would
 give a container root on the server or reach out of the Proto: privileged, cap_add, devices,
 device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
-another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
-docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
+another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a port published
+on an address of the server out of loopback (ADR 0006), a mount of docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
 that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). Any
 Proto, a Privileged Proto included, meets one more: a label of Traefik (traefik.*) that is not one of those nebula proto
 expose writes for a Preview, on a subdomain of its own (ADR 0031). It prints one line per refusal (service, key, why,
@@ -275,6 +275,7 @@ import errno
 import fcntl
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import pathlib
@@ -1385,6 +1386,15 @@ def security_refusal(option):
     return None
 
 
+def on_loopback(address):
+    """Whether a port asked on this address of the server stays on its loopback (ADR 0006)."""
+    try:
+        asked = ipaddress.ip_address(str(address))
+    except ValueError:
+        return False
+    return bool((getattr(asked, "ipv4_mapped", None) or asked).is_loopback)
+
+
 def service_refusals(settings, compose, folder):
     """What a service asks for that nebula refuses to launch: (key, why, fix) in the order of its keys."""
     proto = folder.name
@@ -1411,6 +1421,13 @@ def service_refusals(settings, compose, folder):
     for option in settings.get("security_opt") or []:
         if reason := security_refusal(str(option)):
             yield "security_opt", reason, f"remove {option}"
+    for port in settings.get("ports") or []:
+        # Without an address, the warden publishes it on loopback.
+        address = port.get("host_ip") if isinstance(port, dict) else None
+        if address and not on_loopback(address):
+            yield (f"ports: {port.get('target')}/{port.get('protocol') or 'tcp'}",
+                   f"is published on {address}, where the other Protos and the Devices reach it",
+                   "remove the address, or write 127.0.0.1: a Preview shows the port")
     volumes = compose.get("volumes") or {}
     for mount in settings.get("volumes") or []:
         source = str(mount.get("source") or "")
@@ -2153,15 +2170,15 @@ def migrate_volumes(config):
     return lines, bool(left)
 
 
-def asked_out_of_loopback(binding):
-    address = binding.get("HostIp") or ""
-    return not (address.startswith("127.") or address == "::1")
+def asked_out_of_loopback(binding, privileged):
+    # The warden puts an empty address on loopback; only a Privileged Proto may choose another.
+    address = (binding or {}).get("HostIp")
+    return not address or not privileged and not on_loopback(address)
 
 
 def containers_out_of_loopback(proto, privileged):
     """The containers of a Proto that publish ports out of loopback, created before the warden kept them there (ADR
-    0006). A stopped one publishes them again at its next start: its settings count, but for a Privileged Proto, whose
-    ports are up to its networks."""
+    0006): their settings count, as a stopped one publishes its ports again at its next start."""
     ids = checked_output(f"the containers of {proto}", "docker", "container", "ls", "--all", "--quiet", "--filter",
                          f"label={PROJECT_LABEL}={proto}")
     names = []
@@ -2172,12 +2189,9 @@ def containers_out_of_loopback(proto, privileged):
                               "run nebula proto migrate again")
         container = json.loads(result.stdout)
         host = container.get("HostConfig") or {}
-        published = [(container.get("NetworkSettings") or {}).get("Ports")]
-        if not privileged:
-            published.append(host.get("PortBindings"))
-        if (not privileged and host.get("PublishAllPorts")
-                or any(asked_out_of_loopback(binding) for ports in published for bindings in (ports or {}).values()
-                       for binding in bindings or [])):
+        if host.get("PublishAllPorts") or any(asked_out_of_loopback(binding, privileged)
+                                              for bindings in (host.get("PortBindings") or {}).values()
+                                              for binding in bindings or [{}]):
             names.append(container["Name"].lstrip("/"))
     return names
 
@@ -2185,7 +2199,7 @@ def containers_out_of_loopback(proto, privileged):
 def report_published_ports(config):
     """Reports the containers that publish ports out of loopback, and how to recreate them: never recreated here, as a
     container loses what it wrote out of its volumes. Returns whether one is left to recreate."""
-    left, kept, unread = [], [], []
+    left, unread = [], []
     try:
         privileged = read_privileged(config)["privileged"]
     except NebulaError as error:
@@ -2194,18 +2208,15 @@ def report_published_ports(config):
     for folder in proto_folders(config["protos_dir"]):
         proto = folder.name
         try:
-            names = containers_out_of_loopback(proto, proto in privileged)
+            if names := containers_out_of_loopback(proto, proto in privileged):
+                left.append(f"  {proto}: {', '.join(names)}")
         except NebulaError as error:
             unread.append(f"  {proto}: {error}")
-            continue
-        if names:
-            (kept if proto in privileged else left).append(f"  {proto}: {', '.join(names)}")
     if left:
-        print("Containers whose ports are published out of loopback (ADR 0006); recreate them from the Claude session or "
-              "the code-server of the Proto, with docker compose up --detach --force-recreate, which keeps the volumes "
-              "but not what a container wrote out of them:", *left, sep="\n")
-    if kept:
-        print("Privileged Protos that publish ports out of loopback, left as they are:", *kept, sep="\n")
+        print("Containers whose ports are published out of loopback (ADR 0006); remove from their compose file any address "
+              "the guard refuses, then recreate them from the Claude session or the code-server of the Proto, with "
+              "docker compose up --detach --force-recreate, which keeps the volumes but not what a container wrote out "
+              "of them:", *left, sep="\n")
     if unread:
         print("Could not check the published ports:", *unread, sep="\n")
     return bool(left or unread)

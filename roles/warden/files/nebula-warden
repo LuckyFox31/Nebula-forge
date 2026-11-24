@@ -25,8 +25,8 @@ and refuses everything else:
 - the creation of what would give a container root on the server, or reach out of the Proto, as the guard
   of the compose files of nebula refuses it (ADR 0025): privileged, cap_add, devices, the network, the
   processes, the shared memory, the host name, the users or the control groups of the server or of a
-  container of another project, the security_opt that turn a protection of Docker off, a mount of
-  docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
+  container of another project, the security_opt that turn a protection of Docker off, a port
+  published on an address of the server out of loopback (ADR 0006), a mount of docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
   that is not of the Proto; besides, a network or a volume whose driver would reach the server (another
   driver, its options, its own addresses, a device mounted), and exec --privileged;
 - a container that carries a label of Traefik (traefik.*), its own or of its image, that is not one of those nebula
@@ -50,7 +50,7 @@ the warden joins those of them that run to the networks of the project that cont
 terminal of code-server reach the containers of the Proto by their names; and takes them out of a network of the
 project before Docker removes it.
 
-Ports published and images of any registry are allowed. A refusal comes back as an error of the API of
+Ports published on loopback, where those without an address go (ADR 0006), and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
 creation policy refuses, that a Privileged Proto lifts it, and how to ask for one. It is written in Activity, the
 journal of the Observatory, with the origin docker.
@@ -703,6 +703,12 @@ class Scope:
         # docker run --security-opt systempaths=unconfined: the masked and read-only paths, emptied.
         if host.get("MaskedPaths") is not None or host.get("ReadonlyPaths") is not None:
             yield "security_opt", "unmasks /proc and /sys, which Docker hides from the container", "remove systempaths=unconfined"
+        for port, bindings in (host.get("PortBindings") or {}).items():
+            for binding in bindings or []:
+                address = (binding or {}).get("HostIp")
+                if address and not on_loopback(address):
+                    yield (f"ports: {port}", f"is published on {address}, where the other Protos and the Devices reach it",
+                           "remove the address, or write 127.0.0.1: a Preview shows the port")
         yield from self.mount_refusals(host)
         for other in host.get("VolumesFrom") or []:
             reference = str(other).split(":")[0]
@@ -805,34 +811,24 @@ class Scope:
         return self.docker("GET", f"/images/{urllib.parse.quote(str(image), safe='/:@')}/json") or {}
 
 
-def loopback_address(address):
-    """Where a port asked on this address of the server is published: on loopback, of its family (ADR 0006)."""
+def on_loopback(address):
+    """Whether a port asked on this address of the server stays on its loopback (ADR 0006)."""
     try:
-        asked = ipaddress.ip_address(str(address or ""))
+        asked = ipaddress.ip_address(str(address))
     except ValueError:
-        return "127.0.0.1"
-    if asked.version == 6:
-        if asked.ipv4_mapped is None:
-            return "::1"
-        asked = asked.ipv4_mapped
-    return str(asked) if asked.is_loopback else "127.0.0.1"
+        return False
+    return bool((getattr(asked, "ipv4_mapped", None) or asked).is_loopback)
 
 
 def keep_ports_on_loopback(host, exposed):
-    """Publishes on loopback every port the settings of a container publish, whatever the address asked and whenever
-    its network was created (ADR 0006). exposed: the ports of the container and of its image, which publish_all would
-    publish on the default address of the network."""
+    """Publishes on loopback the ports the settings of a container publish without an address, whenever its network was
+    created (ADR 0006), a Privileged Proto included. exposed: the ports of the container and of its image, which
+    publish_all would publish on the default address of the network."""
     ports = {}
     for port, bindings in (host.get("PortBindings") or {}).items():
-        kept = []
         # Docker takes a port without binding for one on any port of the server.
-        for binding in bindings or [{}]:
-            binding = binding or {}
-            binding = {"HostIp": loopback_address(binding.get("HostIp")), "HostPort": str(binding.get("HostPort") or "")}
-            # 0.0.0.0 and 10.8.0.1 are now the same address: Docker would refuse the same port twice.
-            if binding not in kept:
-                kept.append(binding)
-        ports[port] = kept
+        ports[port] = [binding if binding.get("HostIp") else {**binding, "HostIp": "127.0.0.1"}
+                       for binding in ((given or {}) for given in bindings or [{}])]
     if host.get("PublishAllPorts"):
         for port in exposed:
             number = port if "/" in port else f"{port}/tcp"
@@ -1029,9 +1025,8 @@ def create_container(exchange, match):
         raise Refusal(refused_creation("container", name, scope.proto, lines, liftable=bool(policy)), service)
     if privileged and not host.get("UsernsMode") and needs_host_users(host):
         host["UsernsMode"] = USERNS_HOST
-    if not privileged:
-        keep_ports_on_loopback(host, {**((image.get("Config") or {}).get("ExposedPorts") or {}),
-                                      **(body.get("ExposedPorts") or {})})
+    keep_ports_on_loopback(host, {**((image.get("Config") or {}).get("ExposedPorts") or {}),
+                                  **(body.get("ExposedPorts") or {})})
     # The resources of the Proto (ADR 0032), a Privileged Proto included: its slice, under its ceiling of memory, and a
     # score that makes the killer of the kernel take a container of a Proto first. A higher score asked is kept.
     host["CgroupParent"] = scope.slice

@@ -1,6 +1,6 @@
 ---
 # First lock of ADR 0006. JSON has no comments: the managed-file header lives here.
-# The warden keeps on loopback a port a Proto explicitly publishes on 0.0.0.0, and the Docker lock stops the rest.
+# The warden refuses a port a Proto explicitly publishes on 0.0.0.0, and the Docker lock stops the rest.
 - name: Create the configuration directory of Docker
   ansible.builtin.file:
     path: /etc/docker
