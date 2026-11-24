@@ -1305,6 +1305,89 @@ class PulseObjects(ProtoObjects):
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
 
 
+class StrictReading(ProtoObjects):
+    """What the warden reads of a request is what Docker reads: it decodes the fields whatever their case, merges those
+    given twice, and takes the first parameter of a name, those of a form included."""
+
+    def assertNotRelayed(self, path, body, says, **headers):
+        before = len(self.docker.received("POST", path.split("?")[0]))
+        status, answer = self.request("POST", f"{API}{path}", body, headers=headers)
+        self.assertEqual(status, 403, answer)
+        self.assertIn(says, answer["message"])
+        self.assertEqual(len(self.docker.received("POST", path.split("?")[0])), before)
+
+    def test_refuses_a_field_of_another_case(self):
+        def container(*path, key, value):
+            body = compose_container("shop", "web", self.shop)
+            item = body
+            for step in path:
+                item = item.setdefault(step, {})
+            item[key] = value
+            return body
+
+        create = "/containers/create?name=shop-web-9"
+        network, volume = compose_network("shop", "back"), compose_volume("shop", "data")
+        for path, body, field in (
+            (create, container(key="hostconfig", value={"Privileged": True}), "HostConfig"),
+            (create, container(key="Ho\u017ftConfig", value={"Privileged": True}), "HostConfig"),
+            (create, container(key="labels", value={}), "Labels"),
+            (create, container(key="IMAGE", value="busybox"), "Image"),
+            (create, container("HostConfig", key="privileged", value=True), "Privileged"),
+            (create, container("HostConfig", key="Networ\u212aMode", value="host"), "NetworkMode"),
+            (create, container("HostConfig", key="binds", value=["/:/host"]), "Binds"),
+            (create, container("HostConfig", key="portBindings", value={}), "PortBindings"),
+            (create, container("HostConfig", key="publishallports", value=True), "PublishAllPorts"),
+            (create, container("HostConfig", "PortBindings", key="80/tcp", value=[{"hostip": "0.0.0.0"}]), "HostIp"),
+            (create, container("HostConfig", key="Mounts", value=[{"Type": "tmpfs", "type": "bind", "Source": "/", "Target": "/x"}]), "Type"),
+            (create, container("HostConfig", key="Mounts", value=[{"Type": "volume", "Target": "/x", "VolumeOptions": {
+                "driverconfig": {"Options": {"type": "none", "device": "/"}}}}]), "DriverConfig"),
+            (create, container("NetworkingConfig", key="endpointsconfig", value={"proxy": {}}), "EndpointsConfig"),
+            (f"/containers/{self.shop_web}/exec", {"Cmd": ["sh"], "privileged": True}, "Privileged"),
+            ("/networks/create", {**network, "driver": "macvlan"}, "Driver"),
+            ("/networks/create", {**network, "options": {"com.docker.network.bridge.host_binding_ipv4": "0.0.0.0"}}, "Options"),
+            ("/networks/create", {**network, "IPAM": {"config": [{"Subnet": "10.8.0.0/24"}]}}, "Config"),
+            ("/volumes/create", {**volume, "driveropts": {"type": "none", "o": "bind", "device": "/"}}, "DriverOpts"),
+            ("/networks/shop_default/connect", {"Container": self.shop_web, "container": self.blog_web}, "Container"),
+        ):
+            with self.subTest(path=path, field=field):
+                self.assertNotRelayed(path, body, f"it names the field {field} ")
+
+    def test_refuses_it_to_a_privileged_proto_too(self):
+        self.make_privileged("shop")
+        body = compose_container("shop", "web", self.shop)
+        self.assertNotRelayed("/containers/create", {**body, "labels": {PROJECT: "blog"}}, "it names the field Labels labels")
+
+    def test_refuses_a_name_given_twice(self):
+        body = json.dumps(compose_container("shop", "web", self.shop))
+        for twice in ('"HostConfig": {"Privileged": true}', '"HostConfig": {}', '"Env": [], "Env": []'):
+            with self.subTest(twice=twice):
+                self.assertNotRelayed("/containers/create", f"{{{twice}, {body[1:]}".encode(),
+                                      "the same name twice")
+
+    def test_keeps_the_free_names_of_labels_options_ports_and_networks(self):
+        body = compose_container("shop", "web", self.shop, PortBindings={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]},
+                                 Sysctls={"net.core.somaxconn": "1"})
+        body["Labels"].update({"privileged": "x", "Privileged": "y", "image": "z", "LABELS": "t"})
+        body["FutureField"] = {"hostconfig": {}}
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, body)
+        self.assertEqual(self.docker.received("POST", "/containers/create")[-1][3]["Labels"], body["Labels"])
+        self.assertRelayed("POST", "/volumes/create", 201, compose_volume("shop", DriverOpts={"type": "tmpfs", "device": "tmpfs", "O": "x"}))
+
+    def test_reads_the_first_parameter_of_a_name_as_docker_does(self):
+        self.assertRefused("POST", "/build?networkmode=host&networkmode=default", b"context", says=["build: network"])
+        self.docker.add_image("shop-web", {PROJECT: "shop"})
+        for force in ("force=1&force=0", "force=yes", "force=TRUE", "force=2"):
+            with self.subTest(force=force):
+                self.assertRefused("DELETE", f"/images/shop-web?{force}", says=["with force is refused"])
+        self.assertRelayed("DELETE", "/images/shop-web?force=0&noprune=0", 200)
+
+    def test_refuses_a_form_whose_fields_docker_would_add_to_the_parameters(self):
+        for kind in ("application/x-www-form-urlencoded", "Application/X-WWW-Form-Urlencoded; charset=utf-8", "multipart/form-data; boundary=x"):
+            for path, body in (("/build", b"networkmode=host"), ("/images/create", b"fromSrc=http://10.8.0.1/x")):
+                with self.subTest(kind=kind, path=path):
+                    self.assertNotRelayed(path, body, "in the format of a form", **{"Content-Type": kind})
+
+
 class PublishedPorts(PulseObjects):
     """The published ports (ADR 0006): on loopback, whatever the network of the container."""
 

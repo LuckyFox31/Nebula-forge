@@ -10,6 +10,8 @@ Le **gardien** (`nebula-warden`), un démon de la plateforme en Python, biblioth
 
 Un refus revient comme une erreur de l'API Docker (403), que `docker compose` affiche : en anglais, l'objet, une ligne par refus (service, clé, raison, correction) et, pour la politique de création, la mention du Privileged Proto. Il est inscrit dans l'Activity, action `docker`, origine `docker`, par le même accès direct à `activity.db` que la CLI (ADR 0025).
 
+**Le gardien lit une requête comme Docker la lit.** Docker décode le JSON en Go, sans tenir compte de la casse des champs, et fusionne un champ donné deux fois ; il prend le premier paramètre d'un nom et ajoute ceux d'un formulaire. Le gardien refuse donc un champ qu'il lit écrit dans une autre casse (repli de Go compris), un nom donné deux fois dans un objet JSON et un corps en format de formulaire, et lit le premier paramètre ; Docker reçoit le JSON que le gardien a lu, jamais les octets reçus. Les objets à noms libres (labels, options, ports, réseaux) gardent leur casse. Les champs lus sont déclarés par point d'entrée (`CONTAINER_FIELDS`…) : un champ que le gardien se met à lire s'y ajoute. Cela vaut aussi pour un Privileged Proto, qui reste tenu à son projet et aux routes de Traefik.
+
 **Les builds de BuildKit** passent par `/session` et `/grpc`, des connexions détournées en HTTP/2 dont le gardien ne lit pas le contenu : leurs options (réseau, droits étendus) lui échappent. Le démon les refuse lui-même : le rôle `docker` désactive `builder.entitlements.network-host` et `security-insecure` dans `daemon.json`, pour toute la plateforme, qui n'en utilise aucun.
 
 ## Considered Options

@@ -50,7 +50,8 @@ the warden joins those of them that run to the networks of the project that cont
 terminal of code-server reach the containers of the Proto by their names; and takes them out of a network of the
 project before Docker removes it.
 
-Ports published on loopback, where those without an address go (ADR 0006), and images of any registry are allowed. A refusal comes back as an error of the API of
+A request that Docker could read otherwise than the warden is refused too: a field in another case, a name given twice,
+a form. Ports published on loopback, where those without an address go (ADR 0006), and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
 creation policy refuses, that a Privileged Proto lifts it, and how to ask for one. It is written in Activity, the
 journal of the Observatory, with the origin docker.
@@ -902,7 +903,7 @@ def name_refusal(what, name, scope):
 def scoped_filters(query, proto):
     """The filters of a list or of the events, the label of the project of the Proto added: Docker keeps what
     matches every label filter."""
-    raw = query.get("filters", [""])[-1]
+    raw = query.get("filters", [""])[0]
     try:
         filters = json.loads(raw) if raw else {}
     except ValueError:
@@ -919,6 +920,72 @@ def scoped_filters(query, proto):
 # --- The endpoints of the API, as docker compose and the usual docker commands use them -----------------
 
 
+def without_duplicates(pairs):
+    """A JSON object, refused when a name comes twice: Docker may keep, or merge, another one than the warden."""
+    item = dict(pairs)
+    if len(item) != len(pairs):
+        raise Refusal("the body of the request is refused: one of its objects holds the same name twice")
+    return item
+
+
+# The two letters out of ASCII that Go folds onto letters of ASCII: lower() leaves the second as it is.
+GO_FOLD = str.maketrans({"\u212a": "k", "\u017f": "s"})
+
+
+def folded(name):
+    """A name as the JSON decoder of Docker, in Go, compares it with those of its fields: whatever its case."""
+    return name.translate(GO_FOLD).lower()
+
+
+# The fields the warden reads in the body of each endpoint: the fields of an object by name, each with those of what it
+# holds (None: a value, or an object whose names are free, as labels are); [fields] for a list of objects, and
+# ANY: fields for an object whose names are free. A field the warden comes to read is added here.
+ANY = "*"
+LABELLED = {"Name": None, "Labels": None, "Driver": None}
+VOLUME_DRIVER = {"Name": None, "Options": None}
+CONTAINER_FIELDS = {
+    "Image": None, "Labels": None, "ExposedPorts": None,
+    "HostConfig": {
+        **dict.fromkeys(("Privileged", "CapAdd", "Devices", "DeviceCgroupRules", "DeviceRequests", "CgroupParent",
+                         "NetworkMode", *(field for field, _, _ in NAMESPACES), "SecurityOpt", "MaskedPaths", "ReadonlyPaths",
+                         "Binds", "VolumesFrom", "PublishAllPorts", "OomScoreAdj")),
+        "PortBindings": {ANY: [{"HostIp": None, "HostPort": None}]},
+        "Mounts": [{"Type": None, "Source": None, "VolumeOptions": {"DriverConfig": VOLUME_DRIVER}}],
+    },
+    "NetworkingConfig": {"EndpointsConfig": None},
+}
+EXEC_FIELDS = {"Privileged": None}
+NETWORK_FIELDS = {**LABELLED, "Options": None, "IPAM": {"Driver": None, "Config": None, "Options": None},
+                  "ConfigFrom": None, "ConfigOnly": None, "Ingress": None}
+CONNECT_FIELDS = {"Container": None}
+VOLUME_FIELDS = {**LABELLED, "DriverOpts": None}
+
+
+def checked_fields(value, fields):
+    """Refuses a field the warden reads written in another case: Docker would read it, not the warden."""
+    if isinstance(fields, list):
+        for item in value if isinstance(value, list) else []:
+            checked_fields(item, fields[0])
+    elif fields is not None and isinstance(value, dict):
+        if ANY in fields:
+            for item in value.values():
+                checked_fields(item, fields[ANY])
+            return
+        names = {folded(name): name for name in fields}
+        for key, item in value.items():
+            name = names.get(folded(key))
+            if name is not None and key != name:
+                raise Refusal(f"the body of the request is refused: it names the field {name} {key}, which Docker would "
+                              f"read as {name}. Name it {name}.")
+            if name is not None:
+                checked_fields(item, fields[name])
+
+
+def false_value(value):
+    """Whether Docker reads this parameter as false: anything else is true."""
+    return value.strip().lower() in ("", "0", "no", "false", "none")
+
+
 class Exchange:
     """A request of a Proto, as the warden relays it: its path without the version of the API, its query,
     its body once read when the warden needs to, and how to rewrite the answer."""
@@ -933,14 +1000,24 @@ class Exchange:
         # What the warden does once Docker accepted the request, before the caller learns it.
         self.after = None
 
-    def json_body(self):
+    def json_body(self, fields):
+        """The body of the request, whose fields the warden reads are those named (see checked_fields). Docker receives
+        what the warden read, never the bytes of the caller, which it could read otherwise."""
+        if not self.body:
+            return {}
         try:
-            body = json.loads(self.body or b"{}")
-        except ValueError:
+            body = json.loads(self.body, object_pairs_hook=without_duplicates)
+        except (ValueError, RecursionError):
             raise Refusal("the body of the request is not JSON") from None
         if not isinstance(body, dict):
             raise Refusal("the body of the request is not a JSON object")
+        checked_fields(body, fields)
+        self.body = json.dumps(body).encode()
         return body
+
+    def parameter(self, name):
+        """A parameter of the query as Docker reads it: the first one of that name."""
+        return self.query.get(name, [""])[0]
 
 
 def allow(exchange, match):
@@ -1018,10 +1095,10 @@ def needs_host_users(host):
 
 def create_container(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(CONTAINER_FIELDS)
     labels = body.get("Labels") or {}
     service = labels.get(SERVICE_LABEL)
-    name = exchange.query.get("name", [""])[-1] or service or "without a name"
+    name = exchange.parameter("name") or service or "without a name"
     project_refusal("container", name, labels, scope)
     host = dict(body.get("HostConfig") or {})
     privileged = scope.privileged()
@@ -1048,7 +1125,7 @@ def create_container(exchange, match):
 def create_exec(exchange, match):
     scope = exchange.scope
     container = scope.container(urllib.parse.unquote(match["id"]))
-    if exchange.json_body().get("Privileged") and not scope.privileged():
+    if exchange.json_body(EXEC_FIELDS).get("Privileged") and not scope.privileged():
         service = labels_of(container or {}).get(SERVICE_LABEL) or match["id"]
         raise Refusal(refused_creation("command", f"in {match['id']}", scope.proto, [
             (service, "exec --privileged", "gives the command root on the server", "run it without --privileged"),
@@ -1057,7 +1134,7 @@ def create_exec(exchange, match):
 
 def create_network(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(NETWORK_FIELDS)
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("network", name, labels, scope)
@@ -1083,12 +1160,12 @@ def create_network(exchange, match):
 def connect_network(exchange, match):
     scope = exchange.scope
     scope.network(urllib.parse.unquote(match["id"]))
-    scope.container(str(exchange.json_body().get("Container") or ""))
+    scope.container(str(exchange.json_body(CONNECT_FIELDS).get("Container") or ""))
 
 
 def create_volume(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(VOLUME_FIELDS)
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("volume", name, labels, scope)
@@ -1106,7 +1183,7 @@ def pull(exchange, match):
 
 
 def build(exchange, match):
-    mode = exchange.query.get("networkmode", [""])[-1]
+    mode = exchange.parameter("networkmode")
     if (mode == "host" or mode.startswith("container:")) and not exchange.scope.privileged():
         raise Refusal(refused_creation("build", "of an image", exchange.scope.proto, [
             ("build", "network", f"gives the build the network of the {'server' if mode == 'host' else 'container ' + mode[len('container:'):]}",
@@ -1123,7 +1200,7 @@ def delete_image(exchange, match):
     if not scope.owns(image):
         raise Refusal(f"the image {name} is not of {scope.subject}: only the images docker compose built for it "
                       "are its own. docker compose down --rmi local removes them.")
-    if exchange.query.get("force", [""])[-1] in ("1", "true", "True"):
+    if not false_value(exchange.parameter("force")):
         raise Refusal(f"removing the image {name} with force is refused: it would untag it while a container of "
                       "another project uses it. Remove it without --force once its containers are removed.")
 
@@ -1221,6 +1298,10 @@ class Connection(socketserver.StreamRequestHandler):
                               "compose and the usual docker commands use (ps, logs, exec, build, pull, inspect, cp, "
                               "down -v), on the containers, networks and volumes of the Proto.")
             check, needs_body, match = found
+            # Docker adds the fields of a form to the parameters of the query, where the warden does not read them.
+            if any(name.lower() == "content-type" and "form" in value.lower() for name, value in head.headers):
+                raise Refusal("a body in the format of a form is refused: send JSON (Content-Type: application/json), or "
+                              "a tar archive to a build.")
             if needs_body:
                 exchange.body = read_body(self.rfile, head)
             check(exchange, match)
