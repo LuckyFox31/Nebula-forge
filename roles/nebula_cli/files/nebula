@@ -32,8 +32,10 @@
                                  that of its Proto (ADR 0022); link each Proto to its repository,
                                  <organization>/<proto>, when it exists and is its origin, and report the others
                                  (ADR 0035); a Proto without a repository is recorded as local, and never linked
-                                 afterwards but by --relink. Changes nothing a second time, takes an interrupted run up
-                                 again; exit status 1 while a volume, a Proto, a token or a link is left to migrate
+                                 afterwards but by --relink; report, without recreating
+                                 them, the containers whose ports are published out of loopback (ADR 0006). Changes nothing
+                                 a second time, takes an interrupted run up again; exit status 1 while a volume, a Proto, a
+                                 token, a link, a session or such a container is left to migrate
     nebula proto migrate --relink <proto>
                                  the same, the link of that Proto made again: when its repository was deleted, then
                                  created again under its name, which no Proto ever inherits by itself, or when it was
@@ -270,8 +272,8 @@ Before it launches the compose file of a Proto (expose, start, restart, and unex
 the service), nebula reads it as Docker Compose merges it, override included, and refuses what would
 give a container root on the server or reach out of the Proto: privileged, cap_add, devices,
 device_cgroup_rules, network_mode, the pid, ipc, uts, userns_mode and cgroup of the server or of
-another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a mount of
-docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
+another container, the security_opt that turn off seccomp, AppArmor or no-new-privileges, a port published
+on an address of the server out of loopback (ADR 0006), a mount of docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
 that is not of the Proto, the project name of another Proto; a Privileged Proto only meets the last (ADR 0030). Any
 Proto, a Privileged Proto included, meets one more: a label of Traefik (traefik.*) that is not one of those nebula proto
 expose writes for a Preview, on a subdomain of its own (ADR 0031). It prints one line per refusal (service, key, why,
@@ -314,6 +316,7 @@ import hashlib
 import html
 import http.client
 import io
+import ipaddress
 import json
 import os
 import pathlib
@@ -392,7 +395,8 @@ GIT_CREDENTIAL_HELPER = '!f() { test "$1" = get || exit 0; printf "username=x-ac
 # only needs sh, cat, find, chown, stat and mv, as root of the server with no other folder mounted: the
 # override, given to the owner of the folder, the folder given to that root, what another user left erased.
 # Until the Claude sessions run in their enclosures, ACLs keep the folders of the Protos open to dev.
-FILES_IMAGE = "busybox:1.37"
+# busybox 1.37, by its digest: a build of a Proto can give any tag to its own image (ADR 0036).
+FILES_IMAGE = "busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 FILES_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
 # The exit status of the move of a volume when its copy under userns-remap already holds data.
 VOLUME_CONFLICT_STATUS = 4
@@ -673,7 +677,7 @@ def load_config():
             "userns_uid": int(section["userns_uid"]),
             "userns_gid": int(section["userns_gid"]),
             "docker_data_root": pathlib.Path(section["docker_data_root"]),
-            "enclosure_image": section["enclosure_image"],
+            "enclosure_image_file": pathlib.Path(section["enclosure_image_file"]),
             "enclosure_container": section["enclosure_container"],
             "code_server_container": section["code_server_container"],
             "code_server_host": section["code_server_host"],
@@ -1737,6 +1741,15 @@ def security_refusal(option):
     return None
 
 
+def on_loopback(address):
+    """Whether a port asked on this address of the server stays on its loopback (ADR 0006)."""
+    try:
+        asked = ipaddress.ip_address(str(address))
+    except ValueError:
+        return False
+    return bool((getattr(asked, "ipv4_mapped", None) or asked).is_loopback)
+
+
 def service_refusals(settings, compose, folder):
     """What a service asks for that nebula refuses to launch: (key, why, fix) in the order of its keys."""
     proto = folder.name
@@ -1763,6 +1776,13 @@ def service_refusals(settings, compose, folder):
     for option in settings.get("security_opt") or []:
         if reason := security_refusal(str(option)):
             yield "security_opt", reason, f"remove {option}"
+    for port in settings.get("ports") or []:
+        # Without an address, the warden publishes it on loopback.
+        address = port.get("host_ip") if isinstance(port, dict) else None
+        if address and not on_loopback(address):
+            yield (f"ports: {port.get('target')}/{port.get('protocol') or 'tcp'}",
+                   f"is published on {address}, where the other Protos and the Devices reach it",
+                   "remove the address, or write 127.0.0.1: a Preview shows the port")
     volumes = compose.get("volumes") or {}
     for mount in settings.get("volumes") or []:
         source = str(mount.get("source") or "")
@@ -2507,13 +2527,65 @@ def migrate_volumes(config):
     return lines, bool(left)
 
 
+def asked_out_of_loopback(binding, privileged):
+    # The warden puts an empty address on loopback; only a Privileged Proto may choose another.
+    address = (binding or {}).get("HostIp")
+    return not address or not privileged and not on_loopback(address)
+
+
+def containers_out_of_loopback(proto, privileged):
+    """The containers of a Proto that publish ports out of loopback, created before the warden kept them there (ADR
+    0006): their settings count, as a stopped one publishes its ports again at its next start."""
+    ids = checked_output(f"the containers of {proto}", "docker", "container", "ls", "--all", "--quiet", "--filter",
+                         f"label={PROJECT_LABEL}={proto}")
+    names = []
+    for identifier in ids:
+        result = run("docker", "container", "inspect", "--format", "{{json .}}", identifier)
+        if result.returncode != 0:
+            raise NebulaError(f"could not read the container {identifier} of {proto}: {result.stderr.strip()}; "
+                              "run nebula proto migrate again")
+        container = json.loads(result.stdout)
+        host = container.get("HostConfig") or {}
+        if host.get("PublishAllPorts") or any(asked_out_of_loopback(binding, privileged)
+                                              for bindings in (host.get("PortBindings") or {}).values()
+                                              for binding in bindings or [{}]):
+            names.append(container["Name"].lstrip("/"))
+    return names
+
+
+def report_published_ports(config):
+    """Reports the containers that publish ports out of loopback, and how to recreate them: never recreated here, as a
+    container loses what it wrote out of its volumes. Returns whether one is left to recreate."""
+    left, unread = [], []
+    try:
+        privileged = read_privileged(config)["privileged"]
+    except NebulaError as error:
+        print(f"Could not check the published ports: {error}")
+        return True
+    for folder in proto_folders(config["protos_dir"]):
+        proto = folder.name
+        try:
+            if names := containers_out_of_loopback(proto, proto in privileged):
+                left.append(f"  {proto}: {', '.join(names)}")
+        except NebulaError as error:
+            unread.append(f"  {proto}: {error}")
+    if left:
+        print("Containers whose ports are published out of loopback (ADR 0006); remove from their compose file any address "
+              "the guard refuses, then recreate them from the Claude session or the code-server of the Proto, with "
+              "docker compose up --detach --force-recreate, which keeps the volumes but not what a container wrote out "
+              "of them:", *left, sep="\n")
+    if unread:
+        print("Could not check the published ports:", *unread, sep="\n")
+    return bool(left or unread)
+
+
 def migrate(relink, config):
     """Moves the volumes of before userns-remap to its storage, gives the folders of the Protos to the root of the
     containers, moves the exposed Protos to their own networks, then reports the compose files the guard would
-    refuse at their next launch by nebula, moves the MCP tokens of the Protos out of the global tokens file, and links the
-    Protos to their repositories. Changes nothing a second time, but for the link of relink, a Proto to link again when
-    given; an interrupted run is taken up where it stopped. Exits with status 1 while a volume, a Proto, a token or a
-    link is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
+    refuse at their next launch by nebula, moves the MCP tokens of the Protos out of the global tokens file, links the
+    Protos to their repositories, and reports the ports published out of loopback. Changes nothing a second time, but for
+    the link of relink, a Proto to link again when given; an interrupted run is taken up where it stopped. Exits with
+    status 1 while a volume, a Proto, a token, a link, a session or such a container is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
     if relink is not None:
         existing_proto(relink, config)
     volume_lines, volumes_left = migrate_volumes(config)
@@ -2573,7 +2645,8 @@ def migrate(relink, config):
     for line in link_lines:
         print(line)
     sessions_left = migrate_sessions(config)
-    return 1 if left or volumes_left or tokens_left or links_left or sessions_left else 0
+    ports_left = report_published_ports(config)
+    return 1 if left or volumes_left or tokens_left or links_left or sessions_left or ports_left else 0
 
 
 def migrate_sessions(config):
@@ -2990,7 +3063,7 @@ def create_enclosure(name, remote_name, folder, socket_dir, mounts, tokens, conf
     command = [config["claude"], "remote-control", "--name", remote_name, "--spawn", "same-dir"]
     environment = {**os.environ, **tokens}
     result = subprocess.run(["docker", "create", *enclosure_options(name, folder, socket_dir, mounts, tokens, config),
-                             config["enclosure_image"], *command], capture_output=True, text=True, env=environment)
+                             enclosure_image(config), *command], capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         raise NebulaError(f"could not create the enclosure of {subject}: {result.stderr.strip()}")
 
@@ -3133,6 +3206,19 @@ def idle_seconds(value):
     return int(value)
 
 
+def enclosure_image(config):
+    """The id of the image of the enclosures, as Docker gave it to Ansible: never its tag, which a build of a Proto can
+    give to its own image (ADR 0036)."""
+    path = config["enclosure_image_file"]
+    try:
+        image = path.read_text().strip()
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"could not read the image of the enclosures: {error}; site.yml --tags enclosure builds it")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise NebulaError(f"{path} does not hold the id of the image of the enclosures; site.yml --tags enclosure builds it")
+    return image
+
+
 def start_code_server(proto, idle_timeout, as_json, config):
     """Starts the code-server of a Proto, unless it runs already, and waits for it to answer: it stops itself after
     idle_timeout seconds without a Device on it."""
@@ -3159,7 +3245,7 @@ def start_code_server(proto, idle_timeout, as_json, config):
         command = ["code-server", "--config", CODE_SERVER_SETTINGS, "--bind-addr", f"0.0.0.0:{CODE_SERVER_PORT}",
                    "--idle-timeout-seconds", str(idle_timeout), str(folder)]
         result = subprocess.run(["docker", "run", "--detach", *options, *code_server_labels(proto, config),
-                                 config["enclosure_image"], *command],
+                                 enclosure_image(config), *command],
                                 capture_output=True, text=True, env={**os.environ, **tokens})
         if result.returncode != 0:
             raise NebulaError(f"could not start the code-server of {proto}: {result.stderr.strip()}")
@@ -6193,7 +6279,7 @@ def run_in_enclosure(command, enclosure, minutes, config, stdout, stderr=subproc
     when Docker could not run it."""
     try:
         process = subprocess.Popen(
-            ["docker", "run", *enclosure.options, config["enclosure_image"], *command],
+            ["docker", "run", *enclosure.options, enclosure_image(config), *command],
             # By name: Docker takes their values from its own environment, never from its command line.
             env={**os.environ, **enclosure.tokens}, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
         )

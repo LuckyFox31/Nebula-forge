@@ -53,10 +53,10 @@ userns_uid = {{ docker_userns_uid }}
 userns_gid = {{ docker_userns_uid }}
 # Where Docker kept its volumes before userns-remap: nebula proto migrate moves them.
 docker_data_root = {{ docker_data_root }}
-# The enclosure of a Proto (ADR 0027): its image, its container ({proto}: the Proto), the folder of the homes of the
+# The enclosure of a Proto (ADR 0027): the file that holds the id of its image (ADR 0036), its container ({proto}: the Proto), the folder of the homes of the
 # enclosures, the managed settings and instructions of Claude Code (not in the Nursery) and the tools of the platform
 # they mount read only.
-enclosure_image = {{ nebula_cli_enclosure_image }}
+enclosure_image_file = {{ nebula_cli_enclosure_image_file }}
 enclosure_container = {{ nebula_cli_enclosure_container }}
 enclosures_dir = {{ nebula_cli_enclosures_dir }}
 enclosure_managed_settings = {{ nebula_cli_enclosure_managed_settings }}

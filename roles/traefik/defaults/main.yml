@@ -1,6 +1,7 @@
 ---
 # Pinned on purpose: bump it by hand. Traefik 3.6.1 or later speaks the API of Docker 29.
-traefik_image: traefik:v3.7.13
+# v3.7.13, by its digest, which no Proto can rewrite, as it could a tag (ADR 0036): bump both by hand.
+traefik_image: traefik@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
 
 # The tunnel reaches Traefik by this name (cloudflare_tunnel_origin), on the network the docker
 # role creates for Traefik (docker_proxy_network). The Previews are on the network of their Proto,

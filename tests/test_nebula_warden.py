@@ -426,6 +426,7 @@ class WardenTest(unittest.TestCase):
             privileged_file = {self.root / "privileged.json"}
             links_file = {self.root / "links.json"}
             connections_file = {self.root / "connections.json"}
+            platform_images = nebula-enclosure traefik cloudflare/cloudflared busybox
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -1012,7 +1013,7 @@ class CreationPolicy(ProtoObjects):
         (self.shop / "inside").symlink_to(self.shop / "node_modules")
         for host in (
             {},
-            {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}},
+            {"PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}},
             {"Binds": [f"{self.shop}:/app", "shop_data:/var/lib/data", f"{self.shop}/inside:/cache"]},
             {"Mounts": [{"Type": "tmpfs", "Target": "/run"}, {"Type": "volume", "Target": "/anon"},
                         {"Type": "bind", "Source": f"{self.shop}/src", "Target": "/src"},
@@ -1099,6 +1100,27 @@ class CreationPolicy(ProtoObjects):
         self.assertIn("Privileged Proto", message)
         self.assertRefused("POST", f"/build?networkmode=container:{self.blog_web}", b"context", says=["gives the build the network of the container"])
         self.assertRelayed("POST", "/build?t=shop-web&networkmode=default", 200, b"context")
+
+    def test_refuses_a_build_the_name_of_an_image_of_the_platform(self):
+        for tag in ("nebula-enclosure:0123456789ab", "busybox", "docker.io/library/busybox:1.37", "cloudflare/cloudflared:x"):
+            with self.subTest(tag):
+                self.assertRefused("POST", f"/build?t={tag}", b"context", says=["image of the platform"])
+        self.assertRefused("POST", "/build?t=shop-web&t=busybox:1.37", b"context", says=["image of the platform"])
+        for tag in ("shop-busybox:1", "registry.example.com:5000/busybox", "shop/busybox"):
+            self.assertRelayed("POST", f"/build?t={tag}", 200, b"context")
+
+    def test_refuses_a_build_on_a_network_that_is_not_of_the_proto(self):
+        proxy = self.docker.find("networks", "proxy")[0]
+        for network in ("blog_default", "proto-blog", "proxy", proxy):
+            with self.subTest(network=network):
+                message = self.assertRefused("POST", f"/build?t=shop-web&networkmode={network}", b"context")
+                self.assertIn(f"build: network: joins {network}, a network that is not of the Proto", message)
+                self.assertIn("Privileged Proto", message)
+        for network in ("", "default", "bridge", "none", "shop_default"):
+            with self.subTest(network=network):
+                self.assertRelayed("POST", f"/build?t=shop-web&networkmode={network}", 200, b"context")
+        self.make_privileged("shop")
+        self.assertRelayed("POST", "/build?networkmode=blog_default", 200, b"context")
 
     def test_pulls_from_any_registry_but_never_imports_from_the_server(self):
         self.assertRelayed("POST", "/images/create?fromImage=registry.example.com:5000/team/app&tag=dev", 200)
@@ -1303,6 +1325,225 @@ class PulseObjects(ProtoObjects):
     def create_in_pulse(self, folder=None, **host):
         body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(folder or self.clone)), **host)
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
+
+
+class Escapes(ProtoObjects):
+    """What reaches out of the Proto by a side door: the id of a network, a log driver, a name, a build."""
+
+    def test_refuses_the_id_of_a_network_of_another_under_the_name_of_its_own(self):
+        body = compose_container("shop", "web", self.shop)
+        for identifier in (self.proxy, self.blog_network, "proxy"):
+            body["NetworkingConfig"]["EndpointsConfig"]["shop_default"] = {"NetworkID": identifier}
+            with self.subTest(identifier=identifier):
+                self.assertRefused("POST", "/containers/create?name=shop-web-9", body,
+                                   says=[f"web: networks: shop_default: joins {identifier}, a network that is not of the Proto"])
+                self.assertRefused("POST", "/networks/shop_default/connect",
+                                   {"Container": self.shop_web, "EndpointConfig": {"NetworkID": identifier}}, says=["is not of the Proto shop"])
+        body["NetworkingConfig"]["EndpointsConfig"]["shop_default"] = {"NetworkID": ""}
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, body)
+        self.assertRelayed("POST", "/networks/shop_default/connect", 200,
+                           {"Container": self.shop_web, "EndpointConfig": {"NetworkID": self.shop_network}})
+        # Out of its project even for a Privileged Proto, once its container is created.
+        self.make_privileged("shop")
+        self.assertRefused("POST", "/networks/shop_default/connect",
+                           {"Container": self.shop_web, "EndpointConfig": {"NetworkID": self.proxy}}, says=["is not of the Proto shop"])
+
+    def test_refuses_a_log_driver_that_connects_from_the_server(self):
+        for driver in ("syslog", "gelf", "fluentd", "splunk", "awslogs", "journald", "acme/plugin:1"):
+            with self.subTest(driver=driver):
+                self.assertRefused("POST", "/containers/create?name=shop-web-9", compose_container(
+                    "shop", "web", self.shop, LogConfig={"Type": driver, "Config": {}}), says=[f"web: logging: sends its logs by {driver}"])
+        for driver in ("", "json-file", "local", "none"):
+            with self.subTest(driver=driver):
+                self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, compose_container(
+                    "shop", "web", self.shop, LogConfig={"Type": driver, "Config": {"max-size": "1m"}}))
+
+    def test_refuses_the_annotations_that_set_the_unit_of_the_container(self):
+        self.assertRefused("POST", "/containers/create?name=shop-web-9", compose_container(
+            "shop", "web", self.shop, Annotations={"org.systemd.property.Slice": "'system.slice'"}), says=["web: annotations: "])
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, compose_container(
+            "shop", "web", self.shop, Annotations={"com.example.team": "shop"}))
+
+    def test_refuses_the_name_of_an_enclosure_or_of_a_code_server(self):
+        for name in ("nebula-enclosure-blog", "nebula-code-blog", "/nebula-enclosure-blog", "nebula-enclosure-shop"):
+            with self.subTest(name=name):
+                self.assertRefused("POST", f"/containers/create?name={name}", compose_container("shop", "web", self.shop),
+                                   says=["that of an enclosure or of a code-server"])
+                self.assertRefused("POST", f"/containers/{self.shop_web}/rename?name={name}", says=["that of an enclosure or of a code-server"])
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/rename?name=nebula-landing-web-1", 204)
+
+    def test_never_joins_to_a_project_a_container_of_another_that_took_the_name_of_its_enclosure(self):
+        taken = self.docker.add_container("nebula-enclosure-shop", {PROJECT: "blog"})
+        self.docker.containers[self.shop_web]["NetworkSettings"]["Networks"]["shop_default"] = {"NetworkID": self.shop_network}
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/start", 204)
+        self.assertEqual(self.docker.containers[taken]["NetworkSettings"]["Networks"], {})
+
+    def test_keeps_a_build_in_the_slice_of_its_proto(self):
+        for group in ("system.slice", "/", "nebula-protos-blog.slice"):
+            with self.subTest(group=group):
+                self.assertRefused("POST", f"/build?cgroupparent={group}", b"context", says=["chooses its control group"])
+        self.assertRelayed("POST", "/build?t=shop-web", 200, b"context")
+        self.assertIn("nebula-protos-shop.slice", str(self.docker.received("POST", "/build")[-1]))
+        self.make_privileged("shop")
+        self.assertRefused("POST", "/build?cgroupparent=system.slice", b"context", says=["chooses its control group"])
+
+    def test_refuses_a_build_docker_would_fetch_from_the_server(self):
+        for remote in ("http://10.8.0.1/x", "https://github.com/acme/app.git", "git://10.8.0.1/x"):
+            with self.subTest(remote=remote):
+                self.assertRefused("POST", f"/build?remote={remote}", says=["Docker would fetch it from the server"])
+        self.assertRelayed("POST", "/build?remote=client-session&version=2", 200, b"")
+
+
+class StrictReading(ProtoObjects):
+    """What the warden reads of a request is what Docker reads: it decodes the fields whatever their case, merges those
+    given twice, and takes the first parameter of a name, those of a form included."""
+
+    def assertNotRelayed(self, path, body, says, **headers):
+        before = len(self.docker.received("POST", path.split("?")[0]))
+        status, answer = self.request("POST", f"{API}{path}", body, headers=headers)
+        self.assertEqual(status, 403, answer)
+        self.assertIn(says, answer["message"])
+        self.assertEqual(len(self.docker.received("POST", path.split("?")[0])), before)
+
+    def test_refuses_a_field_of_another_case(self):
+        def container(*path, key, value):
+            body = compose_container("shop", "web", self.shop)
+            item = body
+            for step in path:
+                item = item.setdefault(step, {})
+            item[key] = value
+            return body
+
+        create = "/containers/create?name=shop-web-9"
+        network, volume = compose_network("shop", "back"), compose_volume("shop", "data")
+        for path, body, field in (
+            (create, container(key="hostconfig", value={"Privileged": True}), "HostConfig"),
+            (create, container(key="Ho\u017ftConfig", value={"Privileged": True}), "HostConfig"),
+            (create, container(key="labels", value={}), "Labels"),
+            (create, container(key="IMAGE", value="busybox"), "Image"),
+            (create, container("HostConfig", key="privileged", value=True), "Privileged"),
+            (create, container("HostConfig", key="Networ\u212aMode", value="host"), "NetworkMode"),
+            (create, container("HostConfig", key="binds", value=["/:/host"]), "Binds"),
+            (create, container("HostConfig", key="portBindings", value={}), "PortBindings"),
+            (create, container("HostConfig", key="publishallports", value=True), "PublishAllPorts"),
+            (create, container("HostConfig", "PortBindings", key="80/tcp", value=[{"hostip": "0.0.0.0"}]), "HostIp"),
+            (create, container("HostConfig", key="Mounts", value=[{"Type": "tmpfs", "type": "bind", "Source": "/", "Target": "/x"}]), "Type"),
+            (create, container("HostConfig", key="Mounts", value=[{"Type": "volume", "Target": "/x", "VolumeOptions": {
+                "driverconfig": {"Options": {"type": "none", "device": "/"}}}}]), "DriverConfig"),
+            (create, container("NetworkingConfig", key="endpointsconfig", value={"proxy": {}}), "EndpointsConfig"),
+            (f"/containers/{self.shop_web}/exec", {"Cmd": ["sh"], "privileged": True}, "Privileged"),
+            ("/networks/create", {**network, "driver": "macvlan"}, "Driver"),
+            ("/networks/create", {**network, "options": {"com.docker.network.bridge.host_binding_ipv4": "0.0.0.0"}}, "Options"),
+            ("/networks/create", {**network, "IPAM": {"config": [{"Subnet": "10.8.0.0/24"}]}}, "Config"),
+            ("/volumes/create", {**volume, "driveropts": {"type": "none", "o": "bind", "device": "/"}}, "DriverOpts"),
+            ("/networks/shop_default/connect", {"Container": self.shop_web, "container": self.blog_web}, "Container"),
+        ):
+            with self.subTest(path=path, field=field):
+                self.assertNotRelayed(path, body, f"it names the field {field} ")
+
+    def test_refuses_it_to_a_privileged_proto_too(self):
+        self.make_privileged("shop")
+        body = compose_container("shop", "web", self.shop)
+        self.assertNotRelayed("/containers/create", {**body, "labels": {PROJECT: "blog"}}, "it names the field Labels labels")
+
+    def test_refuses_a_name_given_twice(self):
+        body = json.dumps(compose_container("shop", "web", self.shop))
+        for twice in ('"HostConfig": {"Privileged": true}', '"HostConfig": {}', '"Env": [], "Env": []'):
+            with self.subTest(twice=twice):
+                self.assertNotRelayed("/containers/create", f"{{{twice}, {body[1:]}".encode(),
+                                      "the same name twice")
+
+    def test_keeps_the_free_names_of_labels_options_ports_and_networks(self):
+        body = compose_container("shop", "web", self.shop, PortBindings={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]},
+                                 Sysctls={"net.core.somaxconn": "1"})
+        body["Labels"].update({"privileged": "x", "Privileged": "y", "image": "z", "LABELS": "t"})
+        body["FutureField"] = {"hostconfig": {}}
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, body)
+        self.assertEqual(self.docker.received("POST", "/containers/create")[-1][3]["Labels"], body["Labels"])
+        self.assertRelayed("POST", "/volumes/create", 201, compose_volume("shop", DriverOpts={"type": "tmpfs", "device": "tmpfs", "O": "x"}))
+
+    def test_reads_the_first_parameter_of_a_name_as_docker_does(self):
+        self.assertRefused("POST", "/build?networkmode=host&networkmode=default", b"context", says=["build: network"])
+        self.docker.add_image("shop-web", {PROJECT: "shop"})
+        for force in ("force=1&force=0", "force=yes", "force=TRUE", "force=2"):
+            with self.subTest(force=force):
+                self.assertRefused("DELETE", f"/images/shop-web?{force}", says=["with force is refused"])
+        self.assertRelayed("DELETE", "/images/shop-web?force=0&noprune=0", 200)
+
+    def test_refuses_a_form_whose_fields_docker_would_add_to_the_parameters(self):
+        for kind in ("application/x-www-form-urlencoded", "Application/X-WWW-Form-Urlencoded; charset=utf-8", "multipart/form-data; boundary=x"):
+            for path, body in (("/build", b"networkmode=host"), ("/images/create", b"fromSrc=http://10.8.0.1/x")):
+                with self.subTest(kind=kind, path=path):
+                    self.assertNotRelayed(path, body, "in the format of a form", **{"Content-Type": kind})
+
+
+class PublishedPorts(PulseObjects):
+    """The published ports (ADR 0006): on loopback, whatever the network of the container."""
+
+    def published(self, proto="shop", exposed=None, **host):
+        folder = pathlib.Path(os.path.realpath(self.protos_dir / proto))
+        body = compose_container(proto, "web", folder, **host)
+        body["ExposedPorts"] = exposed or {}
+        self.assertEqual(self.request("POST", f"{API}/containers/create?name={proto}-web-1", body, proto=proto)[0], 201)
+        return self.docker.received("POST", "/containers/create")[-1][3]["HostConfig"]
+
+    def test_publishes_on_loopback_a_port_without_an_address(self):
+        for binding in ({"HostIp": "", "HostPort": "8080"}, {"HostIp": None, "HostPort": "8080"}, {"HostPort": "8080"}):
+            with self.subTest(binding=binding):
+                self.assertEqual(self.published(PortBindings={"80/tcp": [binding]})["PortBindings"],
+                                 {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
+
+    def test_keeps_the_addresses_of_loopback_as_asked(self):
+        for address in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"):
+            with self.subTest(address=address):
+                asked = {"80/tcp": [{"HostIp": address, "HostPort": "8080"}]}
+                self.assertEqual(self.published(PortBindings=asked)["PortBindings"], asked)
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_refuses_any_other_address_and_says_why(self):
+        for address in ("0.0.0.0", "::", "10.8.0.1", "203.0.113.7", "fd00::1", "::ffff:0.0.0.0", "::ffff:10.8.0.1", "localhost"):
+            with self.subTest(address=address):
+                message = self.assertRefused("POST", "/containers/create?name=shop-web-1", compose_container(
+                    "shop", "web", self.shop, PortBindings={"81/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8081"}],
+                                                            "80/tcp": [{"HostIp": address, "HostPort": "8080"}]}))
+                self.assertIn(f"web: ports: 80/tcp: is published on {address}, where the other Protos and the Devices reach "
+                              "it; remove the address, or write 127.0.0.1: a Preview shows the port", message)
+                self.assertNotIn("81/tcp", message)
+                self.assertIn("Privileged Proto", message)
+
+    def test_publishes_on_loopback_a_port_without_binding(self):
+        for bindings in ([], None, [None], [{}]):
+            with self.subTest(bindings=bindings):
+                self.assertEqual(self.published(PortBindings={"80/tcp": bindings})["PortBindings"],
+                                 {"80/tcp": [{"HostIp": "127.0.0.1"}]})
+
+    def test_publishes_all_the_ports_of_the_container_and_of_its_image_on_loopback(self):
+        self.docker.add_image("busybox:1.37")
+        self.docker.images["busybox:1.37"]["Config"]["ExposedPorts"] = {"80/tcp": {}, "53/udp": {}}
+        host = self.published(exposed={"9000": {}}, PublishAllPorts=True,
+                              PortBindings={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]})
+        self.assertFalse(host["PublishAllPorts"])
+        self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+                                                "53/udp": [{"HostIp": "127.0.0.1", "HostPort": ""}],
+                                                "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+
+    def test_leaves_a_container_that_publishes_nothing_as_it_is(self):
+        self.assertEqual(self.published(exposed={"80/tcp": {}})["PortBindings"], {})
+
+    def test_a_privileged_proto_chooses_its_addresses_and_its_ports_without_one_stay_on_loopback(self):
+        self.make_privileged("shop")
+        host = self.published(exposed={"9000/tcp": {}}, PublishAllPorts=True,
+                              PortBindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "", "HostPort": "8081"}]})
+        self.assertFalse(host["PublishAllPorts"])
+        self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "127.0.0.1", "HostPort": "8081"}],
+                                                "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+
+    def test_publishes_the_ports_of_a_pulse_on_loopback(self):
+        body = compose_container(self.PROJECT, "web", self.clone, PortBindings={"80/tcp": [{"HostIp": "", "HostPort": ""}]})
+        status, _ = self.request("POST", f"{API}/containers/create?name=x", body, proto=self.PULSE)[:2]
+        self.assertEqual(status, 201)
+        self.assertEqual(self.docker.received("POST", "/containers/create")[-1][3]["HostConfig"]["PortBindings"],
+                         {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
 
 
 class Resources(PulseObjects):

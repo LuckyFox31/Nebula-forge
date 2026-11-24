@@ -276,6 +276,10 @@ if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
   echo "Error response from daemon: No such container: $last" >&2
   exit 1
 fi
+if [ "$1 $2 $3 $4" = "container inspect --format {{json .}}" ]; then
+  printf '%s\\n' "$FAKE_CONTAINER"
+  exit 0
+fi
 case "$1 $2" in
   "network inspect")
     [ -f "$FAKE_NETWORKS/$last" ] && echo "$last" && exit 0
@@ -511,7 +515,7 @@ if "ENCLOSURE_IMAGE" in args:
     (running / name).unlink(missing_ok=True)
     sys.exit(128 - code if code < 0 else code)
 mounts, host, index = [], False, 0
-while not args[index].startswith("busybox:"):
+while not args[index].startswith("busybox@sha256:"):
     if args[index] == "--volume":
         source, _, target = args[index + 1].partition(":")
         assert source == target, f"{source} is not mounted at the same path"
@@ -1067,7 +1071,7 @@ COMPOSE_REFUSED_STATUS = 5
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
 # The image of the enclosures, as Ansible builds it (enclosure role).
-ENCLOSURE_IMAGE = "nebula-enclosure:0123456789ab"
+ENCLOSURE_IMAGE = "sha256:" + "0123456789abcdef" * 4
 # Where Claude Code reads its managed instructions, mounted read only in each enclosure of a Proto (ADR 0034).
 MANAGED_INSTRUCTIONS = "/etc/claude-code/CLAUDE.md"
 
@@ -1143,6 +1147,8 @@ class NebulaCliTest(unittest.TestCase):
         self.app_key.write_text(app_key()[0])
         self.app_key.chmod(0o600)
         config = self.root / "nebula.conf"
+        self.enclosure_image_file = config.parent / "enclosure.id"
+        self.enclosure_image_file.write_text(f"{ENCLOSURE_IMAGE}\n")
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\ntraefik_container = traefik\ntraefik_api = http://127.0.0.1:8080\n"
@@ -1154,7 +1160,7 @@ class NebulaCliTest(unittest.TestCase):
             f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
             f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
-            f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
+            f"enclosure_image_file = {self.enclosure_image_file}\nenclosure_container = nebula-enclosure-{{proto}}\n"
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
             f"enclosure_managed_instructions = {self.managed_instructions}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
@@ -2359,6 +2365,35 @@ class NebulaCliTest(unittest.TestCase):
         # on proxy until recreated.
         self.assertNotIn("proxy", self.override("shop"))
 
+    def migrate_container(self, bindings, publish_all=False, **env):
+        if not (self.protos / "shop").exists():
+            self.add_compose_proto("shop")
+        container = {"Name": "/shop-web-1", "HostConfig": {"PortBindings": bindings, "PublishAllPorts": publish_all}}
+        return self.migrate(FAKE_CONTAINERS="abc", FAKE_CONTAINER=json.dumps(container), **env)
+
+    def test_migrate_reports_the_ports_published_out_of_loopback_and_recreates_nothing(self):
+        for bindings, publish_all in (({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}, False), ({"80/tcp": None}, False),
+                                      ({"80/tcp": [{"HostIp": "127.0.0.1"}, {"HostIp": "::"}]}, False), ({}, True)):
+            with self.subTest(bindings=bindings, publish_all=publish_all):
+                result = self.migrate_container(bindings, publish_all)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("published out of loopback", result.stdout)
+                self.assertIn("  shop: shop-web-1", result.stdout)
+                self.assertEqual([call for call in self.compose_calls() if " config " not in call], [])
+
+    def test_migrate_says_nothing_of_the_ports_published_on_loopback(self):
+        result = self.migrate_container({"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "81/tcp": [{"HostIp": "::1"}]})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("out of loopback", result.stdout)
+
+    def test_migrate_leaves_a_privileged_proto_the_addresses_it_chose(self):
+        self.privileged_file.parent.mkdir(parents=True, exist_ok=True)
+        self.privileged_file.write_text(json.dumps({"privileged": {"shop": {"since": 0, "reason": ""}}, "requests": {}}))
+        result = self.migrate_container({"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("out of loopback", result.stdout)
+        self.assertEqual(self.migrate_container({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}).returncode, 1)
+
     def test_migrate_reports_a_compose_file_it_cannot_read(self):
         lab = self.add_compose_proto("lab")
         result = self.migrate(FAKE_COMPOSE_UNREADABLE="1")
@@ -2418,7 +2453,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIn("--rm --interactive --network none --userns host --security-opt no-new-privileges "
                       "--cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER "
-                      f"--volume {folder}:{folder} busybox:", runs[0])
+                      f"--volume {folder}:{folder} busybox@sha256:", runs[0])
         # The override belongs to the owner of the folder, as what the containers write there.
         given = {path: owner for path, owner in json.loads(self.owners.read_text()).items() if path != os.path.abspath(folder)}
         self.assertEqual(set(given.values()), {REMAPPED})
@@ -3472,6 +3507,11 @@ class NebulaCliTest(unittest.TestCase):
             "the root of the server": ({"volumes": [self.bind("/", "/host")]}, "web: volumes: /: "),
             "a folder of the server": ({"volumes": [self.bind("/etc", "/etc")]}, "web: volumes: /etc: "),
             "volumes_from a container": ({"volumes_from": ["container:traefik"]}, "web: volumes_from: "),
+            "a port on every address": ({"ports": [{"target": 80, "published": "8080", "protocol": "tcp", "host_ip": "0.0.0.0"}]},
+                                        "web: ports: 80/tcp: is published on 0.0.0.0"),
+            "a port on every IPv6 address": ({"ports": [{"target": 53, "protocol": "udp", "host_ip": "::"}]},
+                                             "web: ports: 53/udp: is published on ::"),
+            "a port on WireGuard": ({"ports": [{"target": 80, "host_ip": "10.8.0.1"}]}, "web: ports: 80/tcp: "),
         }
         for case, (settings, line) in refused.items():
             with self.subTest(case=case):
@@ -3553,6 +3593,7 @@ class NebulaCliTest(unittest.TestCase):
             "a named volume": {"volumes": [{"type": "volume", "source": "data", "target": "/var/lib/data", "volume": {}}]},
             "an anonymous volume": {"volumes": [{"type": "volume", "target": "/cache", "volume": {}}]},
             "a tmpfs": {"volumes": [{"type": "tmpfs", "target": "/tmp"}]},
+            "a port on loopback": {"ports": [{"target": 80, "published": "8080", "host_ip": "127.0.0.1"}, {"target": 81, "host_ip": "::1"}]},
             "a published port": {"ports": [{"mode": "ingress", "target": 3000, "published": "3000", "protocol": "tcp"}]},
             "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}},
             "root": {"user": "root"},
@@ -5335,6 +5376,17 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("the warden has no socket of Docker for shop.nightly", report["output"])
         self.assertNotIn("ran", report["output"].splitlines())
         self.assertFalse([call for call in self.calls() if ENCLOSURE_IMAGE in call])
+
+    def test_runs_no_pulse_without_the_id_of_the_image_of_the_enclosures(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo ran")
+        # A tag is never trusted: a build of a Proto can give it to its own image (ADR 0036).
+        for content in ("nebula-enclosure:0123456789ab\n", ""):
+            self.enclosure_image_file.write_text(content)
+            result = self.pulse("run", "shop", "nightly")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("does not hold the id of the image of the enclosures", self.report()["output"])
+            self.assertFalse([call for call in self.calls() if call.startswith("docker run ") and "nebula-enclosure:" in call])
 
     def test_gives_the_pulse_the_tokens_of_its_proto_with_the_global_ones(self):
         self.add_github_proto("shop", {"README": "pushed\n"})

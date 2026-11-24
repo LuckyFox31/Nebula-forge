@@ -33,6 +33,8 @@ privileged_file = {{ warden_privileged_file }}
 # or its connection changes (ADR 0035).
 links_file = {{ warden_links_file }}
 connections_file = {{ warden_connections_file }}
+# The names of the images of the platform, refused to a build (ADR 0036).
+platform_images = {{ warden_platform_images | join(' ') }}
 # The resources of the Protos (ADR 0032): each container of a Proto, or of one of its Pulses, goes into the slice of
 # systemd of its Proto, <slices_parent>-<proto>.slice, under its ceiling of memory, with this score for the killer of
 # the kernel at least, so that a container of a Proto goes before the platform.

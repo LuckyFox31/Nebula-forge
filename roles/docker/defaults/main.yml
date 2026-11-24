@@ -38,7 +38,9 @@ docker_data_root: /var/lib/docker
 docker_remapped_root: "{{ docker_data_root }}/{{ docker_userns_uid }}.{{ docker_userns_uid }}"
 docker_volumes_dir: "{{ docker_remapped_root }}/volumes"
 
-# First lock (ADR 0006): a port published without an address stays on loopback.
+# First lock (ADR 0006): a port published without an address stays on loopback. ip is for the default bridge
+# alone; default-network-opts is for the networks Docker Compose or anyone else creates, from their creation
+# on (those of before keep theirs), in IPv6 too: 127.0.0.1 leaves no [::] port.
 # The rules of the second lock live in the DOCKER-USER chain of iptables: Docker must keep
 # its iptables backend, the nftables one has no such chain.
 # Docker refuses userns-remap with its containerd image store: it keeps its own overlay2 storage, and its
@@ -49,6 +51,9 @@ docker_volumes_dir: "{{ docker_remapped_root }}/volumes"
 # Nebula uses.
 docker_daemon_config:
   ip: 127.0.0.1
+  default-network-opts:
+    bridge:
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1
   firewall-backend: iptables
   userns-remap: "{{ docker_userns_user }}"
   features:

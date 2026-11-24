@@ -25,8 +25,8 @@ and refuses everything else:
 - the creation of what would give a container root on the server, or reach out of the Proto, as the guard
   of the compose files of nebula refuses it (ADR 0025): privileged, cap_add, devices, the network, the
   processes, the shared memory, the host name, the users or the control groups of the server or of a
-  container of another project, the security_opt that turn a protection of Docker off, a mount of
-  docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
+  container of another project, the security_opt that turn a protection of Docker off, a port
+  published on an address of the server out of loopback (ADR 0006), a mount of docker.sock or of a path out of the folder of the Proto (symbolic links followed), a volume or a network
   that is not of the Proto; besides, a network or a volume whose driver would reach the server (another
   driver, its options, its own addresses, a device mounted), and exec --privileged;
 - a container that carries a label of Traefik (traefik.*), its own or of its image, that is not one of those nebula
@@ -50,7 +50,8 @@ the warden joins those of them that run to the networks of the project that cont
 terminal of code-server reach the containers of the Proto by their names; and takes them out of a network of the
 project before Docker removes it.
 
-Ports published and images of any registry are allowed. A refusal comes back as an error of the API of
+A request that Docker could read otherwise than the warden is refused too: a field in another case, a name given twice,
+a form. Ports published on loopback, where those without an address go (ADR 0006), and images of any registry are allowed. A refusal comes back as an error of the API of
 Docker, status 403, which docker compose prints: what is refused and why, how to fix it, and, for what the
 creation policy refuses, that a Privileged Proto lifts it, and how to ask for one. It is written in Activity, the
 journal of the Observatory, with the origin docker.
@@ -102,6 +103,7 @@ import configparser
 import contextlib
 import datetime
 import http.client
+import ipaddress
 import json
 import os
 import pathlib
@@ -256,6 +258,10 @@ COMMAND_TIMEOUT = 900
 NAMESPACES = (("PidMode", "pid", "processes"), ("IpcMode", "ipc", "shared memory"), ("UTSMode", "uts", "host name"),
               ("UsernsMode", "userns_mode", "users"), ("CgroupnsMode", "cgroup", "control groups"),
               ("Cgroup", "cgroup", "control groups"))
+# The log drivers that only write on the server: the others connect from the server to an address or socket of its own.
+LOG_DRIVERS = (None, "", "json-file", "local", "none")
+# The annotations runc makes properties of the systemd unit of the container.
+SYSTEMD_ANNOTATION = "org.systemd.property."
 # The only seccomp and AppArmor profiles a security_opt may name: those of Docker.
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
@@ -318,6 +324,7 @@ def load_config():
             "privileged_file": pathlib.Path(section["privileged_file"]),
             "links_file": pathlib.Path(section["links_file"]),
             "connections_file": pathlib.Path(section["connections_file"]),
+            "platform_images": section.get("platform_images", "").split(),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
@@ -589,7 +596,17 @@ class Scope:
     def enclosures(self):
         found = (self.docker("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json")
                  for name in self.enclosure_names)
-        return [enclosure for enclosure in found if enclosure is not None]
+        # A container of a Compose project that took the name is of a Proto: never joined to the networks of another.
+        return [enclosure for enclosure in found if enclosure is not None and PROJECT_LABEL not in labels_of(enclosure)]
+
+    def check_name(self, name):
+        """Refuses a container the name of an enclosure or of a code-server: the warden and nebula know them by name."""
+        name = name.lstrip("/")
+        prefixes = [self.config[key].split("{proto}")[0] for key in ("enclosure_container", "code_server_container")]
+        # The containers of a Proto named nebula-code are nebula-code-<service>-1.
+        if any(name.startswith(prefix) for prefix in prefixes) and not name.startswith(f"{self.project}-"):
+            raise Refusal(f"the name {name} is refused to a container of {self.subject}: it is that of an enclosure or of "
+                          "a code-server. Choose another container_name.")
 
     def join_enclosure(self, ref):
         """Joins the enclosure and the code-server, those that run, to the networks of the project the container is
@@ -702,6 +719,17 @@ class Scope:
         for name in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}):
             if name != mode and (refusal := self.network_reference_refusal(name)):
                 yield f"networks: {name}", *refusal
+        for name, endpoint in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}).items():
+            # Docker joins the network of this id, whatever the name.
+            identifier = (endpoint or {}).get("NetworkID")
+            if identifier and (refusal := self.network_reference_refusal(identifier)):
+                yield f"networks: {name}", *refusal
+        driver = (host.get("LogConfig") or {}).get("Type")
+        if driver not in LOG_DRIVERS:
+            yield ("logging", f"sends its logs by {driver}, from the server, to any address or socket it reaches",
+                   f"remove driver:, or use one of {', '.join(filter(None, LOG_DRIVERS[1:]))}")
+        if any(str(key).startswith(SYSTEMD_ANNOTATION) for key in host.get("Annotations") or {}):
+            yield "annotations", "sets the properties of the unit of the container, its place in the resources of the Proto included", f"remove {SYSTEMD_ANNOTATION}*"
         for field, key, what in NAMESPACES:
             if refusal := self.namespace_refusal(str(host.get(field) or ""), what):
                 yield key, *refusal
@@ -711,6 +739,12 @@ class Scope:
         # docker run --security-opt systempaths=unconfined: the masked and read-only paths, emptied.
         if host.get("MaskedPaths") is not None or host.get("ReadonlyPaths") is not None:
             yield "security_opt", "unmasks /proc and /sys, which Docker hides from the container", "remove systempaths=unconfined"
+        for port, bindings in (host.get("PortBindings") or {}).items():
+            for binding in bindings or []:
+                address = (binding or {}).get("HostIp")
+                if address and not on_loopback(address):
+                    yield (f"ports: {port}", f"is published on {address}, where the other Protos and the Devices reach it",
+                           "remove the address, or write 127.0.0.1: a Preview shows the port")
         yield from self.mount_refusals(host)
         for other in host.get("VolumesFrom") or []:
             reference = str(other).split(":")[0]
@@ -805,13 +839,40 @@ class Scope:
                     return f"the subdomain of a Preview of {folder.name}: {host}"
         return None
 
-    def image_labels(self, image):
-        """The labels of an image, which Docker gives to each of its containers; none for an image it does not have yet,
-        which docker run pulls before it asks again."""
+    def image(self, image):
+        """What Docker knows of an image; nothing of one it does not have yet, which docker run pulls before it asks
+        again."""
         if not image:
             return {}
-        found = self.docker("GET", f"/images/{urllib.parse.quote(str(image), safe='/:@')}/json")
-        return labels_of(found or {})
+        return self.docker("GET", f"/images/{urllib.parse.quote(str(image), safe='/:@')}/json") or {}
+
+
+def on_loopback(address):
+    """Whether a port asked on this address of the server stays on its loopback (ADR 0006)."""
+    try:
+        asked = ipaddress.ip_address(str(address))
+    except ValueError:
+        return False
+    return bool((getattr(asked, "ipv4_mapped", None) or asked).is_loopback)
+
+
+def keep_ports_on_loopback(host, exposed):
+    """Publishes on loopback the ports the settings of a container publish without an address, whenever its network was
+    created (ADR 0006), a Privileged Proto included. exposed: the ports of the container and of its image, which
+    publish_all would publish on the default address of the network."""
+    ports = {}
+    for port, bindings in (host.get("PortBindings") or {}).items():
+        # Docker takes a port without binding for one on any port of the server.
+        ports[port] = [binding if binding.get("HostIp") else {**binding, "HostIp": "127.0.0.1"}
+                       for binding in ((given or {}) for given in bindings or [{}])]
+    if host.get("PublishAllPorts"):
+        for port in exposed:
+            number = port if "/" in port else f"{port}/tcp"
+            if port not in ports and number not in ports:
+                ports[number] = [{"HostIp": "127.0.0.1", "HostPort": ""}]
+        host["PublishAllPorts"] = False
+    if ports:
+        host["PortBindings"] = ports
 
 
 def security_refusal(option):
@@ -868,7 +929,7 @@ def name_refusal(what, name, scope):
 def scoped_filters(query, proto):
     """The filters of a list or of the events, the label of the project of the Proto added: Docker keeps what
     matches every label filter."""
-    raw = query.get("filters", [""])[-1]
+    raw = query.get("filters", [""])[0]
     try:
         filters = json.loads(raw) if raw else {}
     except ValueError:
@@ -885,6 +946,73 @@ def scoped_filters(query, proto):
 # --- The endpoints of the API, as docker compose and the usual docker commands use them -----------------
 
 
+def without_duplicates(pairs):
+    """A JSON object, refused when a name comes twice: Docker may keep, or merge, another one than the warden."""
+    item = dict(pairs)
+    if len(item) != len(pairs):
+        raise Refusal("the body of the request is refused: one of its objects holds the same name twice")
+    return item
+
+
+# The two letters out of ASCII that Go folds onto letters of ASCII: lower() leaves the second as it is.
+GO_FOLD = str.maketrans({"\u212a": "k", "\u017f": "s"})
+
+
+def folded(name):
+    """A name as the JSON decoder of Docker, in Go, compares it with those of its fields: whatever its case."""
+    return name.translate(GO_FOLD).lower()
+
+
+# The fields the warden reads in the body of each endpoint: the fields of an object by name, each with those of what it
+# holds (None: a value, or an object whose names are free, as labels are); [fields] for a list of objects, and
+# ANY: fields for an object whose names are free. A field the warden comes to read is added here.
+ANY = "*"
+LABELLED = {"Name": None, "Labels": None, "Driver": None}
+VOLUME_DRIVER = {"Name": None, "Options": None}
+CONTAINER_FIELDS = {
+    "Image": None, "Labels": None, "ExposedPorts": None,
+    "HostConfig": {
+        **dict.fromkeys(("Privileged", "CapAdd", "Devices", "DeviceCgroupRules", "DeviceRequests", "CgroupParent",
+                         "NetworkMode", *(field for field, _, _ in NAMESPACES), "SecurityOpt", "MaskedPaths", "ReadonlyPaths",
+                         "Binds", "VolumesFrom", "PublishAllPorts", "OomScoreAdj")),
+        "LogConfig": {"Type": None}, "Annotations": None,
+        "PortBindings": {ANY: [{"HostIp": None, "HostPort": None}]},
+        "Mounts": [{"Type": None, "Source": None, "VolumeOptions": {"DriverConfig": VOLUME_DRIVER}}],
+    },
+    "NetworkingConfig": {"EndpointsConfig": {ANY: {"NetworkID": None}}},
+}
+EXEC_FIELDS = {"Privileged": None}
+NETWORK_FIELDS = {**LABELLED, "Options": None, "IPAM": {"Driver": None, "Config": None, "Options": None},
+                  "ConfigFrom": None, "ConfigOnly": None, "Ingress": None}
+CONNECT_FIELDS = {"Container": None, "EndpointConfig": {"NetworkID": None}}
+VOLUME_FIELDS = {**LABELLED, "DriverOpts": None}
+
+
+def checked_fields(value, fields):
+    """Refuses a field the warden reads written in another case: Docker would read it, not the warden."""
+    if isinstance(fields, list):
+        for item in value if isinstance(value, list) else []:
+            checked_fields(item, fields[0])
+    elif fields is not None and isinstance(value, dict):
+        if ANY in fields:
+            for item in value.values():
+                checked_fields(item, fields[ANY])
+            return
+        names = {folded(name): name for name in fields}
+        for key, item in value.items():
+            name = names.get(folded(key))
+            if name is not None and key != name:
+                raise Refusal(f"the body of the request is refused: it names the field {name} {key}, which Docker would "
+                              f"read as {name}. Name it {name}.")
+            if name is not None:
+                checked_fields(item, fields[name])
+
+
+def false_value(value):
+    """Whether Docker reads this parameter as false: anything else is true."""
+    return value.strip().lower() in ("", "0", "no", "false", "none")
+
+
 class Exchange:
     """A request of a Proto, as the warden relays it: its path without the version of the API, its query,
     its body once read when the warden needs to, and how to rewrite the answer."""
@@ -899,14 +1027,24 @@ class Exchange:
         # What the warden does once Docker accepted the request, before the caller learns it.
         self.after = None
 
-    def json_body(self):
+    def json_body(self, fields):
+        """The body of the request, whose fields the warden reads are those named (see checked_fields). Docker receives
+        what the warden read, never the bytes of the caller, which it could read otherwise."""
+        if not self.body:
+            return {}
         try:
-            body = json.loads(self.body or b"{}")
-        except ValueError:
+            body = json.loads(self.body, object_pairs_hook=without_duplicates)
+        except (ValueError, RecursionError):
             raise Refusal("the body of the request is not JSON") from None
         if not isinstance(body, dict):
             raise Refusal("the body of the request is not a JSON object")
+        checked_fields(body, fields)
+        self.body = json.dumps(body).encode()
         return body
+
+    def parameter(self, name):
+        """A parameter of the query as Docker reads it: the first one of that name."""
+        return self.query.get(name, [""])[0]
 
 
 def allow(exchange, match):
@@ -915,6 +1053,11 @@ def allow(exchange, match):
 
 def check_container(exchange, match):
     exchange.scope.container(urllib.parse.unquote(match["id"]))
+
+
+def rename_container(exchange, match):
+    check_container(exchange, match)
+    exchange.scope.check_name(exchange.parameter("name"))
 
 
 def start_container(exchange, match):
@@ -984,21 +1127,25 @@ def needs_host_users(host):
 
 def create_container(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(CONTAINER_FIELDS)
     labels = body.get("Labels") or {}
     service = labels.get(SERVICE_LABEL)
-    name = exchange.query.get("name", [""])[-1] or service or "without a name"
+    name = exchange.parameter("name") or service or "without a name"
     project_refusal("container", name, labels, scope)
+    scope.check_name(exchange.parameter("name"))
     host = dict(body.get("HostConfig") or {})
     privileged = scope.privileged()
     policy = [] if privileged else [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
     # The container carries the labels of its image too, a LABEL of a Dockerfile of the Proto included.
-    route = scope.route_refusal({**scope.image_labels(body.get("Image")), **labels})
+    image = scope.image(body.get("Image"))
+    route = scope.route_refusal({**labels_of(image), **labels})
     lines = policy + ([(service or name, "labels", *route)] if route else [])
     if lines:
         raise Refusal(refused_creation("container", name, scope.proto, lines, liftable=bool(policy)), service)
     if privileged and not host.get("UsernsMode") and needs_host_users(host):
         host["UsernsMode"] = USERNS_HOST
+    keep_ports_on_loopback(host, {**((image.get("Config") or {}).get("ExposedPorts") or {}),
+                                  **(body.get("ExposedPorts") or {})})
     # The resources of the Proto (ADR 0032), a Privileged Proto included: its slice, under its ceiling of memory, and a
     # score that makes the killer of the kernel take a container of a Proto first. A higher score asked is kept.
     host["CgroupParent"] = scope.slice
@@ -1011,7 +1158,7 @@ def create_container(exchange, match):
 def create_exec(exchange, match):
     scope = exchange.scope
     container = scope.container(urllib.parse.unquote(match["id"]))
-    if exchange.json_body().get("Privileged") and not scope.privileged():
+    if exchange.json_body(EXEC_FIELDS).get("Privileged") and not scope.privileged():
         service = labels_of(container or {}).get(SERVICE_LABEL) or match["id"]
         raise Refusal(refused_creation("command", f"in {match['id']}", scope.proto, [
             (service, "exec --privileged", "gives the command root on the server", "run it without --privileged"),
@@ -1020,7 +1167,7 @@ def create_exec(exchange, match):
 
 def create_network(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(NETWORK_FIELDS)
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("network", name, labels, scope)
@@ -1046,12 +1193,16 @@ def create_network(exchange, match):
 def connect_network(exchange, match):
     scope = exchange.scope
     scope.network(urllib.parse.unquote(match["id"]))
-    scope.container(str(exchange.json_body().get("Container") or ""))
+    body = exchange.json_body(CONNECT_FIELDS)
+    scope.container(str(body.get("Container") or ""))
+    # Docker joins the network of this id rather than that of the path.
+    if identifier := (body.get("EndpointConfig") or {}).get("NetworkID"):
+        scope.network(str(identifier))
 
 
 def create_volume(exchange, match):
     scope = exchange.scope
-    body = exchange.json_body()
+    body = exchange.json_body(VOLUME_FIELDS)
     labels = body.get("Labels") or {}
     name = body.get("Name") or "without a name"
     project_refusal("volume", name, labels, scope)
@@ -1068,13 +1219,42 @@ def pull(exchange, match):
                       "Pull it from a registry instead (image: in the compose file, or docker pull).")
 
 
+def platform_image(tag, names):
+    """Whether a tag is in the repository of an image of the platform, as Docker reads its name."""
+    name = tag.removeprefix("index.docker.io/").removeprefix("docker.io/").removeprefix("library/")
+    repository = name.split("@")[0]
+    head, slash, last = repository.rpartition("/")
+    return head + slash + last.split(":")[0] in names
+
+
 def build(exchange, match):
-    mode = exchange.query.get("networkmode", [""])[-1]
-    if (mode == "host" or mode.startswith("container:")) and not exchange.scope.privileged():
-        raise Refusal(refused_creation("build", "of an image", exchange.scope.proto, [
-            ("build", "network", f"gives the build the network of the {'server' if mode == 'host' else 'container ' + mode[len('container:'):]}",
-             "remove network: from the build in the compose file, or the --network option"),
-        ]))
+    scope = exchange.scope
+    # The containers of a classic build go into the slice of the Proto (ADR 0032), a Privileged Proto included; those of
+    # BuildKit (version 2) have a place of their own.
+    if exchange.parameter("cgroupparent") not in ("", scope.slice):
+        raise Refusal(f"a build that chooses its control group is refused: it would run out of {scope.subject} and of its "
+                      "ceiling of memory. Remove --cgroup-parent.")
+    if exchange.parameter("version") != "2":
+        exchange.query = {**exchange.query, "cgroupparent": [scope.slice]}
+    if exchange.parameter("remote") not in ("", "client-session") and not scope.privileged():
+        raise Refusal("a build from an address is refused: Docker would fetch it from the server. Clone it, then build "
+                      "its folder.")
+    # For the eye: nebula runs its images by their id or digest, as the builds of BuildKit carry their tags inside.
+    for tag in exchange.query.get("t", []):
+        if platform_image(tag, scope.config["platform_images"]):
+            raise Refusal(f"a build tagged {tag} is refused: it is the name of an image of the platform. Choose another "
+                          "name.")
+    mode = exchange.parameter("networkmode")
+    # bridge is the default one of a build. Docker runs a build on a network by its name or id, as a container.
+    if scope.privileged() or mode in ("", "default", "bridge", "none"):
+        return
+    if mode == "host" or mode.startswith("container:"):
+        what = "server" if mode == "host" else "container " + mode[len("container:"):]
+        refusal = f"gives the build the network of the {what}", "remove network: from the build in the compose file, or the --network option"
+    else:
+        refusal = scope.network_reference_refusal(mode)
+    if refusal:
+        raise Refusal(refused_creation("build", "of an image", scope.proto, [("build", "network", *refusal)]))
 
 
 def delete_image(exchange, match):
@@ -1086,7 +1266,7 @@ def delete_image(exchange, match):
     if not scope.owns(image):
         raise Refusal(f"the image {name} is not of {scope.subject}: only the images docker compose built for it "
                       "are its own. docker compose down --rmi local removes them.")
-    if exchange.query.get("force", [""])[-1] in ("1", "true", "True"):
+    if not false_value(exchange.parameter("force")):
         raise Refusal(f"removing the image {name} with force is refused: it would untag it while a container of "
                       "another project uses it. Remove it without --force once its containers are removed.")
 
@@ -1102,7 +1282,8 @@ ROUTES = [(set(methods.split("|")), re.compile(path), check, needs_body) for met
     ("POST", r"/containers/create", create_container, True),
     ("GET", r"/containers/(?P<id>[^/]+)/(?:json|logs|top|stats)", check_container, False),
     ("POST", r"/containers/(?P<id>[^/]+)/(?:start|restart)", start_container, False),
-    ("POST", r"/containers/(?P<id>[^/]+)/(?:stop|kill|pause|unpause|wait|resize|attach|rename)", check_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/(?:stop|kill|pause|unpause|wait|resize|attach)", check_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/rename", rename_container, False),
     ("GET|HEAD|PUT", r"/containers/(?P<id>[^/]+)/archive", check_container, False),
     ("DELETE", r"/containers/(?P<id>[^/]+)", check_container, False),
     ("POST", r"/containers/(?P<id>[^/]+)/exec", create_exec, True),
@@ -1184,6 +1365,10 @@ class Connection(socketserver.StreamRequestHandler):
                               "compose and the usual docker commands use (ps, logs, exec, build, pull, inspect, cp, "
                               "down -v), on the containers, networks and volumes of the Proto.")
             check, needs_body, match = found
+            # Docker adds the fields of a form to the parameters of the query, where the warden does not read them.
+            if any(name.lower() == "content-type" and "form" in value.lower() for name, value in head.headers):
+                raise Refusal("a body in the format of a form is refused: send JSON (Content-Type: application/json), or "
+                              "a tar archive to a build.")
             if needs_body:
                 exchange.body = read_body(self.rfile, head)
             check(exchange, match)

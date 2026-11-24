@@ -1,6 +1,7 @@
 ---
 # Pinned on purpose: bump it by hand.
-cloudflared_image: cloudflare/cloudflared:2026.9.3
+# 2026.9.3, by its digest, which no Proto can rewrite, as it could a tag (ADR 0036): bump both by hand.
+cloudflared_image: cloudflare/cloudflared@sha256:072c067d25ccbe61d46e18f0d0723255f2bb5304f7317caa95b27031520ff92c
 cloudflared_container: cloudflared
 # The network the docker role creates for Traefik and the tunnel connector, on which the connector
 # has a fixed address: the only one the entry point of the tunnel lets in (ADR 0024).

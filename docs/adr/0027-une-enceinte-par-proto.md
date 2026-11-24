@@ -2,7 +2,7 @@
 
 Jusqu'ici, la session Claude de chaque Proto tournait sous `dev`, directement sur le serveur : elle lisait et modifiait tous les Protos, lisait tous les secrets de `dev` et pilotait Docker sans limite, donc devenait root (ADR 0003). Le danger est l'injection de prompt : une page, une issue ou un README piégé lu en travaillant sur un Proto peut pousser Claude à agir sur les autres.
 
-**La session Claude d'un Proto tourne dans son enceinte** : un conteneur durci, lancé par `claude-rc@<proto>` (même nom Remote Control, même redémarrage automatique) au travers de `nebula session run <proto>`, à partir de l'image d'enceinte que le rôle `enclosure` construit (git, gh, Node LTS, bibliothèques de Chromium pour Playwright, clients Docker et Docker Compose, code-server). L'image est épinglée : sa base par son empreinte, code-server par sa version et sa somme de contrôle, et son tag est l'empreinte de son Dockerfile, reconstruite seulement quand il change ; les sessions redémarrent alors sur la nouvelle.
+**La session Claude d'un Proto tourne dans son enceinte** : un conteneur durci, lancé par `claude-rc@<proto>` (même nom Remote Control, même redémarrage automatique) au travers de `nebula session run <proto>`, à partir de l'image d'enceinte que le rôle `enclosure` construit (git, gh, Node LTS, bibliothèques de Chromium pour Playwright, clients Docker et Docker Compose, code-server). L'image est épinglée : sa base par son empreinte, code-server par sa version et sa somme de contrôle, et lancée par son identifiant (ADR 0036), son tag est l'empreinte de son Dockerfile, reconstruite seulement quand il change ; les sessions redémarrent alors sur la nouvelle.
 
 L'enceinte :
 
