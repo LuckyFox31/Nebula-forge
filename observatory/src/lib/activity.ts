@@ -1,4 +1,4 @@
-import { type ActionTarget, type ActivityAction, isChartAction, isCodeServerAction, isConfigAction, isEnvAction, isInstallAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
+import { type ActionTarget, type ActivityAction, isChartAction, isCodeServerAction, isConfigAction, isConnectionAction, isEnvAction, isInstallAction, isMcpAction, isPluginAction, isPrivilegedAction, isPulsarsSwitch, type PrivilegedAction, isSkillUpdate, NURSERY, sessionAction } from "../../shared/activity";
 import { i18n } from "@/i18n";
 
 // What an action says, in the language of the interface: "Restart web of shop" as Activity lists it,
@@ -42,6 +42,7 @@ type Verb =
   | "declare"
   | "save"
   | "rename"
+  | "connect" | "disconnect" | "forget" | "reconnect"
   | "docker"
   | "nebula";
 
@@ -109,6 +110,11 @@ const VERBS: Record<ActivityAction, Verb> = {
   "chart-write": "save",
   "chart-rename": "rename",
   "chart-remove": "remove",
+  "connection-start": "start",
+  "connection-complete": "connect",
+  "connection-disconnect": "disconnect",
+  "connection-forget": "forget",
+  "connection-reconnect": "reconnect",
   docker: "docker",
   nebula: "nebula",
   "install-clone": "install",
@@ -150,7 +156,11 @@ const t = (key: string, values: Record<string, unknown> = {}, plural?: number) =
  * tdd@mattpocock", "the plugin tdd@mattpocock of shop", "the variable API_KEY of shop", "the Blueprint of shop", "the variable API_KEY in the Blueprint of shop", "the variables of the .env in the Blueprint of shop", "the Chart architecture of shop", "the Chart flow of shop to architecture", "a Privileged Proto for shop", "the request of shop for a Privileged Proto", "a Privileged
  * Proto to shop", "the Privileged Proto shop".
  */
-export function actionSubject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed }: ActionTarget): string {
+export function actionSubject({ action, proto, service, volumes = [], pulsar, guest, protos = [], skills = [], source, mcp, plugin, marketplace, variable, chart, renamed, account }: ActionTarget): string {
+  if (isConnectionAction(action)) {
+    if (account === undefined) return t("activity.subjects.githubReturn");
+    return t(action === "connection-start" ? "activity.subjects.githubStart" : "activity.subjects.githubAccount", { account });
+  }
   if (action === "chart-rename") return t("activity.subjects.chartRenamed", { chart, proto, renamed });
   if (isChartAction(action)) return t("activity.subjects.chart", { chart, proto });
   if (isEnvAction(action)) return t("activity.subjects.variable", { variable, proto });

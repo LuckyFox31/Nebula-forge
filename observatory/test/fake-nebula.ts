@@ -10,7 +10,8 @@ import type { ProtoBlueprint } from "../shared/blueprint.ts";
 import type { Chart, ChartList, ChartSummary } from "../shared/charts.ts";
 import type { PluginConfig } from "../shared/plugins.ts";
 import type { InstalledSkill, SkillSource } from "../shared/skills.ts";
-import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type SelectionCheck } from "../shared/repositories.ts";
+import type { ConnectionStart, CreatedProto, DisconnectedAccount, Disconnection, GithubConnection } from "../shared/github.ts";
+import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, type RepositoryAccount, type SelectionCheck } from "../shared/repositories.ts";
 
 // The nebula CLI is replaced by a fake one, first in the PATH: it logs its arguments, waits the
 // seconds of FAKE_NEBULA_DELAY if any, then fails with the message of FAKE_NEBULA_FAILS like the
@@ -32,7 +33,11 @@ import { INSTALL_STEPS, type InstallPlan, type InstallResult, type Repository, t
 // JSON of FAKE_NEBULA_BLUEPRINT for proto blueprint show; writes its input in FAKE_NEBULA_BLUEPRINT_WRITTEN for proto
 // blueprint declare --mode=default; prints the JSON of FAKE_NEBULA_CHARTS for chart list, that of FAKE_NEBULA_CHART for chart
 // show, then fails with the exit status 8 and the message of FAKE_NEBULA_CHART_UNREADABLE when it is set, as for an
-// unreadable Chart; writes its input in FAKE_NEBULA_CHART_WRITTEN for chart write; a line for any other command.
+// unreadable Chart; writes its input in FAKE_NEBULA_CHART_WRITTEN for chart write; prints the JSON of
+// FAKE_NEBULA_CREATED for proto create --json, that of FAKE_NEBULA_CONNECTIONS for github connection list and refresh, that of FAKE_NEBULA_CONNECTION_START for github
+// connection start; writes its input in FAKE_NEBULA_CONNECTION_CODE for github connection complete, then prints the JSON
+// of FAKE_NEBULA_CONNECTION, as github connection reconnect --key does, and disconnect without an input; without --key,
+// reconnect prints what a start does; a line for any other command.
 // For proto logs, it writes its process ID in FAKE_NEBULA_LOGS_PID, then becomes a tail of the
 // lines of FAKE_NEBULA_LOGS that follows those added after (checked every 50 ms rather than every
 // second), like the real one becomes docker compose logs; or only prints them when
@@ -128,6 +133,26 @@ elif [ "$1 $2" = "config show" ]; then
 elif [ "$1 $2" = "config write" ]; then
   cat > "$FAKE_NEBULA_CONFIG_WRITTEN"
   echo "Wrote"
+elif [ "$1 $2 $3" = "proto create --json" ]; then
+  cat "$FAKE_NEBULA_CREATED"
+elif [ "$1 $2 $3" = "github connection list" ] || [ "$1 $2 $3" = "github connection refresh" ]; then
+  cat "$FAKE_NEBULA_CONNECTIONS"
+elif [ "$1 $2 $3" = "github connection start" ]; then
+  cat "$FAKE_NEBULA_CONNECTION_START"
+elif [ "$1 $2 $3" = "github connection complete" ]; then
+  cat > "$FAKE_NEBULA_CONNECTION_CODE"
+  cat "$FAKE_NEBULA_CONNECTION"
+elif [ "$1 $2 $3" = "github connection disconnect" ]; then
+  if [ -s "$FAKE_NEBULA_DISCONNECT_FAILS" ]; then
+    echo "nebula: error: $(tail -n +2 "$FAKE_NEBULA_DISCONNECT_FAILS")" >&2
+    exit "$(head -n 1 "$FAKE_NEBULA_DISCONNECT_FAILS")"
+  fi
+  cat "$FAKE_NEBULA_CONNECTION"
+elif [ "$1 $2 $3" = "github connection reconnect" ]; then
+  case "$*" in
+    *--key*) cat > "$FAKE_NEBULA_CONNECTION_CODE"; cat "$FAKE_NEBULA_CONNECTION" ;;
+    *) cat "$FAKE_NEBULA_CONNECTION_START" ;;
+  esac
 elif [ "$1 $2" = "guests write" ]; then
   mkdir -p "$(dirname "$FAKE_NEBULA_GUESTS")"
   cat > "$FAKE_NEBULA_GUESTS"
@@ -336,6 +361,71 @@ export function protoEnv(fields: Partial<ProtoEnv> = {}): ProtoEnv {
   };
 }
 
+/** A GitHub connection, as nebula github connection list --json gives it: acme, its App not installed yet. */
+export function connection(fields: Partial<GithubConnection> = {}): GithubConnection {
+  return {
+    id: "3f2a9c1d0e8b",
+    account: "acme",
+    account_id: 41,
+    kind: "organization",
+    managed: false,
+    state: "pending-install",
+    level: "contribute",
+    create_repositories: false,
+    creation_refusal: null,
+    app: { id: 777, slug: "nebula-acme-1a2b3c" },
+    permissions: null,
+    repository_selection: null,
+    connected_at: "2026-11-23T12:00:01Z",
+    read_at: null,
+    error: null,
+    protos: [],
+    install_url: "https://github.com/apps/nebula-acme-1a2b3c/installations/new",
+    manage_url: null,
+    settings_url: "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c",
+    permissions_url: "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c/permissions",
+    delete_url: "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c/advanced",
+    ...fields,
+  };
+}
+
+/** The connection of the organization of the Protos, managed by Ansible. */
+export function organizationConnection(): GithubConnection {
+  return connection({ id: "organization", account: "my-protos", account_id: 40, managed: true, state: "active", level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, settings_url: null, permissions_url: null, delete_url: null });
+}
+
+/** An account disconnected, as nebula github connection list --json gives it. */
+export function disconnectedAccount(fields: Partial<DisconnectedAccount> = {}): DisconnectedAccount {
+  return {
+    id: "5d4c3b2a1908",
+    account: "globex",
+    account_id: 45,
+    kind: "organization",
+    level: "contribute",
+    create_repositories: false,
+    app: { id: 778, slug: "nebula-globex-1a2b3c" },
+    disconnected_at: "2026-11-23T12:00:01Z",
+    uninstalled: true,
+    protos: ["shop"],
+    settings_url: "https://github.com/organizations/globex/settings/apps/nebula-globex-1a2b3c",
+    delete_url: "https://github.com/organizations/globex/settings/apps/nebula-globex-1a2b3c/advanced",
+    ...fields,
+  };
+}
+
+/** What nebula github connection start --json prints for acme. */
+export function connectionStart(fields: Partial<ConnectionStart> = {}): ConnectionStart {
+  return {
+    id: "3f2a9c1d0e8b",
+    account: "acme",
+    kind: "organization",
+    action: "https://github.com/organizations/acme/settings/apps/new",
+    manifest: { name: "nebula-acme-1a2b3c", public: false, url: 'https://nebula.example.com/?a=1&b="<2>"' },
+    expires_at: "2026-11-23T13:00:01Z",
+    ...fields,
+  };
+}
+
 /** The content of a Chart: one rectangle. */
 export const CHART_CONTENT = `${JSON.stringify({ type: "excalidraw", version: 2, source: "nebula", elements: [{ id: "box", type: "rectangle" }], appState: {}, files: {} }, null, 2)}\n`;
 
@@ -418,7 +508,10 @@ export function skillSource(fields: Partial<SkillSource> = {}): SkillSource {
 /** A repository of the organization, as nebula proto repositories --json lists it: installable by default. */
 export function repository(fields: Partial<Repository> = {}): Repository {
   return {
+    id: 1296269,
     name: "notes",
+    account: "my-protos",
+    connection: "organization",
     url: "https://github.com/my-protos/notes",
     description: "Notes",
     private: true,
@@ -426,6 +519,7 @@ export function repository(fields: Partial<Repository> = {}): Repository {
     default_branch: "main",
     status: "installable",
     reason: null,
+    proto: null,
     install: null,
     ...fields,
   };
@@ -435,7 +529,10 @@ export function repository(fields: Partial<Repository> = {}): Repository {
 export function installPlan(fields: Partial<InstallPlan> = {}): InstallPlan {
   return {
     proto: "notes",
+    proto_error: null,
+    proto_choice: false,
     repository: "my-protos/notes",
+    account: "my-protos",
     url: "https://github.com/my-protos/notes",
     default_branch: "main",
     commit: "3f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49",
@@ -545,6 +642,12 @@ export function installFakeNebula(directory: string) {
     chart: join(directory, "chart.json"),
     chartUnreadable: join(directory, "chart-unreadable"),
     chartWritten: join(directory, "chart-written"),
+    connections: join(directory, "connections.json"),
+    created: join(directory, "created.json"),
+    connectionStart: join(directory, "connection-start.json"),
+    connection: join(directory, "connection.json"),
+    connectionCode: join(directory, "connection-code"),
+    disconnectFails: join(directory, "disconnect-fails"),
     fails: join(directory, "fails"),
     failsStatus: join(directory, "fails-status"),
     rawFails: join(directory, "raw-fails"),
@@ -588,6 +691,12 @@ export function installFakeNebula(directory: string) {
   process.env.FAKE_NEBULA_CHART = files.chart;
   process.env.FAKE_NEBULA_CHART_UNREADABLE = files.chartUnreadable;
   process.env.FAKE_NEBULA_CHART_WRITTEN = files.chartWritten;
+  process.env.FAKE_NEBULA_CREATED = files.created;
+  process.env.FAKE_NEBULA_CONNECTIONS = files.connections;
+  process.env.FAKE_NEBULA_CONNECTION_START = files.connectionStart;
+  process.env.FAKE_NEBULA_CONNECTION = files.connection;
+  process.env.FAKE_NEBULA_CONNECTION_CODE = files.connectionCode;
+  process.env.FAKE_NEBULA_DISCONNECT_FAILS = files.disconnectFails;
   process.env.FAKE_NEBULA_FAILS = files.fails;
   process.env.FAKE_NEBULA_FAILS_STATUS = files.failsStatus;
   process.env.FAKE_NEBULA_RAW_FAILS = files.rawFails;
@@ -692,8 +801,8 @@ export function installFakeNebula(directory: string) {
       }
     },
     /** What proto repositories --json prints. */
-    setRepositories(repositories: Repository[]) {
-      writeFileSync(files.repositories, JSON.stringify({ organization: "my-protos", repositories }));
+    setRepositories(repositories: Repository[], connections: RepositoryAccount[] = []) {
+      writeFileSync(files.repositories, JSON.stringify({ organization: "my-protos", connections, repositories }));
     },
     /** What proto install --plan --json prints. */
     setPlan(plan: InstallPlan) {
@@ -748,6 +857,34 @@ export function installFakeNebula(directory: string) {
     setChart(shown: Chart | (Omit<ChartSummary, "status"> & { status: "unreadable" }), unreadable = "") {
       writeFileSync(files.chart, JSON.stringify(shown));
       writeFileSync(files.chartUnreadable, unreadable);
+    },
+    /** What proto create --json prints. */
+    setCreated(created: CreatedProto) {
+      writeFileSync(files.created, JSON.stringify(created));
+    },
+    /** What github connection list and refresh print. */
+    setConnections(connections: GithubConnection[], disconnected?: DisconnectedAccount[]) {
+      writeFileSync(files.connections, JSON.stringify({ connections, disconnected }));
+    },
+    /** What github connection start prints. */
+    setConnectionStart(start: ConnectionStart) {
+      writeFileSync(files.connectionStart, JSON.stringify(start));
+    },
+    /** What github connection complete, disconnect and reconnect --key print. */
+    setConnection(done: GithubConnection | Disconnection) {
+      writeFileSync(files.connection, JSON.stringify(done));
+    },
+    /** What github connection disconnect, alone, fails with, and its exit status; "" for a success. */
+    setDisconnectFailure(message: string, status: number) {
+      writeFileSync(files.disconnectFails, message === "" ? "" : `${status}\n${message}\n`);
+    },
+    /** What the last github connection complete, or reconnect --key, read on its input; null before any. */
+    connectionCode(): string | null {
+      try {
+        return readFileSync(files.connectionCode, "utf8");
+      } catch {
+        return null;
+      }
     },
     /** What the last chart write read on its input; null before any. */
     chartWritten(): string | null {
@@ -805,10 +942,13 @@ export function installFakeNebula(directory: string) {
   fake.setEnv(protoEnv());
   fake.setEnvValue("DATABASE_URL", "postgres://app@db/app");
   fake.setRepositories([repository()]);
+  fake.setConnections([organizationConnection()]);
+  fake.setConnectionStart(connectionStart());
+  fake.setConnection(connection());
   fake.setPlan(installPlan());
   fake.setInstall(installResult());
   fake.setProgress(null);
-  fake.setCheck({ proto: "notes", previews: [], memory_max_error: null });
+  fake.setCheck({ proto: "notes", proto_error: null, previews: [], memory_max_error: null });
   fake.setBlueprint(protoBlueprint());
   fake.setCharts(chartList());
   fake.setChart(chart());

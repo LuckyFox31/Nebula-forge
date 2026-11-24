@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { LoaderCircle, Plus } from "@lucide/vue";
+import { ExternalLink, LoaderCircle, Plus, TriangleAlert } from "@lucide/vue";
+import { MonoLabel } from "@/components/equinox";
 import ActionStatus from "@/components/ActionStatus.vue";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,9 +17,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useActionsStore } from "@/stores/actions";
+import { useGithubStore } from "@/stores/github";
 
 // Creates a Proto as nebula proto create does: its repository, its folder and its Claude session. The
 // CLI alone judges the name: its refusal (invalid, reserved or taken) shows as is, in the dialog.
+// With other accounts connected (ADR 0035), the organization of its repository is chosen, that of the Protos by default;
+// an account where none can be created says why. When the access to the new repository is missing, the dialog says where
+// to grant it.
 // compactOnPhone: on a phone, the trigger is a filled icon button of 44 px, at the head of every page.
 withDefaults(defineProps<{ variant?: "default" | "outline"; size?: "default" | "sm"; compactOnPhone?: boolean }>(), {
   variant: "default",
@@ -27,6 +32,8 @@ withDefaults(defineProps<{ variant?: "default" | "outline"; size?: "default" | "
 });
 const { t } = useI18n();
 const actions = useActionsStore();
+const github = useGithubStore();
+const id = useId();
 const open = ref(false);
 const name = ref("");
 const created = ref<string | null>(null);
@@ -34,16 +41,35 @@ const state = computed(() => {
   const last = created.value === null ? undefined : actions.states[created.value];
   return last?.target.action === "create" ? last : undefined;
 });
+/** The accounts to choose from; none to choose while the organization of the Protos is the only one, or not known. */
+const accounts = computed(() => ((github.connections?.length ?? 0) > 1 ? github.connections! : []));
+/** The id of the connection chosen; null for the organization of the Protos. */
+const chosen = ref<string | null>(null);
+const account = computed(() => accounts.value.find((each) => each.id === chosen.value && each.creation_refusal === null) ?? null);
+/** The Proto just created without its access to its repository, and where to grant it. */
+const outOfReach = ref<{ proto: string; warning: string; url: string | null } | null>(null);
+
+watch(open, (now) => {
+  if (now) {
+    chosen.value = null;
+    outOfReach.value = null;
+    github.load();
+  }
+});
+
 const busy = computed(() => state.value?.status === "running");
 
 async function create() {
   const proto = name.value.trim();
   if (!proto || busy.value) return;
   created.value = proto;
-  if (await actions.run(proto, "create", null, { name: proto })) {
+  const into = account.value;
+  if (await actions.run(proto, "create", null, { name: proto, ...(into ? { account: into.account } : {}) })) {
+    const warning = actions.states[proto]?.warning ?? null;
     name.value = "";
     created.value = null;
-    open.value = false;
+    if (warning && open.value) outOfReach.value = { proto, warning, url: into?.manage_url ?? into?.install_url ?? null };
+    else open.value = false;
   }
 }
 </script>
@@ -56,8 +82,27 @@ async function create() {
         <span :class="{ 'max-md:sr-only': compactOnPhone }">{{ t("newProto.open") }}</span>
       </Button>
     </DialogTrigger>
-    <DialogContent class="sm:max-w-md">
-      <form class="grid gap-4" @submit.prevent="create">
+    <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+      <div v-if="outOfReach" class="grid min-w-0 gap-4">
+        <DialogHeader>
+          <DialogTitle class="px-6 wrap-anywhere sm:pl-0">{{ t("newProto.outOfReach", { proto: outOfReach.proto }) }}</DialogTitle>
+          <DialogDescription>{{ t("newProto.outOfReachHint") }}</DialogDescription>
+        </DialogHeader>
+        <p class="m-0 flex items-start gap-2.5 rounded-xl bg-warn-soft px-3.5 py-3 text-[13px] leading-normal text-ink" role="status">
+          <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+          <span class="min-w-0 break-words">{{ outOfReach.warning }}</span>
+        </p>
+        <DialogFooter>
+          <Button type="button" variant="ghost" @click="open = false">{{ t("newProto.close") }}</Button>
+          <Button v-if="outOfReach.url" as-child>
+            <a :href="outOfReach.url" target="_blank" rel="noopener noreferrer">
+              {{ t("newProto.grant") }}
+              <ExternalLink aria-hidden="true" />
+            </a>
+          </Button>
+        </DialogFooter>
+      </div>
+      <form v-else class="grid min-w-0 gap-4" @submit.prevent="create">
         <DialogHeader>
           <DialogTitle>{{ t("newProto.title") }}</DialogTitle>
           <DialogDescription>{{ t("newProto.description") }}</DialogDescription>
@@ -67,6 +112,32 @@ async function create() {
           <Input id="new-proto-name" v-model="name" autocapitalize="none" autocomplete="off" spellcheck="false" required />
           <p class="text-sm text-muted-foreground">{{ t("newProto.hint") }}</p>
         </div>
+        <fieldset v-if="accounts.length" class="m-0 grid min-w-0 gap-1 border-0 p-0">
+          <legend class="mb-1 p-0"><MonoLabel>{{ t("newProto.account") }}</MonoLabel></legend>
+          <label
+            v-for="each in accounts"
+            :key="each.id"
+            :for="`${id}-${each.id}`"
+            class="flex min-h-11 items-start gap-3 rounded-lg px-1 py-2"
+            :class="each.creation_refusal ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-raise-2'"
+          >
+            <input
+              :id="`${id}-${each.id}`"
+              type="radio"
+              :name="`${id}-account`"
+              :value="each.id"
+              :checked="each.managed ? account === null : account?.id === each.id"
+              :disabled="busy || each.creation_refusal !== null"
+              class="mt-1 size-4 shrink-0 accent-highlight"
+              @change="chosen = each.managed ? null : each.id"
+            />
+            <span class="flex min-w-0 flex-col">
+              <span class="text-sm font-medium break-all" :class="{ 'text-faint': each.creation_refusal }">{{ each.account }}</span>
+              <span v-if="each.managed" class="text-[13px] leading-snug text-mute">{{ t("newProto.defaultAccount") }}</span>
+              <span v-else-if="each.creation_refusal" class="text-[13px] leading-snug text-mute">{{ t(`newProto.refusals.${each.creation_refusal}`) }}</span>
+            </span>
+          </label>
+        </fieldset>
         <ActionStatus v-if="state && state.status === 'failed'" :state="state" />
         <DialogFooter>
           <Button type="button" variant="ghost" @click="open = false">{{ t("newProto.cancel") }}</Button>

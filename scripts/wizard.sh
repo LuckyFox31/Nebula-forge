@@ -255,6 +255,17 @@ ask_setting() {
   printf '  %s✓ wrote%s %s → %s\n' "$GREEN" "$RESET" "$key" "$MAIN"
 }
 
+# keep_origin KEY FOLDER: writes the repository on GitHub a folder has as its origin, unless KEY is set.
+keep_origin() {
+  local current origin
+  current=$(inventory get "$MAIN" "$1")
+  placeholder "$current" || return 0
+  origin=$(git -C "$2" remote get-url origin 2>/dev/null) || return 0
+  if [[ "$origin" =~ github\.com[:/]([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$ ]]; then
+    inventory set "$MAIN" "$1" "${BASH_REMATCH[1]%.git}"
+  fi
+}
+
 # run_part SCRIPT: runs one of the wizards of a service, which keeps what is already done.
 run_part() {
   local script="$1"
@@ -391,7 +402,7 @@ fi
 pause "Press Enter to continue"
 
 # ── Identity ─────────────────────────────────────────────────────────────
-stage "Your domain and your email"
+stage "Your domain, your email and your repositories"
 say "Your ${BOLD}domain${RESET} must use Cloudflare as DNS: add it to your Cloudflare account first if"
 say "it is not there yet (opening the dashboard). Previews are served on <name>.<domain>."
 open_url "https://dash.cloudflare.com/"
@@ -401,6 +412,14 @@ say ""
 say "Your ${BOLD}email${RESET} is the only identity Cloudflare Access lets in: every Preview sends a"
 say "code to it."
 ask_setting nebula_email "Email:" '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' "(you@example.org)"
+say ""
+say "The ${BOLD}repositories of Nebula itself${RESET}, nebula-forge and your configuration repository: the server"
+say "refuses to install them as Protos, whatever the accounts of GitHub you connect later."
+keep_origin nebula_forge_repository "$FORGE"
+keep_origin nebula_config_repository "$CONFIG"
+ask_setting nebula_forge_repository "nebula-forge (account/repository):" '^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$' "(you/nebula-forge)"
+note "Not pushed yet: give the name it will have."
+ask_setting nebula_config_repository "Configuration repository:" '^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$' "(you/nebula-config)"
 DOMAIN=$(inventory get "$MAIN" nebula_domain)
 EMAIL=$(inventory get "$MAIN" nebula_email)
 pause "Press Enter to continue"

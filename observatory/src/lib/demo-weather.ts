@@ -103,10 +103,10 @@ export function demoWeather(snapshot: SkySnapshot, state: SkyState): SkySnapshot
   const { now } = snapshot;
   const sample = snapshot.sample && quietSample(snapshot.sample, now);
   const protos = snapshot.protos ?? [];
-  const calmProtos = protos.map(healed).map((proto) => ({ ...proto, privileged_request: null }));
+  const calmProtos = protos.map(healed).map((proto) => ({ ...proto, privileged_request: null, github_access: null }));
   const guests = (snapshot.guests ?? []).filter((guest) => !hasLostAccess(guest, now));
   // Nothing in the Inbox, nothing broken, nothing full: the calm of a clear sky.
-  const clear: SkySnapshot = { ...snapshot, sample, protos: calmProtos, pulsars: passing(snapshot.pulsars), guests };
+  const clear: SkySnapshot = { ...snapshot, sample, protos: calmProtos, pulsars: passing(snapshot.pulsars), guests, connections: [], disconnected: [] };
   const withSample = (change: (sample: Sample) => Sample): SkySnapshot => ({ ...snapshot, sample: sample && change(sample) });
 
   switch (state) {

@@ -40,9 +40,9 @@ export const router = createRouter({
     { path: "/protos/:name/code-server", name: "code-server", component: () => import("@/pages/CodeServerPage.vue"), meta: { fullscreen: true } },
     // A Chart, full screen, out of the frame of the Observatory: its editor, React and Excalidraw, loads with it (ADR 0034).
     { path: "/protos/:name/charts/:chart", name: "chart", component: () => import("@/pages/ChartPage.vue"), meta: { fullscreen: true } },
-    // The repositories of the organization, and the review screen of one: never :name, the parameter of a Proto.
+    // The repositories of every account, and the review screen of one: never :name, the parameter of a Proto.
     { path: "/repositories", name: "repositories", component: () => import("@/pages/RepositoriesPage.vue") },
-    { path: "/repositories/:repository", name: "repositories-review", component: () => import("@/pages/RepositoryReviewPage.vue") },
+    { path: "/repositories/:account/:repository", name: "repositories-review", component: () => import("@/pages/RepositoryReviewPage.vue") },
     { path: "/guests", name: "guests", component: () => import("@/pages/GuestsPage.vue") },
     {
       path: "/configurations",
@@ -59,6 +59,9 @@ export const router = createRouter({
     { path: "/activity", name: "activity", component: () => import("@/pages/ActivityPage.vue") },
     // The account of the owner: their email, the language and the theme of the Device, and signing out.
     { path: "/account", name: "account", component: () => import("@/pages/AccountPage.vue") },
+    // Where GitHub comes back to when an account is connected (ADR 0035), its code out of the address already.
+    { path: "/account/github/return", name: "account-github-return", component: () => import("@/pages/GithubReturnPage.vue") },
+    { path: "/account/github/installed", name: "account-github-installed", component: () => import("@/pages/GithubReturnPage.vue") },
     { path: "/login", name: "login", component: () => import("@/pages/LoginPage.vue"), meta: { public: true } },
     { path: "/:path(.*)*", redirect: "/" },
   ],

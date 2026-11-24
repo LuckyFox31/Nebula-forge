@@ -9,6 +9,7 @@ import type { DemoConfigs } from "./claude-config.ts";
 import type { DemoMcp, DemoTokens } from "./mcp.ts";
 import type { DemoPlugins } from "./plugins.ts";
 import type { DemoEnvs } from "./env.ts";
+import type { ConnectionKind, ConnectionLevel, DisconnectedAccount, GithubConnection } from "../shared/github.ts";
 import type { InstallResult } from "../shared/repositories.ts";
 import type { DemoRepository } from "./repositories.ts";
 import type { DemoBlueprints } from "./blueprint.ts";
@@ -64,6 +65,10 @@ export interface DemoState {
   blueprints?: DemoBlueprints;
   /** The Charts of each Proto that has some, as nebula chart shows them; absent from a state of before. */
   charts?: DemoCharts;
+  /** The GitHub connections, as nebula github connection lists them, and those started; absent from a state of before. */
+  connections?: GithubConnection[];
+  disconnected?: DisconnectedAccount[];
+  connectionStarts?: Record<string, { account: string; kind: ConnectionKind; level: ConnectionLevel; createRepositories: boolean; again?: string }>;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import InboxEmpty from "@/components/inbox/InboxEmpty.vue";
 import InboxList from "@/components/inbox/InboxList.vue";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useGithubStore } from "@/stores/github";
 import { useSkyStore } from "@/stores/sky";
 
 // The Inbox (CONTEXT.md): everything that waits on a decision or an action of the owner, the most
@@ -12,6 +13,7 @@ import { useSkyStore } from "@/stores/sky";
 // and the excerpt on the overview (stores/sky.ts).
 const { t } = useI18n();
 const sky = useSkyStore();
+const github = useGithubStore();
 const count = computed(() => sky.inbox.length);
 </script>
 
@@ -25,6 +27,8 @@ const count = computed(() => sky.inbox.length);
     </header>
 
     <p v-if="sky.pulsarsError" class="text-sm text-bad" role="alert">{{ t("inbox.pulsarsError", { error: sky.pulsarsError }) }}</p>
+
+    <p v-if="github.error" class="m-0 text-sm wrap-anywhere text-bad" role="alert">{{ t("inbox.githubError", { error: github.error }) }}</p>
 
     <div v-if="!sky.ready && count === 0" class="grid gap-3" :aria-label="t('inbox.loading')" role="status">
       <Skeleton v-for="row in 3" :key="row" class="h-14 w-full" />

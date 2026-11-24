@@ -22,7 +22,7 @@ const PROTO_ROUTES = new Set(["proto", "logs", "pulsar", "code-server", "chart"]
  */
 export function sectionOf(routeName: string | symbol | null | undefined): NavRoute | null {
   if (typeof routeName !== "string") return null;
-  if (routeName === "account") return "account";
+  if (routeName === "account" || routeName.startsWith("account-")) return "account";
   if (PROTO_ROUTES.has(routeName) || routeName.startsWith("proto-")) return "protos";
   return SECTION_ROUTES.find((section) => routeName === section || routeName.startsWith(`${section}-`)) ?? null;
 }

@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import { LogOut, MonitorSmartphone } from "@lucide/vue";
 import { MonoLabel, SectionHeader } from "@/components/equinox";
+import ConnectionsSection from "@/components/github/ConnectionsSection.vue";
 import ThemeSegments from "@/components/shell/ThemeSegments.vue";
 import {
   AlertDialog,
@@ -24,9 +25,9 @@ import { useAccountStore } from "@/stores/account";
 import { useSessionStore } from "@/stores/session";
 
 // The page Account (spec #195): the email of the owner, the only data of an account; the language and the
-// theme of this Device, kept on it; and signing out this Device, or every Device after a confirmation, a
-// lost phone being signed out. The password of the Observatory is changed by the wizard, never here
-// (ADR 0017).
+// theme of this Device, kept on it; the GitHub connections (ADR 0035); and signing out this Device, or
+// every Device after a confirmation, a lost phone being signed out. The password of the Observatory is
+// changed by the wizard, never here (ADR 0017).
 const { t, locale } = useI18n();
 const account = useAccountStore();
 const session = useSessionStore();
@@ -95,8 +96,10 @@ async function logout(everywhere: boolean) {
       </div>
     </section>
 
+    <ConnectionsSection :index="2" />
+
     <section class="flex flex-col gap-5" aria-labelledby="account-sign-out">
-      <SectionHeader id="account-sign-out" :index="2" :title="t('account.signOut')" />
+      <SectionHeader id="account-sign-out" :index="3" :title="t('account.signOut')" />
       <p class="-mt-2 text-sm text-mute">{{ t("accountPage.signOutHint") }}</p>
       <div class="flex flex-col gap-2.5 sm:flex-row">
         <Button variant="outline" size="lg" :disabled="pending" @click="logout(false)">

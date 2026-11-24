@@ -45,6 +45,8 @@ export interface ActionState {
   modified: boolean;
   /** Whether the failure is the refusal of a file of the configuration changed since it was read. */
   changed: boolean;
+  /** What a success leaves to do, in the words of the CLI (the access to the repository of a new Proto); null without any. */
+  warning: string | null;
 }
 
 // The actions on the Protos, one at a time per Proto: kept here, and not in a page, so that the
@@ -160,9 +162,12 @@ export const useActionsStore = defineStore("actions", () => {
     if (running(actionKey(target))) return false;
     set(target, "running", actionPending(target));
     try {
-      await api(actionPath(target), { method: "POST", body });
+      const answer = await api<{ warning?: string | null } | undefined>(actionPath(target), { method: "POST", body });
+      const warning = answer?.warning ?? null;
       set(target, "succeeded", actionDone(target));
-      toast.success(actionDone(target));
+      states.value[actionKey(target)]!.warning = warning;
+      if (warning) toast.warning(actionDone(target), { description: warning });
+      else toast.success(actionDone(target));
       return true;
     } catch (error) {
       const refusal = error instanceof ApiError ? error : null;
@@ -173,7 +178,7 @@ export const useActionsStore = defineStore("actions", () => {
   }
 
   function set(target: ActionTarget, status: ActionState["status"], message: string, field: string | null = null, modified = false, changed = false) {
-    states.value[actionKey(target)] = { target, status, message, field, modified, changed };
+    states.value[actionKey(target)] = { target, status, message, field, modified, changed, warning: null };
     if ((LIFECYCLE_ACTIONS as readonly string[]).includes(target.action)) lifecycle.value = states.value[actionKey(target)]!;
   }
 

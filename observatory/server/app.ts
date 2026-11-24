@@ -17,6 +17,7 @@ import {
   actionKey,
   CODE_SERVER_ACTIONS,
   DOCKER_DISK,
+  GITHUB_CONNECTIONS,
   GLOBAL_CONFIG,
   GLOBAL_SKILLS,
   OBSERVATORY_ORIGIN_OPTION,
@@ -40,7 +41,9 @@ import { type Chart, CHART_NAME, CHART_TOO_LARGE_STATUS, CHART_UNREADABLE_STATUS
 import { BLUEPRINT_DESCRIPTION_MAX, BLUEPRINT_ENV_MODES, type ProtoBlueprint } from "../shared/blueprint.ts";
 import { marketplaceLabel, PLUGIN_VERBS, type PluginConfig, type PluginVerb } from "../shared/plugins.ts";
 import { type GuestsView, normalizeEmail } from "../shared/guests.ts";
-import { INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
+import { CONNECT_PAGE, CONNECTION_KINDS, CONNECTION_LEVELS, type ConnectionStart, type CreatedProto, type Disconnection, type GithubConnection, type GithubConnections, NOT_UNINSTALLED_STATUS, RETURN_VALUE } from "../shared/github.ts";
+import { connectPage, connectPolicy } from "./github.ts";
+import { FULL_NAME, INSTALL_INCOMPLETE_STATUS, INSTALL_STEPS, type InstallPlan, type InstallResult, type RepositoryList, type SelectionCheck } from "../shared/repositories.ts";
 import { type ActivityPageQuery, type ActivityStore, parseCursor } from "./activity.ts";
 import {
   checkEmail,
@@ -72,6 +75,13 @@ import { sameToken, SESSION_LIFETIME_MS, type Session, type Store } from "./stor
 const SESSION_COOKIE = "__Host-observatory_session";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+/** How long a GitHub connection waits for GitHub to come back, as its code (ADR 0035). */
+const GITHUB_START_MS = 60 * 60 * 1000;
+/** How long a private key its owner pastes may be: one of GitHub has less than 2000 characters. */
+const MAX_KEY_LENGTH = 10_000;
+const WRONG_REPOSITORY = "Give the repository as <account>/<repository>.";
+/** How old the state of the GitHub connections may be before a list of them has it read again on GitHub. */
+const GITHUB_REFRESH_MS = 5 * 60 * 1000;
 const CHART_NAME_ERROR = "Give the name of a Chart: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit.";
 
 export interface AppOptions {
@@ -107,7 +117,27 @@ export interface AppOptions {
   guests?: GuestsOptions;
   /** Reads the disk of the server, before and after a clean of Docker: the root filesystem by default, as the metrics. */
   disk?: () => Promise<DiskUse>;
+  /** GitHub, the only site the page of a GitHub connection posts to; "" for this server itself, in the demo mode. */
+  githubUrl?: string;
+  /** How long a return of GitHub, whose code is worth one use, waits for an action under way on the connections. */
+  githubReturnWaitMs?: number;
 }
+
+/** What an action runs on, out of the Protos, their Pulsars and their Charts. */
+const BUSY_NAMES: Record<string, string> = {
+  [DOCKER_DISK]: "the disk of Docker",
+  [ALL_PULSARS]: "all the Pulsars",
+  [ALL_GUESTS]: "the Guests",
+  [GITHUB_CONNECTIONS]: "the GitHub connections",
+  [GLOBAL_SKILLS]: "the global Skills",
+  [GLOBAL_CONFIG]: "the global configuration of Claude",
+};
+
+/** How often an action that waits for another looks whether it ended. */
+const BUSY_POLL_MS = 50;
+
+/** A return of GitHub whose state is not one this session waits for. */
+class ReturnRefusal extends Error {}
 
 type Env = { Variables: { session: Session; ended: boolean } };
 
@@ -126,6 +156,8 @@ export function createApp({
   timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
   guests,
   disk = () => readDisk("/"),
+  githubUrl = "https://github.com",
+  githubReturnWaitMs = 30_000,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -133,23 +165,24 @@ export function createApp({
   // The Protos an action runs on: a second one waits for it to end (spec #42, no double launch).
   const busy = new Set<string>();
 
-  app.use(
-    secureHeaders({
-      contentSecurityPolicy: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        // Excalidraw reads an image inserted in a Chart from a blob: URL, to scale it down before keeping it.
-        imgSrc: ["'self'", "data:", "blob:"],
-        connectSrc: ["'self'"],
-        frameAncestors: ["'none'"],
-        baseUri: ["'none'"],
-        formAction: ["'self'"],
-      },
-      xFrameOptions: "DENY",
-      referrerPolicy: "no-referrer",
-    }),
-  );
+  const pageHeaders = { xFrameOptions: "DENY", referrerPolicy: "no-referrer" };
+  const connectHeaders = secureHeaders({ ...pageHeaders, contentSecurityPolicy: connectPolicy(githubUrl) });
+  const interfaceHeaders = secureHeaders({
+    ...pageHeaders,
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      // Excalidraw reads an image inserted in a Chart from a blob: URL, to scale it down before keeping it.
+      imgSrc: ["'self'", "data:", "blob:"],
+      connectSrc: ["'self'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'self'"],
+    },
+  });
+  // Every document but the page a GitHub connection starts from, which has its own policy: no other posts to GitHub.
+  app.use((c, next) => (c.req.path.startsWith(CONNECT_PAGE) ? connectHeaders(c, next) : interfaceHeaders(c, next)));
 
   const api = new Hono<Env>();
 
@@ -245,13 +278,26 @@ export function createApp({
   api.get("/protos", async (c) => c.json(await protos()));
 
   // Creates a Proto as nebula proto create does: its repository on GitHub, its folder, the trust of
-  // Claude and its session, started. The CLI alone judges the name: its refusal shows as is.
+  // Claude and its session, started. The CLI alone judges the name: its refusal shows as is. Its repository is in the
+  // organization of the Protos, or in the connected account given (ADR 0035), which the CLI alone judges too; the answer
+  // then warns when the access to it is missing, the Proto created all the same.
   api.post("/protos", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { name?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown; account?: unknown } | null;
     if (typeof body?.name !== "string" || body.name === "") {
       return c.json({ error: "Give the name of the Proto." }, 400);
     }
-    return act(c, { action: "create", proto: body.name, service: null }, ["proto", "create", "--", body.name]);
+    const { name, account = null } = body;
+    if (account !== null && (typeof account !== "string" || account === "")) {
+      return c.json({ error: "Give the account of GitHub the Proto is created in, or none." }, 400);
+    }
+    const what: ActionTarget = { action: "create", proto: name, service: null };
+    if (account === null) return act(c, what, ["proto", "create", "--", name]);
+    return perform(
+      c,
+      what,
+      async () => ({ warning: (await readJson<CreatedProto>(["proto", "create", "--json", `--account=${account}`, "--", name])).access_error }),
+      nebulaFailure,
+    );
   });
 
   // Deletes a Proto, once its name is typed again: a mistaken tap deletes nothing. Its volumes go
@@ -540,14 +586,25 @@ export function createApp({
     return { status: 502 as const, body: {} };
   }
 
-  // The repositories of the organization of the Protos, and whether each can be installed as a Proto (spec #174): read
-  // on the API of GitHub by the CLI, never what they hold. It only reads: Activity does not list it.
+  // The repositories of the organization of the Protos and of the connected accounts, and whether each can be installed as
+  // a Proto (spec #174, ADR 0035): read on the API of GitHub by the CLI, never what they hold. It only reads: Activity does
+  // not list it.
   api.get("/repositories", async (c) => c.json(await readJson<RepositoryList>(["proto", "repositories", "--json"])));
 
+  /** The option of the CLI that names the repository of an installation; null for what names none. */
+  function repositoryOption(repository: unknown): string[] | null {
+    if (repository === undefined) return [];
+    return typeof repository === "string" && FULL_NAME.test(repository) ? [`--repository=${repository}`] : null;
+  }
+
+  // Below, :name is that of the Proto. The repository is <account>/<repository>, that of its name in the organization of
+  // the Protos when not given: in a connected account, the name is chosen on the review screen.
   // What installing a repository would bring, read by the CLI in a throwaway clone: the review screen shows it.
   api.get("/repositories/:name/plan", async (c) => {
     const name = c.req.param("name");
-    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", "--", name]) });
+    const repository = repositoryOption(c.req.query("repository"));
+    if (!repository) return c.json({ error: WRONG_REPOSITORY }, 400);
+    return c.json({ plan: await readJson<InstallPlan>(["proto", "install", "--plan", "--json", ...repository, "--", name]) });
   });
 
   // The installation of a repository as saved after each step (nebula proto install --progress): the review screen
@@ -558,8 +615,9 @@ export function createApp({
     return c.json({ install: await readJson<InstallResult | null>(["proto", "install", "--progress", "--json", "--", name]) });
   });
 
-  // The subdomains and the ceiling of memory the review screen gives, checked by the CLI against the state of Nebula as
-  // they change, before the installation: only these two keys are sent, never a value of the selection. It only reads.
+  // The name of the Proto, the subdomains and the ceiling of memory the review screen gives, checked by the CLI against
+  // the state of Nebula as they change, before the installation: only these keys are sent, never a value of the
+  // selection. It only reads.
   api.post("/repositories/:name/check", async (c) => {
     const name = c.req.param("name");
     const body = (await c.req.json().catch(() => null)) as { selection?: unknown } | null;
@@ -585,14 +643,16 @@ export function createApp({
     const refused = await refusedPassword(c, 403);
     if (refused) return refused;
     const name = c.req.param("name")!;
-    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { selection?: unknown; step?: unknown; repository?: unknown } | null;
     const selection = body?.selection ?? {};
     if (!isRecord(selection)) return c.json({ error: "Give the selection as a JSON object." }, 400);
     const step = body?.step;
     if (retry && !(typeof step === "string" && (INSTALL_STEPS as readonly string[]).includes(step))) {
       return c.json({ error: `Give the step to run again: ${INSTALL_STEPS.join(", ")}.` }, 400);
     }
-    const args = ["proto", "install", "--accept", "--json", ...(retry ? [`--retry=${step as string}`] : []), "--", name];
+    const repository = repositoryOption(retry ? undefined : body?.repository);
+    if (!repository) return c.json({ error: WRONG_REPOSITORY }, 400);
+    const args = ["proto", "install", "--accept", "--json", ...repository, ...(retry ? [`--retry=${step as string}`] : []), "--", name];
     // One action at a time on a Proto, its installation included; not through perform, which would write in Activity
     // what the CLI writes already, step by step.
     return exclusively(c, { action: "install-clone", proto: name, service: null }, async () => {
@@ -1216,6 +1276,147 @@ export function createApp({
     );
   }
 
+  // The GitHub connections (ADR 0035), as the CLI last read them on GitHub; read again there, whatever a return of GitHub
+  // after an installation or a change says: it carries no state, and nothing of it is trusted.
+  // Neither a webhook nor a timer: listing them, as the Inbox of a Device does, has GitHub read again behind its back when
+  // the last reading is old; the answer is the last known state, which the CLI marks as such while GitHub is unreachable.
+  let refreshedAt = -Infinity;
+  let refreshing: Promise<unknown> | null = null;
+  function refreshConnections(): Promise<GithubConnections> {
+    refreshedAt = now();
+    // One at a time, each after the one before: an older reading never overwrites a newer one.
+    const previous = refreshing ?? Promise.resolve();
+    const refresh = previous.then(() => readJson<GithubConnections>(["github", "connection", "refresh", "--json"]));
+    const settled: Promise<unknown> = refresh
+      .catch(() => {})
+      .finally(() => {
+        if (refreshing === settled) refreshing = null;
+      });
+    refreshing = settled;
+    return refresh;
+  }
+
+  api.get("/github/connections", async (c) => {
+    const connections = await readJson<GithubConnections>(["github", "connection", "list", "--json"]);
+    // Its failure is not that of the list, which a later one tries again.
+    if (refreshing === null && now() - refreshedAt >= GITHUB_REFRESH_MS) refreshConnections().catch(() => {});
+    return c.json(connections);
+  });
+
+  api.post("/github/connections/refresh", async (c) => c.json(await refreshConnections()));
+
+  // Starts to connect an account, once the password is typed again: the CLI makes the manifest of its App, and the session
+  // then opens the page whose form posts it to GitHub. The state of that form never reaches the interface.
+  api.post("/github/connections", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { account, kind, level, createRepositories } = (await c.req.json()) as Record<string, unknown>;
+    if (
+      typeof account !== "string" || account.trim() === "" || typeof createRepositories !== "boolean" ||
+      !(CONNECTION_KINDS as readonly unknown[]).includes(kind) || !(CONNECTION_LEVELS as readonly unknown[]).includes(level)
+    ) {
+      return c.json({ error: "Give the account of GitHub, its kind, its level, and whether to create repositories." }, 400);
+    }
+    const name = account.trim();
+    const options = [`--kind=${kind as string}`, `--level=${level as string}`, ...(createRepositories ? ["--create-repositories"] : [])];
+    return perform(
+      c,
+      { action: "connection-start", proto: null, service: null, account: name },
+      async () => {
+        const start = await readJson<ConnectionStart>(["github", "connection", "start", "--json", OBSERVATORY_ORIGIN_OPTION, ...options, "--", name]);
+        return { page: keepStart(c, start) };
+      },
+      nebulaFailure,
+    );
+  });
+
+  /** Keeps a start of the CLI for its session, and gives the page it goes on from. */
+  function keepStart(c: Context<Env>, start: ConnectionStart): string {
+    if (!start.action.startsWith(`${githubUrl}/`)) throw new Error(`The CLI gave a start that is not on GitHub: ${start.action}`);
+    const time = now();
+    store.keepGithubStart(start, c.get("session").id, time + GITHUB_START_MS, time);
+    return `${CONNECT_PAGE}${start.id}`;
+  }
+
+  /** The account of a connection, or of a disconnected one, for Activity; null for one the CLI does not know. */
+  async function connectionAccount(id: string): Promise<string | null> {
+    const { connections, disconnected = [] } = await readJson<GithubConnections>(["github", "connection", "list", "--json"]);
+    return [...connections, ...disconnected].find((each) => each.id === id)?.account ?? null;
+  }
+
+  // Disconnects an account, once the password is typed again: the CLI uninstalls its App on GitHub, then deletes its key.
+  // When GitHub could not be told, nothing is erased and the answer says so (notUninstalled), unless forget asks for it.
+  api.post("/github/connections/:id/disconnect", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { forget } = (await c.req.json()) as Record<string, unknown>;
+    if (typeof forget !== "boolean") return c.json({ error: "Say whether to forget the account when its App cannot be uninstalled." }, 400);
+    const id = c.req.param("id");
+    const account = await connectionAccount(id);
+    if (account === null) return c.json({ error: "No such GitHub connection." }, 404);
+    return perform(
+      c,
+      { action: forget ? "connection-forget" : "connection-disconnect", proto: null, service: null, account },
+      async () => ({
+        disconnection: await readJson<Disconnection>(["github", "connection", "disconnect", "--json", OBSERVATORY_ORIGIN_OPTION, ...(forget ? ["--forget"] : []), "--", id]),
+      }),
+      (error) => (error instanceof NebulaError ? { status: 502, body: error.status === NOT_UNINSTALLED_STATUS ? { notUninstalled: true } : {} } : null),
+    );
+  });
+
+  // Connects again an account whose key is lost, or that was disconnected, once the password is typed again: by a new key
+  // of its App, which goes to the CLI on its input and never in Activity, or by a new App, which starts as any connection.
+  api.post("/github/connections/:id/reconnect", async (c) => {
+    const refused = await refusedPassword(c, 403);
+    if (refused) return refused;
+    const { key, level, createRepositories } = (await c.req.json()) as Record<string, unknown>;
+    const byKey = key !== undefined;
+    if (
+      byKey
+        ? typeof key !== "string" || key.trim() === "" || key.length > MAX_KEY_LENGTH
+        : typeof createRepositories !== "boolean" || !(CONNECTION_LEVELS as readonly unknown[]).includes(level)
+    ) {
+      return c.json({ error: "Give a private key of its App, or the level of a new App and whether it creates repositories." }, 400);
+    }
+    const id = c.req.param("id");
+    const account = await connectionAccount(id);
+    if (account === null) return c.json({ error: "No such GitHub connection." }, 404);
+    const command = ["github", "connection", "reconnect", "--json", OBSERVATORY_ORIGIN_OPTION];
+    return perform(
+      c,
+      { action: "connection-reconnect", proto: null, service: null, account },
+      async () => {
+        if (byKey) return { connection: await readJson<GithubConnection>([...command, "--key", "--", id], key as string) };
+        const options = [`--level=${level as string}`, ...(createRepositories ? ["--create-repositories"] : [])];
+        return { page: keepStart(c, await readJson<ConnectionStart>([...command, ...options, "--", id])) };
+      },
+      nebulaFailure,
+    );
+  });
+
+  // GitHub came back with the code of an App it made, through a page of the interface that took the code and the state
+  // out of its address: the state must be one this session waits for, used once. The code goes to the CLI on its input.
+  // It waits for an action under way; past that, its state stays, and the page, which alone holds the code, tries again.
+  api.post("/github/connections/return", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { code?: unknown; state?: unknown } | null;
+    const what: ActionTarget = { action: "connection-complete", proto: null, service: null };
+    return perform(
+      c,
+      what,
+      async () => {
+        const { code, state } = body ?? {};
+        const start = typeof state === "string" && RETURN_VALUE.test(state) ? store.takeGithubStart(state, c.get("session").id, now()) : null;
+        if (start === null) throw new ReturnRefusal("This return of GitHub is refused: this session waits for no such answer (already used, more than an hour old, or of another session).");
+        what.account = start.account;
+        if (typeof code !== "string" || !RETURN_VALUE.test(code)) throw new ReturnRefusal("This return of GitHub is refused: it has no code.");
+        const connection = await readJson<GithubConnection>(["github", "connection", "complete", "--json", OBSERVATORY_ORIGIN_OPTION, "--", start.id], code);
+        return { connection };
+      },
+      (error) => (error instanceof ReturnRefusal ? { status: 400, body: {} } : nebulaFailure(error)),
+      githubReturnWaitMs,
+    );
+  });
+
   /**
    * The journal, a page at a time (spec #195): limit entries (ACTIVITY_MAX_PAGE at most; without it, the newest 1000 as
    * the journal always gave them), after the cursor next of the page before, newest or oldest first, filtered by Proto
@@ -1331,9 +1532,9 @@ export function createApp({
     );
   }
 
-  /** What a reading command of the CLI prints in JSON. */
-  async function readJson<T>(args: string[]): Promise<T> {
-    const output = await runNebula(cli, args);
+  /** What a command of the CLI prints in JSON, with input on its standard input if given. */
+  async function readJson<T>(args: string[], input?: string): Promise<T> {
+    const output = await runNebula(cli, args, input);
     try {
       return JSON.parse(output) as T;
     } catch {
@@ -1357,6 +1558,11 @@ export function createApp({
     );
   }
 
+  /** How the failure of the CLI is answered: its message as is. */
+  function nebulaFailure(error: unknown) {
+    return error instanceof NebulaError ? { status: 502 as const, body: {} } : null;
+  }
+
   /** How the failure of a write over a file read before (--expect) is answered: changed when the file changed since. */
   function changedFailure(error: unknown) {
     return error instanceof NebulaError ? { status: 502 as const, body: error.status === FILE_CHANGED_STATUS ? { changed: true } : {} } : null;
@@ -1367,14 +1573,22 @@ export function createApp({
    * disk of Docker (DOCKER_DISK), all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); written
    * in Activity, succeeded or failed. step does it, and gives what the answer adds to its entry;
    * failure tells how a failure it knows is answered, its message as is, and null for any other,
-   * which is no failure of the action but an internal error.
+   * which is no failure of the action but an internal error. waitMs: how long it waits for the action under way, if any,
+   * and then its refusal is written in Activity too.
    */
   async function perform(
     c: Context<Env>,
     what: ActionTarget,
     step: () => Promise<Record<string, unknown>>,
     failure: (error: unknown) => { status: 400 | 502; body: Record<string, unknown> } | null,
+    waitMs = 0,
   ) {
+    const key = actionKey(what);
+    if (waitMs > 0) {
+      const deadline = Date.now() + waitMs;
+      while (busy.has(key) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, BUSY_POLL_MS));
+      if (busy.has(key)) activity.record({ at: now(), ...what, result: "failed", error: busyMessage(key, what) });
+    }
     return exclusively(c, what, async () => {
       const at = now();
       try {
@@ -1390,6 +1604,13 @@ export function createApp({
     });
   }
 
+  function busyMessage(key: string, what: ActionTarget): string {
+    let on = BUSY_NAMES[key] ?? key;
+    if (what.pulsar !== undefined) on = `the Pulsar ${what.pulsar} of ${what.proto}`;
+    else if (what.chart !== undefined) on = `the Chart ${what.chart} of ${what.proto}`;
+    return `An action is already running on ${on}: wait for it to end.`;
+  }
+
   /**
    * Runs run alone on what it acts on: one action at a time on the same Proto, Pulsar, the disk of Docker (DOCKER_DISK),
    * all the Pulsars (ALL_PULSARS) or the Guests (ALL_GUESTS); 409 while another runs.
@@ -1397,23 +1618,7 @@ export function createApp({
   async function exclusively(c: Context<Env>, what: ActionTarget, run: () => Promise<Response>) {
     const key = actionKey(what);
     if (busy.has(key)) {
-      const on =
-        key === DOCKER_DISK
-          ? "the disk of Docker"
-          : key === ALL_PULSARS
-            ? "all the Pulsars"
-            : key === ALL_GUESTS
-              ? "the Guests"
-              : key === GLOBAL_SKILLS
-                ? "the global Skills"
-                : key === GLOBAL_CONFIG
-                ? "the global configuration of Claude"
-                : what.pulsar !== undefined
-                ? `the Pulsar ${what.pulsar} of ${what.proto}`
-                : what.chart !== undefined
-                ? `the Chart ${what.chart} of ${what.proto}`
-                : key;
-      return c.json({ error: `An action is already running on ${on}: wait for it to end.` }, 409);
+      return c.json({ error: busyMessage(key, what) }, 409);
     }
     busy.add(key);
     try {
@@ -1478,6 +1683,16 @@ export function createApp({
   api.all("*", (c) => c.json({ error: "Not found." }, 404));
 
   app.route("/api", api);
+
+  // The page a GitHub connection starts from, for the session that started it.
+  app.get(`${CONNECT_PAGE}:id`, (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    const session = token ? store.touchSession(token, now()) : null;
+    const start = session ? store.githubStart(c.req.param("id"), session.id, now()) : null;
+    if (start === null) return c.redirect("/account", 303);
+    c.header("Cache-Control", "no-store");
+    return c.html(connectPage(start, start.state, c.req.query("lang"), c.req.query("theme")));
+  });
 
   if (publicDir) {
     // Built files have the digest of their content in their name: the browser keeps them.

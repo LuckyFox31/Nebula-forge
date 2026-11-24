@@ -44,6 +44,10 @@ warden_command_timeout: 900
 # The Privileged Protos (nebula_cli role, ADR 0030): the warden lets their projects create anything, reading the file at
 # each creation, so that a grant or a revocation counts at once.
 warden_privileged_file: "{{ nebula_cli_privileged_file }}"
+# The repository each Proto is linked to, and the GitHub connections (nebula_cli role, ADR 0035): a token kept for a Proto
+# goes when its link or its connection changes.
+warden_links_file: "{{ nebula_cli_links_file }}"
+warden_connections_file: "{{ nebula_cli_connections_file }}"
 # The slices of the Protos and the score of their containers for the killer of the kernel (resources role, ADR 0032).
 warden_slices_parent: "{{ resources_slices_parent }}"
 warden_oom_score_adj: "{{ resources_proto_oom_score_adj }}"

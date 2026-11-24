@@ -1,3 +1,5 @@
+// First: takes what GitHub came back with out of the address, before the router reads it.
+import "./lib/github-return";
 import { createPinia } from "pinia";
 import { createApp } from "vue";
 import App from "./App.vue";

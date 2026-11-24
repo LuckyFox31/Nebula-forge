@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { I18nT, useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ArrowRight, MemoryStick, ShieldQuestion, TriangleAlert, UserX } from "@lucide/vue";
+import { ArrowRight, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
 import type { PulseSummary } from "../../../shared/pulsars";
 import type { Guest } from "../../../shared/guests";
 import { CellGauge, ListRow } from "@/components/equinox";
@@ -13,7 +13,8 @@ import type { InboxItem } from "@/lib/sky";
 // One item of the Inbox as a row of Equinox: its icon in the tone of its kind, what waits in one line
 // with its subject in bold, the facts under it, its age, and the one action that answers it. Review
 // and Raise ceiling lead to the page of the Proto, where the request is decided and the ceiling set;
-// See report and Extend open their panel in place (InboxList holds them).
+// Reconnect and See the connection lead to the connection in Account; a repository to grant again opens
+// GitHub, where that is done. See report and Extend open their panel in place (InboxList holds them).
 const props = defineProps<{ item: InboxItem; now: number }>();
 const emit = defineEmits<{ report: [pulse: PulseSummary]; extend: [guest: Guest] }>();
 const { t } = useI18n();
@@ -23,9 +24,13 @@ const LOOK = {
   "memory-killed": { icon: MemoryStick, tone: "bad" },
   "privilege-request": { icon: ShieldQuestion, tone: "highlight" },
   "memory-near": { icon: MemoryStick, tone: "warn" },
+  "github-connection": { icon: Unplug, tone: "bad" },
+  "github-repository": { icon: FolderGit2, tone: "bad" },
   "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
   "guest-lost": { icon: UserX, tone: "mute" },
 } as const;
+/** Whether the action on a connection is to connect its account again. */
+const reconnects = computed(() => props.item.kind === "github-connection" && !props.item.managed && ["needs-key", "disconnected"].includes(props.item.cause));
 const look = computed(() => LOOK[props.item.kind]);
 
 /** Why the last Pulse of a failing Pulsar failed, in a few words. */
@@ -75,6 +80,16 @@ const age = computed(() => {
         <template #count>{{ item.failures }}</template>
       </I18nT>
     </template>
+    <template v-else-if="item.kind === 'github-connection'">
+      <I18nT :keypath="`inbox.githubConnection.titles.${item.cause}`" scope="global">
+        <template #account><b class="wrap-anywhere">{{ item.account }}</b></template>
+      </I18nT>
+    </template>
+    <template v-else-if="item.kind === 'github-repository'">
+      <I18nT keypath="inbox.githubRepository.title" scope="global">
+        <template #proto><b class="wrap-anywhere">{{ item.proto }}</b></template>
+      </I18nT>
+    </template>
     <template v-else>
       <I18nT keypath="inbox.guestLost.title" scope="global">
         <template #email><b class="wrap-anywhere">{{ item.guest.email }}</b></template>
@@ -97,6 +112,11 @@ const age = computed(() => {
         }}
       </template>
       <template v-else-if="item.kind === 'pulsar-failing'">{{ why }}</template>
+      <template v-else-if="item.kind === 'github-connection'">
+        {{ item.protos.length ? t("inbox.githubConnection.protos", { protos: formatList(item.protos) }, item.protos.length) : t("github.noProto") }}
+        <span v-if="item.error" class="mt-1 block wrap-anywhere">{{ t("github.lastKnown", { error: item.error }) }}</span>
+      </template>
+      <span v-else-if="item.kind === 'github-repository'" class="wrap-anywhere">{{ t(`proto.githubAccess.causes.${item.cause}`, { account: item.account }) }}</span>
       <template v-else>{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
     </template>
 
@@ -126,6 +146,23 @@ const age = computed(() => {
         @click="emit('report', item.last)"
       >
         {{ t("inbox.pulsarFailing.report") }}
+      </Button>
+      <Button v-else-if="item.kind === 'github-connection'" as-child variant="outline" size="sm" class="max-md:h-11">
+        <RouterLink
+          :to="{ name: 'account', hash: `#github-${item.connection}` }"
+          :aria-label="reconnects ? t('github.reconnect.account', { account: item.account }) : t('inbox.githubConnection.openOne', { account: item.account })"
+        >
+          {{ reconnects ? t("github.reconnect.open") : t("inbox.githubConnection.open") }}
+        </RouterLink>
+      </Button>
+      <Button v-else-if="item.kind === 'github-repository' && item.manageUrl" as="a" :href="item.manageUrl" variant="outline" size="sm" class="max-md:h-11" :aria-label="t('github.manageAccount', { account: item.account })">
+        <ExternalLink aria-hidden="true" />
+        {{ t("github.manage") }}
+      </Button>
+      <Button v-else-if="item.kind === 'github-repository'" as-child variant="outline" size="sm" class="max-md:h-11">
+        <RouterLink :to="{ name: 'proto', params: { name: item.proto } }" :aria-label="t('inbox.githubRepository.reviewOne', { proto: item.proto })">
+          {{ t("inbox.privilege.review") }}
+        </RouterLink>
       </Button>
       <Button v-else variant="outline" size="sm" class="max-md:h-11" :aria-label="t('inbox.guestLost.extendOne', { email: item.guest.email })" @click="emit('extend', item.guest)">
         {{ t("inbox.guestLost.extend") }}

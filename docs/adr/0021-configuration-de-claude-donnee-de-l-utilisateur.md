@@ -13,6 +13,6 @@ Nous avons choisi cela pour que donner un Skill ou un réglage à toutes les ses
 
 - Un Skill global est copié dans `~/.claude/skills/<nom>/`, jamais en lien symbolique, figé sur le commit de sa source jusqu'à une mise à jour explicite : Claude ne change pas de comportement sans qu'on le sache.
 - Ce que Nebula sait de chaque Skill (niveau, nom, source, chemin dans la source, commit, empreinte du dossier, date) est dans un fichier d'état de Nebula, écrit par la CLI seule et sauvegardé. Le même fichier accueille les Skills de chaque Proto.
-- Les sources sont des dépôts GitHub : publics, ou privés de l'organisation des Protos. Aucun nouveau token : un dépôt privé ailleurs demanderait un ADR.
+- Les sources sont des dépôts GitHub : publics, ou privés de l'organisation des Protos. Aucun nouveau token : un dépôt privé ailleurs demanderait un ADR (depuis l'ADR 0035, ceux qu'une GitHub Connection accorde).
 - Un passage d'Ansible seul donne un serveur sans Skills ni configuration de l'utilisateur : la restauration les ramène, comme les Protos.
 - La configuration globale (permissions et hooks compris) et les Skills globaux s'appliquent aussi aux Pulsars, qui tournent sans surveillance : l'Observatory le rappelle.
