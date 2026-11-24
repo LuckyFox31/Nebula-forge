@@ -1100,6 +1100,19 @@ class CreationPolicy(ProtoObjects):
         self.assertRefused("POST", f"/build?networkmode=container:{self.blog_web}", b"context", says=["gives the build the network of the container"])
         self.assertRelayed("POST", "/build?t=shop-web&networkmode=default", 200, b"context")
 
+    def test_refuses_a_build_on_a_network_that_is_not_of_the_proto(self):
+        proxy = self.docker.find("networks", "proxy")[0]
+        for network in ("blog_default", "proto-blog", "proxy", proxy):
+            with self.subTest(network=network):
+                message = self.assertRefused("POST", f"/build?t=shop-web&networkmode={network}", b"context")
+                self.assertIn(f"build: network: joins {network}, a network that is not of the Proto", message)
+                self.assertIn("Privileged Proto", message)
+        for network in ("", "default", "bridge", "none", "shop_default"):
+            with self.subTest(network=network):
+                self.assertRelayed("POST", f"/build?t=shop-web&networkmode={network}", 200, b"context")
+        self.make_privileged("shop")
+        self.assertRelayed("POST", "/build?networkmode=blog_default", 200, b"context")
+
     def test_pulls_from_any_registry_but_never_imports_from_the_server(self):
         self.assertRelayed("POST", "/images/create?fromImage=registry.example.com:5000/team/app&tag=dev", 200)
         self.assertRefused("POST", "/images/create?fromSrc=http://10.8.0.1/secret.tar&repo=x", says=["Docker would fetch it from the server"])

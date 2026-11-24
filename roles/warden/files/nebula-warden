@@ -1183,12 +1183,18 @@ def pull(exchange, match):
 
 
 def build(exchange, match):
+    scope = exchange.scope
     mode = exchange.parameter("networkmode")
-    if (mode == "host" or mode.startswith("container:")) and not exchange.scope.privileged():
-        raise Refusal(refused_creation("build", "of an image", exchange.scope.proto, [
-            ("build", "network", f"gives the build the network of the {'server' if mode == 'host' else 'container ' + mode[len('container:'):]}",
-             "remove network: from the build in the compose file, or the --network option"),
-        ]))
+    # bridge is the default one of a build. Docker runs a build on a network by its name or id, as a container.
+    if scope.privileged() or mode in ("", "default", "bridge", "none"):
+        return
+    if mode == "host" or mode.startswith("container:"):
+        what = "server" if mode == "host" else "container " + mode[len("container:"):]
+        refusal = f"gives the build the network of the {what}", "remove network: from the build in the compose file, or the --network option"
+    else:
+        refusal = scope.network_reference_refusal(mode)
+    if refusal:
+        raise Refusal(refused_creation("build", "of an image", scope.proto, [("build", "network", *refusal)]))
 
 
 def delete_image(exchange, match):
