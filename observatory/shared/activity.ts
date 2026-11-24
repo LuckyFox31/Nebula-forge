@@ -191,6 +191,20 @@ export function isChartAction(action: ActivityAction): action is ChartAction {
   return (CHART_ACTIONS as readonly string[]).includes(action);
 }
 
+/**
+ * The GitHub connections (ADR 0035), each on an account of GitHub (account): its start, and its completion with the code
+ * of GitHub; a return of GitHub that is refused is a completion without an account; its disconnection, forgotten when its
+ * App could stay installed on GitHub, and its reconnection, by a new key or the start of a new App. Never a code, a key nor
+ * a token.
+ */
+export const CONNECTION_ACTIONS = ["connection-start", "connection-complete", "connection-disconnect", "connection-forget", "connection-reconnect"] as const;
+export type ConnectionAction = (typeof CONNECTION_ACTIONS)[number];
+
+/** Whether the action is on a GitHub connection. */
+export function isConnectionAction(action: ActivityAction): action is ConnectionAction {
+  return (CONNECTION_ACTIONS as readonly string[]).includes(action);
+}
+
 /** A request of a Proto to its Docker that the warden refused (ADR 0026): written by the warden alone. */
 export const DOCKER_ACTIONS = ["docker"] as const;
 
@@ -242,6 +256,7 @@ export const ACTIVITY_ACTIONS = [
   ...ENV_ACTIONS,
   ...BLUEPRINT_ACTIONS,
   ...CHART_ACTIONS,
+  ...CONNECTION_ACTIONS,
   ...DOCKER_ACTIONS,
   ...COMMAND_ACTIONS,
   ...INSTALL_ACTIONS,
@@ -283,6 +298,8 @@ export interface ActionTarget {
   renamed?: string;
   /** The bytes a clean of Docker truly freed, for a docker-clean that succeeded; absent otherwise. */
   freed?: number;
+  /** The account of GitHub it connects, for the actions on a GitHub connection; absent for a return refused, and otherwise. */
+  account?: string;
 }
 
 /** The key of the actions on the disk of Docker: never the name of a Proto, which has no colon. */
@@ -299,6 +316,9 @@ export const GLOBAL_SKILLS = ":skills";
 
 /** The key of the changes of the global configuration of Claude, on no Proto. */
 export const GLOBAL_CONFIG = ":config";
+
+/** The key of the actions on the GitHub connections, on no Proto. */
+export const GITHUB_CONNECTIONS = ":github";
 
 const ALL_GUESTS_ACTIONS: readonly string[] = [...GUEST_ACTIONS, ...SHARING_ACTIONS, ...GUESTS_SYNC_ACTIONS];
 
@@ -320,10 +340,11 @@ export function chartKey(proto: string, chart: string): string {
 /**
  * What an action runs on, one at a time: its Proto; a Pulsar (pulsarKey), apart from the containers
  * of its Proto; the disk of Docker; all the Pulsars; the Guests, the setting of a Proto included,
- * since they share one state file; the global Skills; or the global configuration of Claude.
+ * since they share one state file; the GitHub connections; the global Skills; or the global configuration of Claude.
  */
 export function actionKey(target: ActionTarget): string {
   if (isGuestsAction(target.action)) return ALL_GUESTS;
+  if (isConnectionAction(target.action)) return GITHUB_CONNECTIONS;
   if (isSkillAction(target.action) && target.proto === null) return GLOBAL_SKILLS;
   if (isConfigAction(target.action) && target.proto === null) return GLOBAL_CONFIG;
   if (target.pulsar !== undefined) return pulsarKey(target.proto!, target.pulsar);

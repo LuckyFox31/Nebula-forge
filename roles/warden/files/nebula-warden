@@ -195,6 +195,10 @@ PRIVILEGED_REASON = ("the owner of Nebula approves, refuses, grants and revokes 
 # ask for: the CLI makes it, the warden keeps it until this many seconds before it ends, then asks for another.
 GITHUB_TOKEN = ("github", "token")
 GITHUB_REASON = "a session gets the token of the repository of {proto} alone, by nebula github token"
+# The GitHub connections (ADR 0035): refused to every enclosure, by name.
+CONNECTION_WORDS = ["github", "connection"]
+CONNECTION_REASON = ("the GitHub connections are managed by the owner of Nebula alone, from the Observatory, with the "
+                     "password, or from a terminal")
 TOKEN_MARGIN = 10 * 60
 # Why anything else is refused, unless a reason of its own is below.
 NOTHING_ELSE = "nebula offers nothing else here"
@@ -215,6 +219,7 @@ PLATFORM_COMMANDS = {
 }
 PLATFORM_PROTO_ACTIONS = {
     "create": "the Protos are created by the Nursery",
+    "accounts": "the Protos are created by the Nursery, which chooses their account",
     "list": "the Nursery lists the Protos; nebula proto show <proto> gives the state of this one",
     "delete": "a Proto is deleted from the Observatory alone",
     "migrate": "the platform alone migrates the Protos",
@@ -229,9 +234,11 @@ PLATFORM_PROTO_ACTIONS = {
                  "session reads and writes nebula.blueprint.yml of its folder itself, and it is read only at an "
                  "installation, after a review",
 }
-# What the Nursery asks for: nebula proto create <name> and nebula proto list; and why the rest is refused.
-NURSERY_ACTIONS = ("create", "list")
-NURSERY_OFFERED = "proto create, proto list and privileged request"
+# What the Nursery asks for: nebula proto create <name>, nebula proto list and nebula proto accounts, the names alone of the
+# organizations a Proto can be created in (ADR 0035); and why the rest is refused.
+NURSERY_ACTIONS = ("create", "list", "accounts")
+NURSERY_OFFERED = "proto create, proto list, proto accounts and privileged request"
+GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 NURSERY_PROTO_REASON = ("the Nursery creates and lists the Protos, and never sees into one: the Claude session of a "
                         "Proto acts on it, from its enclosure")
 # What the Nursery is told of an action of the platform: not that it never sees into a Proto, but where it is done.
@@ -310,6 +317,8 @@ def load_config():
             "nebula_cli": section["nebula_cli"],
             "command_timeout": float(section.get("command_timeout", str(COMMAND_TIMEOUT))),
             "privileged_file": pathlib.Path(section["privileged_file"]),
+            "links_file": pathlib.Path(section["links_file"]),
+            "connections_file": pathlib.Path(section["connections_file"]),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
@@ -1432,6 +1441,8 @@ def platform_reason(proto, arguments):
     if not words:
         return None
     if words[0] == "github":
+        if words[:2] == CONNECTION_WORDS:
+            return CONNECTION_REASON
         return None if tuple(words) == GITHUB_TOKEN else GITHUB_REASON.format(proto=proto)
     if words[0] == "privileged":
         return privileged_reason(words)
@@ -1477,6 +1488,13 @@ def session_command(proto, arguments, role=SESSION_ROLE):
     return ["proto", action, *options, "--", *names], action, proto, service, None
 
 
+def github_account(text):
+    """The name of an account of GitHub, and nothing the CLI could read as anything else."""
+    if not GITHUB_LOGIN.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not the name of an account of GitHub")
+    return text
+
+
 def nursery_parser():
     """What the Nursery may ask, in the words of the nebula CLI."""
     parser = CommandParser(
@@ -1490,9 +1508,13 @@ def nursery_parser():
     create = actions.add_parser("create", help="create a Proto: its repository on GitHub, its folder, its enclosure "
                                                "and its Claude session, named after it in the Claude app")
     create.add_argument("name", help="lowercase letters, digits and dashes; also its subdomain")
-    create.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
+    where = create.add_mutually_exclusive_group()
+    where.add_argument("--local", action="store_true", help="a local git repository, without a repository on GitHub")
+    where.add_argument("--account", type=github_account, help="the organization its repository is created in, one of nebula "
+                                                              "proto accounts; default: the organization of the Protos")
     listing = actions.add_parser("list", help="list the Protos, their Previews and their Claude session")
     listing.add_argument("--json", action="store_true", help="print them in JSON")
+    actions.add_parser("accounts", help="list the organizations of GitHub a Proto can be created in, the default one first")
     add_privileged_request(commands, "ask for a Proto to become a Privileged Proto, which the owner approves or "
                                      "refuses from the Observatory")
     return parser
@@ -1505,7 +1527,7 @@ def nursery_reason(arguments):
     if not words:
         return None
     if words[0] == "github":
-        return NURSERY_GITHUB_REASON
+        return CONNECTION_REASON if words[:2] == CONNECTION_WORDS else NURSERY_GITHUB_REASON
     if words[0] == "privileged":
         return privileged_reason(words)
     if words[0] != "proto":
@@ -1527,9 +1549,12 @@ def nursery_command(_, arguments):
     if asked.command == "privileged":
         return privileged_command(asked, NURSERY_ROLE)
     if asked.action == "list":
-        return ["proto", "list", *(["--json"] if asked.json else [])], None, None, None, None
-    return (["proto", "create", *(["--local"] if asked.local else []), "--", asked.name], "create", asked.name, None,
-            None)
+        # Without their repositories: of the connected accounts, the Nursery learns none (ADR 0035).
+        return ["proto", "list", *(["--json", "--without-github"] if asked.json else [])], None, None, None, None
+    if asked.action == "accounts":
+        return ["proto", "accounts"], None, None, None, None
+    options = ["--local"] if asked.local else [f"--account={asked.account}", f"--origin={NURSERY_ROLE}"] if asked.account is not None else []
+    return ["proto", "create", *options, "--", asked.name], "create", asked.name, None, None
 
 
 def pulse_command(name, arguments):
@@ -1633,6 +1658,10 @@ class CommandConnection(socketserver.StreamRequestHandler):
             self.wfile.flush()
 
 
+# Of a connection, what changes at each reading of GitHub, and says nothing of the access it gives.
+UNRELATED_FIELDS = ("read_at", "read_error")
+
+
 class CommandsSocket(socketserver.ThreadingUnixStreamServer):
     """A socket of commands: the role of its caller, and the Proto it is of, that of a Pulse or of a code-server
     included; None for the Nursery. Its subject is what the role answers for: the Proto, the Pulse, or the Nursery."""
@@ -1646,13 +1675,36 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
         self.proto = proto_of(name) if role.docker else None
         self.config = config
         self.token = None
+        self.token_source = None
         self.token_lock = threading.Lock()
         super().__init__(str(path), CommandConnection)
 
+    def source(self):
+        """What a token of the Proto of this socket comes from (ADR 0035), as nebula keeps it: the repository it is linked
+        to, the loss of its access noted, and the connection it goes through, but when it was last read and why it could
+        not be; None without a link, or when it cannot be read, which the CLI then says."""
+        try:
+            state = json.loads(self.config["links_file"].read_text())
+            link = state["links"][self.proto]
+            lost = state.get("access", {}).get(self.proto, {}).get("cause")
+            try:
+                connections = json.loads(self.config["connections_file"].read_text())["connections"]
+            except FileNotFoundError:
+                connections = {}
+            connection = connections.get(link["connection"], {})
+            return link, lost, {key: value for key, value in connection.items() if key not in UNRELATED_FIELDS}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     def github_token(self):
         """The token of the GitHub App limited to the repository of the Proto of this socket, as the CLI makes it:
-        kept until a few minutes before it ends. Its status, output and errors, as those of a command."""
+        kept until a few minutes before it ends, while the Proto keeps the same link and its connection does not
+        change. Its status, output and errors, as those of a command."""
         with self.token_lock:
+            source = self.source()
+            # Without a link, the CLI refuses: nothing kept is given.
+            if source is None or source != self.token_source:
+                self.token = None
             if self.token is None or self.token[1] - time.time() < TOKEN_MARGIN:
                 status, stdout, stderr = run_cli(self.proto, ["github", "token", "--json", "--", self.proto],
                                                  self.config)
@@ -1663,6 +1715,7 @@ class CommandsSocket(socketserver.ThreadingUnixStreamServer):
                     token = answer["token"]
                     if not isinstance(token, str) or not token or "\n" in token:
                         raise ValueError("it holds no token")
+                    self.token_source = source
                     self.token = (token, datetime.datetime.fromisoformat(answer["expires_at"]).timestamp())
                 except (ValueError, KeyError, TypeError) as error:
                     return 1, "", f"nebula: error: the warden cannot read the token of {self.proto}: {error}\n"

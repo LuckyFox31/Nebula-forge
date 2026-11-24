@@ -12,7 +12,7 @@ La CLI `nebula` signe avec cette clé un JWT de l'App (RS256, par `openssl` : la
 
 `dev` n'est plus connecté à GitHub nulle part. Son git demande ses identifiants à `gh`, qui donne le jeton de `GH_TOKEN` quand il y en a un : un script de la plateforme, sous `dev`, lance `token="$(nebula github token)" && GH_TOKEN="$token" gh …`, ou `nebula github token --admin` pour créer, supprimer ou pousser. `verify.yml` et les assistants de validation le font ainsi.
 
-**L'ADR 0011 est remplacé.**
+**L'ADR 0011 est remplacé.** L'ADR 0035 complète celui-ci (une App par compte connecté) et y remplace le dépôt nommé d'après le Proto par un lien à l'identifiant du dépôt.
 
 ## Considered Options
 

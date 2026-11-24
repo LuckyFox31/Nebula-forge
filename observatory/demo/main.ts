@@ -11,8 +11,10 @@ import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
 import { pastActivity } from "./activity.ts";
 import { DEMO_OWNER, seed, seedGuests } from "./data.ts";
+import { CONNECT_PAGE, INSTALLED_PATH, RETURN_PATH } from "../shared/github.ts";
+import { DEMO_GITHUB, DEMO_INSTALL, installConnection } from "./github.ts";
 import { createDemoMetrics } from "./metrics.ts";
-import { readDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
+import { readDemoState, updateDemoState, writeDemoState, DEMO_TIMEZONE } from "./state.ts";
 
 // The demo mode of the Observatory (scripts/observatory-npm.sh run demo): the real server, createApp,
 // on the demo nebula CLI and demo metrics, and the interface served by the development server of
@@ -83,6 +85,10 @@ const past = [
   { at: now - 30 * MINUTE, action: "skill-add", proto: null, service: null, skills: ["grilling", "tdd"], source: "mattpocock/skills", result: "succeeded", error: null },
   { at: now - 20 * MINUTE, action: "skill-add", proto: "shop", service: null, skills: ["deploy-stellar"], source: "nebula-protos/house-skills", result: "succeeded", error: null },
   { at: now - 15 * MINUTE, action: "skill-update", proto: "shop", service: null, skills: ["review-checklist"], result: "succeeded", error: null },
+  // The owner connected an organization, then could not do it twice.
+  { at: now - 14 * MINUTE, action: "connection-complete", proto: null, service: null, account: "acme-studio", result: "succeeded", error: null },
+  { at: now - 50 * MINUTE, action: "connection-disconnect", proto: null, service: null, account: "former-client", result: "succeeded", error: null },
+  { at: now - 13 * MINUTE, action: "connection-start", proto: null, service: null, account: "acme-studio", result: "failed", error: "acme-studio is already connected (3f2a9c1d0e8b)" },
   { at: now - 12 * MINUTE, action: "session-restart", proto: "nursery", service: null, result: "succeeded", error: null },
 ] as const;
 // Before them, a few actions a day over the 90 days kept, for the calendar of the Activity page and its pages.
@@ -114,6 +120,8 @@ const app = createApp({
   guests: { file: guestsPath, ownerEmail: DEMO_OWNER, startSync: async () => {} },
   // The disk of the demo, less what its cleans freed: before and after a clean.
   disk: async () => metrics.disk(),
+  // GitHub is faked by this server (DEMO_GITHUB): no real page of GitHub opens.
+  githubUrl: "",
 });
 
 // The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:
@@ -134,7 +142,19 @@ const api = getRequestListener(async (request) => {
 });
 
 const server = createServer((request, response) => {
-  if (request.url?.startsWith("/api/")) return void api(request, response);
+  // GitHub as the demo fakes it: it makes the App asked for, and comes back with a code and the state, as the real one.
+  if (request.url?.startsWith(`${DEMO_GITHUB}?`)) {
+    const state = new URL(request.url, "http://localhost").searchParams.get("state") ?? "";
+    response.writeHead(303, { Location: `${RETURN_PATH}?code=demo&state=${encodeURIComponent(state)}` });
+    return void response.end();
+  }
+  if (request.url?.startsWith(`${DEMO_INSTALL}?`)) {
+    const id = new URL(request.url, "http://localhost").searchParams.get("id") ?? "";
+    updateDemoState(statePath, (state) => installConnection(state, id));
+    response.writeHead(303, { Location: INSTALLED_PATH });
+    return void response.end();
+  }
+  if (request.url?.startsWith("/api/") || request.url?.startsWith(CONNECT_PAGE)) return void api(request, response);
   vite.middlewares(request, response);
 });
 const vite = await createVite({

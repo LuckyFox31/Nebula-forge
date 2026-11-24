@@ -4,6 +4,7 @@ import type { PulsarsOverview } from "../../shared/pulsars";
 import { api, errorMessage } from "@/lib/api";
 import { readSky, type SkySnapshot } from "@/lib/sky";
 import { useActionsStore } from "@/stores/actions";
+import { useGithubStore } from "@/stores/github";
 import { useGuestsStore } from "@/stores/guests";
 import { useMetricsStore } from "@/stores/metrics";
 import { useProtosStore } from "@/stores/protos";
@@ -17,10 +18,11 @@ import { useProtosStore } from "@/stores/protos";
 // Guests from theirs, the samples from the metrics, which this store listens to (without their
 // history) so that the headline follows each sample on every page; the Pulsars of every Proto, which
 // no stream sends, are read here, once a minute (a Pulse ends on its own), when the Protos change and
-// after each action on a Pulsar. A clock ticks every few seconds: a sample that stops coming is a lost
-// signal within moments of its 3 minutes.
+// after each action on a Pulsar; the GitHub connections too, which the server has GitHub read again when
+// its last reading is old (ADR 0035), and when the access of a Proto changes. A clock ticks every few
+// seconds: a sample that stops coming is a lost signal within moments of its 3 minutes.
 
-/** How often the Pulsars are read again. */
+/** How often the Pulsars and the GitHub connections are read again. */
 const REFRESH_MS = 60_000;
 /** How often the clock of the ages and of the freshness of the sample ticks. */
 const CLOCK_MS = 15_000;
@@ -31,6 +33,7 @@ export type SnapshotOverride = (snapshot: SkySnapshot) => SkySnapshot;
 export const useSkyStore = defineStore("sky", () => {
   const protos = useProtosStore();
   const guests = useGuestsStore();
+  const github = useGithubStore();
   const metrics = useMetricsStore();
   const actions = useActionsStore();
   // null until first read.
@@ -68,6 +71,8 @@ export const useSkyStore = defineStore("sky", () => {
       protos: protos.protos,
       pulsars: pulsars.value,
       guests: guests.view?.guests ?? null,
+      connections: github.connections,
+      disconnected: github.disconnected,
     };
     return override.value ? override.value(read) : read;
   });
@@ -78,7 +83,11 @@ export const useSkyStore = defineStore("sky", () => {
   const headline = computed(() => sky.value.headline);
   /** Whether every source of the Inbox was read once (or failed): an empty Inbox means nothing waits. */
   const ready = computed(
-    () => protos.protos !== null && (guests.view !== null || guests.error !== "") && (pulsars.value !== null || pulsarsError.value !== ""),
+    () =>
+      protos.protos !== null &&
+      (guests.view !== null || guests.error !== "") &&
+      (pulsars.value !== null || pulsarsError.value !== "") &&
+      (github.connections !== null || github.error !== ""),
   );
 
   // A new or deleted Proto changes the Pulsars; an action on a Pulsar (run, pause, delete...) too.
@@ -94,6 +103,11 @@ export const useSkyStore = defineStore("sky", () => {
         .join(),
     () => users > 0 && void loadPulsars(),
   );
+  // What GitHub said of the access of a Proto changed: that of its connection may have too.
+  watch(
+    () => (protos.protos ?? []).map(({ name, github_access: access }) => `${name}:${access?.connection}:${access?.cause}`).join(),
+    () => users > 0 && void github.poll(),
+  );
   // A sample is newer than the clock: the clock follows, so that its age is never counted from before it.
   watch(
     () => metrics.latest?.at,
@@ -105,10 +119,14 @@ export const useSkyStore = defineStore("sky", () => {
     users++;
     if (users === 1) {
       void loadPulsars();
+      void github.poll();
       if (guests.view === null) void guests.load();
       metrics.listenSamples();
       listening.value = Date.now();
-      poller = setInterval(() => void loadPulsars(), REFRESH_MS);
+      poller = setInterval(() => {
+        void loadPulsars();
+        void github.poll();
+      }, REFRESH_MS);
       clock = setInterval(() => (now.value = Date.now()), CLOCK_MS);
     }
     let released = false;

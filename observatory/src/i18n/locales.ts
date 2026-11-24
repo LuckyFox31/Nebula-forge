@@ -13,8 +13,8 @@ export const MESSAGES = { en, fr, es, de } as const;
 /** Each language in its own words, for the picker. */
 export const LOCALE_NAMES: Record<Locale, string> = { en: "English", fr: "Français", es: "Español", de: "Deutsch" };
 
-function isLocale(value: string | null): value is Locale {
-  return (LOCALES as readonly (string | null)[]).includes(value);
+export function isLocale(value: string | null | undefined): value is Locale {
+  return (LOCALES as readonly (string | null | undefined)[]).includes(value);
 }
 
 /**

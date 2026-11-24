@@ -68,9 +68,9 @@ type ColumnKind = "text" | "list" | "number";
  * given, the Skills of an action on them, the source they came from, the MCP server of an action on one, the plugin or
  * the marketplace of an action on one, who asked for it (ActivityOrigin, the Observatory when absent), the reason of a
  * request for a Privileged Proto, the variable of the .env of an action on one (never its value), the Chart of an action
- * on one, with its new name when renamed, and the bytes a clean of Docker freed. The nebula CLI and the warden write in
- * this journal too, by the names of these columns, once the Observatory created them; freed is written by the
- * Observatory alone. A new column goes at the end: the table, the select, the insert and the entries follow this list.
+ * on one, with its new name when renamed, the bytes a clean of Docker freed, and the account of an action on a GitHub
+ * connection. The nebula CLI and the warden write in this journal too, by the names of these columns, once the
+ * Observatory created them; freed is written by the Observatory alone. A new column goes at the end: the table, the select, the insert and the entries follow this list.
  */
 const ADDED_COLUMNS = [
   { name: "volumes", kind: "list" },
@@ -88,6 +88,7 @@ const ADDED_COLUMNS = [
   { name: "chart", kind: "text" },
   { name: "renamed", kind: "text" },
   { name: "freed", kind: "number" },
+  { name: "account", kind: "text" },
 ] as const satisfies readonly { name: keyof ActivityEntry; kind: ColumnKind }[];
 type AddedColumn = (typeof ADDED_COLUMNS)[number]["name"];
 const ADDED_KINDS = new Map<string, ColumnKind>(ADDED_COLUMNS.map((column) => [column.name, column.kind]));

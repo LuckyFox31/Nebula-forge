@@ -7,6 +7,7 @@ Run from the root of nebula-forge (standard library only):
 
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import unittest
@@ -22,7 +23,7 @@ STEPS = ["clone", "folder", "trust", "env", "mcp-tokens", "mcp-servers", "sessio
 
 
 def repository(name, archived=False):
-    return {"name": name, "owner": {"login": ORG}, "html_url": f"https://github.com/{ORG}/{name}", "private": True,
+    return {"id": cli_tests.repository_id(name), "name": name, "owner": {"login": ORG}, "html_url": f"https://github.com/{ORG}/{name}", "private": True,
             "archived": archived, "default_branch": "main", "description": f"The {name}"}
 
 
@@ -34,6 +35,8 @@ class NebulaInstallTest(unittest.TestCase):
     gh_tokens = cli_tests.NebulaCliTest.gh_tokens
     claude_config = cli_tests.NebulaCliTest.claude_config
     add_proto = cli_tests.NebulaCliTest.add_proto
+    links = cli_tests.NebulaCliTest.links
+    link = cli_tests.NebulaCliTest.link
     add_skill_source = cli_tests.NebulaCliTest.add_skill_source
     skill_file = staticmethod(cli_tests.NebulaCliTest.skill_file)
     open_activity = cli_tests.NebulaCliTest.open_activity
@@ -255,6 +258,46 @@ class NebulaInstallTest(unittest.TestCase):
         listed = json.loads(self.nebula("proto", "repositories", "--json").stdout)["repositories"][0]
         self.assertEqual(listed["status"], "proto")
         self.assertTrue(listed["install"]["complete"])
+
+    def test_links_the_proto_installed_to_its_repository(self):
+        self.add_repository("shop")
+        self.assertEqual(self.install("shop").returncode, 0)
+        self.assertEqual(self.links(), {"shop": {"connection": "organization",
+                                                 "repository_id": cli_tests.repository_id("shop")}})
+
+    def test_links_the_proto_when_the_clone_step_runs_again(self):
+        self.add_repository("shop")
+        # A folder in place of the lock of the links, once the Proto is cloned: its link cannot be written.
+        lock = pathlib.Path(f"{self.links_file}.lock")
+        result = self.install("shop", FAKE_GH_CLONED_RUNS=f"rm -f {lock}; mkdir {lock}")
+        self.assertEqual(result.returncode, INSTALL_INCOMPLETE_STATUS, result.stderr)
+        self.assertEqual(self.statuses(result)["clone"], "failed")
+        self.assertEqual(self.links(), {})
+        lock.rmdir()
+        retried = self.install("shop", None, "--retry", "clone")
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(list(self.links()), ["shop"])
+
+    def test_never_installs_a_repository_linked_to_a_proto_under_another_name(self):
+        # Renamed on GitHub since: the same repository.
+        self.add_proto("old")
+        self.link("old", "shop")
+        self.add_repository("shop")
+        listed = json.loads(self.nebula("proto", "repositories", "--json").stdout)["repositories"][0]
+        self.assertEqual(listed["status"], "proto")
+        self.assertIn("the repository of the Proto old", listed["reason"])
+        self.assertFalse(self.plan("shop")["installable"])
+        result = self.install("shop")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the repository of the Proto old", result.stderr)
+        self.assertFalse((self.protos / "shop").exists())
+        self.assertEqual(list(self.links()), ["old"])
+
+    def test_installs_again_the_repository_of_a_proto_removed_by_hand(self):
+        self.add_repository("shop")
+        self.link("old", "shop")
+        self.assertEqual(self.install("shop").returncode, 0)
+        self.assertEqual(list(self.links()), ["shop"])
 
     def test_approves_no_server_unless_ticked(self):
         self.add_repository("shop", {".mcp.json": json.dumps({"mcpServers": {"local": {"command": "npx"}}})})
@@ -735,8 +778,8 @@ memory_max: 2G
         plan = self.plan("shop")
         self.assertEqual(plan["steps"], STEPS)
         self.assertEqual(plan["previews"], [
-            {"service": "web", "port": 3000, "subdomain": "shop", "subdomain_error": None},
-            {"service": "api", "port": 8000, "subdomain": "blog",
+            {"service": "web", "port": 3000, "subdomain": "shop", "after_proto": True, "subdomain_error": None},
+            {"service": "api", "port": 8000, "subdomain": "blog", "after_proto": False,
              "subdomain_error": "'blog' is the name of the Proto blog, kept for its first Preview"},
         ])
         self.assertEqual((plan["memory_max"], plan["memory_max_error"], plan["domain"]), ("2G", None, "example.com"))

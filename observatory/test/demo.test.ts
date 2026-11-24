@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore, type Store } from "../server/store.ts";
-import { writeDemoState } from "../demo/state.ts";
+import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
 import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
@@ -22,6 +22,8 @@ import { createDemoMetrics } from "../demo/metrics.ts";
 import type { Sample } from "../shared/metrics.ts";
 import type { SkillList, SkillSource } from "../shared/skills.ts";
 import type { ClaudeConfig } from "../shared/claude-config.ts";
+import { CONNECTION_STATES, type GithubConnections, opensEveryRepository } from "../shared/github.ts";
+import { DEMO_INSTALL, installConnection } from "../demo/github.ts";
 import type { McpConfig } from "../shared/mcp.ts";
 import type { ProtoEnv } from "../shared/env.ts";
 import type { Chart, ChartList } from "../shared/charts.ts";
@@ -64,6 +66,7 @@ beforeEach(async () => {
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
     guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
+    githubUrl: "",
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -110,6 +113,8 @@ describe("demo nebula CLI", () => {
     expect(protos.some((proto) => proto.error !== null)).toBe(true);
     expect(protos.some((proto) => proto.previews.length > 1)).toBe(true);
     expect(protos.some((proto) => proto.github === null)).toBe(true);
+    expect(protos.some((proto) => proto.github_access?.state === "lost")).toBe(true);
+    expect(protos.some((proto) => proto.github_access?.origin_outdated)).toBe(true);
     expect(protos.every((proto) => proto.codeServerUrl.startsWith(`https://code.example.com/${proto.name}/?folder=`))).toBe(true);
     expect(new Set(protos.map((proto) => proto.code_server))).toEqual(new Set(["running", "stopped"]));
     expect(nursery.session).toBe("active");
@@ -157,7 +162,15 @@ describe("demo nebula CLI", () => {
     const pulsars = await json<PulsarsOverview>("/api/pulsars");
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
-    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests });
+    const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected });
+    // The account disconnected on purpose, on which notes depends, is one of them.
+    expect(protos.find((proto) => proto.name === "notes")!.github_access).toMatchObject({ state: "lost", cause: "disconnected" });
+    expect(inbox.filter((item) => item.kind === "github-connection").map((item) => [item.account, item.protos])).toEqual([
+      ["former-client", ["notes"]],
+      ["restored-org", []],
+      ["octocat", ["sketch"]],
+    ]);
     expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS));
     // The failures of health-check go through a skipped Pulse.
     const failing = inbox.find((item) => item.kind === "pulsar-failing");
@@ -176,7 +189,8 @@ describe("demo nebula CLI", () => {
     metrics.stop();
     // The server of the demo booted 12 days before it started.
     expect(seen.sample?.uptime).toBeGreaterThan(12 * 86_400);
-    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests };
+    const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
+    const snapshot = { now: Date.now(), sample: seen.sample, listening: Date.now(), protos, pulsars, guests, connections, disconnected };
     // The demo data break atlas: turbulence, until the switch changes the weather.
     expect(readHeadline(snapshot)?.state).toBe("turbulence");
     for (const state of SKY_STATES) expect(readHeadline(demoWeather(snapshot, state))?.state).toBe(state);
@@ -299,6 +313,19 @@ describe("demo nebula CLI", () => {
     expect((await json<ProtosState>("/api/protos")).protos.some((proto) => proto.name === "shop")).toBe(false);
     const { volumes } = await json<{ volumes: Volume[] }>("/api/volumes");
     expect(volumes.some((volume) => volume.proto === "shop")).toBe(false);
+  });
+
+  it("creates a Proto in a connected account that allows it, one without the access to its repository, and refuses the others", async () => {
+    const { connections } = await json<GithubConnections>("/api/github/connections");
+    expect(connections.filter((each) => each.creation_refusal === null).map((each) => each.account)).toEqual(["nebula-protos", "acme-studio", "design-lab"]);
+    expect(new Set(connections.map((each) => each.creation_refusal))).toEqual(new Set([null, "personal-account", "permission", "unavailable"]));
+    const granted = await request("/api/protos", { method: "POST", body: { name: "poster", account: "design-lab" } });
+    expect(await granted.json()).toMatchObject({ warning: null });
+    const missing = await request("/api/protos", { method: "POST", body: { name: "banner", account: "acme-studio" } });
+    expect(((await missing.json()) as { warning: string }).warning).toContain("grant it on GitHub");
+    const { protos } = await json<ProtosState>("/api/protos");
+    expect(protos.find((proto) => proto.name === "banner")?.github).toBe("https://github.com/acme-studio/banner");
+    expect((await request("/api/protos", { method: "POST", body: { name: "nope", account: "octocat" } })).status).toBe(502);
   });
 
   it("gives Guests, one expired and one for good, and invites one more", async () => {
@@ -692,6 +719,34 @@ describe("demo nebula CLI", () => {
     expect(pulsars.every((pulsar) => pulsar.next === null)).toBe(true);
   });
 
+  it("lists those of the connected accounts, and installs one under another name, a failed step run again (ADR 0035)", async () => {
+    const listed = await json<RepositoryList>("/api/repositories");
+    const shown = (account: string, name: string) => listed.repositories.find((each) => each.account === account && each.name === name);
+    expect(shown("acme-studio", "atlas")?.status).toBe("installable");
+    expect(shown("acme-studio", "nebula-config")?.status).toBe("forbidden");
+    expect(shown("nebula-protos", "atlas")?.status).toBe("proto");
+    expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "design-lab", "old-client", "restored-org", "side-project"]);
+    const plan = async (name: string, repository: string) => (await json<{ plan: InstallPlan }>(`/api/repositories/${name}/plan?repository=${encodeURIComponent(repository)}`)).plan;
+    const taken = await plan("atlas", "acme-studio/atlas");
+    expect([taken.installable, taken.proto_choice, taken.proto_error]).toEqual([true, true, expect.stringContaining("already exists")]);
+    expect((await plan("boutique", "acme-studio/storefront")).previews.map((preview) => [preview.subdomain, preview.after_proto])).toEqual([
+      ["boutique", true],
+      ["boutique-api", true],
+    ]);
+    const check = await request("/api/repositories/atlas/check", { method: "POST", body: { selection: {} } });
+    expect(((await check.json()) as { check: SelectionCheck }).check.proto_error).toContain("already exists");
+    const refused = await request("/api/repositories/atlas/install", { method: "POST", body: { password: vector.password, repository: "acme-studio/storefront" } });
+    expect(refused.status).toBe(502);
+    const installed = await request("/api/repositories/boutique/install", { method: "POST", body: { password: vector.password, repository: "acme-studio/storefront" } });
+    const { result } = (await installed.json()) as { result: InstallResult };
+    expect([result.proto, result.repository, result.complete]).toEqual(["boutique", "acme-studio/storefront", false]);
+    const retried = await request("/api/repositories/boutique/install/retry", { method: "POST", body: { password: vector.password, step: "session" } });
+    expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
+    const after = (await json<RepositoryList>("/api/repositories")).repositories.find((each) => each.name === "storefront");
+    expect([after?.status, after?.proto, after?.install?.complete]).toEqual(["proto", "boutique", true]);
+    expect((await plan("again", "acme-studio/storefront")).proto).toBe("boutique");
+  });
+
   it("lists the repositories, reviews one and installs it as a Proto, a failed step run again", async () => {
     const { repositories } = await json<RepositoryList>("/api/repositories");
     const status = (name: string) => repositories.find((repository) => repository.name === name)?.status;
@@ -717,6 +772,7 @@ describe("demo nebula CLI", () => {
     const freed = await request("/api/repositories/journal/check", { method: "POST", body: { selection: free } });
     expect(((await freed.json()) as { check: SelectionCheck }).check).toEqual({
       proto: "journal",
+      proto_error: null,
       previews: [{ service: "api", subdomain: "journal-api", subdomain_error: null }],
       memory_max_error: null,
     });
@@ -760,6 +816,68 @@ describe("demo nebula CLI", () => {
     expect(((await retried.json()) as { result: InstallResult }).result.complete).toBe(true);
     const after = await json<RepositoryList>("/api/repositories");
     expect(after.repositories.find((repository) => repository.name === "kanban")?.status).toBe("proto");
+  });
+});
+
+describe("the GitHub connections of the demo", () => {
+  const list = async () => (await json<GithubConnections>("/api/github/connections")).connections;
+
+  it("show the organization managed with its Protos, every state, one open to every repository and one GitHub cannot be read for", async () => {
+    const connections = await list();
+    expect(connections.filter((each) => each.managed)).toHaveLength(1);
+    expect(new Set(connections.map((each) => each.state))).toEqual(new Set(CONNECTION_STATES));
+    expect(new Set(connections.map((each) => each.kind))).toEqual(new Set(["organization", "user"]));
+    expect(connections.find((each) => each.managed)!.protos).toContain("shop");
+    expect(connections.some(opensEveryRepository)).toBe(true);
+    await request("/api/github/connections/refresh", { method: "POST" });
+    expect(new Set((await list()).map((each) => each.state))).toEqual(new Set(CONNECTION_STATES));
+    expect((await list()).some((each) => each.error !== null && each.state === "active")).toBe(true);
+  });
+
+  it("connect an account from the page to the installation, without GitHub", async () => {
+    const body = { password: vector.password, account: "new-org", kind: "organization", level: "full", createRepositories: true };
+    const started = await request("/api/github/connections", { method: "POST", body });
+    expect(started.status).toBe(200);
+    const { page } = (await started.json()) as { page: string };
+    const form = await request(page);
+    expect(form.headers.get("Content-Security-Policy")).toContain("form-action 'self'");
+    const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await form.text())![1]!;
+    expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
+    expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "pending-install", level: "full" });
+    const made = (await list()).find((each) => each.account === "new-org")!;
+    expect(made.install_url).toBe(`${DEMO_INSTALL}?id=${made.id}`);
+    updateDemoState(process.env.NEBULA_DEMO_STATE!, (state) => installConnection(state, made.id));
+    expect((await list()).find((each) => each.account === "new-org")).toMatchObject({ state: "active" });
+    expect((await request("/api/github/connections", { method: "POST", body })).status).toBe(502);
+  });
+
+  const gone = async () => (await json<GithubConnections>("/api/github/connections")).disconnected!;
+  const post = (id: string, verb: string, body: object) => request(`/api/github/connections/${id}/${verb}`, { method: "POST", body: { password: vector.password, ...body } });
+  const id = async (account: string) => (await list()).find((each) => each.account === account)!.id;
+
+  it("disconnect an account, and forget one GitHub cannot be told of", async () => {
+    expect((await gone()).map((each) => each.account)).toEqual(["former-client"]);
+    expect((await post(await id("acme-studio"), "disconnect", { forget: false })).status).toBe(200);
+    const refused = await post(await id("design-lab"), "disconnect", { forget: false });
+    expect(await refused.json()).toMatchObject({ notUninstalled: true });
+    expect((await post(await id("design-lab"), "disconnect", { forget: true })).status).toBe(200);
+    expect((await post("organization", "disconnect", { forget: true })).status).toBe(502);
+    expect((await list()).map((each) => each.account)).not.toContain("design-lab");
+  });
+
+  it("connect an account again under its id, by a key of its App", async () => {
+    const former = (await gone())[0]!;
+    expect((await post(former.id, "reconnect", { key: "nothing" })).status).toBe(502);
+    expect((await post(former.id, "reconnect", { key: "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----" })).status).toBe(200);
+    expect((await list()).find((each) => each.id === former.id)).toMatchObject({ account: "former-client", state: "pending-install" });
+  });
+
+  it("connect an account again under its id, by a new App", async () => {
+    const restored = await id("restored-org");
+    const { page } = (await (await post(restored, "reconnect", { level: "read", createRepositories: false })).json()) as { page: string };
+    const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await (await request(page)).text())![1]!;
+    expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
+    expect((await list()).find((each) => each.id === restored)).toMatchObject({ state: "pending-install", level: "read" });
   });
 });
 

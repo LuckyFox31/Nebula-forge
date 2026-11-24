@@ -13,6 +13,18 @@
       scripts/wizard-github.sh creates the GitHub App and sets them.
     quiet: true
 
+- name: Check that the repositories of Nebula itself are set
+  ansible.builtin.assert:
+    that:
+      - nebula_forge_repository is defined
+      - nebula_config_repository is defined
+      - nebula_forge_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
+      - nebula_config_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
+    fail_msg: >-
+      nebula_forge_repository and nebula_config_repository must be set, each as account/repository on GitHub, or empty
+      when it is not there: Nebula refuses to install them as Protos and to give a token of them (ADR 0035).
+    quiet: true
+
 - name: Install the nebula CLI
   ansible.builtin.copy:
     src: nebula

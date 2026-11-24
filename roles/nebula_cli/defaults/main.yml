@@ -55,6 +55,18 @@ nebula_cli_skills_file: /home/dev/.config/nebula/skills.json
 # creation of a Proto, never mounted in an enclosure, and backed up (backup role).
 nebula_cli_privileged_file: /home/dev/.config/nebula/privileged.json
 
+# The repository of GitHub each Proto is linked to, by its numeric id (ADR 0035). Written by nebula alone, readable by dev
+# alone, never mounted in an enclosure, and backed up (backup role).
+nebula_cli_links_file: /home/dev/.config/nebula/links.json
+
+# The GitHub connections (ADR 0035): the accounts of GitHub the owner connects from the Observatory, each by a GitHub App
+# of its own. Their list is backed up (backup role); the key of each App, in <id>.pem of the folder, is not: after a
+# restore, each account is connected again. Both written by nebula alone, readable by dev alone, never mounted in an
+# enclosure. GitHub comes back to the Observatory (observatory role).
+nebula_cli_connections_file: /home/dev/.config/nebula/connections.json
+nebula_cli_connection_keys_dir: /home/dev/.config/nebula/connection-keys
+nebula_cli_observatory_url: "https://{{ observatory_host }}"
+
 # The resources of the Protos (ADR 0032): the slice of each Proto, a child of this one, holds its enclosure and its
 # containers, under the default ceiling of memory or its own, which nebula proto limit writes in this file, backed up;
 # root gives them to systemd (resources role). The enclosures have the score of the containers of the Protos for the

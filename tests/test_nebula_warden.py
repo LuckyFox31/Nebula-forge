@@ -424,6 +424,8 @@ class WardenTest(unittest.TestCase):
             nebula_cli = {fake_cli}
             command_timeout = 3
             privileged_file = {self.root / "privileged.json"}
+            links_file = {self.root / "links.json"}
+            connections_file = {self.root / "connections.json"}
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -1500,6 +1502,18 @@ class PulseScope(PulseObjects):
         self.assertEqual(self.docker.containers[session]["NetworkSettings"]["Networks"], {})
 
 
+# The GitHub connections (ADR 0035), the owner's alone.
+CONNECTION_COMMANDS = (
+    ("github", "connection"), ("github", "connection", "list", "--json"), ("github", "--json", "connection", "list"),
+    ("github", "connection", "start", "acme", "--kind", "organization"),
+    ("github", "connection", "start", "acme", "--kind=organization", "--origin=observatory"),
+    ("github", "connection", "complete", "0123456789ab"), ("github", "connection", "refresh"),
+    ("github", "connection", "disconnect", "0123456789ab", "--forget"),
+    ("github", "connection", "reconnect", "0123456789ab"), ("github", "connection", "reconnect", "--key", "0123456789ab"),
+)
+CONNECTIONS_REFUSED = "the GitHub connections are managed by the owner of Nebula alone"
+
+
 class CommandsTest(WardenTest):
     """A socket of commands, as the nebula of an enclosure reaches it."""
 
@@ -1602,6 +1616,8 @@ class Commands(CommandsTest):
             (("pulse", "list"), "the Pulsars"),
             (("proto", "delete", "shop", "--volumes"), "deleted from the Observatory"),
             (("proto", "create", "evil"), "the Nursery"),
+            (("proto", "create", "--account", "acme", "evil"), "the Nursery"),
+            (("proto", "accounts"), "the Nursery"),
             (("proto", "list", "--json"), "the Nursery"),
             (("proto", "logs", "shop", "web"), "docker compose logs"),
             (("proto", "migrate"), "the platform"),
@@ -1623,9 +1639,20 @@ class Commands(CommandsTest):
                                                                       "proto show, start, stop, restart, expose, unexpose, "
                                                                       "privileged request"])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
-        self.assertEqual(len(self.activity_entries()), 24)
+        self.assertEqual(len(self.activity_entries()), 26)
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "session", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop", CONNECTIONS_REFUSED])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "session", "failed")})
+
+    def test_refuses_the_credentials_of_the_platform(self):
+        for proto, says in (("shop", "the repository of shop alone"), ("shop+code-server", "the repository of shop alone")):
+            with self.subTest(proto=proto):
+                self.assertCommandRefused("github", "credential", "get", proto=proto, says=[says])
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
@@ -1711,6 +1738,66 @@ class Commands(CommandsTest):
         expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + minutes * 60))
         self.answer_with(stdout=json.dumps({"token": token, "expires_at": expires, "repository": repository}) + "\n")
 
+    def write_links(self, **repositories):
+        """The links of the Protos, as nebula writes them: the numeric id of the repository of each."""
+        (self.root / "links.json").write_text(json.dumps({"links": {
+            proto: {"connection": "organization", "repository_id": number} for proto, number in repositories.items()}}))
+
+    def test_forgets_a_token_at_once_when_the_link_of_the_proto_changes(self):
+        self.write_links(shop=1, blog=2)
+        self.answer_token()
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
+        # The link of another Proto changes nothing.
+        self.write_links(shop=1, blog=3)
+        self.answer_token("ghs_shop_2")
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
+        self.write_links(shop=4, blog=3)
+        self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_2\n")
+        # Without its link, nothing kept is given: the CLI says why.
+        self.write_links(blog=3)
+        self.answer_with(status=1, stderr="nebula: error: shop is linked to no repository on GitHub\n")
+        result = self.nebula("github", "token")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("shop is linked to no repository", result.stderr)
+
+    def test_forgets_a_token_at_once_when_the_connection_or_the_access_of_the_proto_changes(self):
+        number = "aaaaaaaaaaaa"
+        entry = {"account": "acme", "state": "active", "permissions": {"contents": "write"}, "read_at": "1"}
+
+        def write(connection, access=None):
+            (self.root / "links.json").write_text(json.dumps({
+                "links": {"shop": {"connection": number, "repository_id": 1}},
+                "access": {"shop": {"repository": "acme/shop", **(access or {})}}}))
+            (self.root / "connections.json").write_text(json.dumps({
+                "connections": {number: connection, "bbbbbbbbbbbb": {"read_at": "2"}}, "requests": {}}))
+
+        def asked():
+            before = len(self.cli_called()) if self.cli_calls.exists() else 0
+            self.assertEqual(self.nebula("github", "token").returncode, 0)
+            return len(self.cli_called()) - before
+
+        self.answer_token()
+        write(entry)
+        self.assertEqual(asked(), 1)
+        # Read again, or a GitHub that does not answer: the same token, without asking GitHub.
+        for same in ({**entry, "read_at": "2"}, {**entry, "read_error": "GitHub does not answer"}):
+            write(same)
+            self.assertEqual(asked(), 0)
+        write(entry, {"repository": "acme/store"})
+        self.assertEqual(asked(), 0)
+        for changed in ({**entry, "permissions": {"contents": "read"}}, {**entry, "state": "suspended"},
+                        {**entry, "app_id": 778}):
+            with self.subTest(changed=changed):
+                write(changed)
+                self.assertEqual((asked(), asked()), (1, 0))
+        write(entry, {"cause": "repository"})
+        self.assertEqual(asked(), 1)
+        write(entry)
+        self.assertEqual(asked(), 1)
+        # Unreadable: nothing kept is given.
+        (self.root / "connections.json").write_text("{")
+        self.assertEqual((asked(), asked()), (1, 1))
+
     def test_gives_the_session_the_token_of_the_repository_of_its_proto(self):
         self.answer_token()
         result = self.nebula("github", "token")
@@ -1726,6 +1813,7 @@ class Commands(CommandsTest):
         self.assertEqual(self.cli_called(), [["github", "token", "--json", "--", "blog"]])
 
     def test_keeps_a_token_until_shortly_before_it_ends(self):
+        self.write_links(shop=1, blog=2)
         self.answer_token(minutes=60)
         for _ in range(3):
             self.assertEqual(self.nebula("github", "token").stdout, "ghs_shop_1\n")
@@ -1843,6 +1931,8 @@ class CodeServerCommands(CommandsTest):
         self.assertCommandRefused("proto", "start", "blog", proto="shop+code-server", says=["acts on shop alone"])
         self.assertCommandRefused("guests", "list", proto="shop+code-server", says=["the Guests"])
         self.assertCommandRefused("proto", "delete", "shop", proto="shop+code-server")
+        self.assertCommandRefused("proto", "accounts", proto="shop+code-server", says=["the Nursery"])
+        self.assertCommandRefused("proto", "create", "--account=acme", "evil", proto="shop+code-server", says=["the Nursery"])
         self.assertCommandRefused("proto", "env", "generate", "shop", "SECRET", "--expect", "none",
                                   proto="shop+code-server", says=["the variables of a Proto"])
         self.assertCommandRefused("chart", "show", "shop", "flow", proto="shop+code-server",
@@ -1851,6 +1941,12 @@ class CodeServerCommands(CommandsTest):
                                   says=["the Charts are managed from the Observatory alone"])
         self.assertEqual({entry[:5] for entry in self.activity_entries()},
                          {("nebula", "shop", None, "code-server", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop+code-server", says=[CONNECTIONS_REFUSED])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "code-server", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
@@ -1886,7 +1982,7 @@ class NurseryCommands(CommandsTest):
 
     def assertNurseryRefused(self, *arguments, says=()):
         return self.assertCommandRefused(*arguments, proto="nursery",
-                                         says=["refused in the Nursery", "proto create, proto list and privileged request",
+                                         says=["refused in the Nursery", "proto create, proto list, proto accounts and privileged request",
                                                *says])
 
     def test_relays_the_creation_and_the_list_of_the_protos_to_the_cli(self):
@@ -1894,8 +1990,14 @@ class NurseryCommands(CommandsTest):
             (("proto", "create", "notes"), ["proto", "create", "--", "notes"]),
             (("proto", "create", "--local", "notes"), ["proto", "create", "--local", "--", "notes"]),
             (("proto", "create", "--", "notes"), ["proto", "create", "--", "notes"]),
+            (("proto", "create", "--account", "acme", "notes"),
+             ["proto", "create", "--account=acme", "--origin=nursery", "--", "notes"]),
+            (("proto", "create", "notes", "--account=acme"),
+             ["proto", "create", "--account=acme", "--origin=nursery", "--", "notes"]),
+            (("proto", "accounts"), ["proto", "accounts"]),
             (("proto", "list",), ["proto", "list"]),
-            (("proto", "list", "--json"), ["proto", "list", "--json"]),
+            # Without the repositories of the Protos: the Nursery sees into none.
+            (("proto", "list", "--json"), ["proto", "list", "--json", "--without-github"]),
         )
         for arguments, relayed in cases:
             with self.subTest(arguments=arguments):
@@ -1920,6 +2022,24 @@ class NurseryCommands(CommandsTest):
             ("create", "notes", None, "nursery", "succeeded", None),
             ("create", "blog", None, "nursery", "failed", "the repository my-protos/blog already exists on GitHub"),
         ])
+
+    def test_gives_the_names_of_the_accounts_a_proto_can_be_created_in_and_notes_nothing(self):
+        self.answer_with(stdout="my-protos\nacme\n")
+        result = self.nursery("proto", "accounts")
+        self.assertEqual((result.returncode, result.stdout), (0, "my-protos\nacme\n"))
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_relays_no_account_that_is_not_the_name_of_one(self):
+        for account in ("--local", "-x", "a/b", "../x", "a b", "a;b", "", "x" * 101):
+            with self.subTest(account=account):
+                result = self.nursery("proto", "create", f"--account={account}", "notes")
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("is not the name of an account", result.stderr)
+        for arguments in (("proto", "create", "--account=acme", "--local", "notes"), ("proto", "accounts", "--json"),
+                          ("proto", "accounts", "acme"), ("proto", "create", "--account=acme", "--json", "notes")):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.nursery(*arguments).returncode, 2)
+        self.assertEqual(self.cli_called(), [])
 
     def test_leaves_the_names_to_the_cli(self):
         # After "--", even "-x" is a name, which the CLI refuses as any invalid one.
@@ -1954,6 +2074,12 @@ class NurseryCommands(CommandsTest):
                 message = self.assertNurseryRefused(*arguments, says=[says])
                 self.assertIn(f"nebula {' '.join(arguments[:2])}", message)
         self.assertEqual(len(self.activity_entries()), 20)
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=[CONNECTIONS_REFUSED])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
@@ -2031,7 +2157,7 @@ class PulseCommands(CommandsTest):
     def test_refuses_everything_a_pulse_asks_and_writes_it_in_activity_on_its_proto(self):
         for arguments in (("github", "token"), ("proto", "show", "shop"), ("proto", "expose", "shop", "web"),
                           ("privileged", "request", "shop", "--reason", "Docker in Docker"), ("pulsar", "list"),
-                          ("proto", "create", "notes"), ("proto", "env", "show", "shop"),
+                          ("proto", "create", "notes"), ("proto", "accounts"), ("proto", "env", "show", "shop"),
                           ("chart", "write", "shop", "flow", "--expect", "none"),
                           ("chart", "rename", "shop", "flow", "other", "--expect", "0" * 64),
                           ("chart", "remove", "shop", "flow", "--expect", "0" * 64)):
@@ -2039,8 +2165,14 @@ class PulseCommands(CommandsTest):
                 self.assertCommandRefused(*arguments, proto="shop.nightly",
                                           says=["refused in the Pulse shop.nightly", "runner of Nebula alone"])
         entries = self.activity_entries()
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 11)
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_refuses_the_github_connections(self):
+        for arguments in CONNECTION_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop.nightly", says=["refused in the Pulse shop.nightly"])
+        self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),

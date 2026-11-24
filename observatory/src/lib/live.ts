@@ -49,14 +49,26 @@ export function liveStream(url: string, handlers: Record<string, (data: unknown)
     if (!source && !retry) open();
   }
 
-  function stop() {
-    listeners = Math.max(0, listeners - 1);
-    if (listeners > 0) return;
+  function close() {
     source?.close();
     source = null;
     if (retry) clearTimeout(retry);
     retry = null;
     connected.value = false;
+  }
+
+  function stop() {
+    listeners = Math.max(0, listeners - 1);
+    if (listeners === 0) close();
+  }
+
+  // Another site opens, GitHub among them: a page the browser keeps aside (back/forward cache) would hold its streams, and
+  // over HTTP/1.1 a few of them take every connection the page it comes back to needs. Brought back, it opens them again.
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", close);
+    window.addEventListener("pageshow", ({ persisted }) => {
+      if (persisted && listeners > 0 && !source && !retry) open();
+    });
   }
 
   return { connected, listen, stop };

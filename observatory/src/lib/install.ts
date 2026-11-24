@@ -59,6 +59,8 @@ export interface PreviewChoice {
   suggested: string;
   subdomain: string;
   ticked: boolean;
+  /** Whether its suggestion comes from the name of the Proto, and which Preview it is. */
+  afterProto: boolean;
 }
 
 /** accept: the ceiling the Blueprint suggests; change: the size typed; refuse: the default ceiling of Nebula. */
@@ -66,7 +68,16 @@ export type MemoryMode = "accept" | "change" | "refuse";
 
 /** The Previews the form starts with: each ticked, on its suggested subdomain. */
 export function initialPreviews(previews: PlanPreview[]): PreviewChoice[] {
-  return previews.map((preview) => ({ service: preview.service, port: preview.port, suggested: preview.subdomain, subdomain: preview.subdomain, ticked: true }));
+  return previews.map((preview) => ({ service: preview.service, port: preview.port, suggested: preview.subdomain, subdomain: preview.subdomain, ticked: true, afterProto: preview.after_proto }));
+}
+
+/** The Previews once the Proto has another name: those suggested after it follow it, but for a subdomain changed since. */
+export function renamedPreviews(choices: PreviewChoice[], proto: string): PreviewChoice[] {
+  return choices.map((choice, index) => {
+    if (!choice.afterProto) return choice;
+    const suggested = index === 0 ? proto : `${proto}-${choice.service}`;
+    return { ...choice, suggested, subdomain: choice.subdomain === choice.suggested ? suggested : choice.subdomain };
+  });
 }
 
 /** The Previews the selection gives: true when each is ticked on its suggested subdomain, else those ticked. */

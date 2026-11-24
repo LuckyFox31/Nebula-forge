@@ -125,6 +125,40 @@ describe("creating a Proto", () => {
     }
   });
 
+  it("creates it in the connected account given, and warns when the access to its repository is missing", async () => {
+    const session = await signIn();
+    fake.setCreated({ proto: "shop", account: "acme", repository: "acme/shop", access_error: null });
+    const response = await create(session, { name: "shop", account: "acme" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entry: { action: "create", proto: "shop", result: "succeeded" }, warning: null });
+    expect(fake.calls()).toEqual(["proto create --json --account=acme -- shop"]);
+
+    const warning = "blog is created, but the GitHub App of acme does not reach its repository acme/blog: grant it on GitHub";
+    fake.setCreated({ proto: "blog", account: "acme", repository: "acme/blog", access_error: warning });
+    const warned = await create(session, { name: "blog", account: "acme" });
+    expect(warned.status).toBe(200);
+    expect(await warned.json()).toMatchObject({ entry: { proto: "blog", result: "succeeded", error: null }, warning });
+  });
+
+  it("gives the refusal of the CLI of an account as is, and writes it in Activity", async () => {
+    const session = await signIn();
+    const message = "no Proto can be created in octocat: GitHub lets an App create repositories in an organization only";
+    fake.setFailure(message);
+    const response = await create(session, { name: "shop", account: "octocat" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: message, entry: { action: "create", proto: "shop", result: "failed", error: message } });
+  });
+
+  it("takes the organization of the Protos without an account, and refuses one that is no name", async () => {
+    const session = await signIn();
+    expect((await create(session, { name: "shop", account: null })).status).toBe(200);
+    expect(fake.calls()).toEqual(["proto create -- shop"]);
+    for (const account of ["", 3, ["acme"], {}]) {
+      expect((await create(session, { name: "shop", account })).status).toBe(400);
+    }
+    expect(fake.calls()).toHaveLength(1);
+  });
+
   it("refuses a request without a name", async () => {
     const session = await signIn();
     for (const body of [{}, { name: 3 }, { name: "" }, null]) {

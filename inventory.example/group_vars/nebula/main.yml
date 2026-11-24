@@ -22,6 +22,13 @@ nebula_github_org: my-protos
 # scripts/wizard-github.sh creates it in one click, then sets this id and its private key below.
 nebula_github_app_id: 123456
 
+# The nebula-forge you deploy from (or your fork of it) and your private configuration repository, each as
+# account/repository on GitHub, or "" when it is not there. Nebula refuses to install them as Protos and to give
+# a token of them, even when a connected account grants them (ADR 0035): change them here when you rename one.
+nebula_forge_repository: my-account/nebula-forge
+# See above.
+nebula_config_repository: my-account/nebula-config
+
 # --- Server ----------------------------------------------------------------
 
 # Public IP address of the server: the bootstrap connects to it, the Devices reach

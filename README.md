@@ -69,8 +69,9 @@ the secrets encrypted by Ansible Vault and the Vault password in the macOS Keych
   the wizard creates a wildcard record on it.
 - **Cloudflare Zero Trust**, free plan (the wizard walks you through turning it on).
 - **A GitHub account**. Nebula asks you to create a GitHub organization dedicated to your Protos
-  (free), and creates a GitHub App there in one click: the server reaches that organization only, never
-  your personal repositories, and the session of each Proto only the repository of its Proto.
+  (free), and creates a GitHub App there in one click: the server reaches that organization, and the
+  accounts you connect yourself later, on the repositories you choose, installed as Protos under the
+  name you choose; the session of each Proto reaches only the repository of its Proto.
 - **A Claude subscription** (Pro or Max). Remote Control needs a claude.ai login: an API key does not
   do.
 - **An S3-compatible object storage** for the backups. The wizard walks you through OVHcloud Object
@@ -169,7 +170,14 @@ Expect an hour or two for a first installation, mostly waiting for Ansible.
    builds a Preview with hot reload, pushes to its repository and removes `node_modules`; its
    code-server opens from the Observatory; a claude Pulsar opens its draft pull request; the session
    reaches nothing of another Proto nor the secrets of the platform; and its privileged compose file
-   is refused, with why, until you approve a request of the Nursery in the Observatory.
+   is refused, with why, until you approve a request of the Nursery in the Observatory. Last,
+   `scripts/wizard-phone-github.sh` links the Protos of a Nebula installed before the GitHub
+   connections to their repositories (set `nebula_forge_repository` and `nebula_config_repository` in
+   your configuration first: `site.yml` refuses to run without), then walks you through them, on a
+   second organization of GitHub made for the test: you connect it from your phone on a single
+   repository, which installs as a Proto and pushes, while another one stays out of reach; a Proto is
+   created in it from the Observatory, then by the Nursery; a repository withdrawn shows in the Inbox,
+   and all resumes once it is given back; then you disconnect it, and the cleanup follows.
 
 While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
 (`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets
@@ -188,6 +196,8 @@ becomes your Nebula again.
 
   ```bash
   nebula proto create <name>                      # GitHub repository, folder and Claude session
+  nebula proto create --account <org> <name>      # in a connected organization that allows it
+  nebula proto accounts                           # those it can be created in, the default one first
   nebula proto list                               # Protos, their Previews and their Claude session
   nebula proto expose <proto> <service> [--subdomain S] [--port P] [--no-input]
   nebula proto expose <proto> <service> --propose # the subdomain and port it would propose, in JSON
@@ -203,6 +213,8 @@ becomes your Nebula again.
   nebula github token [<proto>]                   # a token of the GitHub App, one hour: the repository of the
                                                   # Proto alone, or the whole organization read only
   nebula github token --admin                     # every permission of the App: create, delete repositories
+  nebula github connection list|start|complete|refresh|disconnect|reconnect
+                                                  # the accounts of GitHub connected, each by its own private App
   nebula docker clean [--dry-run]                 # unused images, stopped containers, build cache; never a
                                                   # volume; --dry-run: the space it would free, in JSON
   nebula volume list [--json]                     # the volumes, their Proto, size and status (used, orphan)
@@ -296,7 +308,9 @@ and fills it in with you.
 
 Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
 token, the private key of the GitHub App of the organization of the Protos (readable by the platform,
-never by the enclosure of a Proto, which only gets a one-hour token of its own repository), the ntfy
+never by the enclosure of a Proto, which only gets a one-hour token of its own repository), that of
+the GitHub App of each account you connect from the Observatory, kept the same way and never backed
+up, the ntfy
 topic and the backup credentials. One is wider: the Access token of the Observatory, which invites Guests on the Previews.
 Cloudflare scopes it to the whole account, so prefer a Cloudflare account dedicated to Nebula;
 `verify.yml` checks that the Access settings of `cloudflare.yml` are intact. The passwords of code-server and of the Observatory never reach it: only their

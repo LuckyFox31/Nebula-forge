@@ -91,6 +91,35 @@ describe("the repositories of the organization", () => {
     expect(activity.list(Date.now())).toEqual([]);
   });
 
+  it("lists those of the connected accounts, with the error of an account alone (ADR 0035)", async () => {
+    const accounts = [
+      { id: "organization", account: "my-protos", kind: "organization" as const, managed: true, manage_url: null, error: null },
+      { id: "3f2a9c1d0e8b", account: "acme", kind: "organization" as const, managed: false, manage_url: "https://github.com/apps/nebula-acme/installations/new", error: "GitHub does not answer" },
+    ];
+    fake.setRepositories([repository(), repository({ id: 7, name: "shop", account: "acme", connection: "3f2a9c1d0e8b", status: "proto", proto: "boutique" })], accounts);
+    const response = await request("/api/repositories", { session: await signIn() });
+    expect(response.status).toBe(200);
+    const listed = (await response.json()) as { connections: unknown; repositories: { account: string; proto: string | null }[] };
+    expect(listed.connections).toEqual(accounts);
+    expect(listed.repositories.map(({ account, proto }) => [account, proto])).toEqual([["my-protos", null], ["acme", "boutique"]]);
+  });
+
+  it("gives the plan of a repository of a connected account, as the Proto of the name given", async () => {
+    const session = await signIn();
+    expect((await request("/api/repositories/acme-shop/plan?repository=acme%2Fshop", { session })).status).toBe(200);
+    expect(fake.calls()).toContain("proto install --plan --json --repository=acme/shop -- acme-shop");
+  });
+
+  it("refuses what names no repository", async () => {
+    const session = await signIn();
+    for (const wrong of ["shop", "acme/", "acme/a/b", "acme/shop --accept", "-x/y", ""]) {
+      expect((await request(`/api/repositories/shop/plan?repository=${encodeURIComponent(wrong)}`, { session })).status).toBe(400);
+      expect((await install(session, { password: vector.password, repository: wrong })).status).toBe(400);
+    }
+    expect((await install(session, { password: vector.password, repository: 3 })).status).toBe(400);
+    expect(fake.calls().filter((call) => call.startsWith("proto install"))).toEqual([]);
+  });
+
   it("gives the plan of a repository, read by the CLI", async () => {
     const session = await signIn();
     const response = await request("/api/repositories/notes/plan", { session });
@@ -132,6 +161,16 @@ describe("the installation of a repository", () => {
     expect(installCalls()).toEqual(["proto install --accept --json -- notes"]);
     expect(JSON.parse(fake.installWritten()!)).toEqual({ mcp_servers: ["linear"] });
     expect(activity.list(Date.now())).toEqual([]);
+  });
+
+  it("installs a repository of a connected account as the Proto of the name chosen, and takes it up by that name", async () => {
+    const session = await signIn();
+    const path = "/api/repositories/boutique/install";
+    expect((await install(session, { password: vector.password, repository: "acme/shop" }, path)).status).toBe(200);
+    expect((await install(session, { password: vector.password, step: "session", repository: "acme/shop" }, `${path}/retry`)).status).toBe(200);
+    expect(installCalls()).toEqual(["proto install --accept --json --repository=acme/shop -- boutique", "proto install --accept --json --retry=session -- boutique"]);
+    expect((await request(path, { session })).status).toBe(200);
+    expect(fake.calls()).toContain("proto install --progress --json -- boutique");
   });
 
   it("runs one installation at a time on a Proto, writing nothing in Activity for the one refused", async () => {
@@ -250,6 +289,7 @@ describe("the subdomains and the ceiling of memory of the review (ticket #180)",
   it("checks them by the CLI as they change, without the password, writing nothing in Activity", async () => {
     const answer = {
       proto: "notes",
+      proto_error: "a Proto named 'notes' already exists",
       previews: [{ service: "web", subdomain: "admin", subdomain_error: "'admin' is reserved by Nebula: choose another subdomain" }],
       memory_max_error: "64.0 GiB is more than the memory of the server, 8.0 GiB",
     };

@@ -15,7 +15,7 @@ L'application maison de supervision et de pilotage de Nebula, servie sur `nebula
 _À éviter_ : Dashboard, Observatoire, Nebula (pour désigner l'application), panneau d'admin
 
 **Nursery** (de *stellar nursery*, pouponnière d'étoiles) :
-La session Claude permanente depuis laquelle on fait naître de nouveaux Protos : un guichet, dans sa propre enceinte, qui crée les Protos (dépôt, dossier, enceinte et session) et les liste, sans jamais voir leur contenu (ADR 0029).
+La session Claude permanente depuis laquelle on fait naître de nouveaux Protos : un guichet, dans sa propre enceinte, qui crée les Protos (dépôt, dossier, enceinte et session) et les liste, sans jamais voir leur contenu (ADR 0029). Ils naissent dans l'organisation des Protos, ou dans une organisation connectée qui permet la création, dont elle n'apprend que le nom (ADR 0035).
 _À éviter_ : Pouponnière, Atelier, session d'accueil
 
 **Activity** :
@@ -23,7 +23,7 @@ Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la 
 _À éviter_ : historique, logs, journal d'audit
 
 **Inbox** :
-Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
+Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, une GitHub Connection à reconnecter, ou suspendue, retirée ou déconnectée alors qu'un Proto en dépend, un Proto qui a perdu l'accès à son propre dépôt, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
 _À éviter_ : Needs you, notifications, alertes, tâches
 
 **Eyepiece** (oculaire) :
@@ -33,6 +33,14 @@ _À éviter_ : mod Nebula, widget, barre Nebula
 **Guest** :
 Une adresse email, autre que celle du propriétaire, autorisée par l'Observatory à ouvrir les Previews de Protos choisis un à un, pour une durée limitée ou sans limite. Un Proto créé plus tard n'est jamais partagé d'office. Un Guest ne voit que des Previews : jamais l'Observatory, code-server ni le serveur ; Nebula reste celui d'une seule personne. Comme Activity, c'est un mot courant que l'interface traduit (Invité, Invitado, Gast).
 _À éviter_ : utilisateur, membre, collaborateur, visiteur
+
+**GitHub Connection** :
+L'accès que le propriétaire a donné à Nebula sur des dépôts choisis d'un compte GitHub (organisation ou compte personnel). Celle de l'organisation des Protos vient de l'installation ; les autres se font et se défont depuis l'Observatory. Comme Activity, c'est un mot courant que l'interface traduit (Connexion GitHub, Conexión de GitHub, GitHub-Verbindung).
+_À éviter_ : groupe, compte lié, intégration
+
+**Organisation des Protos** :
+L'organisation GitHub dédiée aux Protos, choisie à l'installation de Nebula : la maison par défaut de leurs dépôts. Un Proto peut aussi avoir le sien dans un autre compte, par une GitHub Connection.
+_À éviter_ : groupe GitHub, compte principal
 
 **Device** :
 Un appareil personnel autorisé à rejoindre le réseau WireGuard de Nebula (Mac, PC fixe, téléphone), avec sa propre paire de clés.
@@ -65,7 +73,7 @@ Une tâche récurrente, planifiée à heure fixe sur un Proto, qui tourne sans s
 _À éviter_ : tâche de nuit, cron, job, routine
 
 **Blueprint** :
-Le fichier `nebula.blueprint.yml` à la racine du dépôt d'un Proto, qui décrit ce qu'il faut pour l'installer sur un autre Nebula à partir d'un dépôt déjà dans l'organisation des Protos : variables d'environnement à fournir, tokens MCP, Previews, Pulsars, plafond de mémoire. Il n'est lu qu'à l'installation, après une revue unique par le propriétaire, et ne décide jamais seul : ensuite, le Proto vit comme les autres, et l'Observatory reste la source de vérité. Il n'accorde jamais de Guest ni de Privileged Proto. Nom de la plateforme, gardé en anglais.
+Le fichier `nebula.blueprint.yml` à la racine du dépôt d'un Proto, qui décrit ce qu'il faut pour l'installer sur un autre Nebula à partir d'un dépôt qu'une GitHub Connection atteint : variables d'environnement à fournir, tokens MCP, Previews, Pulsars, plafond de mémoire. Il n'est lu qu'à l'installation, après une revue unique par le propriétaire, et ne décide jamais seul : ensuite, le Proto vit comme les autres, et l'Observatory reste la source de vérité. Il n'accorde jamais de Guest ni de Privileged Proto. Nom de la plateforme, gardé en anglais.
 _À éviter_ : manifeste, recette, template, nebula.config.yml
 
 **Planning** :

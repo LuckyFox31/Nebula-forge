@@ -21,9 +21,9 @@ backup_cache_dir: /var/cache/nebula-backup
 # (observatory role: the sync recreates their Access objects from it), the configuration of Claude
 # (claude role) with the global Skills, what Nebula knows of the Skills (nebula_cli role, ADR 0021),
 # the homes of the enclosures, with the history of the sessions of each Proto (nebula_cli role, ADR 0027),
-# the Privileged Protos and their requests (nebula_cli role, ADR 0030), the ceilings of memory of the Protos (ADR 0032),
-# and the mark that First Light was created once
-# (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
+# the Privileged Protos and their requests (nebula_cli role, ADR 0030), the GitHub connections without
+# their keys (ADR 0035), the ceilings of memory of the Protos (ADR 0032), and the mark that First Light
+# was created once (first_light role): restored, it tells a rebuilt server whether First Light had been removed.
 # The reports of the Pulses are not: they only tell what happened. The data of the named Docker
 # volumes is added at every run, but for anonymous volumes and volumes named after an exclusion
 # without a dot below (shop_node_modules).
@@ -33,6 +33,8 @@ backup_paths:
   - "{{ nebula_cli_guests_file }}"
   - "{{ nebula_cli_skills_file }}"
   - "{{ nebula_cli_privileged_file }}"
+  - "{{ nebula_cli_links_file }}"
+  - "{{ nebula_cli_connections_file }}"
   - "{{ nebula_cli_limits_file }}"
   - "{{ claude_home }}/.claude"
   - "{{ claude_home }}/.claude.json"
@@ -44,7 +46,8 @@ backup_docker_volumes_dir: "{{ docker_volumes_dir }}"
 # Left out of the backup, wherever they are: dependencies and build caches, rebuilt from the Proto
 # itself. Directories tagged as caches (CACHEDIR.TAG, as cargo does) are left out too. An absolute
 # path leaves out that path only: the claude.ai login of dev, renewed by claude auth login, and the
-# tokens of the MCP servers, global and of the Protos, typed again after a restore (ADR 0022).
+# tokens of the MCP servers, global and of the Protos, typed again after a restore (ADR 0022), and the
+# keys of the GitHub connections, whose accounts are connected again (ADR 0035).
 backup_excludes:
   - node_modules
   - bower_components
@@ -69,6 +72,7 @@ backup_excludes:
   - "{{ claude_home }}/.claude/.credentials.json"
   - "{{ nebula_cli_mcp_tokens_file }}"
   - "{{ nebula_cli_mcp_tokens_dir }}"
+  - "{{ nebula_cli_connection_keys_dir }}"
 
 # The test Proto of the verification playbook, backed up by its check: nebula-backup restore never
 # brings it back, should the latest snapshot be the one of a verification.

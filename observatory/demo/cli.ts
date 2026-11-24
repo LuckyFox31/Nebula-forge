@@ -10,6 +10,8 @@ import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
+import { completeConnection, createInAccount, disconnectAccount, githubAccess, listConnections, reconnectAccount, reconnectWithKey, refreshConnections, startConnection } from "./github.ts";
+import type { ConnectionKind, ConnectionLevel } from "../shared/github.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
 import { addSkills, inspectSkills, listSkills, removeSkill, updateSkills } from "./skills.ts";
@@ -33,6 +35,7 @@ export function readsOnly(args: string[]): boolean {
   return (
     words.slice(0, 3).join(" ") === "config mcp show" ||
     words.slice(0, 3).join(" ") === "config plugin show" ||
+    words.slice(0, 3).join(" ") === "github connection list" ||
     words.slice(0, 3).join(" ") === "proto env show" ||
     words.slice(0, 3).join(" ") === "proto env reveal" ||
     words.slice(0, 3).join(" ") === "proto blueprint show" ||
@@ -55,20 +58,23 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
 
   switch (command) {
     case "proto list":
-      return json({ protos: state.protos.map(cliProto), nursery: state.nursery });
-    case "proto create":
+      return json({ protos: state.protos.map((proto) => ({ ...cliProto(proto), github_access: githubAccess(state, proto) })), nursery: state.nursery });
+    case "proto create": {
+      const account = option("account");
+      if (account !== undefined) return json(createInAccount(state, names[0]!, account, (repository) => createProto(state, names[0]!, repository)));
       return createProto(state, names[0]!);
+    }
     case "proto delete":
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
     case "proto repositories":
       return json(listRepositories(state));
     case "proto install":
-      if (flags.includes("--plan")) return json(planInstall(state, names[0]!));
+      if (flags.includes("--plan")) return json(planInstall(state, names[0]!, option("repository")));
       if (flags.includes("--check")) return json(checkInstall(state, names[0]!, input));
       if (flags.includes("--progress")) return json(installProgress(state, names[0]!, now, demoStepMs()));
       return json(
-        install(state, names[0]!, option("retry"), input, now, {
-          create: (name) => createProto(state, name),
+        install(state, names[0]!, option("repository"), option("retry"), input, now, {
+          create: (name, repository) => createProto(state, name, repository),
           limit: (name, bytes) => limit(state, name, bytes),
           expose: (name, service, subdomain, port) => {
             const proto = findProto(state, name);
@@ -138,6 +144,19 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
       return codeServer(state, words[1]!, names[0]!);
     case "proto limit":
       return limit(state, names[0]!, flags.includes("--default") ? null : Number(option("memory")));
+    case "github connection list":
+      return json(listConnections(state));
+    case "github connection refresh":
+      return json(refreshConnections(state, now));
+    case "github connection start":
+      return json(startConnection(state, names[0]!, option("kind") as ConnectionKind, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
+    case "github connection disconnect":
+      return json(disconnectAccount(state, names[0]!, flags.includes("--forget"), now));
+    case "github connection reconnect":
+      if (flags.includes("--key")) return json(reconnectWithKey(state, names[0]!, input, now));
+      return json(reconnectAccount(state, names[0]!, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
+    case "github connection complete":
+      return json(completeConnection(state, names[0]!, input, now));
     case "privileged approve":
     case "privileged deny":
     case "privileged grant":
@@ -265,7 +284,7 @@ function subdomains(state: DemoState): Map<string, string> {
   return taken;
 }
 
-function createProto(state: DemoState, name: string): string {
+function createProto(state: DemoState, name: string, repository = `nebula-protos/${name}`): string {
   checkLabel(name);
   if (state.protos.some((proto) => proto.name === name)) throw new DemoError(`a Proto named '${name}' already exists in /home/dev/protos`);
   const owner = subdomains(state).get(name);
@@ -278,12 +297,12 @@ function createProto(state: DemoState, name: string): string {
     error: null,
     previews: [],
     session: "active",
-    github: `${GITHUB}/${name}`,
+    github: `https://github.com/${repository}`,
     memory: { limit: DEMO_PROTO_MEMORY, custom: false, default: DEMO_PROTO_MEMORY, used: null, oom_kills: 0 },
     ports: {},
   });
   state.protos.sort((a, b) => a.name.localeCompare(b.name));
-  addProtoRepository(state, name);
+  if (repository === `nebula-protos/${name}`) addProtoRepository(state, name);
   return `Created the Proto ${name}: its Claude session is ready.\n`;
 }
 

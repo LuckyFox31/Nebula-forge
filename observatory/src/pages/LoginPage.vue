@@ -10,6 +10,7 @@ import LoginSky from "@/components/login/LoginSky.vue";
 import LanguageMenu from "@/components/shell/LanguageMenu.vue";
 import ThemeMenu from "@/components/shell/ThemeMenu.vue";
 import { ApiError, errorMessage } from "@/lib/api";
+import { heldReturnPath } from "@/lib/github-return";
 import { DOME_FADE_MS, SHAKE_MS, WARP_MS } from "@/lib/login-sky";
 import { useSessionStore } from "@/stores/session";
 
@@ -58,7 +59,8 @@ async function submit() {
     warping.value = reducedMotion.value !== "reduce";
     // The overview fades in over the end of the warp (App.vue), rather than cutting it.
     await pause(WARP_MS - DOME_FADE_MS);
-    await router.replace({ name: "overview" });
+    // GitHub came back while this Device was signed out: the page it leads to tells what becomes of it.
+    await router.replace(heldReturnPath() ?? { name: "overview" });
   } catch (caught) {
     warping.value = false;
     refuse(caught);
