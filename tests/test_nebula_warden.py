@@ -1318,6 +1318,73 @@ class PulseObjects(ProtoObjects):
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
 
 
+class Escapes(ProtoObjects):
+    """What reaches out of the Proto by a side door: the id of a network, a log driver, a name, a build."""
+
+    def test_refuses_the_id_of_a_network_of_another_under_the_name_of_its_own(self):
+        body = compose_container("shop", "web", self.shop)
+        for identifier in (self.proxy, self.blog_network, "proxy"):
+            body["NetworkingConfig"]["EndpointsConfig"]["shop_default"] = {"NetworkID": identifier}
+            with self.subTest(identifier=identifier):
+                self.assertRefused("POST", "/containers/create?name=shop-web-9", body,
+                                   says=[f"web: networks: shop_default: joins {identifier}, a network that is not of the Proto"])
+                self.assertRefused("POST", "/networks/shop_default/connect",
+                                   {"Container": self.shop_web, "EndpointConfig": {"NetworkID": identifier}}, says=["is not of the Proto shop"])
+        body["NetworkingConfig"]["EndpointsConfig"]["shop_default"] = {"NetworkID": ""}
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, body)
+        self.assertRelayed("POST", "/networks/shop_default/connect", 200,
+                           {"Container": self.shop_web, "EndpointConfig": {"NetworkID": self.shop_network}})
+        # Out of its project even for a Privileged Proto, once its container is created.
+        self.make_privileged("shop")
+        self.assertRefused("POST", "/networks/shop_default/connect",
+                           {"Container": self.shop_web, "EndpointConfig": {"NetworkID": self.proxy}}, says=["is not of the Proto shop"])
+
+    def test_refuses_a_log_driver_that_connects_from_the_server(self):
+        for driver in ("syslog", "gelf", "fluentd", "splunk", "awslogs", "journald", "acme/plugin:1"):
+            with self.subTest(driver=driver):
+                self.assertRefused("POST", "/containers/create?name=shop-web-9", compose_container(
+                    "shop", "web", self.shop, LogConfig={"Type": driver, "Config": {}}), says=[f"web: logging: sends its logs by {driver}"])
+        for driver in ("", "json-file", "local", "none"):
+            with self.subTest(driver=driver):
+                self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, compose_container(
+                    "shop", "web", self.shop, LogConfig={"Type": driver, "Config": {"max-size": "1m"}}))
+
+    def test_refuses_the_annotations_that_set_the_unit_of_the_container(self):
+        self.assertRefused("POST", "/containers/create?name=shop-web-9", compose_container(
+            "shop", "web", self.shop, Annotations={"org.systemd.property.Slice": "'system.slice'"}), says=["web: annotations: "])
+        self.assertRelayed("POST", "/containers/create?name=shop-web-9", 201, compose_container(
+            "shop", "web", self.shop, Annotations={"com.example.team": "shop"}))
+
+    def test_refuses_the_name_of_an_enclosure_or_of_a_code_server(self):
+        for name in ("nebula-enclosure-blog", "nebula-code-blog", "/nebula-enclosure-blog", "nebula-enclosure-shop"):
+            with self.subTest(name=name):
+                self.assertRefused("POST", f"/containers/create?name={name}", compose_container("shop", "web", self.shop),
+                                   says=["that of an enclosure or of a code-server"])
+                self.assertRefused("POST", f"/containers/{self.shop_web}/rename?name={name}", says=["that of an enclosure or of a code-server"])
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/rename?name=nebula-landing-web-1", 204)
+
+    def test_never_joins_to_a_project_a_container_of_another_that_took_the_name_of_its_enclosure(self):
+        taken = self.docker.add_container("nebula-enclosure-shop", {PROJECT: "blog"})
+        self.docker.containers[self.shop_web]["NetworkSettings"]["Networks"]["shop_default"] = {"NetworkID": self.shop_network}
+        self.assertRelayed("POST", f"/containers/{self.shop_web}/start", 204)
+        self.assertEqual(self.docker.containers[taken]["NetworkSettings"]["Networks"], {})
+
+    def test_keeps_a_build_in_the_slice_of_its_proto(self):
+        for group in ("system.slice", "/", "nebula-protos-blog.slice"):
+            with self.subTest(group=group):
+                self.assertRefused("POST", f"/build?cgroupparent={group}", b"context", says=["chooses its control group"])
+        self.assertRelayed("POST", "/build?t=shop-web", 200, b"context")
+        self.assertIn("nebula-protos-shop.slice", str(self.docker.received("POST", "/build")[-1]))
+        self.make_privileged("shop")
+        self.assertRefused("POST", "/build?cgroupparent=system.slice", b"context", says=["chooses its control group"])
+
+    def test_refuses_a_build_docker_would_fetch_from_the_server(self):
+        for remote in ("http://10.8.0.1/x", "https://github.com/acme/app.git", "git://10.8.0.1/x"):
+            with self.subTest(remote=remote):
+                self.assertRefused("POST", f"/build?remote={remote}", says=["Docker would fetch it from the server"])
+        self.assertRelayed("POST", "/build?remote=client-session&version=2", 200, b"")
+
+
 class StrictReading(ProtoObjects):
     """What the warden reads of a request is what Docker reads: it decodes the fields whatever their case, merges those
     given twice, and takes the first parameter of a name, those of a form included."""

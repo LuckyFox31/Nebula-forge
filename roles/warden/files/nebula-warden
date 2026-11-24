@@ -258,6 +258,10 @@ COMMAND_TIMEOUT = 900
 NAMESPACES = (("PidMode", "pid", "processes"), ("IpcMode", "ipc", "shared memory"), ("UTSMode", "uts", "host name"),
               ("UsernsMode", "userns_mode", "users"), ("CgroupnsMode", "cgroup", "control groups"),
               ("Cgroup", "cgroup", "control groups"))
+# The log drivers that only write on the server: the others connect from the server to an address or socket of its own.
+LOG_DRIVERS = (None, "", "json-file", "local", "none")
+# The annotations runc makes properties of the systemd unit of the container.
+SYSTEMD_ANNOTATION = "org.systemd.property."
 # The only seccomp and AppArmor profiles a security_opt may name: those of Docker.
 SECCOMP_DEFAULT = "builtin"
 APPARMOR_DEFAULT = "docker-default"
@@ -591,7 +595,17 @@ class Scope:
     def enclosures(self):
         found = (self.docker("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json")
                  for name in self.enclosure_names)
-        return [enclosure for enclosure in found if enclosure is not None]
+        # A container of a Compose project that took the name is of a Proto: never joined to the networks of another.
+        return [enclosure for enclosure in found if enclosure is not None and PROJECT_LABEL not in labels_of(enclosure)]
+
+    def check_name(self, name):
+        """Refuses a container the name of an enclosure or of a code-server: the warden and nebula know them by name."""
+        name = name.lstrip("/")
+        prefixes = [self.config[key].split("{proto}")[0] for key in ("enclosure_container", "code_server_container")]
+        # The containers of a Proto named nebula-code are nebula-code-<service>-1.
+        if any(name.startswith(prefix) for prefix in prefixes) and not name.startswith(f"{self.project}-"):
+            raise Refusal(f"the name {name} is refused to a container of {self.subject}: it is that of an enclosure or of "
+                          "a code-server. Choose another container_name.")
 
     def join_enclosure(self, ref):
         """Joins the enclosure and the code-server, those that run, to the networks of the project the container is
@@ -704,6 +718,17 @@ class Scope:
         for name in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}):
             if name != mode and (refusal := self.network_reference_refusal(name)):
                 yield f"networks: {name}", *refusal
+        for name, endpoint in ((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}).items():
+            # Docker joins the network of this id, whatever the name.
+            identifier = (endpoint or {}).get("NetworkID")
+            if identifier and (refusal := self.network_reference_refusal(identifier)):
+                yield f"networks: {name}", *refusal
+        driver = (host.get("LogConfig") or {}).get("Type")
+        if driver not in LOG_DRIVERS:
+            yield ("logging", f"sends its logs by {driver}, from the server, to any address or socket it reaches",
+                   f"remove driver:, or use one of {', '.join(filter(None, LOG_DRIVERS[1:]))}")
+        if any(str(key).startswith(SYSTEMD_ANNOTATION) for key in host.get("Annotations") or {}):
+            yield "annotations", "sets the properties of the unit of the container, its place in the resources of the Proto included", f"remove {SYSTEMD_ANNOTATION}*"
         for field, key, what in NAMESPACES:
             if refusal := self.namespace_refusal(str(host.get(field) or ""), what):
                 yield key, *refusal
@@ -949,15 +974,16 @@ CONTAINER_FIELDS = {
         **dict.fromkeys(("Privileged", "CapAdd", "Devices", "DeviceCgroupRules", "DeviceRequests", "CgroupParent",
                          "NetworkMode", *(field for field, _, _ in NAMESPACES), "SecurityOpt", "MaskedPaths", "ReadonlyPaths",
                          "Binds", "VolumesFrom", "PublishAllPorts", "OomScoreAdj")),
+        "LogConfig": {"Type": None}, "Annotations": None,
         "PortBindings": {ANY: [{"HostIp": None, "HostPort": None}]},
         "Mounts": [{"Type": None, "Source": None, "VolumeOptions": {"DriverConfig": VOLUME_DRIVER}}],
     },
-    "NetworkingConfig": {"EndpointsConfig": None},
+    "NetworkingConfig": {"EndpointsConfig": {ANY: {"NetworkID": None}}},
 }
 EXEC_FIELDS = {"Privileged": None}
 NETWORK_FIELDS = {**LABELLED, "Options": None, "IPAM": {"Driver": None, "Config": None, "Options": None},
                   "ConfigFrom": None, "ConfigOnly": None, "Ingress": None}
-CONNECT_FIELDS = {"Container": None}
+CONNECT_FIELDS = {"Container": None, "EndpointConfig": {"NetworkID": None}}
 VOLUME_FIELDS = {**LABELLED, "DriverOpts": None}
 
 
@@ -1026,6 +1052,11 @@ def allow(exchange, match):
 
 def check_container(exchange, match):
     exchange.scope.container(urllib.parse.unquote(match["id"]))
+
+
+def rename_container(exchange, match):
+    check_container(exchange, match)
+    exchange.scope.check_name(exchange.parameter("name"))
 
 
 def start_container(exchange, match):
@@ -1100,6 +1131,7 @@ def create_container(exchange, match):
     service = labels.get(SERVICE_LABEL)
     name = exchange.parameter("name") or service or "without a name"
     project_refusal("container", name, labels, scope)
+    scope.check_name(exchange.parameter("name"))
     host = dict(body.get("HostConfig") or {})
     privileged = scope.privileged()
     policy = [] if privileged else [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
@@ -1160,7 +1192,11 @@ def create_network(exchange, match):
 def connect_network(exchange, match):
     scope = exchange.scope
     scope.network(urllib.parse.unquote(match["id"]))
-    scope.container(str(exchange.json_body(CONNECT_FIELDS).get("Container") or ""))
+    body = exchange.json_body(CONNECT_FIELDS)
+    scope.container(str(body.get("Container") or ""))
+    # Docker joins the network of this id rather than that of the path.
+    if identifier := (body.get("EndpointConfig") or {}).get("NetworkID"):
+        scope.network(str(identifier))
 
 
 def create_volume(exchange, match):
@@ -1184,6 +1220,16 @@ def pull(exchange, match):
 
 def build(exchange, match):
     scope = exchange.scope
+    # The containers of a classic build go into the slice of the Proto (ADR 0032), a Privileged Proto included; those of
+    # BuildKit (version 2) have a place of their own.
+    if exchange.parameter("cgroupparent") not in ("", scope.slice):
+        raise Refusal(f"a build that chooses its control group is refused: it would run out of {scope.subject} and of its "
+                      "ceiling of memory. Remove --cgroup-parent.")
+    if exchange.parameter("version") != "2":
+        exchange.query = {**exchange.query, "cgroupparent": [scope.slice]}
+    if exchange.parameter("remote") not in ("", "client-session") and not scope.privileged():
+        raise Refusal("a build from an address is refused: Docker would fetch it from the server. Clone it, then build "
+                      "its folder.")
     mode = exchange.parameter("networkmode")
     # bridge is the default one of a build. Docker runs a build on a network by its name or id, as a container.
     if scope.privileged() or mode in ("", "default", "bridge", "none"):
@@ -1222,7 +1268,8 @@ ROUTES = [(set(methods.split("|")), re.compile(path), check, needs_body) for met
     ("POST", r"/containers/create", create_container, True),
     ("GET", r"/containers/(?P<id>[^/]+)/(?:json|logs|top|stats)", check_container, False),
     ("POST", r"/containers/(?P<id>[^/]+)/(?:start|restart)", start_container, False),
-    ("POST", r"/containers/(?P<id>[^/]+)/(?:stop|kill|pause|unpause|wait|resize|attach|rename)", check_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/(?:stop|kill|pause|unpause|wait|resize|attach)", check_container, False),
+    ("POST", r"/containers/(?P<id>[^/]+)/rename", rename_container, False),
     ("GET|HEAD|PUT", r"/containers/(?P<id>[^/]+)/archive", check_container, False),
     ("DELETE", r"/containers/(?P<id>[^/]+)", check_container, False),
     ("POST", r"/containers/(?P<id>[^/]+)/exec", create_exec, True),
