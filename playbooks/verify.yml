@@ -6297,7 +6297,7 @@
               - "'the GitHub connections are managed by the owner of Nebula alone' in verify_connections_refused.results[0].stderr"
               - "'refused in the Nursery: the GitHub connections' in verify_connections_refused.results[-11].stderr"
               - verify_connections_account.rc not in [0, 6]
-              - "'is no account connected to Nebula' in verify_connections_account.stderr"
+              - "'lists the accounts one can be' in verify_connections_account.stderr"
               - verify_connections_report.status == 'success'
               - verify_connections_lines | select('match', '^files=') | list == ['files=refused'] * verify_connections_files | length
               - >-
