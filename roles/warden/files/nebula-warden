@@ -102,6 +102,7 @@ import configparser
 import contextlib
 import datetime
 import http.client
+import ipaddress
 import json
 import os
 import pathlib
@@ -796,13 +797,50 @@ class Scope:
                     return f"the subdomain of a Preview of {folder.name}: {host}"
         return None
 
-    def image_labels(self, image):
-        """The labels of an image, which Docker gives to each of its containers; none for an image it does not have yet,
-        which docker run pulls before it asks again."""
+    def image(self, image):
+        """What Docker knows of an image; nothing of one it does not have yet, which docker run pulls before it asks
+        again."""
         if not image:
             return {}
-        found = self.docker("GET", f"/images/{urllib.parse.quote(str(image), safe='/:@')}/json")
-        return labels_of(found or {})
+        return self.docker("GET", f"/images/{urllib.parse.quote(str(image), safe='/:@')}/json") or {}
+
+
+def loopback_address(address):
+    """Where a port asked on this address of the server is published: on loopback, of its family (ADR 0006)."""
+    try:
+        asked = ipaddress.ip_address(str(address or ""))
+    except ValueError:
+        return "127.0.0.1"
+    if asked.version == 6:
+        if asked.ipv4_mapped is None:
+            return "::1"
+        asked = asked.ipv4_mapped
+    return str(asked) if asked.is_loopback else "127.0.0.1"
+
+
+def keep_ports_on_loopback(host, exposed):
+    """Publishes on loopback every port the settings of a container publish, whatever the address asked and whenever
+    its network was created (ADR 0006). exposed: the ports of the container and of its image, which publish_all would
+    publish on the default address of the network."""
+    ports = {}
+    for port, bindings in (host.get("PortBindings") or {}).items():
+        kept = []
+        # Docker takes a port without binding for one on any port of the server.
+        for binding in bindings or [{}]:
+            binding = binding or {}
+            binding = {"HostIp": loopback_address(binding.get("HostIp")), "HostPort": str(binding.get("HostPort") or "")}
+            # 0.0.0.0 and 10.8.0.1 are now the same address: Docker would refuse the same port twice.
+            if binding not in kept:
+                kept.append(binding)
+        ports[port] = kept
+    if host.get("PublishAllPorts"):
+        for port in exposed:
+            number = port if "/" in port else f"{port}/tcp"
+            if port not in ports and number not in ports:
+                ports[number] = [{"HostIp": "127.0.0.1", "HostPort": ""}]
+        host["PublishAllPorts"] = False
+    if ports:
+        host["PortBindings"] = ports
 
 
 def security_refusal(option):
@@ -984,12 +1022,16 @@ def create_container(exchange, match):
     privileged = scope.privileged()
     policy = [] if privileged else [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
     # The container carries the labels of its image too, a LABEL of a Dockerfile of the Proto included.
-    route = scope.route_refusal({**scope.image_labels(body.get("Image")), **labels})
+    image = scope.image(body.get("Image"))
+    route = scope.route_refusal({**labels_of(image), **labels})
     lines = policy + ([(service or name, "labels", *route)] if route else [])
     if lines:
         raise Refusal(refused_creation("container", name, scope.proto, lines, liftable=bool(policy)), service)
     if privileged and not host.get("UsernsMode") and needs_host_users(host):
         host["UsernsMode"] = USERNS_HOST
+    if not privileged:
+        keep_ports_on_loopback(host, {**((image.get("Config") or {}).get("ExposedPorts") or {}),
+                                      **(body.get("ExposedPorts") or {})})
     # The resources of the Proto (ADR 0032), a Privileged Proto included: its slice, under its ceiling of memory, and a
     # score that makes the killer of the kernel take a container of a Proto first. A higher score asked is kept.
     host["CgroupParent"] = scope.slice

@@ -29,9 +29,10 @@
                                  override, their network with Traefik, their running exposed services
                                  recreated; then report the compose files the guard (see below) would refuse;
                                  move the MCP tokens of the Protos out of the global tokens file, each into
-                                 that of its Proto (ADR 0022). Changes nothing a second time, takes an
-                                 interrupted run up again; exit status 1 while a volume, a Proto or a token is
-                                 left to migrate
+                                 that of its Proto (ADR 0022); report, without recreating them, the containers
+                                 whose ports are published out of loopback (ADR 0006). Changes nothing a second
+                                 time, takes an interrupted run up again; exit status 1 while a volume, a Proto, a
+                                 token or such a container is left to migrate
     nebula proto limit <proto> --memory <size> [--origin O]
                                  set the ceiling of memory of a Proto, for its enclosure and its containers
                                  together (512M, 4G...); a container that would go beyond it is killed
@@ -2152,12 +2153,70 @@ def migrate_volumes(config):
     return lines, bool(left)
 
 
+def asked_out_of_loopback(binding):
+    address = binding.get("HostIp") or ""
+    return not (address.startswith("127.") or address == "::1")
+
+
+def containers_out_of_loopback(proto, privileged):
+    """The containers of a Proto that publish ports out of loopback, created before the warden kept them there (ADR
+    0006). A stopped one publishes them again at its next start: its settings count, but for a Privileged Proto, whose
+    ports are up to its networks."""
+    ids = checked_output(f"the containers of {proto}", "docker", "container", "ls", "--all", "--quiet", "--filter",
+                         f"label={PROJECT_LABEL}={proto}")
+    names = []
+    for identifier in ids:
+        result = run("docker", "container", "inspect", "--format", "{{json .}}", identifier)
+        if result.returncode != 0:
+            raise NebulaError(f"could not read the container {identifier} of {proto}: {result.stderr.strip()}; "
+                              "run nebula proto migrate again")
+        container = json.loads(result.stdout)
+        host = container.get("HostConfig") or {}
+        published = [(container.get("NetworkSettings") or {}).get("Ports")]
+        if not privileged:
+            published.append(host.get("PortBindings"))
+        if (not privileged and host.get("PublishAllPorts")
+                or any(asked_out_of_loopback(binding) for ports in published for bindings in (ports or {}).values()
+                       for binding in bindings or [])):
+            names.append(container["Name"].lstrip("/"))
+    return names
+
+
+def report_published_ports(config):
+    """Reports the containers that publish ports out of loopback, and how to recreate them: never recreated here, as a
+    container loses what it wrote out of its volumes. Returns whether one is left to recreate."""
+    left, kept, unread = [], [], []
+    try:
+        privileged = read_privileged(config)["privileged"]
+    except NebulaError as error:
+        print(f"Could not check the published ports: {error}")
+        return True
+    for folder in proto_folders(config["protos_dir"]):
+        proto = folder.name
+        try:
+            names = containers_out_of_loopback(proto, proto in privileged)
+        except NebulaError as error:
+            unread.append(f"  {proto}: {error}")
+            continue
+        if names:
+            (kept if proto in privileged else left).append(f"  {proto}: {', '.join(names)}")
+    if left:
+        print("Containers whose ports are published out of loopback (ADR 0006); recreate them from the Claude session or "
+              "the code-server of the Proto, with docker compose up --detach --force-recreate, which keeps the volumes "
+              "but not what a container wrote out of them:", *left, sep="\n")
+    if kept:
+        print("Privileged Protos that publish ports out of loopback, left as they are:", *kept, sep="\n")
+    if unread:
+        print("Could not check the published ports:", *unread, sep="\n")
+    return bool(left or unread)
+
+
 def migrate(config):
     """Moves the volumes of before userns-remap to its storage, gives the folders of the Protos to the root of the
     containers, moves the exposed Protos to their own networks, then reports the compose files the guard would
-    refuse at their next launch by nebula, and moves the MCP tokens of the Protos out of the global tokens file. Changes
-    nothing a second time; an interrupted run is taken up where it stopped. Exits with status 1 while a volume, a Proto
-    or a token is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
+    refuse at their next launch by nebula, moves the MCP tokens of the Protos out of the global tokens file, and reports
+    the ports published out of loopback. Changes nothing a second time; an interrupted run is taken up where it stopped.
+    Exits with status 1 while a volume, a Proto, a token or such a container is left to migrate; an override of the user, without Previews to migrate, is only to fix."""
     volume_lines, volumes_left = migrate_volumes(config)
     migrated, already, left, to_fix, unread, refused, given = [], [], [], [], [], {}, []
     for folder in proto_folders(config["protos_dir"]):
@@ -2211,7 +2270,8 @@ def migrate(config):
     for line in token_lines:
         print(line)
     sessions_left = migrate_sessions(config)
-    return 1 if left or volumes_left or tokens_left or sessions_left else 0
+    ports_left = report_published_ports(config)
+    return 1 if left or volumes_left or tokens_left or sessions_left or ports_left else 0
 
 
 def migrate_sessions(config):

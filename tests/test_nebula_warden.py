@@ -1303,6 +1303,68 @@ class PulseObjects(ProtoObjects):
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
 
 
+class PublishedPorts(PulseObjects):
+    """The published ports (ADR 0006): on loopback, whatever the address asked and the network of the container."""
+
+    def published(self, proto="shop", exposed=None, **host):
+        folder = pathlib.Path(os.path.realpath(self.protos_dir / proto))
+        body = compose_container(proto, "web", folder, **host)
+        body["ExposedPorts"] = exposed or {}
+        self.assertEqual(self.request("POST", f"{API}/containers/create?name={proto}-web-1", body, proto=proto)[0], 201)
+        return self.docker.received("POST", "/containers/create")[-1][3]["HostConfig"]
+
+    def test_publishes_on_loopback_whatever_the_address_asked(self):
+        for asked, kept in (("", "127.0.0.1"), (None, "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("10.8.0.1", "127.0.0.1"),
+                            ("::", "::1"), ("fd00::1", "::1"), ("::ffff:0.0.0.0", "127.0.0.1"), ("not an address", "127.0.0.1"),
+                            ("127.0.0.1", "127.0.0.1"), ("127.0.0.2", "127.0.0.2"), ("::1", "::1")):
+            with self.subTest(asked=asked):
+                host = self.published(PortBindings={"80/tcp": [{"HostIp": asked, "HostPort": "8080"}]})
+                self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": kept, "HostPort": "8080"}]})
+        host = self.published(PortBindings={"53/udp": [{"HostPort": "5353"}]})
+        self.assertEqual(host["PortBindings"], {"53/udp": [{"HostIp": "127.0.0.1", "HostPort": "5353"}]})
+        self.assertEqual(self.activity_entries(), [])
+
+    def test_asks_once_for_the_same_port_of_loopback(self):
+        host = self.published(PortBindings={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"},
+                                                       {"HostIp": "10.8.0.1", "HostPort": "8080"}, {"HostIp": "", "HostPort": "8081"}]})
+        self.assertEqual(host["PortBindings"]["80/tcp"], [{"HostIp": "127.0.0.1", "HostPort": "8080"}, {"HostIp": "::1", "HostPort": "8080"},
+                                                          {"HostIp": "127.0.0.1", "HostPort": "8081"}])
+
+    def test_publishes_on_loopback_a_port_without_binding(self):
+        for bindings in ([], None, [None], [{}]):
+            with self.subTest(bindings=bindings):
+                self.assertEqual(self.published(PortBindings={"80/tcp": bindings})["PortBindings"],
+                                 {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+
+    def test_publishes_all_the_ports_of_the_container_and_of_its_image_on_loopback(self):
+        self.docker.add_image("busybox:1.37")
+        self.docker.images["busybox:1.37"]["Config"]["ExposedPorts"] = {"80/tcp": {}, "53/udp": {}}
+        host = self.published(exposed={"9000": {}}, PublishAllPorts=True,
+                              PortBindings={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]})
+        self.assertFalse(host["PublishAllPorts"])
+        self.assertEqual(host["PortBindings"], {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+                                                "53/udp": [{"HostIp": "127.0.0.1", "HostPort": ""}],
+                                                "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+
+    def test_leaves_a_container_that_publishes_nothing_as_it_is(self):
+        self.assertEqual(self.published(exposed={"80/tcp": {}})["PortBindings"], {})
+
+    def test_leaves_the_ports_of_a_privileged_proto_as_asked(self):
+        self.make_privileged("shop")
+        asked = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
+        host = self.published(PortBindings=asked, PublishAllPorts=True)
+        self.assertEqual((host["PortBindings"], host["PublishAllPorts"]), (asked, True))
+        self.assertEqual(self.published("blog", PortBindings=asked)["PortBindings"],
+                         {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
+
+    def test_publishes_the_ports_of_a_pulse_on_loopback(self):
+        body = compose_container(self.PROJECT, "web", self.clone, PortBindings={"80/tcp": [{"HostIp": "", "HostPort": ""}]})
+        status, _ = self.request("POST", f"{API}/containers/create?name=x", body, proto=self.PULSE)[:2]
+        self.assertEqual(status, 201)
+        self.assertEqual(self.docker.received("POST", "/containers/create")[-1][3]["HostConfig"]["PortBindings"],
+                         {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]})
+
+
 class Resources(PulseObjects):
     """The resources of a Proto (ADR 0032): each container of its project, or of its Pulses, goes into its slice."""
 

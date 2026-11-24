@@ -85,6 +85,12 @@
       - name: nebula-verify-everywhere
         publish: "0.0.0.0:8081:80"
         port: 8081
+      - name: nebula-verify-network
+        publish: "8082:80"
+        port: 8082
+        network: "{{ verify_docker_test_network }}"
+    # A network as Docker Compose creates one, not the default bridge of Docker.
+    verify_docker_test_network: nebula-verify-ports
     verify_preview_container: nebula-verify-preview
     verify_preview_host: "nebula-verify.{{ nebula_domain }}"
     # A Proto made by hand for the check of nebula proto expose, then removed: no repository, no session.
@@ -890,14 +896,21 @@
         fail_msg: "the lock or Docker does not start at boot, or Docker does not wait for the lock"
         quiet: true
 
-    # Two test containers, started by dev: one publishes a port the usual way, the other
-    # asks for every address on purpose. Both are removed whatever happens.
+    # Three test containers, started by dev straight on the Docker of the server: one publishes a port the usual way,
+    # the second asks for every address on purpose, the third publishes the usual way on a network of its own, as
+    # every service of a compose file. All are removed whatever happens.
     - name: Check what a Proto can publish
       block:
+        - name: As dev, create the network of the third test container
+          ansible.builtin.command: "docker network create {{ verify_docker_test_network }}"
+          become: true
+          become_user: dev
+          changed_when: true
+
         - name: As dev, start the test containers
           ansible.builtin.command: >-
             docker run --detach --rm --name {{ item.name }} --publish {{ item.publish }}
-            {{ verify_docker_test_image }}
+            --network {{ item.network | default('bridge') }} {{ verify_docker_test_image }}
           become: true
           become_user: dev
           loop: "{{ verify_docker_test_containers }}"
@@ -905,23 +918,32 @@
             label: "{{ item.name }}"
           changed_when: true
 
-        - name: Read the address Docker published the default port on
-          ansible.builtin.command: "docker port {{ verify_docker_test_containers[0].name }} 80"
+        - name: Read the addresses Docker published the ports without an address on
+          ansible.builtin.command: "docker port {{ item.name }} 80"
           become: true
           become_user: dev
+          loop: "{{ [verify_docker_test_containers[0], verify_docker_test_containers[2]] }}"
+          loop_control:
+            label: "{{ item.name }}"
           register: verify_docker_default_port
           changed_when: false
 
         - name: Assert that a port published without an address is on loopback only
           ansible.builtin.assert:
-            that: verify_docker_default_port.stdout_lines == ['127.0.0.1:' ~ verify_docker_test_containers[0].port]
-            fail_msg: "{{ verify_docker_test_containers[0].publish }} is published on {{ verify_docker_default_port.stdout_lines }}"
+            that: item.stdout_lines == ['127.0.0.1:' ~ item.item.port]
+            fail_msg: "{{ item.item.publish }} of {{ item.item.name }} is published on {{ item.stdout_lines }} (site.yml --tags docker)"
             quiet: true
+          loop: "{{ verify_docker_default_port.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
 
         # Control checks: the containers really answer, so silence on the public IP means something.
-        - name: Wait for the test container to answer on loopback
+        - name: Wait for the test containers to answer on loopback
           ansible.builtin.uri:
-            url: "http://127.0.0.1:{{ verify_docker_test_containers[0].port }}/"
+            url: "http://127.0.0.1:{{ item.port }}/"
+          loop: "{{ [verify_docker_test_containers[0], verify_docker_test_containers[2]] }}"
+          loop_control:
+            label: "{{ item.name }}"
           register: verify_docker_loopback
           until: verify_docker_loopback.status == 200
           retries: 10
@@ -934,6 +956,26 @@
             timeout: 10
           delegate_to: localhost
           connection: local
+
+        # Published on every address, the port would answer here, whatever DOCKER-USER drops: a container of another
+        # network goes in by the gateway, not by the public interface.
+        - name: From a container of another network, try the port of the third one by the gateway
+          ansible.builtin.command: >-
+            docker exec {{ verify_docker_test_containers[0].name }} sh -c
+            "wget -q -T 5 -O /dev/null http://$(ip route | awk '/default/ {print $3}'):{{ verify_docker_test_containers[2].port }}/"
+          become: true
+          become_user: dev
+          register: verify_docker_gateway
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that a container of another network does not reach it
+          ansible.builtin.assert:
+            that: "verify_docker_gateway.rc != 0 and verify_docker_gateway.stderr is search('refused|timed out|unreachable')"
+            fail_msg: >-
+              {{ verify_docker_test_containers[2].publish }} by the gateway of another network:
+              {{ verify_docker_gateway.rc }} {{ verify_docker_gateway.stderr }}
+            quiet: true
 
         # A dropped connection attempt fails after a few seconds: the port counts as stopped.
         - name: From the Mac, assert that no test container is visible on the public IP
@@ -957,6 +999,14 @@
           register: verify_docker_cleanup
           changed_when: true
           failed_when: verify_docker_cleanup.rc != 0 and 'No such container' not in verify_docker_cleanup.stderr
+
+        - name: As dev, remove the network of the third test container
+          ansible.builtin.command: "docker network rm {{ verify_docker_test_network }}"
+          become: true
+          become_user: dev
+          register: verify_docker_network_cleanup
+          changed_when: verify_docker_network_cleanup.rc == 0
+          failed_when: verify_docker_network_cleanup.rc != 0 and 'not found' not in verify_docker_network_cleanup.stderr
 
     # --- Exposure: Traefik, the tunnel and Access (ADR 0002, ADR 0009) ------
 
@@ -3842,7 +3892,7 @@
                   web:
                     image: {{ verify_docker_test_image }}
                     user: root
-                    ports: ["127.0.0.1::80"]
+                    ports: ["127.0.0.1::80", "8083:81", "0.0.0.0:8084:82"]
                     volumes: [./data:/data, cache:/cache]
                 volumes:
                   cache: {}
@@ -3886,6 +3936,24 @@
           register: verify_warden_up
           changed_when: false
           failed_when: false
+
+        - name: Through the warden, read the ports the ordinary compose file published
+          ansible.builtin.command:
+            argv: [docker, compose, ps, --format, "{{ '{{' }}json .Publishers{{ '}}' }}"]
+            chdir: "{{ verify_warden_dir }}"
+          register: verify_warden_ports
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that the warden keeps the ports a Proto publishes on loopback
+          vars:
+            verify_warden_publishers: "{{ verify_warden_ports.stdout | from_json | selectattr('PublishedPort') | list }}"
+          ansible.builtin.assert:
+            that:
+              - verify_warden_publishers | map(attribute='TargetPort') | sort == [80, 81, 82]
+              - verify_warden_publishers | map(attribute='URL') | unique | list == ['127.0.0.1']
+            fail_msg: "the compose file of {{ verify_warden_proto }} publishes {{ verify_warden_publishers }} (site.yml --tags warden)"
+            quiet: true
 
         - name: Through the warden, try the privileged compose file and actions on the container of another project
           ansible.builtin.command:

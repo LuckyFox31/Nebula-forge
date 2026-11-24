@@ -271,6 +271,10 @@ if [ "$1 $2 $3 $4" = "container inspect --format {{.State.Running}}" ]; then
   echo "Error response from daemon: No such container: $last" >&2
   exit 1
 fi
+if [ "$1 $2 $3 $4" = "container inspect --format {{json .}}" ]; then
+  printf '%s\\n' "$FAKE_CONTAINER"
+  exit 0
+fi
 case "$1 $2" in
   "network inspect")
     [ -f "$FAKE_NETWORKS/$last" ] && echo "$last" && exit 0
@@ -2064,6 +2068,40 @@ class NebulaCliTest(unittest.TestCase):
         # Its override is on the network of the Proto all the same: the running service keeps its Preview
         # on proxy until recreated.
         self.assertNotIn("proxy", self.override("shop"))
+
+    def migrate_container(self, bindings, ports=None, publish_all=False, **env):
+        if not (self.protos / "shop").exists():
+            self.add_compose_proto("shop")
+        container = {"Name": "/shop-web-1", "HostConfig": {"PortBindings": bindings, "PublishAllPorts": publish_all},
+                     "NetworkSettings": {"Ports": ports or {}}}
+        return self.migrate(FAKE_CONTAINERS="abc", FAKE_CONTAINER=json.dumps(container), **env)
+
+    def test_migrate_reports_the_ports_published_out_of_loopback_and_recreates_nothing(self):
+        for bindings, publish_all in (({"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}, False),
+                                      ({"80/tcp": [{"HostIp": "127.0.0.1"}, {"HostIp": "::"}]}, False), ({}, True)):
+            with self.subTest(bindings=bindings, publish_all=publish_all):
+                result = self.migrate_container(bindings, publish_all=publish_all)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("published out of loopback", result.stdout)
+                self.assertIn("  shop: shop-web-1", result.stdout)
+                self.assertEqual([call for call in self.compose_calls() if " config " not in call], [])
+
+    def test_migrate_says_nothing_of_the_ports_published_on_loopback(self):
+        result = self.migrate_container({"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "81/tcp": [{"HostIp": "::1"}]},
+                                        {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}], "9000/tcp": None})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("out of loopback", result.stdout)
+
+    def test_migrate_only_mentions_the_published_ports_of_a_privileged_proto(self):
+        self.privileged_file.parent.mkdir(parents=True, exist_ok=True)
+        self.privileged_file.write_text(json.dumps({"privileged": {"shop": {"since": 0, "reason": ""}}, "requests": {}}))
+        asked = {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}
+        result = self.migrate_container(asked, {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Privileged Protos that publish ports out of loopback, left as they are:\n  shop: shop-web-1", result.stdout)
+        # On a network of Docker that publishes on loopback by default.
+        result = self.migrate_container(asked, {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]})
+        self.assertNotIn("out of loopback", result.stdout)
 
     def test_migrate_reports_a_compose_file_it_cannot_read(self):
         lab = self.add_compose_proto("lab")
