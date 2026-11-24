@@ -426,6 +426,7 @@ class WardenTest(unittest.TestCase):
             privileged_file = {self.root / "privileged.json"}
             links_file = {self.root / "links.json"}
             connections_file = {self.root / "connections.json"}
+            platform_images = nebula-enclosure traefik cloudflare/cloudflared busybox
         """))
         self.warden_env = {**os.environ, "NEBULA_WARDEN_CONFIG": str(config)}
         self.warden = subprocess.Popen([sys.executable, str(WARDEN)], env=self.warden_env, stderr=subprocess.PIPE, text=True)
@@ -1099,6 +1100,14 @@ class CreationPolicy(ProtoObjects):
         self.assertIn("Privileged Proto", message)
         self.assertRefused("POST", f"/build?networkmode=container:{self.blog_web}", b"context", says=["gives the build the network of the container"])
         self.assertRelayed("POST", "/build?t=shop-web&networkmode=default", 200, b"context")
+
+    def test_refuses_a_build_the_name_of_an_image_of_the_platform(self):
+        for tag in ("nebula-enclosure:0123456789ab", "busybox", "docker.io/library/busybox:1.37", "cloudflare/cloudflared:x"):
+            with self.subTest(tag):
+                self.assertRefused("POST", f"/build?t={tag}", b"context", says=["image of the platform"])
+        self.assertRefused("POST", "/build?t=shop-web&t=busybox:1.37", b"context", says=["image of the platform"])
+        for tag in ("shop-busybox:1", "registry.example.com:5000/busybox", "shop/busybox"):
+            self.assertRelayed("POST", f"/build?t={tag}", 200, b"context")
 
     def test_refuses_a_build_on_a_network_that_is_not_of_the_proto(self):
         proxy = self.docker.find("networks", "proxy")[0]

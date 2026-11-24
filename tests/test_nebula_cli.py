@@ -515,7 +515,7 @@ if "ENCLOSURE_IMAGE" in args:
     (running / name).unlink(missing_ok=True)
     sys.exit(128 - code if code < 0 else code)
 mounts, host, index = [], False, 0
-while not args[index].startswith("busybox:"):
+while not args[index].startswith("busybox@sha256:"):
     if args[index] == "--volume":
         source, _, target = args[index + 1].partition(":")
         assert source == target, f"{source} is not mounted at the same path"
@@ -1071,7 +1071,7 @@ COMPOSE_REFUSED_STATUS = 5
 NETWORKS_FORMAT = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}"
 
 # The image of the enclosures, as Ansible builds it (enclosure role).
-ENCLOSURE_IMAGE = "nebula-enclosure:0123456789ab"
+ENCLOSURE_IMAGE = "sha256:" + "0123456789abcdef" * 4
 # Where Claude Code reads its managed instructions, mounted read only in each enclosure of a Proto (ADR 0034).
 MANAGED_INSTRUCTIONS = "/etc/claude-code/CLAUDE.md"
 
@@ -1147,6 +1147,8 @@ class NebulaCliTest(unittest.TestCase):
         self.app_key.write_text(app_key()[0])
         self.app_key.chmod(0o600)
         config = self.root / "nebula.conf"
+        self.enclosure_image_file = config.parent / "enclosure.id"
+        self.enclosure_image_file.write_text(f"{ENCLOSURE_IMAGE}\n")
         config.write_text(
             f"[nebula]\nprotos_dir = {self.protos}\ngithub_org = {ORG}\n"
             f"domain = {DOMAIN}\ntraefik_container = traefik\ntraefik_api = http://127.0.0.1:8080\n"
@@ -1158,7 +1160,7 @@ class NebulaCliTest(unittest.TestCase):
             f"activity_file = {self.activity}\n"
             'managed_settings = {"permissions": {"defaultMode": "auto"}}\n'
             f"userns_uid = {USERNS_UID}\nuserns_gid = {USERNS_UID}\ndocker_data_root = {self.docker_root}\n"
-            f"enclosure_image = {ENCLOSURE_IMAGE}\nenclosure_container = nebula-enclosure-{{proto}}\n"
+            f"enclosure_image_file = {self.enclosure_image_file}\nenclosure_container = nebula-enclosure-{{proto}}\n"
             f"enclosures_dir = {self.enclosures}\nenclosure_managed_settings = {self.managed_settings}\n"
             f"enclosure_managed_instructions = {self.managed_instructions}\n"
             f"platform_tools_dir = {self.tools}\nwarden_wait = 0.3\n"
@@ -2451,7 +2453,7 @@ class NebulaCliTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIn("--rm --interactive --network none --userns host --security-opt no-new-privileges "
                       "--cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER "
-                      f"--volume {folder}:{folder} busybox:", runs[0])
+                      f"--volume {folder}:{folder} busybox@sha256:", runs[0])
         # The override belongs to the owner of the folder, as what the containers write there.
         given = {path: owner for path, owner in json.loads(self.owners.read_text()).items() if path != os.path.abspath(folder)}
         self.assertEqual(set(given.values()), {REMAPPED})
@@ -5374,6 +5376,17 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("the warden has no socket of Docker for shop.nightly", report["output"])
         self.assertNotIn("ran", report["output"].splitlines())
         self.assertFalse([call for call in self.calls() if ENCLOSURE_IMAGE in call])
+
+    def test_runs_no_pulse_without_the_id_of_the_image_of_the_enclosures(self):
+        self.add_github_proto("shop", {"README": "pushed\n"})
+        self.create_pulsar(command="echo ran")
+        # A tag is never trusted: a build of a Proto can give it to its own image (ADR 0036).
+        for content in ("nebula-enclosure:0123456789ab\n", ""):
+            self.enclosure_image_file.write_text(content)
+            result = self.nebula("pulse", "run", "shop", "nightly")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("does not hold the id of the image of the enclosures", self.report()["output"])
+            self.assertFalse([call for call in self.calls() if call.startswith("docker run ") and "nebula-enclosure:" in call])
 
     def test_gives_the_pulse_the_tokens_of_its_proto_with_the_global_ones(self):
         self.add_github_proto("shop", {"README": "pushed\n"})

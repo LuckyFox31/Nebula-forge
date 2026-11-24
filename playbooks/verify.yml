@@ -1069,6 +1069,28 @@
         fail_msg: "Traefik or the tunnel connector is not running: {{ verify_exposure_containers.stdout_lines }} {{ verify_exposure_containers.stderr }}"
         quiet: true
 
+    # Never by a tag, which a build of a Proto can give to its own image (ADR 0036).
+    - name: Read the id of the image of the enclosures, and what the enclosure of the Nursery runs
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [cat, "{{ enclosure_image_file }}"]
+        - [docker, container, inspect, --format, "{{ '{{' }}.Image{{ '}}' }}", "{{ verify_nursery_enclosure }}"]
+      become: true
+      become_user: dev
+      register: verify_enclosure_image
+      changed_when: false
+
+    - name: Assert that the enclosure of the Nursery runs the image the platform built
+      ansible.builtin.assert:
+        that:
+          - verify_enclosure_image.results[0].stdout is match('^sha256:[0-9a-f]{64}$')
+          - verify_enclosure_image.results[0].stdout == verify_enclosure_image.results[1].stdout
+        fail_msg: >-
+          The enclosure of the Nursery does not run the image of the platform (site.yml --tags enclosure, nebula_cli):
+          {{ verify_enclosure_image.results | map(attribute='stdout') | list }}
+        quiet: true
+
     # The administrator token stays on the Mac: only the tunnel status is read with it.
     - name: From the Mac, read the status of the tunnel at Cloudflare
       ansible.builtin.uri:
@@ -4006,6 +4028,14 @@
             - [docker, exec, "{{ verify_warden_other }}", "true"]
             - [docker, container, stop, "{{ verify_warden_other }}"]
             - [docker, container, ls, --all, --quiet]
+            - [curl, --silent, --unix-socket, "{{ verify_warden_socket }}", --request, POST,
+               "http://docker/build?t={{ enclosure_image_name }}:verify"]
+            # BuildKit, whose tags the warden does not read: no build can take a digest (ADR 0036).
+            - - bash
+              - -c
+              - >-
+                printf 'FROM scratch\nLABEL verify=1\n' |
+                docker buildx build --output type=image,name=nebula-verify@sha256:{{ '0' * 64 }} -
           register: verify_warden_refused
           changed_when: false
           failed_when: false
@@ -4073,6 +4103,9 @@
               - verify_warden_refused.results[3].rc != 0
               - "'is not of the Proto ' ~ verify_warden_proto in verify_warden_refused.results[3].stderr"
               - verify_warden_refused.results[4].stdout_lines | length == 1
+              - "'it is the name of an image of the platform' in verify_warden_refused.results[5].stdout"
+              - verify_warden_refused.results[6].rc != 0
+              - "verify_warden_refused.results[6].stderr is search('digest')"
               - verify_warden_other_state.stdout == 'running'
               - verify_warden_build.rc != 0
               - "verify_warden_build.stderr is search('network.host')"
@@ -4090,7 +4123,7 @@
               {{ verify_warden_up.results | map(attribute='stderr') | list }}; the refused ones:
               {{ verify_warden_refused.results | map(attribute='rc') | list }}
               {{ verify_warden_refused.results | map(attribute='stderr') | list }}
-              {{ verify_warden_refused.results[4].stdout_lines }}, the container of another project
+              {{ verify_warden_refused.results[4].stdout_lines }} {{ verify_warden_refused.results[5].stdout }}, the container of another project
               {{ verify_warden_other_state.stdout }}; the build on the network of the server:
               {{ verify_warden_build.rc }} {{ verify_warden_build.stderr }}; Activity holds {{ verify_warden_entries }}
             quiet: true

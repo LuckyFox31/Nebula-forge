@@ -20,6 +20,9 @@ enclosure_image: >-
   {{ enclosure_image_name }}:{{ ((lookup('ansible.builtin.template', enclosure_dockerfile_template)
   ~ lookup('ansible.builtin.file', *(enclosure_commands | map('regex_replace', '^', enclosure_files_dir ~ '/'))))
   | hash('sha256'))[:12] }}
+# The id of that image, as Docker gave it once built, in a file of root: nebula runs the image by its id, never by its
+# tag, which a build of a Proto can give to another image (ADR 0036).
+enclosure_image_file: "/var/lib/nebula/{{ enclosure_image | replace(':', '-') }}.id"
 # The build context, a folder of root.
 enclosure_build_dir: /var/lib/nebula/enclosure
 

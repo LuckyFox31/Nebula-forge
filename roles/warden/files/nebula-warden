@@ -324,6 +324,7 @@ def load_config():
             "privileged_file": pathlib.Path(section["privileged_file"]),
             "links_file": pathlib.Path(section["links_file"]),
             "connections_file": pathlib.Path(section["connections_file"]),
+            "platform_images": section.get("platform_images", "").split(),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
             "oom_score_adj": int(section.get("oom_score_adj", str(OOM_SCORE_ADJ))),
         }
@@ -1218,6 +1219,14 @@ def pull(exchange, match):
                       "Pull it from a registry instead (image: in the compose file, or docker pull).")
 
 
+def platform_image(tag, names):
+    """Whether a tag is in the repository of an image of the platform, as Docker reads its name."""
+    name = tag.removeprefix("index.docker.io/").removeprefix("docker.io/").removeprefix("library/")
+    repository = name.split("@")[0]
+    head, slash, last = repository.rpartition("/")
+    return head + slash + last.split(":")[0] in names
+
+
 def build(exchange, match):
     scope = exchange.scope
     # The containers of a classic build go into the slice of the Proto (ADR 0032), a Privileged Proto included; those of
@@ -1230,6 +1239,11 @@ def build(exchange, match):
     if exchange.parameter("remote") not in ("", "client-session") and not scope.privileged():
         raise Refusal("a build from an address is refused: Docker would fetch it from the server. Clone it, then build "
                       "its folder.")
+    # For the eye: nebula runs its images by their id or digest, as the builds of BuildKit carry their tags inside.
+    for tag in exchange.query.get("t", []):
+        if platform_image(tag, scope.config["platform_images"]):
+            raise Refusal(f"a build tagged {tag} is refused: it is the name of an image of the platform. Choose another "
+                          "name.")
     mode = exchange.parameter("networkmode")
     # bridge is the default one of a build. Docker runs a build on a network by its name or id, as a container.
     if scope.privileged() or mode in ("", "default", "bridge", "none"):

@@ -395,7 +395,8 @@ GIT_CREDENTIAL_HELPER = '!f() { test "$1" = get || exit 0; printf "username=x-ac
 # only needs sh, cat, find, chown, stat and mv, as root of the server with no other folder mounted: the
 # override, given to the owner of the folder, the folder given to that root, what another user left erased.
 # Until the Claude sessions run in their enclosures, ACLs keep the folders of the Protos open to dev.
-FILES_IMAGE = "busybox:1.37"
+# busybox 1.37, by its digest: a build of a Proto can give any tag to its own image (ADR 0036).
+FILES_IMAGE = "busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 FILES_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
 # The exit status of the move of a volume when its copy under userns-remap already holds data.
 VOLUME_CONFLICT_STATUS = 4
@@ -676,7 +677,7 @@ def load_config():
             "userns_uid": int(section["userns_uid"]),
             "userns_gid": int(section["userns_gid"]),
             "docker_data_root": pathlib.Path(section["docker_data_root"]),
-            "enclosure_image": section["enclosure_image"],
+            "enclosure_image_file": pathlib.Path(section["enclosure_image_file"]),
             "enclosure_container": section["enclosure_container"],
             "code_server_container": section["code_server_container"],
             "code_server_host": section["code_server_host"],
@@ -3062,7 +3063,7 @@ def create_enclosure(name, remote_name, folder, socket_dir, mounts, tokens, conf
     command = [config["claude"], "remote-control", "--name", remote_name, "--spawn", "same-dir"]
     environment = {**os.environ, **tokens}
     result = subprocess.run(["docker", "create", *enclosure_options(name, folder, socket_dir, mounts, tokens, config),
-                             config["enclosure_image"], *command], capture_output=True, text=True, env=environment)
+                             enclosure_image(config), *command], capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         raise NebulaError(f"could not create the enclosure of {subject}: {result.stderr.strip()}")
 
@@ -3205,6 +3206,19 @@ def idle_seconds(value):
     return int(value)
 
 
+def enclosure_image(config):
+    """The id of the image of the enclosures, as Docker gave it to Ansible: never its tag, which a build of a Proto can
+    give to its own image (ADR 0036)."""
+    path = config["enclosure_image_file"]
+    try:
+        image = path.read_text().strip()
+    except (OSError, ValueError) as error:
+        raise NebulaError(f"could not read the image of the enclosures: {error}; site.yml --tags enclosure builds it")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise NebulaError(f"{path} does not hold the id of the image of the enclosures; site.yml --tags enclosure builds it")
+    return image
+
+
 def start_code_server(proto, idle_timeout, as_json, config):
     """Starts the code-server of a Proto, unless it runs already, and waits for it to answer: it stops itself after
     idle_timeout seconds without a Device on it."""
@@ -3231,7 +3245,7 @@ def start_code_server(proto, idle_timeout, as_json, config):
         command = ["code-server", "--config", CODE_SERVER_SETTINGS, "--bind-addr", f"0.0.0.0:{CODE_SERVER_PORT}",
                    "--idle-timeout-seconds", str(idle_timeout), str(folder)]
         result = subprocess.run(["docker", "run", "--detach", *options, *code_server_labels(proto, config),
-                                 config["enclosure_image"], *command],
+                                 enclosure_image(config), *command],
                                 capture_output=True, text=True, env={**os.environ, **tokens})
         if result.returncode != 0:
             raise NebulaError(f"could not start the code-server of {proto}: {result.stderr.strip()}")
@@ -6265,7 +6279,7 @@ def run_in_enclosure(command, enclosure, minutes, config, stdout, stderr=subproc
     when Docker could not run it."""
     try:
         process = subprocess.Popen(
-            ["docker", "run", *enclosure.options, config["enclosure_image"], *command],
+            ["docker", "run", *enclosure.options, enclosure_image(config), *command],
             # By name: Docker takes their values from its own environment, never from its command line.
             env={**os.environ, **enclosure.tokens}, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
         )

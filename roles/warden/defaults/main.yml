@@ -28,6 +28,12 @@ warden_domain: "{{ nebula_domain }}"
 # throwaway enclosure of its Proto, on the Compose project of the Pulse alone.
 warden_clones_dir: "{{ nebula_cli_pulses_dir }}/clones"
 warden_scan_interval: 2
+# The names of the images of the platform, which no build gives to its own (ADR 0036).
+warden_platform_images:
+  - "{{ enclosure_image_name }}"
+  - "{{ traefik_image.split('@')[0] }}"
+  - "{{ cloudflared_image.split('@')[0] }}"
+  - busybox
 # Activity, the journal of the Observatory (observatory role), which creates it and its columns: the warden
 # writes in it each request it refuses.
 warden_activity_file: "{{ nebula_cli_activity_file }}"
