@@ -208,7 +208,7 @@ fi
 # a container, its state and its mounts per line; "system df" prints FAKE_DF, and "system df -v"
 # FAKE_DF_VERBOSE, or fail with FAKE_DF_FAILS; "volume rm" and the prunes fail with
 # FAKE_DOCKER_RM_FAILS. "compose down" first runs the command FAKE_COMPOSE_DOWN_RUNS, if any: what
-# another nebula does meanwhile. The networks live in the folder FAKE_NETWORKS, a file per network that
+# another nebula does meanwhile; "compose config" ends with FAKE_COMPOSE_CONFIG_RUNS likewise. The networks live in the folder FAKE_NETWORKS, a file per network that
 # lists the containers connected to it: "network inspect" finds them, "network create", "connect",
 # "disconnect" and "rm" change them as Docker would, and fail with FAKE_NETWORK_FAILS when it is set;
 # "container ls --filter label=nebula.code-server" prints FAKE_CODE_SERVERS, the Protos whose code-server runs;
@@ -413,6 +413,7 @@ case "$1 $2" in
       done
     fi ;;
   "compose config")
+    [ -n "$FAKE_COMPOSE_CONFIG_RUNS" ] && trap 'sh -c "$FAKE_COMPOSE_CONFIG_RUNS"' EXIT
     if [ -f fake-compose.json ]; then
       cat fake-compose.json
       exit 0
@@ -3004,6 +3005,15 @@ class NebulaCliTest(unittest.TestCase):
         (self.protos / "notes.txt").write_text("not a Proto")
         (self.protos / ".cache").mkdir()
         self.assertEqual([proto["name"] for proto in self.list_json()], ["blog", "shop"])
+
+    def test_lists_the_other_protos_when_one_is_deleted_meanwhile(self):
+        # Its folder goes between docker compose config and docker compose ps, as nebula proto delete does.
+        self.add_proto("blog")
+        folder = self.add_stack("shop", {"web": {"image": "nginx"}})
+        self.add_proto("zine")
+        protos = self.list_json(FAKE_COMPOSE_CONFIG_RUNS=f"rm -rf '{folder}'")
+        self.assertFalse(folder.exists())
+        self.assertEqual([proto["name"] for proto in protos], ["blog", "zine"])
 
     def test_lists_no_proto_in_json_as_an_empty_list(self):
         result = self.nebula("proto", "list", "--json")
