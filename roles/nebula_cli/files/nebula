@@ -731,11 +731,17 @@ def managed_settings(text, path):
 
 
 def run(*command, cwd=None, input=None, env=None):
-    """Runs a command, its output read; in the environment given, or that of nebula."""
+    """Runs a command, its output read; in the environment given, or that of nebula. A folder that is gone, as that of
+    a Proto deleted meanwhile, is a command that fails."""
     environment = env
     if command[:2] == ("docker", "compose") and (host := os.environ.get(COMPOSE_HOST_VARIABLE)):
         environment = {**(env or os.environ), "DOCKER_HOST": host}
-    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input, env=environment)
+    try:
+        return subprocess.run(command, capture_output=True, text=True, cwd=cwd, input=input, env=environment)
+    except FileNotFoundError:
+        if cwd is None or os.path.isdir(cwd):
+            raise
+        return subprocess.CompletedProcess(command, 1, "", f"{cwd} no longer exists")
 
 
 def write_atomically(path, text, mode):
@@ -1560,6 +1566,8 @@ def list_protos_json(without_github, config):
     access = None if without_github else read_github_access(config)
     protos = [describe_proto(folder, config, privileged, code_servers, limits, access)
               for folder in proto_folders(config["protos_dir"])]
+    # A Proto deleted while it was read is no longer one.
+    protos = [proto for proto in protos if os.path.isdir(proto["path"])]
     print(json.dumps({"protos": protos, "nursery": session_fields(NURSERY)}, indent=2))
 
 
