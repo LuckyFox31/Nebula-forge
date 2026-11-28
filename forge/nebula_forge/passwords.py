@@ -3,8 +3,7 @@
 The password itself passes through the Forge the time of the computation, then is shown once to the owner (#250).
 
 - The Observatory checks a scrypt digest, scrypt$<n>$<r>$<p>$<salt>$<key> in base64url without padding (ADR 0017):
-  the format of observatory/server/password.ts and of the filter of the observatory role, with its parameters
-  (observatory_scrypt_n, _r, _p), which tests/test_forge_passwords.py compares.
+  the format of observatory/server/password.ts, whose vector tests/test_forge_passwords.py checks too.
 - code-server checks the SHA-256 of the password, in hexadecimal (ADR 0010).
 """
 
