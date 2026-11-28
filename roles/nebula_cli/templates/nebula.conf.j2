@@ -3,8 +3,9 @@
 [nebula]
 # One folder per Proto; the Claude session of a Proto (claude-rc@<Proto>) works in it.
 protos_dir = {{ nebula_cli_protos_dir }}
-# The GitHub organization of the Protos, the only one the server reaches, through its GitHub App (ADR 0028): its id,
-# its private key and the API of GitHub. Empty until it is connected (ADR 0038): the Protos are local until then.
+# The GitHub organization of the Protos and its GitHub App (ADR 0028), as Ansible set them up before the Forge: its id,
+# its private key; and the API of GitHub. Empty on a server installed by the Forge (ADR 0038): the owner connects the
+# organization of the Protos from the Observatory, as any GitHub connection, its key kept with theirs.
 github_org = {{ nebula_cli_github_org }}
 github_app_id = {{ nebula_cli_github_app_id }}
 github_app_key = {{ nebula_cli_github_app_key }}
