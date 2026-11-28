@@ -4,6 +4,11 @@
 # It reads its settings from /etc/nebula/nebula.conf, a path written in the CLI itself.
 nebula_cli_binary: /usr/local/bin/nebula
 
+# The version of Nebula (ADR 0040), one for the CLI, the warden and the Observatory: VERSION at the root of the archive
+# (or of the repository), written on the server for nebula --version, nebula-warden --version and the Observatory.
+nebula_cli_version: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../VERSION') | trim }}"
+nebula_cli_version_file: /etc/nebula/version
+
 # The folder of the Protos (claude_protos_dir of the claude role).
 nebula_cli_protos_dir: /home/dev/protos
 

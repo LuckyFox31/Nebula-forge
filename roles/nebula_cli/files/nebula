@@ -298,6 +298,8 @@ the password, or from a terminal.
 
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
+nebula --version prints the installed version of Nebula, one for the CLI, the warden and the Observatory (ADR 0040),
+read from /etc/nebula/version (or the file named by NEBULA_VERSION_FILE), without nebula.conf.
 Only the Python standard library is used.
 """
 
@@ -337,6 +339,9 @@ import urllib.parse
 import urllib.request
 
 CONFIG_FILE = "/etc/nebula/nebula.conf"
+# The installed version of Nebula, one line written by Ansible from VERSION of the archive: the same for the CLI, the
+# warden and the Observatory (ADR 0040).
+VERSION_FILE = "/etc/nebula/version"
 
 # A Proto name is also a subdomain and a systemd instance: one DNS label, lowercase.
 NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -11417,8 +11422,28 @@ def turn_count(value):
     return int(value)
 
 
+def installed_version():
+    """The installed version of Nebula, or "unknown" on a server installed before the versions."""
+    try:
+        return pathlib.Path(os.environ.get("NEBULA_VERSION_FILE", VERSION_FILE)).read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+class VersionAction(argparse.Action):
+    """--version, answered while parsing, before nebula.conf is read: a fresh server has none."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"nebula {installed_version()}")
+        parser.exit()
+
+
 def parse_arguments():
     parser = argparse.ArgumentParser(prog="nebula", description="Manage the Protos of Nebula.")
+    parser.add_argument("--version", action=VersionAction, help="print the installed version of Nebula")
     commands = parser.add_subparsers(dest="command", required=True, metavar="{proto,session,code-server,privileged,docker,volume,pulsar,pulse,guests,skill,config,chart}")
     proto = commands.add_parser("proto", help="manage the Protos")
     actions = proto.add_subparsers(dest="action", required=True)

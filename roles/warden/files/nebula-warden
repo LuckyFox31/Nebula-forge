@@ -95,7 +95,9 @@ the runner of nebula alone decides what leaves the clone, and pushes with the to
 never gets. Each refusal is written in Activity, with the origin pulse.
 
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
-a user unit of dev (warden role). Only the Python standard library is used.
+a user unit of dev (warden role). nebula-warden --version prints the installed version of Nebula, that of the
+nebula CLI and the Observatory (ADR 0040), read from /etc/nebula/version (or NEBULA_VERSION_FILE). Only the Python
+standard library is used.
 """
 
 import argparse
@@ -120,6 +122,8 @@ import time
 import urllib.parse
 
 CONFIG_FILE = "/etc/nebula/warden.conf"
+# The installed version of Nebula, the same for the CLI, the warden and the Observatory (ADR 0040).
+VERSION_FILE = "/etc/nebula/version"
 
 # A Proto name is also a subdomain and a systemd instance (nebula CLI); the Nursery is never a Proto.
 NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -2010,7 +2014,18 @@ class Warden:
             self.close(name, gone=False)
 
 
+def installed_version():
+    """The installed version of Nebula, or "unknown" on a server installed before the versions."""
+    try:
+        return pathlib.Path(os.environ.get("NEBULA_VERSION_FILE", VERSION_FILE)).read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def main():
+    if sys.argv[1:] == ["--version"]:
+        print(f"nebula-warden {installed_version()}")
+        return
     warden = Warden(load_config())
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: warden.stopping.set())
