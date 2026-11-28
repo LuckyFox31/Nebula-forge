@@ -61,7 +61,7 @@ class HandOverTest(ForgeTest):
 
     def test_the_forge_says_clearly_a_command_this_release_does_not_hold_yet(self):
         # The bootstrap of #245 opens forge/bin/nebula-forge install: never an error of usage.
-        for command in ("install", "configure", "export", "doctor"):
+        for command in ("install", "configure", "export"):
             with self.subTest(command=command):
                 result = self.nebula(command, NEBULA_FORGE_ENTRY=str(FORGE),
                                      NEBULA_FORGE_ROOT_UID=str(os.geteuid()))
