@@ -42,6 +42,18 @@ _À éviter_ : groupe, compte lié, intégration
 L'organisation GitHub dédiée aux Protos, choisie à l'installation de Nebula : la maison par défaut de leurs dépôts. Un Proto peut aussi avoir le sien dans un autre compte, par une GitHub Connection.
 _À éviter_ : groupe GitHub, compte principal
 
+**Forge** :
+Ce qui installe et met à jour le socle d'un serveur Nebula, depuis le serveur lui-même (ADR 0038). Nom de la plateforme, gardé en anglais.
+_À éviter_ : installateur, setup, bootstrap, Ansible (pour désigner l'installation)
+
+**Recovery Kit** :
+Le fichier chiffré et sa phrase de passe, que le propriétaire garde hors du serveur pour le reconstruire : toute la configuration d'une installation et ses secrets. Nom de la plateforme, gardé en anglais.
+_À éviter_ : export, sauvegarde (qui désigne les données des Protos), Vault, kit de secours
+
+**Checkup** :
+Le contrôle de la sécurité du serveur, lancé à la fin de l'installation et de chaque mise à jour, puis à la demande. Il ne modifie rien.
+_À éviter_ : audit, vérification (qui désigne la preuve du mainteneur), doctor (le nom de la commande, pas du concept)
+
 **Device** :
 Un appareil personnel autorisé à rejoindre le réseau WireGuard de Nebula (Mac, PC fixe, téléphone), avec sa propre paire de clés.
 _À éviter_ : Appareil, client, machine, poste

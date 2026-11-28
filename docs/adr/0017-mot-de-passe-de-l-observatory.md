@@ -2,6 +2,8 @@
 
 L'Observatory (`nebula.<domaine>`) pilote tout Nebula : Protos, Previews, sessions Claude, volumes. WireGuard ne suffit pas à le protéger : un Device perdu ou prêté donnerait l'accès (même raisonnement que l'ADR 0010), et un conteneur de Preview joint Traefik sur son réseau. Nous protégeons donc l'Observatory par un mot de passe qui lui est propre, rangé dans le Vault ; le serveur n'en reçoit que l'empreinte scrypt, calculée sur le Mac par un filtre Ansible et lisible par `dev` seul. C'est un nouveau secret sur le serveur (règle 6 de `CLAUDE.md`), accepté parce que l'empreinte ne donne accès qu'à ce que `dev` possède déjà (ADR 0003).
 
+**Amendé par l'ADR 0038** : l'empreinte est calculée sur le serveur par la Forge, le mot de passe n'y passant que le temps du calcul. Il se change par `sudo nebula configure`, plus par le Vault.
+
 ## Considered Options
 
 - WireGuard seul : écarté, pour les deux raisons ci-dessus.
