@@ -10,200 +10,33 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
 """
 
-import http.server
 import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
-import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from forge_support import FORGE, LOGGER, ROOT, ForgeTest  # noqa: E402
+# The healthy server lives in forge_support: the update (#254) runs the Checkup on it too.
+from forge_support import (  # noqa: E402
+    DAEMON, DOCKER_INFO, DOCKER_USER, FORGE, FORWARD, LOGGER, ROOT, SIGNED, SS, SSHD_T, UFW_ADDED, UFW_STATUS, UNSIGNED,
+    ForgeTest,
+)
 
 sys.path.insert(0, str(ROOT / "forge"))
 from nebula_forge import doctor  # noqa: E402
-
-# A program of the system that reads: its answer for its arguments, from FAKE_ANSWERS; absent, it fails.
-FAKE_READER = LOGGER + """
-log(os.path.basename(sys.argv[0]))
-answers = json.load(open(os.environ["FAKE_ANSWERS"]))
-answer = answers.get(" ".join([os.path.basename(sys.argv[0]), *sys.argv[1:]]))
-if answer is None:
-    print("fake: no answer", file=sys.stderr)
-    sys.exit(1)
-sys.stdout.write(answer.get("stdout", ""))
-sys.exit(answer.get("status", 0))
-"""
-READERS = ("sshd", "ss", "ufw", "iptables", "ip6tables", "systemctl", "docker", "ip")
-
-SSHD_T = """port 22
-permitrootlogin no
-pubkeyauthentication yes
-passwordauthentication no
-kbdinteractiveauthentication no
-permitemptypasswords no
-authenticationmethods publickey
-listenaddress 10.8.0.1:22
-"""
-SS = """LISTEN 0 4096 10.8.0.1:22 0.0.0.0:*
-LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*
-LISTEN 0 4096 [::1]:8080 [::]:*
-LISTEN 0 4096 172.30.0.1:8443 0.0.0.0:*
-"""
-UFW_STATUS = """Status: active
-Logging: on (low)
-Default: deny (incoming), allow (outgoing), deny (routed)
-New profiles: skip
-"""
-UFW_ADDED = """Added user rules (see 'ufw status' for running firewall):
-ufw allow 443/udp comment 'WireGuard'
-ufw allow in on wg0 from 10.8.0.0/24 to any port 22 proto tcp comment 'SSH from the Devices'
-ufw allow from 172.30.0.2 to 172.30.0.1 port 8443 proto tcp comment 'Observatory from Traefik'
-"""
-DOCKER_USER = """-N DOCKER-USER
--A DOCKER-USER -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i eth0 -j DROP
-"""
-FORWARD = "-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n"
-DOCKER_INFO = {"SecurityOptions": ["name=apparmor", "name=seccomp,profile=builtin", "name=userns", "name=cgroupns"],
-               "Driver": "overlay2", "DockerRootDir": "/var/lib/docker/400000.400000"}
-DAEMON = {
-    "ip": "127.0.0.1",
-    "default-network-opts": {"bridge": {"com.docker.network.bridge.host_binding_ipv4": "127.0.0.1"}},
-    "firewall-backend": "iptables",
-    "userns-remap": "nebula-userns",
-    "features": {"containerd-snapshotter": False},
-    "builder": {"entitlements": {"network-host": False, "security-insecure": False}},
-}
-
-ANSWERS = {
-    "sshd -T": SSHD_T,
-    "ss -H -t -l -n": SS,
-    "ufw status verbose": UFW_STATUS,
-    "ufw show added": UFW_ADDED,
-    "iptables --version": "iptables v1.8.11 (nf_tables)\n",
-    "iptables -S DOCKER-USER": DOCKER_USER,
-    "ip6tables -S DOCKER-USER": DOCKER_USER,
-    "iptables -S FORWARD": FORWARD,
-    "ip6tables -S FORWARD": FORWARD,
-    "systemctl is-active nebula-docker-lock.service": "active\n",
-    "systemctl is-active docker.service": "active\n",
-    "systemctl is-enabled nebula-docker-lock.service": "enabled\n",
-    "systemctl is-enabled docker.service": "enabled\n",
-    "systemctl show docker.service --property=Requires --property=After":
-        "Requires=nebula-docker-lock.service containerd.service\nAfter=nebula-docker-lock.service network-online.target\n",
-    "docker info --format {{json .}}": json.dumps(DOCKER_INFO) + "\n",
-    "docker network inspect devices --format {{json .IPAM.Config}}":
-        json.dumps([{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}]) + "\n",
-    "ip -j route show default": json.dumps([{"dst": "default", "gateway": "203.0.113.1", "dev": "eth0"}]) + "\n",
-    "ip -j address show dev eth0": json.dumps([{"ifname": "eth0", "addr_info": [
-        {"family": "inet", "local": "203.0.113.10"}, {"family": "inet6", "local": "fe80::1"}]}]) + "\n",
-}
-
-# The files of the healthy server: path, text, mode.
-FILES = (
-    ("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\nPermitRootLogin prohibit-password\n"
-                            "Match User sftp\n  PasswordAuthentication yes\n", 0o644),
-    ("etc/ssh/sshd_config.d/00-nebula.conf", "# Managed by Ansible\nPermitRootLogin no\nPubkeyAuthentication yes\n"
-                                             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
-                                             "PermitEmptyPasswords no\nAuthenticationMethods publickey\n", 0o644),
-    ("etc/ssh/sshd_config.d/01-nebula-listen.conf", "ListenAddress 10.8.0.1\n", 0o644),
-    ("etc/ufw/ufw.conf", "ENABLED=yes\nLOGLEVEL=low\n", 0o644),
-    ("etc/default/ufw", 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n', 0o644),
-    ("etc/docker/daemon.json", json.dumps(DAEMON, indent=2), 0o644),
-    ("etc/nebula/nebula.conf", "[nebula]\n# A Preview is served on <subdomain>.<domain>.\ndomain = example.test\n", 0o644),
-    ("etc/nebula/docker-user.rules", DOCKER_USER, 0o644),
-    ("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = secret\n", 0o600),
-    ("etc/traefik/cloudflare-dns-token", "token\n", 0o600),
-    ("etc/nebula/github-app.pem", "key\n", 0o640),
-    ("etc/nebula/code-server/config.yaml", "hashed-password: x\n", 0o640),
-    ("etc/nebula/backup.conf", "password\n", 0o600),
-    ("home/dev/.config/nebula/observatory.json", "{}\n", 0o600),
-    ("home/dev/.config/nebula/mcp.env", "NEBULA_MCP_X=y\n", 0o600),
-    ("home/dev/.config/nebula/mcp/shop.env", "NEBULA_MCP_X=y\n", 0o600),
-    ("home/dev/.config/nebula/connection-keys/7.pem", "key\n", 0o600),
-)
-FOLDERS = (("home/dev/.config/nebula", 0o700), ("home/dev/.config/nebula/connection-keys", 0o700),
-           ("etc/wireguard", 0o700))
-
-
-class Resolver(http.server.BaseHTTPRequestHandler):
-    """The resolver of DNS over HTTPS: answers the DS question of the test, as its server says."""
-
-    def do_GET(self):
-        self.server.questions.append(self.path)
-        body = json.dumps(self.server.answer).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/dns-json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *arguments):
-        pass
-
-
-SIGNED = {"Status": 0, "AD": True, "Answer": [{"name": "example.test.", "type": 43, "data": "2371 13 2 ABCDEF"}]}
-UNSIGNED = {"Status": 0, "AD": False, "Authority": [{"name": "test.", "type": 6}]}
 
 
 class DoctorTest(ForgeTest):
     def setUp(self):
         super().setUp()
-        for name in READERS:
-            self.fake(name, FAKE_READER)
-        self.answers = dict(ANSWERS)
-        self.answers_file = self.root / "answers.json"
-        self.resolver = http.server.HTTPServer(("127.0.0.1", 0), Resolver)
-        self.resolver.answer, self.resolver.questions = SIGNED, []
-        threading.Thread(target=self.resolver.serve_forever, daemon=True).start()
-        self.addCleanup(self.resolver.server_close)
-        self.addCleanup(self.resolver.shutdown)
-        self.env.update({
-            "NEBULA_FORGE_SYSTEM_ROOT": str(self.root),
-            "NEBULA_FORGE_DEV_UID": str(os.geteuid()),
-            "NEBULA_FORGE_DEV_GID": str(os.getegid()),
-            "NEBULA_FORGE_CONTAINER_ROOT_ID": str(os.getegid()),
-            "NEBULA_FORGE_DNS_URL": f"http://127.0.0.1:{self.resolver.server_port}/dns-query",
-            "FAKE_ANSWERS": str(self.answers_file),
-        })
-        self.healthy()
-
-    def healthy(self):
-        for path, text, mode in FILES:
-            self.write(path, text, mode)
-        for path, mode in FOLDERS:
-            (self.root / path).chmod(mode)
-        self.write_config()
-        self.addCleanup(self.open_folders)
-
-    def open_folders(self):
-        """Lets the cleanup remove what a test closed."""
-        for folder in (self.root / "etc").rglob("*"):
-            if folder.is_dir() and not folder.is_symlink():
-                folder.chmod(0o755)
-        (self.root / "etc").chmod(0o755)
-
-    def write(self, path, text, mode=0o644):
-        file = self.root / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
-        file.chmod(mode)
-
-    def answer(self, command, stdout=None, status=0):
-        """Changes what a program answers; stdout None makes it fail."""
-        if stdout is None:
-            self.answers.pop(command, None)
-        else:
-            self.answers[command] = {"stdout": stdout, "status": status}
+        self.make_checked_server()
 
     def doctor(self, *arguments, **env):
-        self.answers_file.write_text(json.dumps({
-            key: value if isinstance(value, dict) else {"stdout": value} for key, value in self.answers.items()}))
+        self.write_answers()
         return self.forge("doctor", *arguments, **env)
 
     def report(self, **env):

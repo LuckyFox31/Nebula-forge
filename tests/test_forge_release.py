@@ -11,7 +11,6 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
 """
 
 import hashlib
-import http.server
 import importlib.machinery
 import importlib.util
 import io
@@ -27,6 +26,10 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from forge_support import FakeGitHub  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "forge/nebula_forge/release.py"
@@ -93,32 +96,6 @@ def make_archive(path, version, top=None, files=None, extra=()):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
-
-
-class FakeGitHub(http.server.ThreadingHTTPServer):
-    """The API of GitHub for the releases, and the downloads of their files: routes set by the test."""
-
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), FakeGitHubHandler)
-        self.routes = {}
-        self.requests = []
-
-    @property
-    def url(self):
-        return f"http://127.0.0.1:{self.server_address[1]}"
-
-
-class FakeGitHubHandler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization")})
-        status, body = self.server.routes.get(self.path, (404, b'{"message": "Not Found"}'))
-        self.send_response(status)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *arguments):
-        pass
 
 
 class ReleaseTest(unittest.TestCase):
@@ -495,6 +472,46 @@ class PinnedGh(unittest.TestCase):
         self.module.check_address("https://api.github.com/repos")
 
 
+class ChooseUpdate(unittest.TestCase):
+    """The rule of sudo nebula update and of its check (#254): which version is proposed to a server."""
+
+    def setUp(self):
+        self.module = load("nebula_release_choose", RELEASE)
+
+    def releases(self, *versions, flagged=()):
+        return [{"version": version, "prerelease": "-" in version or version in flagged, "notes": ""}
+                for version in versions]
+
+    def choose(self, installed, *versions, flagged=()):
+        found = self.module.choose_update(installed, self.releases(*versions, flagged=flagged))
+        return found and found["version"]
+
+    def test_orders_the_pre_versions_before_their_version(self):
+        ordered = ["1.2.0-rc.1", "1.2.0-rc.2", "1.2.0-rc.10", "1.2.0", "1.2.1", "1.10.0", "2.0.0-rc.1", "2.0.0"]
+        self.assertEqual(sorted(reversed(ordered), key=self.module.version_key), ordered)
+
+    def test_the_newest_of_the_major_and_never_a_pre_version_for_a_stable_server(self):
+        self.assertEqual(self.choose("1.2.0", "1.2.0", "1.2.1", "1.5.0", "1.6.0-rc.1", "2.0.0"), "1.5.0")
+        self.assertEqual(self.choose("1.2.0", "1.3.0", flagged=("1.3.0",)), None)
+        self.assertEqual(self.choose("1.2.0", "1.1.0", "1.2.0"), None)
+
+    def test_the_next_major_once_at_the_newest_of_its_own_never_two(self):
+        self.assertEqual(self.choose("1.5.0", "1.5.0", "2.0.0", "2.1.0", "3.0.0"), "2.1.0")
+        self.assertEqual(self.choose("1.5.0", "1.5.0", "2.0.0-rc.1"), None)
+
+    def test_a_pre_version_server_follows_the_pre_versions_and_the_versions(self):
+        self.assertEqual(self.choose("1.3.0-rc.1", "1.3.0-rc.2"), "1.3.0-rc.2")
+        self.assertEqual(self.choose("1.3.0-rc.2", "1.3.0-rc.2", "1.3.0"), "1.3.0")
+
+    def test_a_server_of_an_unknown_version_is_proposed_the_newest_stable(self):
+        for installed in (None, "", "1.0.0-test"):
+            with self.subTest(installed=installed):
+                self.assertEqual(self.choose(installed, "1.2.0", "2.0.0", "2.1.0-rc.1"), "2.0.0")
+
+    def test_text_from_github_cannot_drive_the_terminal(self):
+        self.assertEqual(self.module.printable("a\x1b]52;c;evil\x07b\r\nc\td\x9b"), "a]52;c;evilb\nc\td")
+
+
 class BuildRelease(unittest.TestCase):
     """The archive a tag publishes: git archive of the commit, without what stays with the maintainer."""
 
@@ -583,6 +600,22 @@ class BuildRelease(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("is not that of VERSION, v1.2.0", result.stderr)
                 self.assertFalse((output / "nebula-1.2.0.tar.gz").exists())
+
+    def test_a_major_version_says_what_it_asks_of_the_owner(self):
+        (self.repository / "VERSION").write_text("2.0.0\n")
+        self.commit()
+        result, output = self.build("v2.0.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2.0.0 is a major version: UPGRADING.md must say, under ## 2", result.stderr)
+        (self.repository / "UPGRADING.md").write_text("# Updating\n\n## 2\n\n## 3\n\nLater.\n")
+        self.commit()
+        self.assertEqual(self.build("v2.0.0")[0].returncode, 1)
+        (self.repository / "UPGRADING.md").write_text("# Updating\n\n## 2\n\nMove the backups first.\n")
+        self.commit()
+        result, output = self.build("v2.0.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(output / "nebula-2.0.0.tar.gz") as tar:
+            self.assertIn("nebula-2.0.0/UPGRADING.md", tar.getnames())
 
     def test_refuses_a_version_that_is_not_one(self):
         (self.repository / "VERSION").write_text("1.2\n")

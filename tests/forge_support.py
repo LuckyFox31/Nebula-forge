@@ -19,6 +19,7 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
 """
 
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
@@ -134,6 +136,11 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
         sys.exit(0)
     failed = 1 if os.environ.get("FAKE_PLAYBOOK_FAILS") else 0
     changed = int(os.environ.get("FAKE_PLAYBOOK_CHANGED", "0"))
+    # What the nebula_cli role writes: the version of the release applied.
+    if not failed and os.environ.get("NEBULA_VERSION_FILE"):
+        version_file = pathlib.Path(os.environ["NEBULA_VERSION_FILE"])
+        version_file.parent.mkdir(parents=True, exist_ok=True)
+        version_file.write_text(pathlib.Path("VERSION").read_text())
     print("PLAY RECAP *****")
     print(f"server                     : ok=42   changed={changed}    unreachable=0    failed={failed}    "
           "skipped=3    rescued=0    ignored=0")
@@ -275,6 +282,188 @@ FAKES = {
     "systemd-run": FAKE_SYSTEMD_RUN,
 }
 
+# The healthy server of the Checkup (make_checked_server): its files, and what the programs that read answer, keyed
+# by their arguments. Each test of nebula doctor breaks one thing; the update runs the Checkup on it at its end.
+
+# A program of the system that reads: its answer for its arguments, from FAKE_ANSWERS; absent, it fails.
+FAKE_READER = LOGGER + """
+log(os.path.basename(sys.argv[0]))
+answers = json.load(open(os.environ["FAKE_ANSWERS"]))
+answer = answers.get(" ".join([os.path.basename(sys.argv[0]), *sys.argv[1:]]))
+if answer is None:
+    print("fake: no answer", file=sys.stderr)
+    sys.exit(1)
+sys.stdout.write(answer.get("stdout", ""))
+sys.exit(answer.get("status", 0))
+"""
+READERS = ("sshd", "ss", "ufw", "iptables", "ip6tables", "systemctl", "docker", "ip")
+
+SSHD_T = """port 22
+permitrootlogin no
+pubkeyauthentication yes
+passwordauthentication no
+kbdinteractiveauthentication no
+permitemptypasswords no
+authenticationmethods publickey
+listenaddress 10.8.0.1:22
+"""
+SS = """LISTEN 0 4096 10.8.0.1:22 0.0.0.0:*
+LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*
+LISTEN 0 4096 [::1]:8080 [::]:*
+LISTEN 0 4096 172.30.0.1:8443 0.0.0.0:*
+"""
+UFW_STATUS = """Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), deny (routed)
+New profiles: skip
+"""
+UFW_ADDED = """Added user rules (see 'ufw status' for running firewall):
+ufw allow 443/udp comment 'WireGuard'
+ufw allow in on wg0 from 10.8.0.0/24 to any port 22 proto tcp comment 'SSH from the Devices'
+ufw allow from 172.30.0.2 to 172.30.0.1 port 8443 proto tcp comment 'Observatory from Traefik'
+"""
+DOCKER_USER = """-N DOCKER-USER
+-A DOCKER-USER -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -i eth0 -j DROP
+"""
+FORWARD = "-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n"
+DOCKER_INFO = {"SecurityOptions": ["name=apparmor", "name=seccomp,profile=builtin", "name=userns", "name=cgroupns"],
+               "Driver": "overlay2", "DockerRootDir": "/var/lib/docker/400000.400000"}
+DAEMON = {
+    "ip": "127.0.0.1",
+    "default-network-opts": {"bridge": {"com.docker.network.bridge.host_binding_ipv4": "127.0.0.1"}},
+    "firewall-backend": "iptables",
+    "userns-remap": "nebula-userns",
+    "features": {"containerd-snapshotter": False},
+    "builder": {"entitlements": {"network-host": False, "security-insecure": False}},
+}
+
+ANSWERS = {
+    "sshd -T": SSHD_T,
+    "ss -H -t -l -n": SS,
+    "ufw status verbose": UFW_STATUS,
+    "ufw show added": UFW_ADDED,
+    "iptables --version": "iptables v1.8.11 (nf_tables)\n",
+    "iptables -S DOCKER-USER": DOCKER_USER,
+    "ip6tables -S DOCKER-USER": DOCKER_USER,
+    "iptables -S FORWARD": FORWARD,
+    "ip6tables -S FORWARD": FORWARD,
+    "systemctl is-active nebula-docker-lock.service": "active\n",
+    "systemctl is-active docker.service": "active\n",
+    "systemctl is-enabled nebula-docker-lock.service": "enabled\n",
+    "systemctl is-enabled docker.service": "enabled\n",
+    "systemctl show docker.service --property=Requires --property=After":
+        "Requires=nebula-docker-lock.service containerd.service\nAfter=nebula-docker-lock.service network-online.target\n",
+    "docker info --format {{json .}}": json.dumps(DOCKER_INFO) + "\n",
+    "docker network inspect devices --format {{json .IPAM.Config}}":
+        json.dumps([{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}]) + "\n",
+    "ip -j route show default": json.dumps([{"dst": "default", "gateway": "203.0.113.1", "dev": "eth0"}]) + "\n",
+    "ip -j address show dev eth0": json.dumps([{"ifname": "eth0", "addr_info": [
+        {"family": "inet", "local": "203.0.113.10"}, {"family": "inet6", "local": "fe80::1"}]}]) + "\n",
+}
+
+# The files of the healthy server: path, text, mode.
+FILES = (
+    ("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\nPermitRootLogin prohibit-password\n"
+                            "Match User sftp\n  PasswordAuthentication yes\n", 0o644),
+    ("etc/ssh/sshd_config.d/00-nebula.conf", "# Managed by Ansible\nPermitRootLogin no\nPubkeyAuthentication yes\n"
+                                             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+                                             "PermitEmptyPasswords no\nAuthenticationMethods publickey\n", 0o644),
+    ("etc/ssh/sshd_config.d/01-nebula-listen.conf", "ListenAddress 10.8.0.1\n", 0o644),
+    ("etc/ufw/ufw.conf", "ENABLED=yes\nLOGLEVEL=low\n", 0o644),
+    ("etc/default/ufw", 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n', 0o644),
+    ("etc/docker/daemon.json", json.dumps(DAEMON, indent=2), 0o644),
+    ("etc/nebula/nebula.conf", "[nebula]\n# A Preview is served on <subdomain>.<domain>.\ndomain = example.test\n", 0o644),
+    ("etc/nebula/docker-user.rules", DOCKER_USER, 0o644),
+    ("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = secret\n", 0o600),
+    ("etc/traefik/cloudflare-dns-token", "token\n", 0o600),
+    ("etc/nebula/github-app.pem", "key\n", 0o640),
+    ("etc/nebula/code-server/config.yaml", "hashed-password: x\n", 0o640),
+    ("etc/nebula/backup.conf", "password\n", 0o600),
+    ("home/dev/.config/nebula/observatory.json", "{}\n", 0o600),
+    ("home/dev/.config/nebula/mcp.env", "NEBULA_MCP_X=y\n", 0o600),
+    ("home/dev/.config/nebula/mcp/shop.env", "NEBULA_MCP_X=y\n", 0o600),
+    ("home/dev/.config/nebula/connection-keys/7.pem", "key\n", 0o600),
+)
+FOLDERS = (("home/dev/.config/nebula", 0o700), ("home/dev/.config/nebula/connection-keys", 0o700),
+           ("etc/wireguard", 0o700))
+
+
+class Resolver(http.server.BaseHTTPRequestHandler):
+    """The resolver of DNS over HTTPS: answers the DS question of the test, as its server says."""
+
+    def do_GET(self):
+        self.server.questions.append(self.path)
+        body = json.dumps(self.server.answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/dns-json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *arguments):
+        pass
+
+
+SIGNED = {"Status": 0, "AD": True, "Answer": [{"name": "example.test.", "type": 43, "data": "2371 13 2 ABCDEF"}]}
+UNSIGNED = {"Status": 0, "AD": False, "Authority": [{"name": "test.", "type": 6}]}
+
+
+class FakeGitHub(http.server.ThreadingHTTPServer):
+    """The API of GitHub for the releases, and the downloads of their files, on the loopback address: routes (path with
+    its query: status, body) set by the test. Each request is noted, with its Authorization header."""
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), FakeGitHubHandler)
+        self.routes = {}
+        self.requests = []
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+
+class FakeGitHubHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append({"path": self.path, "authorization": self.headers.get("Authorization")})
+        status, body = self.server.routes.get(self.path, (404, b'{"message": "Not Found"}'))
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *arguments):
+        pass
+
+
+REPOSITORY = "LuckyFox31/Nebula-forge"
+
+# gh attestation verify, as for a real release of the repository: the attestation of the archive it is given (its
+# SHA-256, the tag of its name), unless the archive is named in forged beside it (one name per line), whose
+# attestation gh refuses. The Forge gives gh an environment of its own: it notes its arguments in gh-calls.jsonl beside
+# it.
+FAKE_GH = """
+import hashlib, json, os, pathlib, re, sys
+here = pathlib.Path(__file__).parent
+with open(here / "gh-calls.jsonl", "a") as calls:
+    calls.write(json.dumps({"argv": sys.argv[1:], "env": sorted(os.environ)}) + "\\n")
+archive = pathlib.Path(sys.argv[3])
+forged = here / "forged"
+if forged.exists() and archive.name in forged.read_text().split():
+    print("Error: verifying with issuer \\"sigstore.dev\\": no matching attestation", file=sys.stderr)
+    sys.exit(1)
+version = re.fullmatch(r"nebula-(.+)\\.tar\\.gz", archive.name).group(1)
+tag = f"refs/tags/v{version}"
+repository = "https://github.com/LuckyFox31/Nebula-forge"
+print(json.dumps([{"verificationResult": {
+    "signature": {"certificate": {"sourceRepositoryURI": repository, "sourceRepositoryRef": tag,
+                                  "buildSignerURI": f"{repository}/.github/workflows/release.yml@{tag}",
+                                  "runnerEnvironment": "github-hosted"}},
+    "statement": {"subject": [{"name": archive.name,
+                               "digest": {"sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}}]}}}]))
+"""
+
+
 UBUNTU = 'PRETTY_NAME="Ubuntu 26.04 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n'
 OWNER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITheKeyOfTheOwnerOfTheTest owner@laptop"
 
@@ -295,6 +484,7 @@ class ForgeTest(unittest.TestCase):
         self.log = self.root / "calls.jsonl"
         self.config_path = self.root / "etc/nebula/forge/config.json"
         self.state_path = self.root / "var/lib/nebula-forge/state.json"
+        self.status_path = self.root / "etc/nebula/forge-status.json"
         self.forge_dir = self.root / "opt/nebula-forge"
         self.system_python = self.fake("python3", FAKE_SYSTEM_PYTHON, folder=self.fake_dir)
         venv_python = self.fake("venv-python", FAKE_VENV_PYTHON, folder=self.fake_dir)
@@ -313,7 +503,117 @@ class ForgeTest(unittest.TestCase):
             "FAKE_DIR": str(self.fake_dir),
             "FAKE_VENV_PYTHON": str(venv_python),
             "TMPDIR": str(self.root),
+            "NEBULA_VERSION_FILE": str(self.root / "etc/nebula/version"),
+            "NEBULA_FORGE_STATUS": str(self.status_path),
+            # Nothing reaches GitHub: a test that reads its releases sets its own fake (forge_support.FakeGitHub).
+            "NEBULA_FORGE_GITHUB_API": "http://127.0.0.1:9",
         }
+
+    def start_github(self):
+        """A fake GitHub for the releases (self.publish), and a gh that verifies what it publishes."""
+        self.github = FakeGitHub()
+        threading.Thread(target=self.github.serve_forever, daemon=True).start()
+        self.addCleanup(self.github.server_close)
+        self.addCleanup(self.github.shutdown)
+        self.gh_dir = self.root / "gh"
+        self.gh_dir.mkdir()
+        self.published = []
+        self.route_releases()
+        self.env.update(NEBULA_FORGE_GITHUB_API=self.github.url,
+                        NEBULA_FORGE_GH=str(self.fake("gh", FAKE_GH, folder=self.gh_dir)))
+
+    def publish(self, version, notes="", prerelease=None, files=None, draft=False):
+        """Publishes a version on the fake GitHub, its archive a release of the Forge (make_archive), with the bundle of
+        its attestation; the newest published comes first in the list, as GitHub gives it."""
+        name = f"nebula-{version}.tar.gz"
+        archive = self.make_archive(version, files=files, name=f"published-{name}")
+        base = f"/download/v{version}"
+        self.github.routes[f"{base}/{name}"] = (200, archive.read_bytes())
+        self.github.routes[f"{base}/{name}.sigstore.json"] = (200, b'{"mediaType": "bundle"}')
+        entry = {
+            "tag_name": f"v{version}", "draft": draft, "body": notes,
+            "prerelease": "-" in version if prerelease is None else prerelease,
+            # Never followed: the Forge builds the address of a version itself.
+            "html_url": f"https://elsewhere.example/{version}",
+            "assets": [{"name": name, "browser_download_url": f"{self.github.url}{base}/{name}"},
+                       {"name": f"{name}.sigstore.json",
+                        "browser_download_url": f"{self.github.url}{base}/{name}.sigstore.json"}],
+        }
+        self.github.routes[f"/repos/{REPOSITORY}/releases/tags/v{version}"] = (200, json.dumps(entry).encode())
+        self.published.insert(0, entry)
+        self.route_releases()
+        return archive
+
+    def route_releases(self, status=200):
+        self.github.routes[f"/repos/{REPOSITORY}/releases?per_page=100&page=1"] = (
+            status, json.dumps(self.published).encode() if status == 200 else b'{"message": "Server Error"}')
+
+    def forge_attestation(self, version):
+        """gh refuses the attestation of that version, as for an archive changed after its build."""
+        with open(self.gh_dir / "forged", "a") as forged:
+            forged.write(f"nebula-{version}.tar.gz\n")
+
+    def gh_calls(self):
+        path = self.gh_dir / "gh-calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def make_checked_server(self):
+        """The healthy server of the Checkup: every check of nebula doctor passes on it. NEBULA_FORGE_SYSTEM_ROOT puts
+        this folder in front of every path of the system the Checkup reads; the programs that read (READERS) answer
+        from self.answers (changed by self.answer), and a local resolver of DNS over HTTPS says that DNSSEC is on."""
+        for name in READERS:
+            self.fake(name, FAKE_READER)
+        self.answers = dict(ANSWERS)
+        self.answers_file = self.root / "answers.json"
+        self.resolver = http.server.HTTPServer(("127.0.0.1", 0), Resolver)
+        self.resolver.answer, self.resolver.questions = SIGNED, []
+        threading.Thread(target=self.resolver.serve_forever, daemon=True).start()
+        self.addCleanup(self.resolver.server_close)
+        self.addCleanup(self.resolver.shutdown)
+        self.env.update({
+            "NEBULA_FORGE_SYSTEM_ROOT": str(self.root),
+            "NEBULA_FORGE_DEV_UID": str(os.geteuid()),
+            "NEBULA_FORGE_DEV_GID": str(os.getegid()),
+            "NEBULA_FORGE_CONTAINER_ROOT_ID": str(os.getegid()),
+            "NEBULA_FORGE_DNS_URL": f"http://127.0.0.1:{self.resolver.server_port}/dns-query",
+            "FAKE_ANSWERS": str(self.answers_file),
+        })
+        self.healthy()
+        self.write_answers()
+
+    def healthy(self):
+        """The files of the healthy server, as they were: a test that broke one puts them back."""
+        for path, text, mode in FILES:
+            self.write(path, text, mode)
+        for path, mode in FOLDERS:
+            (self.root / path).chmod(mode)
+        self.write_config()
+        self.addCleanup(self.open_folders)
+
+    def open_folders(self):
+        """Lets the cleanup remove what a test closed."""
+        for folder in (self.root / "etc").rglob("*"):
+            if folder.is_dir() and not folder.is_symlink():
+                folder.chmod(0o755)
+        (self.root / "etc").chmod(0o755)
+
+    def write(self, path, text, mode=0o644):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        file.chmod(mode)
+
+    def answer(self, command, stdout=None, status=0):
+        """Changes what a program answers; stdout None makes it fail."""
+        if stdout is None:
+            self.answers.pop(command, None)
+        else:
+            self.answers[command] = {"stdout": stdout, "status": status}
+        self.write_answers()
+
+    def write_answers(self):
+        self.answers_file.write_text(json.dumps({
+            key: value if isinstance(value, dict) else {"stdout": value} for key, value in self.answers.items()}))
 
     def make_server(self, user="ubuntu"):
         """A fresh Ubuntu 26.04 LTS, ready for Nebula, for nebula install: the owner in an SSH session opened with
