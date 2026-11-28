@@ -47,6 +47,15 @@ def run(argv, check=False, input=None, env=None, what=None):
     return result
 
 
+def run_attached(argv):
+    """Runs a program in the terminal of the Forge, as it is: the program reads and writes it itself, so that what the
+    owner types to it (the code of claude auth login) never passes through the Forge. Returns its exit code."""
+    try:
+        return subprocess.run([str(part) for part in argv]).returncode
+    except FileNotFoundError:
+        return 127
+
+
 def which(program):
     return shutil.which(program)
 

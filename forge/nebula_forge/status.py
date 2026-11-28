@@ -9,7 +9,9 @@ writes its own top-level keys through update(); the others stay as they are.
      "update": {"checked_at": "...Z",          when GitHub was last read for a new version (nebula update --check)
                 "available": {"version": "1.3.0", "major": false, "prerelease": false, "url": "https://github.com/..."}
                              or null,          what sudo nebula update would propose, never applied from here
-                "error": null or "..."}}       why GitHub could not be read at the last check; available is the last known
+                "error": null or "..."},       why GitHub could not be read at the last check; available is the last known
+     "backups": {"configured": false},          whether the backups are set up: skipped at the installation, added by
+     "alerts": {"configured": true}}            sudo nebula configure backups, alerts (the Inbox reminds them, #251)
 """
 
 import datetime
@@ -47,3 +49,16 @@ def update(**fields):
     document = {**read(), **fields, "forge_status": FORMAT}
     files.write_public(paths.status_file(), json.dumps(document, indent=2, sort_keys=True) + "\n")
     return document
+
+
+def base_parts(settings):
+    """Whether the parts of the base the owner may skip are set up, from the settings of the configuration."""
+    return {
+        "backups": {"configured": "nebula_backup_repository" in settings},
+        "alerts": {"configured": "nebula_ntfy_topic" in settings},
+    }
+
+
+def note_base_parts(settings):
+    """Writes base_parts() for the Observatory: by the installation, sudo nebula configure and each update."""
+    return update(**base_parts(settings))
