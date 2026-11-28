@@ -1,6 +1,6 @@
 ---
 # UDP port of WireGuard, the only port open on the public IP. Set nebula_wireguard_port
-# in the inventory to change it.
+# in the configuration of the installation to change it.
 wireguard_port: "{{ nebula_wireguard_port | default(443) }}"
 
 # The Nebula network is fixed: the server is 10.8.0.1 and every Device has an address
