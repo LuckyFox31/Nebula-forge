@@ -3529,6 +3529,20 @@ class NebulaCliTest(unittest.TestCase):
                 result = self.start_with(web={"image": "nginx", **settings})
                 self.assert_launch_refused(result, line)
 
+    def test_refuses_to_build_an_image_under_a_name_that_is_not_of_the_proto(self):
+        # Docker shares its images between the Protos: another one may build an image under that name (ADR 0037).
+        self.add_compose_proto("shop")
+        build = {"context": str(self.protos / "shop")}
+        for image in ("ghcr.io/acme/app:1", "postgres:17", "blog-web", "shopping-web"):
+            with self.subTest(image=image):
+                self.log.write_text("")
+                result = self.start_with(web={"image": image, "build": build})
+                self.assert_launch_refused(result, f"web: image: builds its image under {image}", "name it shop-<name>")
+        for settings in ({"image": "shop-web:dev", "build": build}, {"build": build}, {"image": "ghcr.io/acme/app:1"}):
+            with self.subTest(settings=settings):
+                result = self.start_with(web=settings)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_refuses_a_bind_mount_of_another_proto(self):
         self.add_compose_proto("shop")
         blog = self.add_compose_proto("blog")
@@ -3605,7 +3619,7 @@ class NebulaCliTest(unittest.TestCase):
             "a tmpfs": {"volumes": [{"type": "tmpfs", "target": "/tmp"}]},
             "a port on loopback": {"ports": [{"target": 80, "published": "8080", "host_ip": "127.0.0.1"}, {"target": 81, "host_ip": "::1"}]},
             "a published port": {"ports": [{"mode": "ingress", "target": 3000, "published": "3000", "protocol": "tcp"}]},
-            "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}},
+            "a build": {"build": {"context": str(folder), "dockerfile": "Dockerfile"}, "image": "shop-web"},
             "root": {"user": "root"},
             "an env_file": {"env_file": [{"path": str(folder / ".env"), "required": True}]},
             "a healthcheck": {"healthcheck": {"test": ["CMD", "true"], "interval": "10s"}},

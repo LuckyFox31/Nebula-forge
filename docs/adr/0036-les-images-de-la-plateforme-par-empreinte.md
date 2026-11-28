@@ -14,4 +14,4 @@ Le gardien refuse en plus ces noms à un build classique. Ce n'est qu'un message
 ## Consequences
 
 - Une mise à jour change la version et l'empreinte ensemble, à la main.
-- **Reste une limite, entre Protos** : un Proto peut encore donner à son image l'étiquette d'une image qu'un autre Proto utilise (`postgres:17`, `blog-web`), que le compose de celui-ci lancerait dans ses conteneurs.
+- **Reste une limite, entre Protos** : un Proto peut encore donner à son image l'étiquette d'une image qu'un autre Proto utilise (`postgres:17`, `blog-web`), que le compose de celui-ci lancerait dans ses conteneurs. L'ADR 0037 la referme, sauf pour un nom au préfixe de l'autre Proto.

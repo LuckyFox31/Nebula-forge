@@ -1791,6 +1791,12 @@ def service_refusals(settings, compose, folder):
             yield (f"ports: {port.get('target')}/{port.get('protocol') or 'tcp'}",
                    f"is published on {address}, where the other Protos and the Devices reach it",
                    "remove the address, or write 127.0.0.1: a Preview shows the port")
+    # Docker shares its images between the Protos: the warden runs a built one only under a name of the Proto (ADR 0037).
+    image = str(settings.get("image") or "").removeprefix("docker.io/library/")
+    if settings.get("build") and image and not any(image.startswith(f"{prefix}-") for prefix in {project, proto}):
+        yield ("image", f"builds its image under {image}, a name another Proto may build an image under too, so the warden "
+                        "runs a built image only under a name of the Proto",
+               f"name it {proto}-<name>, or remove image: so that docker compose names it")
     volumes = compose.get("volumes") or {}
     for mount in settings.get("volumes") or []:
         source = str(mount.get("source") or "")
