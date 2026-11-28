@@ -165,8 +165,8 @@ def backup_state():
 
 def guard(ui, decided=None):
     """ADR 0015: when the bucket holds the backups of a previous server, this server backs up nothing until it is
-    restored, or declared new by the owner. Returns the decision: "fresh", "waiting", or None when there is none to
-    take (the server is in service, or the bucket is empty)."""
+    restored from them (restore.py), or declared new by the owner. Returns the decision: "restored", "fresh",
+    "waiting", or None when there is none to take (the server is in service, or the bucket is empty)."""
     if backup_state() != AWAITING_RESTORE:
         return None
     if decided == "waiting":
@@ -176,14 +176,20 @@ def guard(ui, decided=None):
     ui.say("The bucket holds the backups of a previous server. This server backs up nothing until it is restored from "
            "them, or declared new: its first backup, of an empty server, would become the latest one, and the "
            "retention would forget the old ones (ADR 0015).")
+    from . import restore
+
+    found = restore.snapshots()
+    if found and ui.confirm("Restore one of these backups on this server now? (n: other choices)", default=True):
+        restore.restore(ui, found)
+        return "restored"
     if ui.confirm("Declare this server new, and give up the backups of the previous one? The retention forgets them "
                   "over the following days. (n: keep them, for a restoration)", default=False):
         system.run([BACKUP_COMMAND, "start-fresh"], check=True, what="Declaring this server new to the backups")
         ui.say("This server is declared new: it backs up from tonight on.")
         return "fresh"
-    ui.say("The backups of the previous server are kept: this server backs up nothing until it is restored from them "
-           f"(sudo {BACKUP_COMMAND} restore), and the nightly backup fails, which alerts your phone. sudo nebula "
-           "configure backups asks again.")
+    ui.say("The backups of the previous server are kept: this server backs up nothing until it is restored from them, "
+           "and the nightly backup fails, which alerts your phone. sudo nebula configure backups asks again, and "
+           "restores them.")
     return "waiting"
 
 
