@@ -37,6 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import paths
 from .errors import ForgeError
 from .interact import Secret
 
@@ -275,7 +276,7 @@ def access_drift(state, wanted_access):
 def api_base():
     """The API of Cloudflare; NEBULA_FORGE_CLOUDFLARE_API replaces it for the tests (a fake Cloudflare, served
     locally). sudo resets the environment: on a server, the real one is used."""
-    return (os.environ.get("NEBULA_FORGE_CLOUDFLARE_API") or API).rstrip("/")
+    return paths.test_variable("NEBULA_FORGE_CLOUDFLARE_API", API).rstrip("/")
 
 
 class Api:

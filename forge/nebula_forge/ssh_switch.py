@@ -106,7 +106,7 @@ ENDPOINT = re.compile(r"^\[?(?P<host>[^\]]*?)\]?:(?P<port>\d+|\*)$")
 def delay(name):
     variable, default = DELAY_VARIABLES[name]
     try:
-        return float(os.environ.get(variable) or default)
+        return float(paths.test_variable(variable, default))
     except ValueError:
         return float(default)
 

@@ -19,7 +19,6 @@ failed, 2 usage, 130 interrupted.
 """
 
 import argparse
-import os
 import sys
 
 from . import configure, doctor, install, paths, recovery, update
@@ -97,7 +96,7 @@ def main(argv=None):
         if arguments.command == "install":
             from . import preflight, session
 
-            if os.environ.get("NEBULA_FORGE_FOREGROUND"):
+            if paths.test_variable("NEBULA_FORGE_FOREGROUND"):
                 return install.main(preflight.ssh_session_facts())
             return session.attach()
         if arguments.command == "session":

@@ -40,12 +40,17 @@ WARDEN = ROOT / "roles/warden/files/nebula-warden"
 OBSERVATORY_VERSION = ROOT / "observatory/server/version.ts"
 REPOSITORY = "LuckyFox31/Nebula-forge"
 
-# The bootstrap with root faked: the real check of root stays in the code, and nothing else changes.
+# The bootstrap with root faked: its own check of root (running_as_root) answers yes, the process stays unprivileged,
+# so its variables of the tests are read (really_root is the real euid), and nothing else changes.
 AS_ROOT = (
-    "import os, runpy, sys\n"
-    "os.geteuid = lambda: 0\n"
+    "import importlib.machinery, importlib.util, sys\n"
+    "path = sys.argv.pop(1)\n"
+    "loader = importlib.machinery.SourceFileLoader('nebula_bootstrap', path)\n"
+    "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('nebula_bootstrap', loader))\n"
+    "loader.exec_module(module)\n"
+    "module.running_as_root = lambda: True\n"
     "sys.argv = ['nebula-bootstrap', *sys.argv[1:]]\n"
-    "runpy.run_path(sys.argv.pop(1), run_name='__main__')\n"
+    "sys.exit(module.main(sys.argv[1:]))\n"
 )
 
 # A fake gh: notes its arguments and the names of its environment, answers what answer.json beside it says. Its

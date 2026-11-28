@@ -160,7 +160,7 @@ class System:
 
     def __init__(self):
         self.root = paths.running_as_root()
-        self.prefix = os.environ.get("NEBULA_FORGE_SYSTEM_ROOT", "")
+        self.prefix = paths.system_root()
         self._cache = {}
 
     def path(self, path):
@@ -614,9 +614,11 @@ def account_ids():
         dev = (entry.pw_uid, entry.pw_gid)
     except KeyError:
         dev = (None, None)
-    dev_uid = int(os.environ["NEBULA_FORGE_DEV_UID"]) if os.environ.get("NEBULA_FORGE_DEV_UID") else dev[0]
-    dev_gid = int(os.environ["NEBULA_FORGE_DEV_GID"]) if os.environ.get("NEBULA_FORGE_DEV_GID") else dev[1]
-    container = int(os.environ.get("NEBULA_FORGE_CONTAINER_ROOT_ID") or CONTAINER_ROOT_ID)
+    dev_uid = paths.test_variable("NEBULA_FORGE_DEV_UID")
+    dev_gid = paths.test_variable("NEBULA_FORGE_DEV_GID")
+    dev_uid = int(dev_uid) if dev_uid else dev[0]
+    dev_gid = int(dev_gid) if dev_gid else dev[1]
+    container = int(paths.test_variable("NEBULA_FORGE_CONTAINER_ROOT_ID", CONTAINER_ROOT_ID))
     return {"uid": {ROOT: paths.root_uid(), DEV: dev_uid}, "gid": {DEV: dev_gid, CONTAINER: container}}
 
 
@@ -687,7 +689,7 @@ def check_dnssec(system):
     domain = system.domain()
     if domain is None:
         return UNKNOWN, f"the domain of the installation could not be read ({NEBULA_CONF}).", False
-    base = os.environ.get("NEBULA_FORGE_DNS_URL") or DNS_URL
+    base = paths.test_variable("NEBULA_FORGE_DNS_URL", DNS_URL)
     request = urllib.request.Request(f"{base}?{urllib.parse.urlencode({'name': domain, 'type': 'DS'})}",
                                      headers={"Accept": "application/dns-json"})
     try:
