@@ -32,6 +32,7 @@ class SessionTest(ForgeTest):
     def setUp(self):
         super().setUp()
         self.make_server()
+        self.env["NEBULA_FORGE_LAST_STEP"] = "preflight"
         self.addCleanup(self.stop_service)
 
     def run_dir(self):
@@ -163,6 +164,16 @@ class SessionTest(ForgeTest):
         session.remember_screen(screen, interact.CLEAR_SCREEN.encode() + b"== Step 3 of 6 ==\n")
         self.assertNotIn(b"a-private-key-shown-once", screen)
         self.assertTrue(screen.startswith(interact.CLEAR_SCREEN.encode()))
+
+    def test_a_clear_cut_between_two_reads_still_forgets_the_secret(self):
+        from nebula_forge import interact, session
+
+        clear = interact.CLEAR_SCREEN.encode()
+        for cut in range(1, len(clear)):
+            screen = bytearray()
+            session.remember_screen(screen, b"Your key: a-private-key-shown-once\n" + clear[:cut])
+            session.remember_screen(screen, clear[cut:] + b"Did phone import its tunnel?")
+            self.assertEqual(bytes(screen), clear + b"Did phone import its tunnel?", cut)
 
 
 if __name__ == "__main__":
