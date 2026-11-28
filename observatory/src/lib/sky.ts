@@ -1,3 +1,4 @@
+import type { AvailableVersion } from "../../shared/account.ts";
 import { hasLostAccess, type Guest } from "../../shared/guests.ts";
 import type { DisconnectedAccount, GithubConnection } from "../../shared/github.ts";
 import type { Sample } from "../../shared/metrics.ts";
@@ -43,15 +44,27 @@ export interface SkySnapshot {
   connections: GithubConnection[] | null;
   /** The accounts the owner disconnected, on which Protos depend. */
   disconnected: DisconnectedAccount[];
+  /** The version sudo nebula update would propose (ADR 0040); null or absent when there is none, or not read yet. */
+  available?: AvailableVersion | null;
 }
 
 /**
  * The kinds of items of the Inbox, from the most serious to the least: a Proto that lost a container to
  * its ceiling (it broke), a request for a Privileged Proto (a session waits on the owner), a Proto near
  * its ceiling (it is about to break), a GitHub connection out of reach, a Proto out of reach of its own
- * repository, a Pulsar that keeps failing, a Guest whose access ended.
+ * repository, a Pulsar that keeps failing, a Guest whose access ended, a new version of Nebula (nothing is
+ * broken: the owner decides when to install it, over SSH).
  */
-export const INBOX_KINDS = ["memory-killed", "privilege-request", "memory-near", "github-connection", "github-repository", "pulsar-failing", "guest-lost"] as const;
+export const INBOX_KINDS = [
+  "memory-killed",
+  "privilege-request",
+  "memory-near",
+  "github-connection",
+  "github-repository",
+  "pulsar-failing",
+  "guest-lost",
+  "version-available",
+] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
 
 /** A Pulsar is in the Inbox from this many failures in a row on. */
@@ -134,7 +147,24 @@ export interface GuestLostItem extends InboxBase {
   guest: Guest;
 }
 
-export type InboxItem = PrivilegeRequestItem | MemoryNearItem | MemoryKilledItem | GithubConnectionItem | GithubRepositoryItem | PulsarFailingItem | GuestLostItem;
+/**
+ * A new version of Nebula (ADR 0040): the owner installs it over SSH, with sudo nebula update, which shows its notes
+ * and asks first. The Observatory only says it, and links to its notes.
+ */
+export interface VersionAvailableItem extends InboxBase {
+  kind: "version-available";
+  available: AvailableVersion;
+}
+
+export type InboxItem =
+  | PrivilegeRequestItem
+  | MemoryNearItem
+  | MemoryKilledItem
+  | GithubConnectionItem
+  | GithubRepositoryItem
+  | PulsarFailingItem
+  | GuestLostItem
+  | VersionAvailableItem;
 
 /**
  * The states of the headline, from the most serious to the least: no fresh sample or Docker failing
@@ -479,6 +509,9 @@ export function readInbox(snapshot: SkySnapshot): InboxItem[] {
   for (const guest of snapshot.guests ?? []) {
     if (!hasLostAccess(guest, snapshot.now)) continue;
     items.push({ kind: "guest-lost", id: `guest-lost:${guest.email}`, since: Date.parse(guest.expiresAt!), guest });
+  }
+  if (snapshot.available) {
+    items.push({ kind: "version-available", id: `version-available:${snapshot.available.version}`, since: null, available: snapshot.available });
   }
   return items.sort(compare);
 }

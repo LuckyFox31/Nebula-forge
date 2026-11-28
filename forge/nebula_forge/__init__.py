@@ -10,7 +10,10 @@ One module per domain, so that each part of the Forge changes on its own:
     passwords   the digests of the passwords, computed on the server
     state       the resume state, step by step, and the lock against a second Forge
     apply       Ansible, pinned in an isolated environment, applying the roles in a local connection
-    update      a release of Nebula unpacked and applied
+    update      sudo nebula update: the new version found, verified, confirmed, applied by its own Forge, migrated,
+                then the Checkup; --check notes it for the Observatory; --from applies a local archive
+    migrations  what a version changes beyond its roles, one module each, played by update-apply
+    status      /etc/nebula/forge-status.json: what the Observatory may know of the base
     install     sudo nebula install: the assistant, its ordered steps (STEPS) and what a step reaches (Context)
     interact    what the assistant says and asks: questions, confirmations, secrets without echo, clear screen
     session     the session of the installation, a service of root that survives the cut of SSH

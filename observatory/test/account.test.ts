@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
-import { readVersion } from "../server/version.ts";
+import { readAvailable, readVersion } from "../server/version.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { Account } from "../shared/account.ts";
 import { installFakeNebula } from "./fake-nebula.ts";
@@ -71,7 +71,7 @@ describe("the account of the owner", () => {
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
     expect(response.status).toBe(200);
-    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null });
+    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null, available: null });
   });
 
   it("refuses a Device without a session", async () => {
@@ -97,7 +97,7 @@ describe("the account of the owner", () => {
     const observatory = app(false);
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
-    expect((await response.json()) as Account).toEqual({ email: null, version: null });
+    expect((await response.json()) as Account).toEqual({ email: null, version: null, available: null });
   });
 
   it("gives the installed version of Nebula, read again at each request", async () => {
@@ -112,5 +112,60 @@ describe("the account of the owner", () => {
     expect(await read()).toBe("1.3.0-rc.1");
     rmSync(file);
     expect(await read()).toBeNull();
+  });
+
+  it("gives the version sudo nebula update would propose, as the Forge noted it, read again at each request", async () => {
+    const versionFile = join(directory, "version");
+    const statusFile = join(directory, "forge-status.json");
+    writeFileSync(versionFile, "1.2.0\n");
+    const status = (available: unknown, extra: object = {}) =>
+      writeFileSync(statusFile, JSON.stringify({ forge_status: 1, version: "1.2.0", update: { checked_at: "2026-11-28T03:00:00Z", available, error: null }, ...extra }));
+    const observatory = createApp({
+      store,
+      activity,
+      passwordDigest: vector.digest,
+      remoteAddress: () => "172.18.0.2",
+      codeServerUrl: "https://code.example.com",
+      metrics: noMetrics,
+      version: () => readVersion(versionFile),
+      available: (installed) => readAvailable(statusFile, installed),
+    });
+    const cookie = await signIn(observatory);
+    const read = async () =>
+      ((await (await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } })).json()) as Account).available;
+    expect(await read()).toBeNull();
+    // The address of the notes is always that of Nebula, whatever the file says.
+    status({ version: "2.0.0", major: true, prerelease: false, url: "https://elsewhere.example/notes" });
+    expect(await read()).toEqual({
+      version: "2.0.0",
+      major: true,
+      prerelease: false,
+      url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v2.0.0",
+      checkedAt: "2026-11-28T03:00:00Z",
+    });
+    status(null);
+    expect(await read()).toBeNull();
+    // The version installed meanwhile, by sudo nebula update, is no new version.
+    status({ version: "1.3.0", major: false, prerelease: false });
+    writeFileSync(versionFile, "1.3.0\n");
+    expect(await read()).toBeNull();
+    for (const broken of ["{", JSON.stringify({ forge_status: 2, update: { available: { version: "1.4.0" } } }), JSON.stringify({ forge_status: 1, update: { available: { version: "1.4; rm" } } })]) {
+      writeFileSync(statusFile, broken);
+      expect(await read()).toBeNull();
+    }
+  });
+
+  it("offers no route that updates Nebula", async () => {
+    const observatory = app();
+    const cookie = await signIn(observatory);
+    const csrf = ((await (await observatory.request("/api/session", { headers: { Host: HOST, Cookie: cookie } })).json()) as { csrfToken: string })
+      .csrfToken;
+    for (const path of ["/api/update", "/api/account/update", "/api/nebula/update"]) {
+      const response = await observatory.request(path, {
+        method: "POST",
+        headers: { Host: HOST, Cookie: cookie, "X-CSRF-Token": csrf, Origin: `https://${HOST}` },
+      });
+      expect(response.status).toBe(404);
+    }
   });
 });

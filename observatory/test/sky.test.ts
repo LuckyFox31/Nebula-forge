@@ -169,6 +169,19 @@ describe("Inbox", () => {
     expect(readInbox(snapshot({ guests }))).toEqual([{ kind: "guest-lost", id: "guest-lost:carol@friends.example", since: Date.parse(ended.expiresAt!), guest: ended }]);
   });
 
+  it("lists a new version of Nebula, the least serious, and drops it once installed", () => {
+    const available = { version: "1.3.0", major: false, prerelease: false, url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0", checkedAt: null };
+    expect(readInbox(snapshot({ available }))).toEqual([{ kind: "version-available", id: "version-available:1.3.0", since: null, available }]);
+    const guests: Guest[] = [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }];
+    expect(kinds(snapshot({ available, guests }))).toEqual(["guest-lost:carol@friends.example", "version-available:1.3.0"]);
+    expect(readInbox(snapshot({ available: null }))).toEqual([]);
+    expect(readInbox(snapshot())).toEqual([]);
+    expect(readHeadline(snapshot({ listening: null, protos: [proto("shop")], available }))).toMatchObject({
+      state: "calm",
+      kinds: [{ kind: "version-available", count: 1 }],
+    });
+  });
+
   it("lists a connection to connect again, and one out of reach on which a Proto depends, once for all its Protos", () => {
     const shot = snapshot({
       connections: [

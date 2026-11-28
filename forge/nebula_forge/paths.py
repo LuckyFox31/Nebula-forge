@@ -11,6 +11,8 @@ as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a serve
     /run/nebula-forge                  NEBULA_FORGE_RUN_DIR  the socket of the session of nebula install, root 0700
     /etc/ssh/sshd_config.d             NEBULA_FORGE_SSHD_CONFIG_DIR   where the corrections of SSH are written
     /etc/os-release                    NEBULA_FORGE_OS_RELEASE        the system of the server
+    /etc/nebula/version                NEBULA_VERSION_FILE   the version applied, written by the roles (nebula_cli)
+    /etc/nebula/forge-status.json      NEBULA_FORGE_STATUS   what the Observatory may know of the base, root 0644
 """
 
 import os
@@ -23,6 +25,8 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 RUN_DIR = "/run/nebula-forge"
 SSHD_CONFIG_DIR = "/etc/ssh/sshd_config.d"
 OS_RELEASE = "/etc/os-release"
+VERSION_FILE = "/etc/nebula/version"
+STATUS_FILE = "/etc/nebula/forge-status.json"
 
 
 def _path(variable, default):
@@ -65,6 +69,16 @@ def sshd_config_dir():
 
 def os_release_file():
     return _path("NEBULA_FORGE_OS_RELEASE", OS_RELEASE)
+
+
+def version_file():
+    """The version applied on the server: the roles write it (nebula_cli), the CLI, the warden and the Observatory read
+    it (NEBULA_VERSION_FILE, as they name it)."""
+    return _path("NEBULA_VERSION_FILE", VERSION_FILE)
+
+
+def status_file():
+    return _path("NEBULA_FORGE_STATUS", STATUS_FILE)
 
 
 def forge_entry():

@@ -8,7 +8,7 @@ import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
-import { readVersion, VERSION_FILE } from "./version.ts";
+import { FORGE_STATUS_FILE, readAvailable, readVersion, VERSION_FILE } from "./version.ts";
 
 // Started by the user unit of dev (observatory role), with:
 //   NEBULA_OBSERVATORY_CONFIG  the configuration written by Ansible, readable by dev only;
@@ -24,6 +24,8 @@ interface Config {
   protosDir: string;
   /** The installed version of Nebula, written by Ansible (nebula_cli role): /etc/nebula/version by default. */
   versionFile?: string;
+  /** What the Forge lets the Observatory know of the base, a new version among it: /etc/nebula/forge-status.json by default. */
+  forgeStatusFile?: string;
   guests: {
     /** The state file of the Guests, backed up by restic. */
     file: string;
@@ -65,6 +67,7 @@ const app = createApp({
     startSync: () => startUserUnit(config.guests.syncUnit),
   },
   version: () => readVersion(config.versionFile ?? VERSION_FILE),
+  available: (installed) => readAvailable(config.forgeStatusFile ?? FORGE_STATUS_FILE, installed),
 });
 
 /** Starts a user unit of dev, without waiting for it. */

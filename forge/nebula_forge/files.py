@@ -23,7 +23,18 @@ def write_private(path, text):
     """Writes the file atomically, 0600 from its creation: an interrupted write leaves the previous file whole, and at
     worst a temporary file that the next write removes."""
     path = pathlib.Path(path)
-    folder = private_folder(path.parent)
+    _write(private_folder(path.parent), path, text)
+
+
+def write_public(path, text):
+    """Writes a file of root that every user may read (0644), atomically, in a folder that stays as it is (created
+    0755): what it holds is never a secret."""
+    path = pathlib.Path(path)
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    _write(path.parent, path, text, mode=0o644)
+
+
+def _write(folder, path, text, mode=None):
     for leftover in folder.glob(f"{TEMPORARY_PREFIX}{path.name}.*"):
         leftover.unlink(missing_ok=True)
     # mkstemp creates the file 0600: the content is never readable by another user.
@@ -33,6 +44,8 @@ def write_private(path, text):
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
+        if mode is not None:
+            os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
         pathlib.Path(temporary).unlink(missing_ok=True)

@@ -25,8 +25,8 @@ Pasted again on a server where the Forge left an installation, the line replaces
 its state: an installation in progress opens the Forge of the release already unpacked, which takes it up where it
 stopped (or comes back to its session); an installation done is refused, with sudo nebula update to apply a new version.
 
-The same module serves sudo nebula update (fetch_verified, verify_archive, unpack): an archive is checked the same way
-whoever downloads it.
+The same module serves sudo nebula update (list_releases, choose_update, fetch_verified, unpack): an archive is
+checked the same way whoever downloads it, and the version proposed is chosen by one rule.
 
 Exit codes: 0 never here (the Forge replaces the process); 1 on any error, nothing run; 130 when interrupted.
 
@@ -82,6 +82,19 @@ GH_SHA256 = {
 }
 GH_DOWNLOAD = "https://github.com/cli/cli/releases/download"
 MACHINES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+# The folder an archive given by hand holds (sudo nebula update --from), and the staging folder of unpack(), next to
+# the release.
+TOP_FOLDER = re.compile(r"nebula-[A-Za-z0-9][A-Za-z0-9._+-]*")
+STAGING_PREFIX = ".release-"
+# The SHA-256 of the archive the release came from, in the release: the same archive is not unpacked twice.
+ARCHIVE_MARK = ".nebula-forge-archive"
+# What updating to a major version asks of the owner, in the archive of each version (ADR 0040): a section
+# "## <major>" each, shown before sudo nebula update crosses into that major.
+UPGRADING = "UPGRADING.md"
+# The releases listed by page, and the pages read at most: a hundred versions each.
+RELEASES_PER_PAGE = 100
+RELEASES_PAGES = 10
 
 # Beyond, a download is refused: the archive weighs a few MiB, gh a dozen.
 DOWNLOAD_LIMIT = 256 * 1024 * 1024
@@ -208,6 +221,130 @@ def find_release(version=None, api=None, repository=REPOSITORY):
             "bundle": assets[bundle_name(found)]}
 
 
+def version_key(version):
+    """What orders the versions: 1.2.0-rc.1 < 1.2.0-rc.2 < 1.2.0 < 1.2.1. ReleaseError when it is not one."""
+    match = VERSION_PATTERN.fullmatch(version or "")
+    if not match:
+        raise ReleaseError(f"{version!r} is not a version of Nebula")
+    major, minor, patch, pre, number = match.groups()
+    return int(major), int(minor), int(patch), 0 if pre else 1, int(number or 0)
+
+
+def major_of(version):
+    return version_key(version)[0]
+
+
+def release_url(version, repository=REPOSITORY):
+    """The page of a version on GitHub, with its notes: built here, never taken from what GitHub answers."""
+    return f"https://github.com/{repository}/releases/tag/{tag_of(version)}"
+
+
+def list_releases(api=None, repository=REPOSITORY):
+    """Every published version of Nebula, read anonymously from GitHub: [{"version", "prerelease", "notes"}], the
+    drafts and the tags that are not versions left out. ReleaseError when GitHub cannot be read."""
+    api = (api or os.environ.get("NEBULA_FORGE_GITHUB_API") or GITHUB_API).rstrip("/")
+    found = []
+    for page in range(1, RELEASES_PAGES + 1):
+        batch = fetch_json(f"{api}/repos/{repository}/releases?per_page={RELEASES_PER_PAGE}&page={page}")
+        if batch is None:
+            raise ReleaseError(f"GitHub knows no repository {repository}")
+        if not isinstance(batch, list):
+            raise ReleaseError(f"GitHub did not answer a list of the releases of {repository}")
+        for entry in batch:
+            if not isinstance(entry, dict) or entry.get("draft") or not isinstance(entry.get("tag_name"), str):
+                continue
+            tag = entry["tag_name"]
+            if not tag.startswith("v") or not VERSION_PATTERN.fullmatch(tag[1:]):
+                continue
+            version = tag[1:]
+            notes = entry.get("body") if isinstance(entry.get("body"), str) else ""
+            found.append({"version": version, "prerelease": is_prerelease(version) or bool(entry.get("prerelease")),
+                          "notes": notes})
+        if len(batch) < RELEASES_PER_PAGE:
+            break
+    return found
+
+
+def choose_update(installed, releases):
+    """The version sudo nebula update proposes to a server at installed, or None when it is up to date (ADR 0040).
+
+    A server in a stable version is never proposed a pre-version; one in a pre-version is proposed the newer ones too.
+    Versions are skipped within a major: the newest of the major of the server. A new major is proposed only once the
+    server has the newest version of its own major, and only the next major, never two at once: the migrations of a
+    major start from the last version of the one before. A server whose version is not one of Nebula (an archive built
+    by hand) is proposed the newest stable version."""
+    try:
+        current = version_key(installed)
+    except ReleaseError:
+        current = None
+    testing = current is not None and is_prerelease(installed)
+    candidates = [release for release in releases
+                  if (testing or not release["prerelease"])
+                  and (current is None or version_key(release["version"]) > current)]
+    if not candidates:
+        return None
+    newest = max(candidates, key=lambda release: version_key(release["version"]))
+    if current is None:
+        return newest
+    same = [release for release in candidates if major_of(release["version"]) == current[0]]
+    if same:
+        return max(same, key=lambda release: version_key(release["version"]))
+    following = min(major_of(release["version"]) for release in candidates)
+    return max((release for release in candidates if major_of(release["version"]) == following),
+               key=lambda release: version_key(release["version"]))
+
+
+def notes_between(installed, target, releases):
+    """The releases from installed (left out) to target (kept), the newest first: what an update to target brings. A
+    pre-version on the way counts only for a server in a pre-version."""
+    try:
+        current = version_key(installed)
+    except ReleaseError:
+        current = None
+    testing = current is not None and is_prerelease(installed)
+    last = version_key(target["version"])
+    between = [release for release in releases
+               if (current is None or version_key(release["version"]) > current)
+               and version_key(release["version"]) <= last
+               and (testing or not release["prerelease"] or release["version"] == target["version"])]
+    if current is None:
+        between = [target]
+    return sorted(between, key=lambda release: version_key(release["version"]), reverse=True)
+
+
+# What a terminal would take for a command: every control character, the end of a line and a tab aside.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def printable(text):
+    """Text from GitHub or an archive, made safe to print: no escape sequence reaches the terminal of root."""
+    return CONTROL.sub("", text.replace("\r\n", "\n"))
+
+
+def upgrading_section(archive, version):
+    """What updating to the major of version asks of the owner: the section "## <major>" of UPGRADING.md in the archive
+    (verified first), read without unpacking it; None when the archive says nothing of it."""
+    major = major_of(version)
+    try:
+        with tarfile.open(archive, "r:*") as tar:
+            member = tar.getmember(f"nebula-{version}/{UPGRADING}")
+            if not member.isfile() or member.size > 1024 * 1024:
+                return None
+            with tar.extractfile(member) as file:
+                text = file.read().decode("utf-8", "replace")
+    except (KeyError, tarfile.TarError, OSError):
+        return None
+    lines, inside = [], False
+    for line in printable(text).splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip() == str(major)
+            continue
+        if inside:
+            lines.append(line)
+    section = "\n".join(lines).strip()
+    return section or None
+
+
 def obtain_gh(workdir):
     """A gh to check attestations with: the pinned one, downloaded into workdir and checked against its SHA-256."""
     if given := os.environ.get("NEBULA_FORGE_GH"):
@@ -318,30 +455,69 @@ def root_files(member, path):
     return member.replace(uid=0, gid=0, uname="root", gname="root", deep=False)
 
 
-def unpack(archive, version, release_dir=None):
-    """Unpacks a verified archive into the folder of the platform, in place of the version there, at once."""
+def restore_cut_release(release_dir):
+    """A Forge cut between the two renames of unpack() leaves the installed version aside, in its staging folder: it is
+    put back, then every staging folder left goes."""
+    leftovers = sorted(release_dir.parent.glob(f"{STAGING_PREFIX}*"))
+    if not release_dir.exists():
+        for leftover in leftovers:
+            if (leftover / "previous").is_dir():
+                (leftover / "previous").rename(release_dir)
+                break
+    for leftover in leftovers:
+        shutil.rmtree(leftover, ignore_errors=True)
+
+
+def unpack(archive, version=None, release_dir=None, required=(FORGE_ENTRY,)):
+    """Unpacks an archive into the folder of the platform, in place of the version there, at once; returns the folder.
+
+    version is the one the attestation proved: the archive must then hold nebula-<version>/ alone, and its VERSION say
+    it. None for an archive given by hand (sudo nebula update --from): one folder nebula-<something>/. required are the
+    paths the release must hold. The archive is unpacked into a staging folder next to the release (.release-*),
+    checked, then renamed onto it, the installed one moved aside first and put back if the rename fails; a Forge cut
+    between the two renames finds it back at its next run. The SHA-256 of the archive is noted in the release
+    (ARCHIVE_MARK): the same archive is not unpacked twice. sudo nebula update uses this function too."""
     release_dir = pathlib.Path(release_dir or os.environ.get("NEBULA_FORGE_RELEASE_DIR") or RELEASE_DIR)
-    top = f"nebula-{version}"
+    name = pathlib.Path(archive).name
     release_dir.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    staging = pathlib.Path(tempfile.mkdtemp(prefix=".release-", dir=release_dir.parent))
+    restore_cut_release(release_dir)
+    digest = sha256_of(archive)
+    mark = release_dir / ARCHIVE_MARK
+    if mark.is_file() and mark.read_text().strip() == digest:
+        return release_dir
+    staging = pathlib.Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=release_dir.parent))
     try:
         try:
-            with tarfile.open(archive, "r:gz") as tar:
-                for member in tar.getmembers():
-                    if member.name.rstrip("/") != top and not member.name.startswith(f"{top}/"):
-                        raise ReleaseError(f"{pathlib.Path(archive).name} holds {member.name!r}, outside of {top}/")
+            with tarfile.open(archive, "r:*") as tar:
+                members = tar.getmembers()
+                if version is not None:
+                    top = f"nebula-{version}"
+                    for member in members:
+                        if member.name.rstrip("/") != top and not member.name.startswith(f"{top}/"):
+                            raise ReleaseError(f"{name} holds {member.name!r}, outside of {top}/")
+                else:
+                    tops = {pathlib.PurePosixPath(member.name).parts[0] for member in members if member.name.strip("/")}
+                    if len(tops) != 1 or not TOP_FOLDER.fullmatch(next(iter(tops))) or any(
+                            member.name.startswith("/") for member in members):
+                        raise ReleaseError(
+                            f"{name} is not an archive of Nebula: it must hold one folder, nebula-<version>/")
+                    top = next(iter(tops))
                 tar.extractall(staging, filter=root_files)
         except (tarfile.TarError, OSError) as error:
-            raise ReleaseError(f"cannot unpack {pathlib.Path(archive).name}: {error}") from None
+            raise ReleaseError(f"{name} cannot be unpacked: {error}") from None
         unpacked = staging / top
-        try:
-            said = (unpacked / "VERSION").read_text().strip()
-        except OSError:
-            said = None
-        if said != version:
-            raise ReleaseError(f"{pathlib.Path(archive).name} says it is the version {said}, not {version}")
-        if not (unpacked / FORGE_ENTRY).is_file():
-            raise ReleaseError(f"{pathlib.Path(archive).name} has no {FORGE_ENTRY}")
+        if version is not None:
+            try:
+                said = (unpacked / "VERSION").read_text().strip()
+            except OSError:
+                said = None
+            if said != version:
+                raise ReleaseError(f"{name} says it is the version {said}, not {version}")
+        missing = [path for path in required if not (unpacked / path).exists()]
+        if missing:
+            raise ReleaseError(f"{name} is not a release of Nebula: it lacks {', '.join(missing)}")
+        (unpacked / ARCHIVE_MARK).write_text(digest + "\n")
+        (unpacked / ARCHIVE_MARK).chmod(0o644)
         unpacked.chmod(0o755)
         previous = staging / "previous"
         if release_dir.exists():
@@ -351,7 +527,7 @@ def unpack(archive, version, release_dir=None):
         except OSError as error:
             if previous.exists():
                 previous.rename(release_dir)
-            raise ReleaseError(f"cannot put the version {version} into {release_dir}: {error}") from None
+            raise ReleaseError(f"cannot put {top} into {release_dir}: {error}") from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return release_dir

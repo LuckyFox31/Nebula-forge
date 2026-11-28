@@ -49,6 +49,33 @@
     group: root
     mode: "0644"
 
+# The Observatory says that a version exists; nothing ever installs it but sudo nebula update (ADR 0040).
+- name: Write the service and the timer that look for a new version of Nebula
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ nebula_cli_update_check_unit }}{{ item | regex_replace('^nebula-update-check', '') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - nebula-update-check.service
+    - nebula-update-check.timer
+  notify: Restart the timer that looks for a new version
+
+# On a fresh server in --check mode, the units were not written: skip what needs them.
+- name: Check whether the timer that looks for a new version is installed
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ nebula_cli_update_check_unit }}.timer"
+  register: nebula_cli_update_check_timer
+
+- name: Start the timer that looks for a new version now and at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ nebula_cli_update_check_unit }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: nebula_cli_update_check_timer.stat.exists
+
 - name: Configure the nebula CLI
   ansible.builtin.template:
     src: nebula.conf.j2

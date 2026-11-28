@@ -9,6 +9,13 @@ nebula_cli_binary: /usr/local/bin/nebula
 nebula_cli_version: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../VERSION') | trim }}"
 nebula_cli_version_file: /etc/nebula/version
 
+# Once a day, a service of root asks GitHub, without any identity, which version sudo nebula update would propose, and
+# writes it in /etc/nebula/forge-status.json, which the Observatory reads: nothing is downloaded nor installed (ADR 0040).
+# The Forge of the installed release does it (nebula update --check).
+nebula_cli_forge_entry: /opt/nebula-forge/release/forge/bin/nebula-forge
+nebula_cli_update_check_unit: nebula-update-check
+nebula_cli_update_check_schedule: daily
+
 # The folder of the Protos (claude_protos_dir of the claude role).
 nebula_cli_protos_dir: /home/dev/protos
 

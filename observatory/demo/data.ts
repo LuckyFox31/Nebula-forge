@@ -1,3 +1,4 @@
+import type { AvailableVersion } from "../shared/account.ts";
 import type { ProtoGithubAccess } from "../shared/protos.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
@@ -346,6 +347,14 @@ export function seed(now: number): DemoState {
 export const DEMO_OWNER = "you@example.com";
 /** The version of Nebula the demo says is installed, as /etc/nebula/version would (ADR 0040). */
 export const DEMO_VERSION = "1.0.0";
+/** The version the demo says sudo nebula update would propose, as /etc/nebula/forge-status.json would. */
+export const DEMO_AVAILABLE: AvailableVersion = {
+  version: "1.1.0",
+  major: false,
+  prerelease: false,
+  url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.1.0",
+  checkedAt: null,
+};
 
 /**
  * The Guests the demo starts with, around a time, one per kind of row of the timeline of the page

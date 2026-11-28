@@ -72,6 +72,17 @@ async function logout(everywhere: boolean) {
           <MonoLabel as="dt">{{ t("accountPage.version") }}</MonoLabel>
           <dd class="ml-auto min-w-0 font-mono text-sm break-all">{{ account.version ?? t("accountPage.noVersion") }}</dd>
         </div>
+        <div v-if="account.available" class="flex flex-wrap items-baseline gap-3 border-b border-line py-3">
+          <MonoLabel as="dt">{{ t("accountPage.available") }}</MonoLabel>
+          <dd class="ml-auto flex min-w-0 flex-col items-end gap-1 text-right">
+            <span class="font-mono text-sm break-all">{{ account.available.version }}</span>
+            <span class="text-sm text-mute">
+              {{ account.available.major ? t("inbox.versionAvailable.descriptionMajor") : t("inbox.versionAvailable.description") }}
+              <code class="font-mono">sudo nebula update</code>
+            </span>
+            <a :href="account.available.url" class="text-sm underline underline-offset-2">{{ t("inbox.versionAvailable.notes") }}</a>
+          </dd>
+        </div>
       </dl>
       <p class="text-[15px] leading-relaxed text-mute">{{ t("accountPage.ownerHint") }}</p>
     </section>

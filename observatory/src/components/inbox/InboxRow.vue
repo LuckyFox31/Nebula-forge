@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { I18nT, useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ArrowRight, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
+import { ArrowRight, ArrowUpCircle, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
 import type { PulseSummary } from "../../../shared/pulsars";
 import type { Guest } from "../../../shared/guests";
 import { CellGauge, ListRow } from "@/components/equinox";
@@ -14,7 +14,8 @@ import type { InboxItem } from "@/lib/sky";
 // with its subject in bold, the facts under it, its age, and the one action that answers it. Review
 // and Raise ceiling lead to the page of the Proto, where the request is decided and the ceiling set;
 // Reconnect and See the connection lead to the connection in Account; a repository to grant again opens
-// GitHub, where that is done. See report and Extend open their panel in place (InboxList holds them).
+// GitHub, where that is done. See report and Extend open their panel in place (InboxList holds them). A new
+// version of Nebula links to its notes: it is installed over SSH alone, never from here (ADR 0040).
 const props = defineProps<{ item: InboxItem; now: number }>();
 const emit = defineEmits<{ report: [pulse: PulseSummary]; extend: [guest: Guest] }>();
 const { t } = useI18n();
@@ -28,6 +29,7 @@ const LOOK = {
   "github-repository": { icon: FolderGit2, tone: "bad" },
   "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
   "guest-lost": { icon: UserX, tone: "mute" },
+  "version-available": { icon: ArrowUpCircle, tone: "highlight" },
 } as const;
 /** Whether the action on a connection is to connect its account again. */
 const reconnects = computed(() => props.item.kind === "github-connection" && !props.item.managed && ["needs-key", "disconnected"].includes(props.item.cause));
@@ -90,9 +92,14 @@ const age = computed(() => {
         <template #proto><b class="wrap-anywhere">{{ item.proto }}</b></template>
       </I18nT>
     </template>
-    <template v-else>
+    <template v-else-if="item.kind === 'guest-lost'">
       <I18nT keypath="inbox.guestLost.title" scope="global">
         <template #email><b class="wrap-anywhere">{{ item.guest.email }}</b></template>
+      </I18nT>
+    </template>
+    <template v-else>
+      <I18nT :keypath="item.available.major ? 'inbox.versionAvailable.titleMajor' : 'inbox.versionAvailable.title'" scope="global">
+        <template #version><b>{{ item.available.version }}</b></template>
       </I18nT>
     </template>
 
@@ -117,7 +124,11 @@ const age = computed(() => {
         <span v-if="item.error" class="mt-1 block wrap-anywhere">{{ t("github.lastKnown", { error: item.error }) }}</span>
       </template>
       <span v-else-if="item.kind === 'github-repository'" class="wrap-anywhere">{{ t(`proto.githubAccess.causes.${item.cause}`, { account: item.account }) }}</span>
-      <template v-else>{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
+      <template v-else-if="item.kind === 'guest-lost'">{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
+      <template v-else>
+        {{ item.available.major ? t("inbox.versionAvailable.descriptionMajor") : t("inbox.versionAvailable.description") }}
+        <code class="font-mono">sudo nebula update</code>
+      </template>
     </template>
 
     <template #meta>
@@ -164,8 +175,27 @@ const age = computed(() => {
           {{ t("inbox.privilege.review") }}
         </RouterLink>
       </Button>
-      <Button v-else variant="outline" size="sm" class="max-md:h-11" :aria-label="t('inbox.guestLost.extendOne', { email: item.guest.email })" @click="emit('extend', item.guest)">
+      <Button
+        v-else-if="item.kind === 'guest-lost'"
+        variant="outline"
+        size="sm"
+        class="max-md:h-11"
+        :aria-label="t('inbox.guestLost.extendOne', { email: item.guest.email })"
+        @click="emit('extend', item.guest)"
+      >
         {{ t("inbox.guestLost.extend") }}
+      </Button>
+      <Button
+        v-else
+        as="a"
+        :href="item.available.url"
+        variant="outline"
+        size="sm"
+        class="max-md:h-11"
+        :aria-label="t('inbox.versionAvailable.notesOne', { version: item.available.version })"
+      >
+        <ExternalLink aria-hidden="true" />
+        {{ t("inbox.versionAvailable.notes") }}
       </Button>
     </template>
   </ListRow>
