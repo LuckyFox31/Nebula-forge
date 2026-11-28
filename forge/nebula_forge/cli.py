@@ -13,12 +13,22 @@ from . import paths, update
 from .errors import ForgeError, NotRoot
 
 ROOT_COMMANDS = ("install", "update", "configure", "export")
+# The commands the CLI and the bootstrap hand over, that this release of the Forge does not hold yet: refused with a
+# clear message, never with an error of usage.
+NOT_YET = {
+    "install": "install Nebula on this server",
+    "configure": "change the configuration of the installation",
+    "export": "export the Recovery Kit",
+    "doctor": "check the server",
+}
 INTERRUPTED_STATUS = 130
 
 
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(prog="nebula", description="Install and update the base of a Nebula server.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="{update}")
+    for command, purpose in NOT_YET.items():
+        commands.add_parser(command, description=f"{purpose.capitalize()}.", add_help=False)
     update_parser = commands.add_parser(
         "update",
         help="apply a release of Nebula on this server",
@@ -39,6 +49,11 @@ def main(argv=None):
             raise NotRoot(
                 f"nebula {arguments.command} changes the base of the server: it runs as root alone. "
                 f"Run it with sudo: sudo nebula {arguments.command} ..."
+            )
+        if arguments.command in NOT_YET:
+            raise ForgeError(
+                f"nebula {arguments.command} ({NOT_YET[arguments.command]}) is not part of this release of the Forge "
+                f"yet: nothing was changed"
             )
         if arguments.command == "update":
             update.update_from_archive(arguments.archive)

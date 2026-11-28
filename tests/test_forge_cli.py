@@ -59,6 +59,16 @@ class HandOverTest(ForgeTest):
         self.assertEqual(result.returncode, 1)
         self.assertIn("nebula: error: nebula update changes the base of the server: it runs as root alone.", result.stderr)
 
+    def test_the_forge_says_clearly_a_command_this_release_does_not_hold_yet(self):
+        # The bootstrap of #245 opens forge/bin/nebula-forge install: never an error of usage.
+        for command in ("install", "configure", "export", "doctor"):
+            with self.subTest(command=command):
+                result = self.nebula(command, NEBULA_FORGE_ENTRY=str(FORGE),
+                                     NEBULA_FORGE_ROOT_UID=str(os.geteuid()))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"nebula: error: nebula {command} (", result.stderr)
+                self.assertIn("is not part of this release of the Forge yet: nothing was changed", result.stderr)
+
     def test_looks_for_the_forge_in_the_release_the_forge_installs(self):
         from nebula_forge import paths
 

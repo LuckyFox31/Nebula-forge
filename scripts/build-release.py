@@ -33,6 +33,9 @@ FORGE_ENTRY = "forge/bin/nebula-forge"
 LEFT_OUT = ("playbooks/verify.yml", "tests/", "docs/", "prototypes/", ".github/", "scripts/find-secret-files.py",
             "scripts/build-release.py")
 LEFT_OUT_PATTERN = re.compile(r"scripts/wizard-phone-[^/]*\.sh")
+# What the Forge needs in the archive to apply it (forge/nebula_forge/update.py, apply.py, #244).
+NEEDED = ("VERSION", FORGE_ENTRY, "forge/nebula_forge/__init__.py", "forge/ansible.cfg", "forge/inventory.yml",
+          "forge/requirements-ansible.txt", "requirements.yml", "playbooks/site.yml")
 
 
 class BuildError(Exception):
@@ -57,7 +60,7 @@ def build(root, tag, output):
     for name in names:
         if any(name == path.rstrip("/") or name.startswith(path) for path in LEFT_OUT) or LEFT_OUT_PATTERN.fullmatch(name):
             raise BuildError(f"the archive would hold {name}, which stays with the maintainer: see .gitattributes")
-    for needed in ("VERSION", FORGE_ENTRY):
+    for needed in NEEDED:
         if needed not in names:
             raise BuildError(f"the archive would lack {needed}")
     bootstrap = output / "nebula-bootstrap.py"

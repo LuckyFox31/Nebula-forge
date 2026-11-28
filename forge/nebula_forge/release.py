@@ -378,7 +378,7 @@ def bootstrap(argv):
     entry = release_dir / FORGE_ENTRY
     sys.stderr.flush()
     try:
-        os.execv(sys.executable, [sys.executable, str(entry), "install"])
+        os.execv(sys.executable, [sys.executable, "-I", str(entry), "install"])
     except OSError as error:
         raise ReleaseError(f"cannot open the Forge, {entry}: {error}") from None
 

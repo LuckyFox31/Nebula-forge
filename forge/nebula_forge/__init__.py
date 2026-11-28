@@ -11,6 +11,7 @@ One module per domain, so that each part of the Forge changes on its own:
     state       the resume state, step by step, and the lock against a second Forge
     apply       Ansible, pinned in an isolated environment, applying the roles in a local connection
     update      a release of Nebula unpacked and applied
+    release     the bootstrap pasted in SSH (nebula-bootstrap.py): on its own, it imports nothing of the package
 
 Only the Python standard library is used.
 """

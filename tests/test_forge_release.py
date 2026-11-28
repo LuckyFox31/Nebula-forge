@@ -447,6 +447,11 @@ class BuildRelease(unittest.TestCase):
             "roles/base/tasks/main.yml": "---\n",
             "forge/bin/nebula-forge": "#!/usr/bin/env python3\n",
             "forge/nebula_forge/release.py": RELEASE.read_text(),
+            "forge/nebula_forge/__init__.py": "",
+            "forge/ansible.cfg": "[defaults]\n",
+            "forge/inventory.yml": "---\n",
+            "forge/requirements-ansible.txt": "",
+            "requirements.yml": "---\n",
             "scripts/wizard-phone-pulsars.sh": "#!/bin/bash\n",
             "scripts/find-secret-files.py": "#!/usr/bin/env python3\n",
             "scripts/build-release.py": "#!/usr/bin/env python3\n",
@@ -487,7 +492,8 @@ class BuildRelease(unittest.TestCase):
         names = {name.removeprefix("nebula-1.2.0/") for name in names}
         self.assertEqual(names, {"VERSION", "README.md", "playbooks/site.yml", "roles/base/tasks/main.yml",
                                  "forge/bin/nebula-forge", "forge/nebula_forge/release.py",
-                                 "scripts/scan-tcp-ports.py"})
+                                 "forge/nebula_forge/__init__.py", "forge/ansible.cfg", "forge/inventory.yml",
+                                 "forge/requirements-ansible.txt", "requirements.yml", "scripts/scan-tcp-ports.py"})
         self.assertEqual((output / "nebula-bootstrap.py").read_text(), RELEASE.read_text())
 
     def test_gives_the_workflow_what_it_publishes(self):
@@ -521,6 +527,17 @@ class BuildRelease(unittest.TestCase):
         result, _ = self.build("v1.2")
         self.assertEqual(result.returncode, 1)
         self.assertIn("not 1.x.y", result.stderr)
+
+    def test_refuses_an_archive_without_what_the_forge_applies(self):
+        for needed in ("forge/ansible.cfg", "forge/inventory.yml", "forge/requirements-ansible.txt", "requirements.yml"):
+            with self.subTest(needed=needed):
+                (self.repository / needed).unlink()
+                self.commit()
+                result, _ = self.build("v1.2.0")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"the archive would lack {needed}", result.stderr)
+                (self.repository / needed).write_text("---\n")
+                self.commit()
 
     def test_refuses_an_archive_that_would_hold_verify_yml(self):
         attributes = self.repository / ".gitattributes"
