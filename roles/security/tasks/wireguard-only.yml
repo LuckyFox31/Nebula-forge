@@ -2,7 +2,8 @@
 # Runs at the very end of site.yml. Keeps SSH on the WireGuard address, then deletes the
 # initial user of the hosting provider. Anti-lockout: it runs only once SSH already listens on
 # WireGuard alone (checked again here, so this file never closes the public access itself): the
-# Forge moves SSH there after it has seen a connection of a Device through WireGuard (ADR 0038).
+# Forge moves SSH there after it has seen a connection of a Device through WireGuard (ADR 0038),
+# from the same template, and deletes the initial user itself: here, both are found done already.
 # Safety net if it goes wrong: the rescue console of the hosting provider.
 
 - name: Check that SSH already listens on WireGuard alone

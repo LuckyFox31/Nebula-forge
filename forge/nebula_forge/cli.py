@@ -23,7 +23,7 @@ import sys
 from . import configure, doctor, install, paths, update
 from .errors import ForgeError, NotRoot
 
-ROOT_COMMANDS = ("install", "update", "configure", "export", "session", update.APPLY_COMMAND)
+ROOT_COMMANDS = ("install", "update", "configure", "export", "session", "ssh-reopen", update.APPLY_COMMAND)
 # The commands the CLI and the bootstrap hand over, that this release of the Forge does not hold yet: refused with a
 # clear message, never with an error of usage.
 NOT_YET = {
@@ -47,6 +47,9 @@ def parse_arguments(argv):
     configure.add_parser(commands)
     # The session of the installation, started by install as a service of root (session.py): never typed.
     commands.add_parser("session", add_help=False)
+    # Run by the units of systemd that open SSH to the public again while its switch to WireGuard is not proven
+    # (ssh_switch.py): never typed.
+    commands.add_parser("ssh-reopen", add_help=False)
     update_parser = commands.add_parser(
         "update",
         help="update Nebula on this server, once you confirm",
@@ -100,6 +103,10 @@ def main(argv=None):
             from . import session
 
             return session.serve()
+        if arguments.command == "ssh-reopen":
+            from . import ssh_switch
+
+            return ssh_switch.reopen_main()
         if arguments.command == "update":
             if arguments.archive:
                 update.update_from_archive(arguments.archive)

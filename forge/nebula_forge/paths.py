@@ -13,6 +13,7 @@ as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a serve
     /etc/os-release                    NEBULA_FORGE_OS_RELEASE        the system of the server
     /etc/nebula/version                NEBULA_VERSION_FILE   the version applied, written by the roles (nebula_cli)
     /etc/nebula/forge-status.json      NEBULA_FORGE_STATUS   what the Observatory may know of the base, root 0644
+    /etc/systemd/system                NEBULA_FORGE_SYSTEMD_DIR       the units of the reopening of SSH (ssh_switch.py)
 """
 
 import os
@@ -27,6 +28,7 @@ SSHD_CONFIG_DIR = "/etc/ssh/sshd_config.d"
 OS_RELEASE = "/etc/os-release"
 VERSION_FILE = "/etc/nebula/version"
 STATUS_FILE = "/etc/nebula/forge-status.json"
+SYSTEMD_DIR = "/etc/systemd/system"
 
 
 def _path(variable, default):
@@ -79,6 +81,10 @@ def version_file():
 
 def status_file():
     return _path("NEBULA_FORGE_STATUS", STATUS_FILE)
+
+
+def systemd_dir():
+    return _path("NEBULA_FORGE_SYSTEMD_DIR", SYSTEMD_DIR)
 
 
 def forge_entry():

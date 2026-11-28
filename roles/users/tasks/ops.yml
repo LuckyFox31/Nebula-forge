@@ -1,13 +1,21 @@
 ---
-# ops administers the server and runs Ansible: SSH keys only, passwordless sudo.
-# Its authorized keys are exactly the SSH keys of the Devices declared in the inventory.
+# ops administers the server: SSH keys only, passwordless sudo.
+# Its authorized keys are exactly nebula_ops_ssh_keys, the keys of the initial user that the Forge showed to the owner
+# and he confirmed at the switch of SSH to WireGuard (#248), and the SSH keys of the Devices, for a configuration
+# written before the Forge.
 
-- name: Check that at least one Device has an SSH public key
+- name: List the SSH keys of ops
+  ansible.builtin.set_fact:
+    users_ops_keys: >-
+      {{ (nebula_ops_ssh_keys | default([]))
+         + (nebula_devices | selectattr('ssh_public_key', 'defined') | map(attribute='ssh_public_key') | list) }}
+
+- name: Check that ops has at least one SSH key
   ansible.builtin.assert:
-    that: nebula_devices | selectattr('ssh_public_key', 'defined') | list | length > 0
+    that: users_ops_keys | length > 0
     fail_msg: >-
-      No Device has an ssh_public_key in nebula_devices: ops would be unreachable.
-      Add the SSH public key of at least one Device to the inventory.
+      ops has no SSH key (nebula_ops_ssh_keys, or ssh_public_key of a Device): it would be unreachable.
+      sudo nebula install gives it the keys of the initial user, once shown and confirmed.
     quiet: true
 
 - name: Create the ops user
@@ -16,12 +24,12 @@
     shell: /bin/bash
     create_home: true
 
-- name: Authorize the SSH keys of the Devices for ops
+- name: Authorize the SSH keys of ops
   ansible.posix.authorized_key:
     user: ops
     # A full path keeps --check working on a fresh server, where ops does not exist yet.
     path: /home/ops/.ssh/authorized_keys
-    key: "{{ nebula_devices | selectattr('ssh_public_key', 'defined') | map(attribute='ssh_public_key') | join('\n') }}"
+    key: "{{ users_ops_keys | unique | join('\n') }}"
     exclusive: true
 
 - name: Give ops passwordless sudo

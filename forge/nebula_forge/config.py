@@ -56,6 +56,8 @@ SETTINGS = {
     "nebula_wireguard_port": Setting(NUMBER),
     "nebula_wireguard_server_private_key": Setting(TEXT, secret=True),
     "nebula_devices": Setting((list,)),
+    # The SSH public keys of ops: those of the initial user, shown and confirmed at the switch of SSH (#248).
+    "nebula_ops_ssh_keys": Setting((list,)),
     # GitHub: the organization of the Protos and its App (ADR 0028), the repositories of Nebula itself (ADR 0035).
     "nebula_github_org": Setting(TEXT),
     "nebula_github_app_id": Setting(NUMBER_OR_TEXT),
@@ -122,6 +124,8 @@ def validate(settings):
         if isinstance(value, bool) or not isinstance(value, setting.types):
             expected = " or ".join(KIND_NAMES[kind] for kind in setting.types)
             raise ConfigError(f"{name} must be {expected}")
+    if not all(isinstance(key, str) and key.strip() and "\n" not in key for key in settings.get("nebula_ops_ssh_keys", [])):
+        raise ConfigError("each key of nebula_ops_ssh_keys must be one line of text")
     for device in settings.get("nebula_devices", []):
         if not isinstance(device, dict) or not all(isinstance(value, str) for value in device.values()):
             raise ConfigError("each Device of nebula_devices must map its keys to text")

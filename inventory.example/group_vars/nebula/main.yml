@@ -43,6 +43,11 @@ nebula_public_ip: 203.0.113.10
 # The main playbook deletes it at the end.
 nebula_initial_user: ubuntu
 
+# Optional: SSH public keys authorized for the ops user, one line each, besides the ssh_public_key
+# of the Devices. sudo nebula install sets them to the keys of the initial user, once shown and confirmed.
+# nebula_ops_ssh_keys:
+#   - "ssh-ed25519 AAAA... laptop"
+
 # Optional: time zone of the server. Defaults to Europe/Paris.
 # nebula_timezone: Europe/Paris
 
