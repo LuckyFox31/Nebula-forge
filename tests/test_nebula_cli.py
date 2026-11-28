@@ -3992,6 +3992,23 @@ class NebulaCliTest(unittest.TestCase):
         self.assertIn("the warden has no socket of Docker for shop", result.stderr)
         self.assertFalse([call for call in self.calls() if call.startswith("docker create")])
 
+    def test_prepares_the_home_of_an_enclosure_once_at_a_time(self):
+        # The session of a new Proto and its code-server start together: each would empty the staging folder of the
+        # other.
+        self.add_proto("shop")
+        self.open_warden_socket("shop")
+        self.enclosures.mkdir(parents=True, exist_ok=True)
+        with open(self.enclosures / ".shop.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            session = subprocess.Popen([sys.executable, CLI, "session", "run", "shop"], cwd=self.root, env=self.env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(1.5)
+            self.assertIsNone(session.poll(), "nebula session run must wait for the home being prepared")
+            self.assertFalse(self.home_of("shop").exists())
+        _, stderr = session.communicate(timeout=60)
+        self.assertEqual(session.returncode, 0, stderr)
+        self.assertTrue((self.home_of("shop") / ".claude.json").is_file())
+
     def test_gives_the_enclosure_a_home_with_the_history_of_its_proto_at_its_first_start(self):
         folder = self.add_proto("shop")
         self.add_proto("blog")
@@ -4034,7 +4051,8 @@ class NebulaCliTest(unittest.TestCase):
         # Given to the root of the containers, which the session runs as.
         for path in (home, home / ".claude.json", home / ".claude/projects" / key / "1111.jsonl"):
             self.assertEqual(self.owner(path), REMAPPED, path)
-        self.assertFalse(any(path.name.startswith(".") for path in self.enclosures.iterdir() if path.name != "shop"))
+        # No staging folder left: only the lock of the preparation of its home.
+        self.assertEqual([path.name for path in self.enclosures.iterdir() if path.name.startswith(".")], [".shop.lock"])
 
     def test_keeps_what_claude_wrote_in_its_home_and_enforces_the_keys_of_the_platform_at_each_start(self):
         folder = self.add_proto("shop")
