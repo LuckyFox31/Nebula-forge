@@ -736,7 +736,7 @@ describe("demo nebula CLI", () => {
     const listed = await json<RepositoryList>("/api/repositories");
     const shown = (account: string, name: string) => listed.repositories.find((each) => each.account === account && each.name === name);
     expect(shown("acme-studio", "atlas")?.status).toBe("installable");
-    expect(shown("acme-studio", "nebula-config")?.status).toBe("forbidden");
+    expect(shown("acme-studio", "nebula-forge")?.status).toBe("forbidden");
     expect(shown("nebula-protos", "atlas")?.status).toBe("proto");
     expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "design-lab", "old-client", "restored-org", "side-project"]);
     const plan = async (name: string, repository: string) => (await json<{ plan: InstallPlan }>(`/api/repositories/${name}/plan?repository=${encodeURIComponent(repository)}`)).plan;

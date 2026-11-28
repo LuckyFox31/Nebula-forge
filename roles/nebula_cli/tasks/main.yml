@@ -15,14 +15,13 @@
     quiet: true
   when: nebula_github_org is defined
 
-- name: Check the repositories of Nebula itself
+- name: Check the repository of Nebula itself
   ansible.builtin.assert:
     that:
       - nebula_cli_forge_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
-      - nebula_cli_config_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
     fail_msg: >-
-      nebula_forge_repository and nebula_config_repository are each account/repository on GitHub, or empty:
-      Nebula refuses to install them as Protos and to give a token of them (ADR 0035).
+      nebula_forge_repository is account/repository on GitHub, or empty: Nebula refuses to install it as a Proto and
+      to give a token of it (ADR 0035).
     quiet: true
 
 - name: Install the nebula CLI

@@ -62,7 +62,6 @@ SETTINGS = {
     "nebula_github_org": "protos-of-the-test",
     "nebula_github_app_id": 123456,
     "nebula_forge_repository": "owner/nebula-forge",
-    "nebula_config_repository": "",
     "nebula_cloudflare_account_id": "0123456789abcdef0123456789abcdef",
     "nebula_cloudflare_tunnel_id": "01234567-89ab-cdef-0123-456789abcdef",
     "nebula_backup_repository": "s3:https://s3.example.test/backups",

@@ -1,6 +1,6 @@
 """The configuration of the installation: one file of the server, readable by root alone, written by the Forge alone.
 
-It replaces the inventory and the Vault of the Mac (ADR 0038). Its settings are the variables the roles read, under their
+It replaced the inventory and the Vault of the Mac (ADR 0038). Its settings are the variables the roles read, under their
 own names (nebula_domain, nebula_devices...), so that playbooks/site.yml loads the file as it is (include_vars) and no
 other copy of the secrets is ever made. Two keys of the Forge go with them:
 
@@ -58,12 +58,12 @@ SETTINGS = {
     "nebula_devices": Setting((list,)),
     # The SSH public keys of ops: those of the initial user, shown and confirmed at the switch of SSH (#248).
     "nebula_ops_ssh_keys": Setting((list,)),
-    # GitHub: the organization of the Protos and its App (ADR 0028), the repositories of Nebula itself (ADR 0035).
+    # GitHub: the organization of the Protos and its App, of before the Forge (ADR 0028), the repository of Nebula itself
+    # (ADR 0035).
     "nebula_github_org": Setting(TEXT),
     "nebula_github_app_id": Setting(NUMBER_OR_TEXT),
     "nebula_github_app_private_key": Setting(TEXT, secret=True),
     "nebula_forge_repository": Setting(TEXT),
-    "nebula_config_repository": Setting(TEXT),
     # Cloudflare: the limited tokens and the tunnel (ADR 0004, 0020).
     "nebula_cloudflare_account_id": Setting(TEXT),
     "nebula_cloudflare_tunnel_id": Setting(TEXT),
@@ -82,7 +82,7 @@ SETTINGS = {
     "nebula_backup_secret_access_key": Setting(TEXT, secret=True),
 }
 
-# Variables the roles still know, for the Mac, that the server never keeps.
+# Variables of the inventory of the Mac, before the Forge, that the server never keeps: refused by name, with why.
 NEVER_KEPT = {
     "nebula_cloudflare_admin_token": "the administrator token of Cloudflare is never written on the server (ADR 0038)",
     "nebula_observatory_password": (
