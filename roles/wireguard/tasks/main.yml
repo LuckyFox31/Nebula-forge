@@ -1,5 +1,5 @@
 ---
-- name: Check the WireGuard settings of the inventory
+- name: Check the WireGuard settings of the configuration
   ansible.builtin.import_tasks: checks.yml
 
 - name: Set up the WireGuard server

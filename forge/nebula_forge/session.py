@@ -209,10 +209,12 @@ def run_assistant():
 
 
 def remember_screen(screen, data):
-    """What a terminal that comes back sees again: the output since the last clear of the screen, bounded."""
-    position = data.rfind(CLEAR)
+    """What a terminal that comes back sees again: the output since the last clear of the screen, bounded. The clear
+    may come cut between two reads of the terminal: it is looked for across them."""
+    joined = bytes(screen[-(len(CLEAR) - 1):]) + data
+    position = joined.rfind(CLEAR)
     if position >= 0:
-        screen[:] = data[position:]
+        screen[:] = joined[position:]
     else:
         screen += data
     if len(screen) > REPLAY_LIMIT:
