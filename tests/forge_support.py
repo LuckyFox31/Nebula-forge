@@ -147,6 +147,11 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
         time.sleep(1)
         sys.exit(0)
     failed = 1 if os.environ.get("FAKE_PLAYBOOK_FAILS") else 0
+    # What the role first_light does once Claude is logged in: First Light created, its marker written.
+    marker = os.environ.get("FAKE_FIRST_LIGHT_MARKER")
+    if not failed and marker and os.path.exists(os.environ["FAKE_DIR"] + "/claude-logged-in"):
+        pathlib.Path(marker).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(marker).touch()
     changed = int(os.environ.get("FAKE_PLAYBOOK_CHANGED", "0"))
     # What the nebula_cli role writes: the version of the release applied.
     if not failed and os.environ.get("NEBULA_VERSION_FILE"):
@@ -452,6 +457,79 @@ source = os.environ.get("FAKE_IP_SOURCE", "203.0.113.10")
 print(json.dumps([{"dst": "1.1.1.1", "gateway": "203.0.113.1", "dev": "eth0", "prefsrc": source}]))
 """
 
+# sudo -iu dev <command>: the command, as dev; nothing else.
+FAKE_SUDO = LOGGER + """
+log("sudo")
+if sys.argv[1:3] != ["-iu", "dev"]:
+    sys.exit(1)
+try:
+    os.execvp(sys.argv[3], sys.argv[3:])
+except OSError:
+    sys.exit(127)
+"""
+
+# runuser -u dev -- <command>: the command, as dev.
+FAKE_RUNUSER = LOGGER + """
+log("runuser")
+if sys.argv[1:3] != ["-u", "dev"] or "--" not in sys.argv:
+    sys.exit(1)
+command = sys.argv[sys.argv.index("--") + 1:]
+try:
+    os.execvp(command[0], command)
+except OSError:
+    sys.exit(127)
+"""
+
+# Claude Code of the platform (NEBULA_FORGE_CLAUDE): logged in with claude.ai once FAKE_DIR/claude-logged-in exists;
+# auth login creates it, but for its FAKE_CLAUDE_LOGIN_FAILS first calls. It never reads its input.
+FAKE_CLAUDE = LOGGER + """
+import pathlib
+maybe_kill_forge("claude " + " ".join(sys.argv[1:]))
+log("claude")
+marker = pathlib.Path(os.environ["FAKE_DIR"]) / "claude-logged-in"
+if sys.argv[1:] == ["auth", "status", "--json"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"} if marker.exists() else {"loggedIn": False}))
+elif sys.argv[1:] == ["auth", "login", "--claudeai"]:
+    counter = pathlib.Path(os.environ["FAKE_DIR"]) / "claude-logins"
+    calls = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(calls))
+    print("Browser didn't open? Use the url below to sign in: https://claude.ai/oauth/authorize?code=true")
+    print("Paste code here if prompted >")
+    if calls > int(os.environ.get("FAKE_CLAUDE_LOGIN_FAILS", "0")):
+        marker.touch()
+        print("Login successful.")
+    else:
+        print("OAuth error: invalid code", file=sys.stderr)
+        sys.exit(1)
+else:
+    sys.exit(2)
+"""
+
+# restic --no-cache cat config: FAKE_RESTIC says what the bucket holds: empty (exit 10, the default), exists (0), wrong
+# (12, the password does not open it) or error (1). It notes the names of the variables of restic it was given, never
+# their values.
+FAKE_RESTIC = LOGGER + """
+names = sorted(name for name in os.environ if name.startswith(("RESTIC_", "AWS_")))
+log("restic", variables=names)
+answer = os.environ.get("FAKE_RESTIC", "empty")
+if answer == "error":
+    print("Fatal: unable to open repository: Access Denied", file=sys.stderr)
+sys.exit({"exists": 0, "empty": 10, "wrong": 12, "error": 1}[answer])
+"""
+
+# nebula-backup (roles/backup): state says FAKE_BACKUP_STATE (new), in-service once start-fresh ran.
+FAKE_NEBULA_BACKUP = LOGGER + """
+import pathlib
+log("nebula-backup")
+marker = pathlib.Path(os.environ["FAKE_DIR"]) / "backup-in-service"
+if sys.argv[1:] == ["state"]:
+    print("in-service" if marker.exists() else os.environ.get("FAKE_BACKUP_STATE", "new"))
+elif sys.argv[1:] == ["start-fresh"]:
+    marker.touch()
+else:
+    sys.exit(2)
+"""
+
 FAKES = {
     "apt-get": FAKE_APT_GET,
     "ps": FAKE_PS,
@@ -468,6 +546,11 @@ FAKES = {
     "ip": FAKE_IP,
     "pgrep": FAKE_PGREP,
     "userdel": FAKE_USERDEL,
+    "sudo": FAKE_SUDO,
+    "runuser": FAKE_RUNUSER,
+    "claude": FAKE_CLAUDE,
+    "restic": FAKE_RESTIC,
+    "nebula-backup": FAKE_NEBULA_BACKUP,
 }
 
 class FakeCloudflare:
@@ -894,6 +977,8 @@ class ForgeTest(unittest.TestCase):
             "NEBULA_FORGE_STATUS": str(self.status_path),
             # Nothing reaches GitHub: a test that reads its releases sets its own fake (forge_support.FakeGitHub).
             "NEBULA_FORGE_GITHUB_API": "http://127.0.0.1:9",
+            # Claude Code of the platform, run as dev by the step finish: the fake one.
+            "NEBULA_FORGE_CLAUDE": str(self.bin_dir / "claude"),
         }
 
     def start_github(self):
