@@ -17,7 +17,10 @@ import { useGithubStore } from "@/stores/github";
 
 // Connects an account of GitHub (ADR 0035): an organization or the personal account, what its App may do, and the
 // password typed again. Then the page whose form asks GitHub for the App opens, out of the interface: a full load, since
-// it is the only document that may post to GitHub.
+// it is the only document that may post to GitHub. With organization, it connects the organization of the Protos
+// (ADR 0038), by the same path: an organization whose App has what the Protos need, the creation of repositories
+// included, which the CLI gives it whatever is asked.
+const props = withDefaults(defineProps<{ organization?: boolean }>(), { organization: false });
 const open = defineModel<boolean>("open", { required: true });
 const { t, locale } = useI18n();
 const github = useGithubStore();
@@ -32,7 +35,7 @@ const password = ref("");
 const error = ref("");
 const busy = ref(false);
 /** GitHub lets no App create a repository on a personal account. */
-const creates = computed(() => kind.value === "organization" && createRepositories.value);
+const creates = computed(() => props.organization || (kind.value === "organization" && createRepositories.value));
 
 watch(open, (now) => {
   if (now) return;
@@ -56,7 +59,11 @@ async function connect() {
   busy.value = true;
   error.value = "";
   try {
-    const page = await github.start({ account: account.value.trim(), kind: kind.value, level: level.value, createRepositories: creates.value, password: password.value });
+    const page = await github.start(
+      props.organization
+        ? { account: account.value.trim(), kind: "organization", level: "full", createRepositories: true, organization: true, password: password.value }
+        : { account: account.value.trim(), kind: kind.value, level: level.value, createRepositories: creates.value, password: password.value },
+    );
     window.location.assign(`${page}?lang=${locale.value}&theme=${theme.store.value}`);
   } catch (caught) {
     error.value = errorMessage(caught);
@@ -71,12 +78,16 @@ async function connect() {
   <Dialog v-model:open="open">
     <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
       <form class="grid min-w-0 gap-5" @submit.prevent="connect">
-        <DialogHeader>
+        <DialogHeader v-if="organization">
+          <DialogTitle>{{ t("github.organization.title") }}</DialogTitle>
+          <DialogDescription>{{ t("github.organization.description") }}</DialogDescription>
+        </DialogHeader>
+        <DialogHeader v-else>
           <DialogTitle>{{ t("github.connect.title") }}</DialogTitle>
           <DialogDescription>{{ t("github.connect.description") }}</DialogDescription>
         </DialogHeader>
 
-        <div class="grid gap-2">
+        <div v-if="!organization" class="grid gap-2">
           <MonoLabel :id="`${id}-kind`">{{ t("github.connect.kind") }}</MonoLabel>
           <ToggleGroup type="single" size="lg" class="flex-wrap justify-start" :model-value="kind" :aria-labelledby="`${id}-kind`" @update:model-value="chooseKind">
             <ToggleGroupItem v-for="value in CONNECTION_KINDS" :key="value" :value="value" class="h-11">{{ t(`github.kinds.${value}`) }}</ToggleGroupItem>
@@ -88,9 +99,17 @@ async function connect() {
           <Input :id="`${id}-account`" v-model="account" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="100" required />
         </div>
 
-        <LevelFieldset v-model="level" />
+        <template v-if="organization">
+          <p class="m-0 rounded-xl bg-raise-2 px-3.5 py-3 text-[13px] leading-normal text-mute">{{ t("github.organization.what") }}</p>
+          <p class="m-0 flex items-start gap-2.5 rounded-xl bg-warn-soft px-3.5 py-3 text-[13px] leading-normal text-ink" role="status">
+            <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+            {{ t("github.connect.createWarning") }}
+          </p>
+        </template>
 
-        <div class="grid gap-2">
+        <LevelFieldset v-if="!organization" v-model="level" />
+
+        <div v-if="!organization" class="grid gap-2">
           <div class="flex items-start gap-3 px-1">
             <Checkbox
               :id="`${id}-create`"
@@ -111,7 +130,7 @@ async function connect() {
           </p>
         </div>
 
-        <p class="m-0 rounded-xl bg-raise-2 px-3.5 py-3 text-[13px] leading-normal text-mute">{{ t("github.connect.protect") }}</p>
+        <p v-if="!organization" class="m-0 rounded-xl bg-raise-2 px-3.5 py-3 text-[13px] leading-normal text-mute">{{ t("github.connect.protect") }}</p>
 
         <div class="grid gap-2">
           <Label :for="`${id}-password`">{{ t("github.connect.password") }}</Label>

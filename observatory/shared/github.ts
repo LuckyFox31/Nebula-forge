@@ -24,7 +24,10 @@ export interface GithubConnection {
   account: string;
   account_id: number | null;
   kind: ConnectionKind;
-  /** Whether Ansible manages it: neither changed nor disconnected from here. */
+  /**
+   * Whether it is the organization of the Protos, the home of their repositories (ADR 0038): a single one, never
+   * disconnected. Its App is that of the settings of nebula on an installation of before the Forge (app.slug null).
+   */
   managed: boolean;
   /** null for the organization of the Protos while never read. */
   state: ConnectionState | null;
@@ -139,6 +142,8 @@ export interface ConnectionRequest {
   kind: ConnectionKind;
   level: ConnectionLevel;
   createRepositories: boolean;
+  /** As the organization of the Protos (ADR 0038): a single one, never disconnected, the home of their repositories. */
+  organization?: boolean;
 }
 
 /** The page the server renders, whose form alone may post to GitHub: a document of its own, out of the interface. */

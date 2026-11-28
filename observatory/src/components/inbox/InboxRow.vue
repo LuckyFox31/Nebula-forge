@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { I18nT, useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ArrowRight, ArrowUpCircle, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
+import { ArrowRight, ArrowUpCircle, BellOff, Building2, DatabaseBackup, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
 import type { PulseSummary } from "../../../shared/pulsars";
 import type { Guest } from "../../../shared/guests";
 import { CellGauge, ListRow } from "@/components/equinox";
@@ -15,7 +15,9 @@ import type { InboxItem } from "@/lib/sky";
 // and Raise ceiling lead to the page of the Proto, where the request is decided and the ceiling set;
 // Reconnect and See the connection lead to the connection in Account; a repository to grant again opens
 // GitHub, where that is done. See report and Extend open their panel in place (InboxList holds them). A new
-// version of Nebula links to its notes: it is installed over SSH alone, never from here (ADR 0040).
+// version of Nebula links to its notes: it is installed over SSH alone, never from here (ADR 0040). The
+// organization of the Protos not connected yet leads to Account, where it is connected; backups and alerts
+// not set up say the command that sets them up over SSH: the Observatory runs nothing on the base (ADR 0038).
 const props = defineProps<{ item: InboxItem; now: number }>();
 const emit = defineEmits<{ report: [pulse: PulseSummary]; extend: [guest: Guest] }>();
 const { t } = useI18n();
@@ -25,10 +27,13 @@ const LOOK = {
   "memory-killed": { icon: MemoryStick, tone: "bad" },
   "privilege-request": { icon: ShieldQuestion, tone: "highlight" },
   "memory-near": { icon: MemoryStick, tone: "warn" },
+  "github-organization": { icon: Building2, tone: "highlight" },
   "github-connection": { icon: Unplug, tone: "bad" },
   "github-repository": { icon: FolderGit2, tone: "bad" },
   "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
   "guest-lost": { icon: UserX, tone: "mute" },
+  "backups-missing": { icon: DatabaseBackup, tone: "warn" },
+  "alerts-missing": { icon: BellOff, tone: "warn" },
   "version-available": { icon: ArrowUpCircle, tone: "highlight" },
 } as const;
 /** Whether the action on a connection is to connect its account again. */
@@ -97,6 +102,9 @@ const age = computed(() => {
         <template #email><b class="wrap-anywhere">{{ item.guest.email }}</b></template>
       </I18nT>
     </template>
+    <template v-else-if="item.kind === 'github-organization'">{{ t("inbox.githubOrganization.title") }}</template>
+    <template v-else-if="item.kind === 'backups-missing'">{{ t("inbox.backupsMissing.title") }}</template>
+    <template v-else-if="item.kind === 'alerts-missing'">{{ t("inbox.alertsMissing.title") }}</template>
     <template v-else>
       <I18nT :keypath="item.available.major ? 'inbox.versionAvailable.titleMajor' : 'inbox.versionAvailable.title'" scope="global">
         <template #version><b>{{ item.available.version }}</b></template>
@@ -125,6 +133,15 @@ const age = computed(() => {
       </template>
       <span v-else-if="item.kind === 'github-repository'" class="wrap-anywhere">{{ t(`proto.githubAccess.causes.${item.cause}`, { account: item.account }) }}</span>
       <template v-else-if="item.kind === 'guest-lost'">{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
+      <template v-else-if="item.kind === 'github-organization'">{{ t("inbox.githubOrganization.description") }}</template>
+      <template v-else-if="item.kind === 'backups-missing'">
+        {{ t("inbox.backupsMissing.description") }}
+        <code class="font-mono">sudo nebula configure backups</code>
+      </template>
+      <template v-else-if="item.kind === 'alerts-missing'">
+        {{ t("inbox.alertsMissing.description") }}
+        <code class="font-mono">sudo nebula configure alerts</code>
+      </template>
       <template v-else>
         {{ item.available.major ? t("inbox.versionAvailable.descriptionMajor") : t("inbox.versionAvailable.description") }}
         <code class="font-mono">sudo nebula update</code>
@@ -185,6 +202,13 @@ const age = computed(() => {
       >
         {{ t("inbox.guestLost.extend") }}
       </Button>
+      <Button v-else-if="item.kind === 'github-organization'" as-child size="sm" class="max-md:h-11">
+        <RouterLink :to="{ name: 'account', hash: '#github' }">
+          {{ t("inbox.githubOrganization.connect") }}
+          <ArrowRight aria-hidden="true" />
+        </RouterLink>
+      </Button>
+      <template v-else-if="item.kind === 'backups-missing' || item.kind === 'alerts-missing'" />
       <Button
         v-else
         as="a"

@@ -1176,8 +1176,8 @@ def github_token(config, permissions=None, repository_id=None, proto=None, repos
         organization = connection_of(ORGANIZATION_CONNECTION, {}, config)
     org = organization.account
     if not organization.key.is_file():
-        raise AccessLost("needs-key", f"nebula has no key of the GitHub App of {org}, the organization of the Protos: "
-                                      "its owner connects it again from Account, in the Observatory")
+        raise AccessLost("needs-key", f"nebula has no key of the GitHub App of {org}, the organization of the Protos, in "
+                                      f"{organization.key}: its owner connects it again from Account, in the Observatory")
     jwt = signed_jwt(organization.app_id, organization.key)
     try:
         installation = app_request("GET", f"/orgs/{urllib.parse.quote(org)}/installation", jwt, config)

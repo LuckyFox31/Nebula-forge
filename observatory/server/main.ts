@@ -8,7 +8,7 @@ import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
-import { FORGE_STATUS_FILE, readAvailable, readVersion, VERSION_FILE } from "./version.ts";
+import { FORGE_STATUS_FILE, readAvailable, readBaseParts, readVersion, VERSION_FILE } from "./version.ts";
 
 // Started by the user unit of dev (observatory role), with:
 //   NEBULA_OBSERVATORY_CONFIG  the configuration written by Ansible, readable by dev only;
@@ -72,6 +72,7 @@ const app = createApp({
   },
   version: () => readVersion(config.versionFile ?? VERSION_FILE),
   available: (installed) => readAvailable(config.forgeStatusFile ?? FORGE_STATUS_FILE, installed),
+  base: () => readBaseParts(config.forgeStatusFile ?? FORGE_STATUS_FILE),
 });
 
 /** Starts a user unit of dev, without waiting for it. */

@@ -27,7 +27,7 @@ import {
   SESSION_ACTIONS,
   skillUpdateAction,
 } from "../shared/activity.ts";
-import type { Account, AvailableVersion } from "../shared/account.ts";
+import type { Account, AvailableVersion, BaseParts } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { type CleanEstimate, type CleanResult, type CleanView, type DiskUse, LAST_CLEANS, type Volume } from "../shared/docker.ts";
 import { readHistoryQuery } from "../shared/metrics.ts";
@@ -128,6 +128,11 @@ export interface AppOptions {
    * installed; none by default. The Observatory only says it: no route updates Nebula (ADR 0040).
    */
   available?: (installed: string | null) => AvailableVersion | null;
+  /**
+   * Whether the backups and the alerts are set up, as the Forge noted it, read at each request; unknown by default. The
+   * Inbox reminds those that are not: the owner sets them up over SSH, with sudo nebula configure (ADR 0038).
+   */
+  base?: () => BaseParts | null;
 }
 
 /** What an action runs on, out of the Protos, their Pulsars and their Charts. */
@@ -167,6 +172,7 @@ export function createApp({
   githubReturnWaitMs = 30_000,
   version,
   available,
+  base,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -274,7 +280,12 @@ export function createApp({
   // Nebula installed, and the one sudo nebula update would propose (ADR 0040).
   api.get("/account", (c) => {
     const installed = version?.() ?? null;
-    return c.json({ email: guests?.ownerEmail ?? null, version: installed, available: available?.(installed) ?? null } satisfies Account);
+    return c.json({
+      email: guests?.ownerEmail ?? null,
+      version: installed,
+      available: available?.(installed) ?? null,
+      base: base?.() ?? null,
+    } satisfies Account);
   });
 
   api.post("/logout", (c) => {
@@ -295,15 +306,21 @@ export function createApp({
   // organization of the Protos, or in the connected account given (ADR 0035), which the CLI alone judges too; the answer
   // then warns when the access to it is missing, the Proto created all the same.
   api.post("/protos", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { name?: unknown; account?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { name?: unknown; account?: unknown; local?: unknown } | null;
     if (typeof body?.name !== "string" || body.name === "") {
       return c.json({ error: "Give the name of the Proto." }, 400);
     }
-    const { name, account = null } = body;
+    const { name, account = null, local = false } = body;
     if (account !== null && (typeof account !== "string" || account === "")) {
       return c.json({ error: "Give the account of GitHub the Proto is created in, or none." }, 400);
     }
+    if (typeof local !== "boolean" || (local && account !== null)) {
+      return c.json({ error: "Say whether the Proto is local, without a repository on GitHub, or the account it is created in." }, 400);
+    }
     const what: ActionTarget = { action: "create", proto: name, service: null };
+    // Local: a git repository of its own, without GitHub, the only Proto there is while the organization of the Protos is not
+    // connected (ADR 0038). Without an account, the CLI refuses a repository on GitHub then, and says why.
+    if (local) return act(c, what, ["proto", "create", "--local", "--", name]);
     if (account === null) return act(c, what, ["proto", "create", "--", name]);
     return perform(
       c,
@@ -1323,15 +1340,22 @@ export function createApp({
   api.post("/github/connections", async (c) => {
     const refused = await refusedPassword(c, 403);
     if (refused) return refused;
-    const { account, kind, level, createRepositories } = (await c.req.json()) as Record<string, unknown>;
+    const { account, kind, level, createRepositories, organization = false } = (await c.req.json()) as Record<string, unknown>;
     if (
       typeof account !== "string" || account.trim() === "" || typeof createRepositories !== "boolean" ||
-      !(CONNECTION_KINDS as readonly unknown[]).includes(kind) || !(CONNECTION_LEVELS as readonly unknown[]).includes(level)
+      !(CONNECTION_KINDS as readonly unknown[]).includes(kind) || !(CONNECTION_LEVELS as readonly unknown[]).includes(level) ||
+      typeof organization !== "boolean"
     ) {
       return c.json({ error: "Give the account of GitHub, its kind, its level, and whether to create repositories." }, 400);
     }
     const name = account.trim();
-    const options = [`--kind=${kind as string}`, `--level=${level as string}`, ...(createRepositories ? ["--create-repositories"] : [])];
+    // The organization of the Protos (ADR 0038): the CLI gives its App what the Protos need, whatever is asked here.
+    const options = [
+      `--kind=${kind as string}`,
+      `--level=${level as string}`,
+      ...(createRepositories ? ["--create-repositories"] : []),
+      ...(organization ? ["--organization"] : []),
+    ];
     return perform(
       c,
       { action: "connection-start", proto: null, service: null, account: name },

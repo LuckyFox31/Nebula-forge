@@ -10,6 +10,7 @@
 #   scripts/observatory-npm.sh install <package>  # adds a dependency and updates the lockfile
 #   scripts/observatory-npm.sh run demo           # demo mode, sample data: http://localhost:5173
 #   NEBULA_DEMO_PORT=5174 scripts/observatory-npm.sh run demo   # the same on another port of the Mac
+#   NEBULA_DEMO_FIRST_LAUNCH=1 scripts/observatory-npm.sh run demo   # as at the first launch: no GitHub connected
 #
 # Install scripts of the dependencies never run (--ignore-scripts).
 
@@ -19,7 +20,7 @@ FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=$(sed -n 's/^observatory_build_image: *//p' "$FORGE/roles/observatory/defaults/main.yml")
 
 if [[ $# -eq 0 ]]; then
-  sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -37,6 +38,7 @@ demo=()
 if [[ "$1 ${2:-}" == "run demo" ]]; then
   demo=(--publish "127.0.0.1:${NEBULA_DEMO_PORT:-5173}:5173" --env NEBULA_DEMO_HOST=0.0.0.0)
   [[ -t 0 ]] && demo+=(--interactive)
+  [[ -n "${NEBULA_DEMO_FIRST_LAUNCH:-}" ]] && demo+=(--env NEBULA_DEMO_FIRST_LAUNCH=1)
 fi
 status=0
 docker run --rm ${tty[@]+"${tty[@]}"} ${demo[@]+"${demo[@]}"} \

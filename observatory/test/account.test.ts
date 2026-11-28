@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
-import { readAvailable, readVersion } from "../server/version.ts";
+import { readAvailable, readBaseParts, readVersion } from "../server/version.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { Account } from "../shared/account.ts";
 import { installFakeNebula } from "./fake-nebula.ts";
@@ -71,7 +71,7 @@ describe("the account of the owner", () => {
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
     expect(response.status).toBe(200);
-    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null, available: null });
+    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null, available: null, base: null });
   });
 
   it("refuses a Device without a session", async () => {
@@ -97,7 +97,7 @@ describe("the account of the owner", () => {
     const observatory = app(false);
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
-    expect((await response.json()) as Account).toEqual({ email: null, version: null, available: null });
+    expect((await response.json()) as Account).toEqual({ email: null, version: null, available: null, base: null });
   });
 
   it("gives the installed version of Nebula, read again at each request", async () => {
@@ -150,6 +150,37 @@ describe("the account of the owner", () => {
     writeFileSync(versionFile, "1.3.0\n");
     expect(await read()).toBeNull();
     for (const broken of ["{", JSON.stringify({ forge_status: 2, update: { available: { version: "1.4.0" } } }), JSON.stringify({ forge_status: 1, update: { available: { version: "1.4; rm" } } })]) {
+      writeFileSync(statusFile, broken);
+      expect(await read()).toBeNull();
+    }
+  });
+
+  it("says whether the backups and the alerts are set up, as the Forge noted it, read again at each request", async () => {
+    const statusFile = join(directory, "forge-status.json");
+    const observatory = createApp({
+      store,
+      activity,
+      passwordDigest: vector.digest,
+      remoteAddress: () => "172.18.0.2",
+      codeServerUrl: "https://code.example.com",
+      metrics: noMetrics,
+      base: () => readBaseParts(statusFile),
+    });
+    const cookie = await signIn(observatory);
+    const read = async () => ((await (await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } })).json()) as Account).base;
+    // An installation of before the Forge has no status: nothing to remind.
+    expect(await read()).toBeNull();
+    writeFileSync(statusFile, JSON.stringify({ forge_status: 1, version: "1.0.0", backups: { configured: false }, alerts: { configured: true } }));
+    expect(await read()).toEqual({ backups: false, alerts: true });
+    // sudo nebula configure backups, without restarting the Observatory.
+    writeFileSync(statusFile, JSON.stringify({ forge_status: 1, version: "1.0.0", backups: { configured: true }, alerts: { configured: true } }));
+    expect(await read()).toEqual({ backups: true, alerts: true });
+    for (const broken of [
+      "{",
+      JSON.stringify({ forge_status: 2, backups: { configured: false }, alerts: { configured: false } }),
+      JSON.stringify({ forge_status: 1, backups: { configured: "no" }, alerts: { configured: false } }),
+      JSON.stringify({ forge_status: 1, backups: { configured: false } }),
+    ]) {
       writeFileSync(statusFile, broken);
       expect(await read()).toBeNull();
     }

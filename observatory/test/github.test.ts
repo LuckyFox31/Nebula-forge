@@ -186,6 +186,16 @@ describe("starting a connection", () => {
     expect(journal()).toMatchObject([{ action: "connection-start", account: "acme", proto: null, origin: "observatory", result: "succeeded" }]);
   });
 
+  it("connects the organization of the Protos by the same path, which the CLI alone judges (ADR 0038)", async () => {
+    const session = await signIn();
+    const response = await start(session, { account: "my-protos", level: "full", createRepositories: true, organization: true });
+    expect(response.status).toBe(200);
+    expect(calls("start")).toEqual(["github connection start --json --origin=observatory --kind=organization --level=full --create-repositories --organization -- my-protos"]);
+    expect((await start(session, { organization: "yes" })).status).toBe(400);
+    expect((await start(session, { password: "not the password", organization: true })).status).toBe(403);
+    expect(calls("start")).toHaveLength(1);
+  });
+
   it("never runs without the password, or with a wrong one", async () => {
     const session = await signIn();
     expect((await start(session, { password: "" })).status).toBe(400);

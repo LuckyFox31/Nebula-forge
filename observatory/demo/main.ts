@@ -10,7 +10,7 @@ import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
 import { pastActivity } from "./activity.ts";
-import { DEMO_AVAILABLE, DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "./data.ts";
+import { DEMO_AVAILABLE, DEMO_BASE, DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "./data.ts";
 import { CONNECT_PAGE, INSTALLED_PATH, RETURN_PATH } from "../shared/github.ts";
 import { DEMO_GITHUB, DEMO_INSTALL, installConnection } from "./github.ts";
 import { createDemoMetrics } from "./metrics.ts";
@@ -124,6 +124,7 @@ const app = createApp({
   githubUrl: "",
   version: () => DEMO_VERSION,
   available: () => DEMO_AVAILABLE,
+  base: () => DEMO_BASE,
 });
 
 // The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:

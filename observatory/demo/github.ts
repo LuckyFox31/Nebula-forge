@@ -41,10 +41,23 @@ function connection(fields: Pick<GithubConnection, "id" | "account" | "account_i
 
 const UNREACHABLE = "GitHub does not answer GET /app/installations?per_page=100: timed out";
 
-/** The organization of the Protos, then a connection of each state, one open to every repository and one GitHub cannot be read for. */
+/** What the real CLI says of a Proto with a repository while the organization of the Protos is not connected (ADR 0038). */
+export const NO_ORGANIZATION_CREATION =
+  "no Proto can have a repository on GitHub yet: the organization of the Protos is not connected yet: its owner connects it from Account, in the Observatory (or by nebula github connection start --organization, over SSH). Until then, create a local Proto (--local), or one in another connected organization that allows it (--account; nebula proto accounts lists them)";
+
+/** The organization of the Protos, as connected from the Observatory (ADR 0038): its App has every permission, and creates repositories. */
+function organizationOfTheProtos(fields: Partial<GithubConnection> = {}): GithubConnection {
+  return connection({ id: "organization", account: "nebula-protos", account_id: 40, kind: "organization", state: "active", managed: true, level: "full", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write", workflows: "write" }, repository_selection: "all", ...fields });
+}
+
+/**
+ * The organization of the Protos, then a connection of each state, one open to every repository and one GitHub cannot be
+ * read for. With NEBULA_DEMO_FIRST_LAUNCH, none: the Observatory at its first launch, before the owner connects anything.
+ */
 export function seedConnections(): GithubConnection[] {
+  if (process.env.NEBULA_DEMO_FIRST_LAUNCH) return [];
   return [
-    connection({ id: "organization", account: "nebula-protos", account_id: 40, kind: "organization", state: "active", managed: true, level: null, app: { id: 123456, slug: null }, connected_at: null, install_url: null, manage_url: null, settings_url: null, permissions_url: null, delete_url: null, permissions: { ...CONTRIBUTE, administration: "write", workflows: "write" }, repository_selection: "all" }),
+    organizationOfTheProtos(),
     connection({ id: "3f2a9c1d0e8b", account: "acme-studio", account_id: 41, kind: "organization", state: "active", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write" } }),
     connection({ id: "5d4c3b2a1908", account: "octocat", account_id: 42, kind: "user", state: "suspended", level: "read", permissions: READ }),
     connection({ id: "1b2c3d4e5f60", account: "design-lab", account_id: 44, kind: "organization", state: "active", create_repositories: true, permissions: { ...CONTRIBUTE, administration: "write" }, repository_selection: "all", error: UNREACHABLE }),
@@ -81,7 +94,7 @@ function gone(each: GithubConnection, protos: string[], now: number): Disconnect
 export function disconnectAccount(state: DemoState, id: string, forget: boolean, now: number): Disconnection {
   const found = listConnections(state).connections.find((each) => each.id === id);
   if (!found) throw new DemoError(`no connection '${id}': see nebula github connection list`);
-  if (found.managed) throw new DemoError("the connection of the organization of the Protos is managed by Ansible: it is never disconnected, nor changed from here (scripts/wizard-github.sh)");
+  if (found.managed) throw new DemoError("the organization of the Protos is never disconnected: it is the home of the Protos and of their repositories. To cut its access, uninstall its App on GitHub");
   const why = found.state === "needs-key" ? `nebula has no key of the GitHub App of ${found.account}, without which it uninstalls nothing` : found.error;
   if (why && !forget) {
     throw new DemoError(`nothing was erased, the GitHub App of ${found.account} could not be uninstalled: ${why}. Try again, or forget it (--forget): its App then stays installed on GitHub, until you uninstall it there`, NOT_UNINSTALLED_STATUS);
@@ -110,11 +123,13 @@ export function reconnectWithKey(state: DemoState, id: string, key: string, now:
   const { account, account_id, kind, level, create_repositories } = lost(state, id);
   if (!/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(key.trim())) throw new DemoError("this is no private key of a GitHub App: give the whole .pem file GitHub made, from its BEGIN line to its END line");
   const installed = connections(state).some((each) => each.id === id);
-  return connectAgain(state, connection({ id, account, account_id, kind, level, create_repositories, state: installed ? "active" : "pending-install", read_at: new Date(now).toISOString() }));
+  return connectAgain(state, connection({ id, account, account_id, kind, level, create_repositories, managed: id === "organization", state: installed ? "active" : "pending-install", read_at: new Date(now).toISOString() }));
 }
 
 export function reconnectAccount(state: DemoState, id: string, level: ConnectionLevel, createRepositories: boolean, now: number): ConnectionStart {
   const { account, kind } = lost(state, id);
+  // Its new App has what the organization of the Protos needs, whatever is asked.
+  if (id === "organization") return keepStart(state, account, "organization", "full", true, now, id, true);
   return keepStart(state, account, kind, level, createRepositories, now, id);
 }
 
@@ -146,7 +161,7 @@ export function githubAccess(state: DemoState, { github_access: access }: DemoPr
 
 /** Why no Proto can be created in an account, as the real CLI tells. */
 function creationRefusal(each: GithubConnection): CreationRefusal | null {
-  if (each.managed) return null;
+  if (each.managed) return each.state === null || each.state === "active" ? null : "unavailable";
   if (each.kind === "user") return "personal-account";
   if (each.state !== "active") return "unavailable";
   return each.permissions?.administration === "write" ? null : "permission";
@@ -179,19 +194,26 @@ export function refreshConnections(state: DemoState, now: number): GithubConnect
 export function installConnection(state: DemoState, id: string) {
   const found = connections(state).find((each) => each.id === id);
   if (!found || isInstalled(found)) return;
-  Object.assign(found, { state: "active", permissions: found.level === "read" ? READ : CONTRIBUTE, repository_selection: "selected", manage_url: INSTALLED_PATH });
+  // The organization of the Protos is installed on all its repositories, with every permission it asked for.
+  const permissions = found.managed ? { ...CONTRIBUTE, administration: "write", workflows: "write" } : found.level === "read" ? READ : CONTRIBUTE;
+  Object.assign(found, { state: "active", permissions, repository_selection: found.managed ? "all" : "selected", manage_url: INSTALLED_PATH });
 }
 
-export function startConnection(state: DemoState, account: string, kind: ConnectionKind, level: ConnectionLevel, createRepositories: boolean, now: number): ConnectionStart {
+/** organization: as the organization of the Protos (ADR 0038), a single one, whose App gets what the Protos need. */
+export function startConnection(state: DemoState, account: string, kind: ConnectionKind, level: ConnectionLevel, createRepositories: boolean, now: number, organization = false): ConnectionStart {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(account)) throw new DemoError(`'${account}' is not the name of an account of GitHub`);
+  if (organization && kind !== "organization") throw new DemoError("the organization of the Protos is an organization of GitHub, never a personal account: --organization goes with --kind organization");
   if (createRepositories && kind === "user") throw new DemoError("GitHub lets an App create repositories in an organization only: for a personal account, create the repository on GitHub, then give the App access to it");
-  refuseConnected(state, account);
+  const home = connections(state).find((each) => each.managed);
+  if (organization && home) throw new DemoError(`the organization of the Protos is connected already: ${home.account}. It is a single one, never disconnected; connect another account as a connection of its own`);
+  refuseConnected(state, account, organization);
+  if (organization) return keepStart(state, account, "organization", "full", true, now, undefined, true);
   return keepStart(state, account, kind, level, createRepositories, now, disconnected(state).find((each) => each.account === account)?.id);
 }
 
-function keepStart(state: DemoState, account: string, kind: ConnectionKind, level: ConnectionLevel, createRepositories: boolean, now: number, again?: string): ConnectionStart {
+function keepStart(state: DemoState, account: string, kind: ConnectionKind, level: ConnectionLevel, createRepositories: boolean, now: number, again?: string, organization = false): ConnectionStart {
   const id = now.toString(16).padStart(12, "0").slice(-12);
-  state.connectionStarts = { ...state.connectionStarts, [id]: { account, kind, level, createRepositories, again } };
+  state.connectionStarts = { ...state.connectionStarts, [id]: { account, kind, level, createRepositories, again, organization } };
   return { id, account, kind, action: DEMO_GITHUB, manifest: { name: `nebula-${account}`, public: false }, expires_at: new Date(now + 60 * 60 * 1000).toISOString() };
 }
 
@@ -201,16 +223,23 @@ export function completeConnection(state: DemoState, id: string, code: string, n
   delete state.connectionStarts![id];
   if (start.again !== undefined) {
     const { account, account_id, kind } = lost(state, start.again);
-    return connectAgain(state, connection({ id: start.again, account, account_id, kind, state: "pending-install", level: start.level, create_repositories: start.createRepositories, connected_at: new Date(now).toISOString() }));
+    return connectAgain(state, connection({ id: start.again, account, account_id, kind, managed: start.again === "organization", state: "pending-install", level: start.level, create_repositories: start.createRepositories, connected_at: new Date(now).toISOString() }));
   }
-  refuseConnected(state, start.account);
+  refuseConnected(state, start.account, start.organization);
+  if (start.organization) {
+    if (connections(state).some((each) => each.managed)) throw new DemoError("the organization of the Protos is connected already: it is a single one");
+    const made = organizationOfTheProtos({ account: start.account, account_id: 39, state: "pending-install", permissions: null, repository_selection: null, read_at: null, manage_url: null, connected_at: new Date(now).toISOString() });
+    connections(state).unshift(made);
+    return made;
+  }
   const made = connection({ id, account: start.account, account_id: connections(state).length + 50, kind: start.kind, state: "pending-install", level: start.level, create_repositories: start.createRepositories, connected_at: new Date(now).toISOString() });
   connections(state).push(made);
   return made;
 }
 
-function refuseConnected(state: DemoState, account: string) {
+function refuseConnected(state: DemoState, account: string, organization = false) {
   const known = connections(state).find((each) => each.account.toLowerCase() === account.toLowerCase());
-  if (known?.managed) throw new DemoError(`${known.account} is the organization of the Protos: it is connected already, by the GitHub App Ansible manages`);
+  if (known?.managed) throw new DemoError(`${known.account} is the organization of the Protos: it is connected already`);
+  if (known && organization) throw new DemoError(`${known.account} is already connected (${known.id}); an account connected already does not become the organization of the Protos, which must be another organization of GitHub`);
   if (known) throw new DemoError(`${known.account} is already connected (${known.id})`);
 }
