@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-from . import paths, system
+from . import files, paths, system
 from .errors import ForgeError
 
 NAME = "preflight"
@@ -109,15 +109,15 @@ def home_of(user):
 
 
 def authorized_key_files(settings, user, home):
-    files = []
+    found = []
     for value in settings.get("authorizedkeysfile", [".ssh/authorized_keys"]):
         for pattern in value.split():
             if pattern.lower() == "none":
                 continue
             path = pattern.replace("%%", "\0").replace("%h", home).replace("%u", user).replace("%U", "")
             path = path.replace("\0", "%")
-            files.append(path if path.startswith("/") else os.path.join(home, path))
-    return files
+            found.append(path if path.startswith("/") else os.path.join(home, path))
+    return found
 
 
 def count_keys(path):
@@ -268,17 +268,13 @@ def write_sshd(values):
         elif key is not None:
             lines.append(line)
     lines += [" ".join(pair) for key, pair in wanted.items() if key not in kept]
-    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-    temporary = path.with_name(f".{SSHD_FILE}.new")
-    temporary.write_text(SSHD_HEADER + "\n".join(lines) + "\n")
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
+    files.write_public(path, SSHD_HEADER + "\n".join(lines) + "\n")
     check = system.run(["sshd", "-t"])
     if not check.ok:
         if previous is None:
             path.unlink()
         else:
-            path.write_text(previous)
+            files.write_public(path, previous)
         raise ForgeError(
             f"sshd -t refuses the configuration of SSH with the correction ({check.said()}): it was put back as it "
             "was and SSH was not reloaded; fix the configuration of SSH, then run the same command again"

@@ -271,12 +271,6 @@ def user_entry(user):
     return int(fields[2]), int(fields[3]), pathlib.Path(fields[5])
 
 
-def give_to(path, uid, gid):
-    # The tests run the Forge unprivileged, where no file can be given away: root alone does.
-    if os.geteuid() == 0:
-        os.chown(path, uid, gid)
-
-
 def place_for_download(name, data):
     """Writes the kit in the home of ops, for ops alone, removing an older one; returns its path."""
     entry = user_entry(OPS)
@@ -288,19 +282,7 @@ def place_for_download(name, data):
         raise ForgeError(f"the home of {OPS}, {home}, does not exist: the base of the server is not applied")
     remove_downloads(home)
     path = home / name
-    temporary = home / f".{name}.new"
-    temporary.unlink(missing_ok=True)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(data)
-            file.flush()
-            os.fsync(file.fileno())
-        give_to(temporary, uid, gid)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    files.write_file(path, data, 0o600, owner=(uid, gid))
     return path
 
 
@@ -458,24 +440,17 @@ def _place(path, text, mode, uid, gid, folder_mode):
     if path.exists():
         return False
     if folder_mode is not None:
-        # The folders missing on the way (~/.config/nebula/connection-keys), dev's, for dev alone.
-        missing = [folder for folder in (path.parent, *path.parent.parents) if not folder.exists()]
-        for folder in reversed(missing):
-            folder.mkdir(mode=folder_mode)
-            give_to(folder, uid, gid)
-    temporary = path.with_name(f".{path.name}.new")
-    temporary.unlink(missing_ok=True)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        with os.fdopen(descriptor, "w") as file:
-            file.write(text)
-        os.chmod(temporary, mode)
-        give_to(temporary, uid, gid)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+        _make_folders(path.parent, folder_mode, uid, gid)
+    files.write_file(path, text, mode, owner=(uid, gid))
     return True
+
+
+def _make_folders(folder, mode, uid, gid):
+    """The folders missing on the way (~/.config/nebula/connection-keys), dev's, for dev alone."""
+    missing = [each for each in (folder, *folder.parents) if not each.exists()]
+    for each in reversed(missing):
+        each.mkdir(mode=mode)
+        files.give_to(each, uid, gid)
 
 
 # sudo nebula export.

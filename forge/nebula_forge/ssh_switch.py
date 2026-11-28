@@ -344,14 +344,6 @@ def listen_text():
     return text
 
 
-def write_public(path, text):
-    """A file of the system readable by all, 0644, written whole or not at all."""
-    temporary = path.with_name(f".{path.name}.nebula-forge")
-    temporary.write_text(text)
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
-
-
 def check_sshd():
     result = system.run(["sshd", "-t"])
     return None if result.ok else result.said()
@@ -370,13 +362,13 @@ def close_ssh():
     path = listen_file()
     previous = path.read_text() if path.exists() else None
     path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write_public(path, listen_text())
+    files.write_public(path, listen_text())
     refused = check_sshd()
     if refused:
         if previous is None:
             path.unlink()
         else:
-            write_public(path, previous)
+            files.write_public(path, previous)
         raise ForgeError(f"sshd -t refuses the configuration of SSH on WireGuard ({refused}): it was put back as it "
                          "was and SSH was not restarted")
     restart_ssh()
@@ -438,7 +430,7 @@ def arm(deadline):
     """The reopening, in systemd: a timer at the deadline, and the same service at every boot."""
     folder = paths.systemd_dir()
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write_public(unit_path(SERVICE), UNIT_HEADER + (
+    files.write_public(unit_path(SERVICE), UNIT_HEADER + (
         "[Unit]\n"
         "Description=Nebula: open SSH to the public again while its switch to WireGuard is not proven\n"
         "After=ssh.socket ufw.service\n"
@@ -450,7 +442,7 @@ def arm(deadline):
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     ))
-    write_public(unit_path(TIMER), UNIT_HEADER + (
+    files.write_public(unit_path(TIMER), UNIT_HEADER + (
         "[Unit]\n"
         "Description=Nebula: the end of the delay of the switch of SSH to WireGuard\n"
         "\n"
