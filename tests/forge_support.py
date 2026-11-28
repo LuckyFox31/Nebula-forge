@@ -82,6 +82,18 @@ import json, os, sys
 def log(program, **extra):
     with open(os.environ["FAKE_LOG"], "a") as file:
         file.write(json.dumps({"program": program, "argv": sys.argv[1:], "cwd": os.getcwd(), **extra}) + "\\n")
+
+def maybe_kill_forge(call):
+    # FAKE_KILL_FORGE_AT: the Forge, the parent of this program, is killed (SIGKILL) at the first call that starts with
+    # it, once (FAKE_DIR/forge-killed), before the call does anything.
+    import signal, time
+    wanted = os.environ.get("FAKE_KILL_FORGE_AT")
+    marker = os.path.join(os.environ["FAKE_DIR"], "forge-killed")
+    if wanted and call.startswith(wanted) and not os.path.exists(marker):
+        open(marker, "w").write(call)
+        os.kill(os.getppid(), signal.SIGKILL)
+        time.sleep(1)
+        sys.exit(0)
 """
 
 # The Python of the system: probes venv (FAKE_NO_VENV_MODULE until apt-get installs python3-venv) and creates an
@@ -164,10 +176,25 @@ print("1 0 systemd")
 """
 
 # What sshd wrote for the session: FAKE_SSH_METHOD (publickey), FAKE_SSH_USER (ubuntu) and FAKE_SSH_FROM
-# (198.51.100.7), nothing with FAKE_SSH_NO_JOURNAL.
+# (198.51.100.7), nothing with FAKE_SSH_NO_JOURNAL. Asked for the sessions sshd accepted (SYSLOG_IDENTIFIER), the lines
+# of the connections of FAKE_DIR/ssh-connections.json (see FAKE_SS) accepted since --since=@<seconds>, but those
+# marked unaccepted, and the session of the owner.
 FAKE_JOURNALCTL = LOGGER + """
+import pathlib
 log("journalctl")
-if "_PID=4241" in sys.argv and not os.environ.get("FAKE_SSH_NO_JOURNAL"):
+if "SYSLOG_IDENTIFIER=sshd-session" in sys.argv:
+    since = 0.0
+    for argument in sys.argv:
+        if argument.startswith("--since=@"):
+            since = float(argument[len("--since=@"):])
+    print("Accepted publickey for ubuntu from 198.51.100.7 port 51515 ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
+    path = pathlib.Path(os.environ["FAKE_DIR"]) / "ssh-connections.json"
+    connections = json.loads(path.read_text())["connections"] if path.exists() else []
+    for connection in connections:
+        if connection["at"] >= since and connection["accepted"]:
+            print(f"Accepted {connection['method']} for {connection['user']} from {connection['from']} port "
+                  f"{connection['port']} ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
+elif "_PID=4241" in sys.argv and not os.environ.get("FAKE_SSH_NO_JOURNAL"):
     method = os.environ.get("FAKE_SSH_METHOD", "publickey")
     user = os.environ.get("FAKE_SSH_USER", "ubuntu")
     address = os.environ.get("FAKE_SSH_FROM", "198.51.100.7")
@@ -175,27 +202,60 @@ if "_PID=4241" in sys.argv and not os.environ.get("FAKE_SSH_NO_JOURNAL"):
     print(f"Accepted {method} for {user} from {address} port 51515 ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
 """
 
-# The users: each has its home in FAKE_DIR/home/<user>.
+# The users: each has its home in FAKE_DIR/home/<user> and the uid FAKE_UID (1000); none once userdel deleted it.
 FAKE_GETENT = LOGGER + """
 log("getent")
 user = sys.argv[-1]
-print(f"{user}:x:1000:1000::{os.environ['FAKE_DIR']}/home/{user}:/bin/bash")
+if os.path.exists(os.path.join(os.environ["FAKE_DIR"], f"deleted-{user}")):
+    sys.exit(2)
+uid = os.environ.get("FAKE_UID", "1000")
+print(f"{user}:x:{uid}:{uid}::{os.environ['FAKE_DIR']}/home/{user}:/bin/bash")
+"""
+
+# pgrep --uid <user> --list-full: the user runs a process for the FAKE_USER_PROCESSES first calls (0), then none.
+FAKE_PGREP = LOGGER + """
+import pathlib
+maybe_kill_forge("pgrep " + " ".join(sys.argv[1:]))
+log("pgrep")
+counter = pathlib.Path(os.environ["FAKE_DIR"]) / "pgrep-calls"
+calls = int(counter.read_text()) + 1 if counter.exists() else 1
+counter.write_text(str(calls))
+if calls <= int(os.environ.get("FAKE_USER_PROCESSES", "0")):
+    print(f"4242 sshd-session: {sys.argv[2]}@pts/0")
+    sys.exit(0)
+sys.exit(1)
+"""
+
+# userdel: the user no longer exists for getent.
+FAKE_USERDEL = LOGGER + """
+maybe_kill_forge("userdel " + " ".join(sys.argv[1:]))
+log("userdel")
+open(os.path.join(os.environ["FAKE_DIR"], f"deleted-{sys.argv[-1]}"), "w").close()
 """
 
 # sshd -T: a hardened sshd, changed by FAKE_SSHD (JSON), then by the file of the Forge in the folder of sshd, then by
-# FAKE_SSHD_FIRST (a file read before the Forge's). sshd -t fails with FAKE_SSHD_T_FAILS.
+# FAKE_SSHD_FIRST (a file read before the Forge's). It listens on 10.8.0.1:22 alone once 01-nebula-listen.conf is
+# there, on every address otherwise. sshd -t fails with FAKE_SSHD_T_FAILS, and with FAKE_SSHD_T_FAILS_LISTEN while
+# 01-nebula-listen.conf is there.
 FAKE_SSHD = LOGGER + """
 import pathlib
+maybe_kill_forge("sshd " + " ".join(sys.argv[1:]))
 log("sshd")
+folder = pathlib.Path(os.environ.get("NEBULA_FORGE_SSHD_CONFIG_DIR", "/nonexistent"))
 if "-t" in sys.argv:
     if os.environ.get("FAKE_SSHD_T_FAILS"):
         print("/etc/ssh/sshd_config.d/00-nebula.conf line 2: Bad configuration option: Nope", file=sys.stderr)
         sys.exit(255)
+    if os.environ.get("FAKE_SSHD_T_FAILS_LISTEN") and (folder / "01-nebula-listen.conf").exists():
+        print("/etc/ssh/sshd_config.d/01-nebula-listen.conf line 4: Bad listen address", file=sys.stderr)
+        sys.exit(255)
     sys.exit(0)
 values = {"port": ["22"], "passwordauthentication": ["no"], "kbdinteractiveauthentication": ["no"],
           "permitrootlogin": ["no"], "authorizedkeysfile": [".ssh/authorized_keys .ssh/authorized_keys2"]}
+values["listenaddress"] = (["10.8.0.1:22"] if (folder / "01-nebula-listen.conf").exists()
+                           else ["[::]:22", "0.0.0.0:22"])
 values.update(json.loads(os.environ.get("FAKE_SSHD") or "{}"))
-written = pathlib.Path(os.environ.get("NEBULA_FORGE_SSHD_CONFIG_DIR", "/nonexistent")) / "00-nebula.conf"
+written = folder / "00-nebula.conf"
 if written.exists():
     for line in written.read_text().splitlines():
         if line.strip() and not line.startswith("#"):
@@ -207,25 +267,65 @@ for key, items in values.items():
         print(f"{key} {value}")
 """
 
-# systemctl: every unit is active, unless FAKE_SYSTEMCTL_INACTIVE.
+# systemctl: every unit is active, unless FAKE_SYSTEMCTL_INACTIVE; the calls of FAKE_SYSTEMCTL_REFUSE (a JSON list of
+# argument lists) fail.
 FAKE_SYSTEMCTL = LOGGER + """
+maybe_kill_forge("systemctl " + " ".join(sys.argv[1:]))
 log("systemctl")
 if sys.argv[1:2] == ["is-active"] and os.environ.get("FAKE_SYSTEMCTL_INACTIVE"):
     sys.exit(3)
+if sys.argv[1:] in json.loads(os.environ.get("FAKE_SYSTEMCTL_REFUSE") or "[]"):
+    print("Failed: refused by the test", file=sys.stderr)
+    sys.exit(1)
 """
 
-# UFW, its state in FAKE_DIR/ufw.json: on with FAKE_UFW_ACTIVE until it is changed.
+# UFW, its state in FAKE_DIR/ufw.json: on with FAKE_UFW_ACTIVE until it is changed, the rules of FAKE_UFW_RULES (a JSON
+# list of argument lists of ufw allow) at first. A simple rule (allow 22/tcp) holds an IPv4 and an IPv6 rule, as ufw
+# does; status numbered lists them as ufw does, and delete <number> deletes one.
 FAKE_UFW = LOGGER + """
 import pathlib
+maybe_kill_forge("ufw " + " ".join(sys.argv[1:]))
 log("ufw")
 path = pathlib.Path(os.environ["FAKE_DIR"]) / "ufw.json"
-state = json.loads(path.read_text()) if path.exists() else {"active": bool(os.environ.get("FAKE_UFW_ACTIVE")),
-                                                            "rules": [], "defaults": {}}
+def added(argv):
+    return [{"argv": argv, "v6": False}] + ([] if argv[0] == "in" else [{"argv": argv, "v6": True}])
+if path.exists():
+    state = json.loads(path.read_text())
+else:
+    rules = []
+    for argv in json.loads(os.environ.get("FAKE_UFW_RULES") or "[]"):
+        rules += added(argv)
+    state = {"active": bool(os.environ.get("FAKE_UFW_ACTIVE")), "rules": rules, "defaults": {}}
+def ordered():
+    return [rule for rule in state["rules"] if not rule["v6"]] + [rule for rule in state["rules"] if rule["v6"]]
+def line(number, rule):
+    argv = rule["argv"]
+    comment = argv[argv.index("comment") + 1] if "comment" in argv else None
+    if argv[0] == "in":
+        to = f"{argv[argv.index('port') + 1]}/{argv[argv.index('proto') + 1]} on {argv[argv.index('on') + 1]}"
+        source = argv[argv.index("from") + 1]
+    else:
+        to, source = argv[0] + (" (v6)" if rule["v6"] else ""), "Anywhere" + (" (v6)" if rule["v6"] else "")
+    text = f"[{number:2}] {to:<26} ALLOW IN    {source:<26}"
+    return text + (f" # {comment}" if comment else "")
 arguments = sys.argv[1:]
 if arguments == ["status"]:
     print("Status: active" if state["active"] else "Status: inactive")
+elif arguments == ["status", "numbered"]:
+    print("Status: active" if state["active"] else "Status: inactive")
+    print()
+    print("     To                         Action      From")
+    print("     --                         ------      ----")
+    for number, rule in enumerate(ordered(), 1):
+        print(line(number, rule))
+    print()
 elif arguments[:1] == ["allow"]:
-    state["rules"].append(arguments[1:])
+    for rule in added(arguments[1:]):
+        if rule not in state["rules"]:
+            state["rules"].append(rule)
+elif arguments[:2] == ["--force", "delete"]:
+    rules = ordered()
+    state["rules"].remove(rules[int(arguments[2]) - 1])
 elif arguments[:1] == ["default"]:
     state["defaults"][arguments[2]] = arguments[1]
 elif arguments == ["--force", "enable"]:
@@ -243,10 +343,48 @@ elif sys.argv[1:] == ["set-ntp", "true"]:
     open(marker, "w").close()
 """
 
-# The ports in use (ss -Hltnp): FAKE_SS, one line of ss each.
+# ss. The ports in use (ss -Hltnp): FAKE_SS, one line of ss each. What listens on the port of SSH (ss -Hltn): 10.8.0.1
+# alone once 01-nebula-listen.conf is there, every address otherwise, or FAKE_SS_LISTEN. The connections established on
+# it: the public session of the owner, then those of FAKE_DIR/ssh-connections.json. The owner opens one there (as the
+# user FAKE_OWNER_USER, ops, from FAKE_OWNER_FROM, 10.8.0.2, to FAKE_OWNER_TO, 10.8.0.1) the FAKE_OWNER_LOOKS-th (2)
+# time the Forge looks, before SSH is closed ("before" in FAKE_OWNER, a list) and after ("after"); FAKE_OWNER_UNACCEPTED:
+# sshd accepts none of them, FAKE_OWNER_GONE: each closes at once. Looking after the close is the call "ss after-close"
+# of FAKE_KILL_FORGE_AT.
 FAKE_SS = LOGGER + """
+import pathlib, time
+arguments = sys.argv[1:]
+listen = pathlib.Path(os.environ.get("NEBULA_FORGE_SSHD_CONFIG_DIR", "/nonexistent")) / "01-nebula-listen.conf"
+if "established" in arguments and listen.exists():
+    maybe_kill_forge("ss after-close")
 log("ss")
-sys.stdout.write(os.environ.get("FAKE_SS", ""))
+if arguments[:1] == ["-Hltnp"]:
+    sys.stdout.write(os.environ.get("FAKE_SS", ""))
+elif arguments[:1] == ["-Hltn"]:
+    if "FAKE_SS_LISTEN" in os.environ:
+        sys.stdout.write(os.environ["FAKE_SS_LISTEN"])
+    elif listen.exists():
+        print("LISTEN 0      4096       10.8.0.1:22        0.0.0.0:*")
+    else:
+        print("LISTEN 0      4096        0.0.0.0:22        0.0.0.0:*")
+        print("LISTEN 0      4096           [::]:22           [::]:*")
+elif "established" in arguments:
+    phase = "after" if listen.exists() else "before"
+    path = pathlib.Path(os.environ["FAKE_DIR"]) / "ssh-connections.json"
+    state = json.loads(path.read_text()) if path.exists() else {"connections": [], "looks": {}}
+    looks = state["looks"].get(phase, 0) + 1
+    state["looks"][phase] = looks
+    if phase in os.environ.get("FAKE_OWNER", "").split(",") and looks == int(os.environ.get("FAKE_OWNER_LOOKS", "2")):
+        state["connections"].append({
+            "from": os.environ.get("FAKE_OWNER_FROM", "10.8.0.2"), "to": os.environ.get("FAKE_OWNER_TO", "10.8.0.1"),
+            "user": os.environ.get("FAKE_OWNER_USER", "ops"), "method": "publickey",
+            "port": 50000 + len(state["connections"]), "at": time.time(),
+            "accepted": not os.environ.get("FAKE_OWNER_UNACCEPTED"), "open": not os.environ.get("FAKE_OWNER_GONE"),
+        })
+    path.write_text(json.dumps(state))
+    print("0      0      203.0.113.10:22      198.51.100.7:51515")
+    for connection in state["connections"]:
+        if connection["open"]:
+            print(f"0      0      {connection['to']}:22      {connection['from']}:{connection['port']}")
 """
 
 # systemd-run: starts the command of the service apart, with the variables of --setenv, its output in
@@ -321,6 +459,8 @@ FAKES = {
     "qrencode": FAKE_QRENCODE,
     "wg": FAKE_WG,
     "ip": FAKE_IP,
+    "pgrep": FAKE_PGREP,
+    "userdel": FAKE_USERDEL,
 }
 
 UBUNTU = 'PRETTY_NAME="Ubuntu 26.04 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n'
