@@ -1765,8 +1765,16 @@ CONNECTIONS_REFUSED = "the GitHub connections are managed by the owner of Nebula
 # The commands of the base of the server (the Forge, ADR 0038), as the owner types them in SSH: refused to every
 # enclosure, with a reason of their own.
 BASE_COMMANDS = (("install",), ("install", "--release", "1.0.0"), ("update",), ("update", "--from", "nebula-1.0.0.tar.gz"),
-                 ("configure",), ("configure", "--devices"), ("export",), ("doctor", "--json"))
+                 ("configure",), ("configure", "--devices"), ("export",), ("doctor", "--json"), ("ssh-reopen",),
+                 ("update-apply",))
 BASE_REFUSED = "the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure"
+
+
+def base_hint(arguments):
+    """What the refusal of a command of the base tells to do: type it in SSH, or nothing, the Forge running it itself."""
+    if arguments[0] in ("ssh-reopen", "update-apply"):
+        return f"the Forge runs nebula {arguments[0]} itself"
+    return f"sudo nebula {arguments[0]} there"
 
 
 class CommandsTest(WardenTest):
@@ -1913,7 +1921,7 @@ class Commands(CommandsTest):
         for arguments in BASE_COMMANDS:
             with self.subTest(arguments=arguments):
                 self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop", BASE_REFUSED,
-                                                            f"sudo nebula {arguments[0]} there"])
+                                                            base_hint(arguments)])
         entries = self.activity_entries()
         self.assertEqual(len(entries), len(BASE_COMMANDS))
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "session", "failed")})
@@ -2358,7 +2366,7 @@ class NurseryCommands(CommandsTest):
     def test_refuses_the_commands_of_the_base_of_the_server(self):
         for arguments in BASE_COMMANDS:
             with self.subTest(arguments=arguments):
-                self.assertNurseryRefused(*arguments, says=[BASE_REFUSED, f"sudo nebula {arguments[0]} there"])
+                self.assertNurseryRefused(*arguments, says=[BASE_REFUSED, base_hint(arguments)])
         entries = self.activity_entries()
         self.assertEqual(len(entries), len(BASE_COMMANDS))
         self.assertEqual({entry[:5] for entry in entries}, {("nebula", None, None, "nursery", "failed")})
