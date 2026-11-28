@@ -9,7 +9,9 @@ of the standard input, read in order, and a secret one too.
     ui.ask(question, default, check)      an answer; check(answer) returns the value kept, or raises ValueError with
                                           what is wrong, and the question is asked again
     ui.confirm(question, default)         yes or no
-    ui.secret(question, check)            an answer typed without echo, as a Secret
+    ui.secret(question, check)            an answer typed without echo, as a Secret; what was typed before the
+                                          question is dropped, and erased from the screen with the echo the terminal
+                                          gave it
     ui.pause(text)                        waits for Enter
     ui.clear_screen()                     erases the screen and what the terminal keeps of it; the session forgets
                                           what it would show again to a terminal that comes back (session.py)
@@ -143,12 +145,40 @@ class Terminal:
         saved = termios.tcgetattr(descriptor)
         quiet = termios.tcgetattr(descriptor)
         quiet[3] &= ~(termios.ECHO | termios.ECHONL)
-        termios.tcsetattr(descriptor, termios.TCSAFLUSH, quiet)
-        self._echo_was_turned_off = True
         try:
+            typed_ahead = self._discard_typed_ahead(descriptor, saved)
+            termios.tcsetattr(descriptor, termios.TCSAFLUSH, quiet)
+            self._echo_was_turned_off = True
+            if typed_ahead:
+                # The terminal echoed it as it came, before the echo was off: off the screen, and out of what the
+                # session shows again (session.py forgets what came before an erasure).
+                self.clear_screen()
+                self.say("What was typed before this question was discarded and erased from the screen: type the "
+                         "answer now, once the question shows.")
             yield
         finally:
             termios.tcsetattr(descriptor, termios.TCSAFLUSH, saved)
+
+    @staticmethod
+    def _discard_typed_ahead(descriptor, saved):
+        """Reads and drops what was typed before a question asked without echo: a token typed too early. Returns
+        whether there was any. The terminal is read without waiting, line by line or not (a line not yet ended
+        counts), its echo off; the settings are put back by the caller."""
+        import os
+        import termios
+
+        drain = list(saved)
+        drain[3] &= ~(termios.ECHO | termios.ECHONL | termios.ICANON)
+        drain[6] = list(saved[6])
+        drain[6][termios.VMIN], drain[6][termios.VTIME] = 0, 0
+        termios.tcsetattr(descriptor, termios.TCSANOW, drain)
+        typed_ahead = False
+        try:
+            while os.read(descriptor, 4096):
+                typed_ahead = True
+        except OSError:
+            pass
+        return typed_ahead
 
     def pause(self, text="Press Enter to go on."):
         self._read(f"{text} ")
