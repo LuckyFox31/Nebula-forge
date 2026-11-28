@@ -1126,11 +1126,14 @@
         quiet: true
 
     # The Access token of the server can change Access on the whole account (ADR 0020): what
-    # playbooks/cloudflare.yml set must still be there. Read with the administrator token, from the Mac.
+    # the Forge set (forge/nebula_forge/cloudflare.py) must still be there. Read with the Access token
+    # itself, which reads all four: the administrator token is never kept (ADR 0038).
     - name: From the Mac, read the Zero Trust organization, the login methods, the policies and the applications of Access
       ansible.builtin.uri:
         url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/{{ item }}?per_page={{ cloudflare_access_page_size }}"
-        headers: "{{ cloudflare_headers }}"
+        headers:
+          Authorization: "Bearer {{ nebula_cloudflare_access_token }}"
+      no_log: true
       delegate_to: localhost
       connection: local
       vars:
@@ -1158,8 +1161,8 @@
           - verify_access_drift == []
           - verify_access.results | map(attribute='json.result_info.total_pages', default=1) | max <= 1
         fail_msg: >-
-          Access drifted (run playbooks/cloudflare.yml to put it back, then find out who changed it:
-          the Access token of the server can): {{ verify_access_drift }}
+          Access drifted (sudo nebula configure cloudflare puts it back, with a new administrator token; then
+          find out who changed it: the Access token of the server can): {{ verify_access_drift }}
           {{ verify_access.results | map(attribute='json.result_info', default={}) | list }}
         quiet: true
 
