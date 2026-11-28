@@ -25,9 +25,10 @@ The resume state never holds a secret: state.py refuses a Secret, and the config
 one (config.py).
 """
 
+import os
 import sys
 
-from . import config, paths, preflight
+from . import config, devices, paths, preflight
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -35,9 +36,13 @@ from .state import DONE, RUNNING, State
 # The steps of the installation, in their order. Adding a step is a new module and one line here.
 STEPS = (
     preflight,  # the checks of the server, and the corrections it accepts (#246)
-    # The Devices and WireGuard (#247), Cloudflare (#249), the switch of SSH to WireGuard (#248), the end of the
-    # installation and the Checkup (#250), then the Recovery Kit and the final screen (#253) come here, in this order.
+    devices,  # the Devices and WireGuard (#247)
+    # Cloudflare (#249), the switch of SSH to WireGuard (#248), the end of the installation and the Checkup (#250),
+    # then the Recovery Kit and the final screen (#253) come here, in this order.
 )
+# For the tests alone: the name of the last step to run, as a release that holds no step after it would (sudo resets
+# the environment: the owner never sets it). Only the steps up to it run: none is ever skipped.
+LAST_STEP_VARIABLE = "NEBULA_FORGE_LAST_STEP"
 # The entry of the resume state that says an installation started: once the server passed the blocking conditions,
 # it is no longer a fresh server, and the installation is taken up again instead of being refused.
 INSTALL = "install"
@@ -159,7 +164,18 @@ def installed(state):
     return state.status(INSTALL) is None and paths.config_file().exists()
 
 
-def run(ui, facts, steps=STEPS):
+def steps_to_run(steps):
+    last = os.environ.get(LAST_STEP_VARIABLE)
+    names = [step.NAME for step in steps]
+    if not last:
+        return steps
+    if last not in names:
+        raise ForgeError(f"{LAST_STEP_VARIABLE}={last} is not a step of the installation ({', '.join(names)})")
+    return steps[:names.index(last) + 1]
+
+
+def run(ui, facts, steps=None):
+    steps = steps_to_run(STEPS) if steps is None else steps
     check_steps(steps)
     state = State()
     with state.lock():

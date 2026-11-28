@@ -163,15 +163,16 @@ else:
 print("1 0 systemd")
 """
 
-# What sshd wrote for the session: FAKE_SSH_METHOD (publickey) and FAKE_SSH_USER (ubuntu), nothing with
-# FAKE_SSH_NO_JOURNAL.
+# What sshd wrote for the session: FAKE_SSH_METHOD (publickey), FAKE_SSH_USER (ubuntu) and FAKE_SSH_FROM
+# (198.51.100.7), nothing with FAKE_SSH_NO_JOURNAL.
 FAKE_JOURNALCTL = LOGGER + """
 log("journalctl")
 if "_PID=4241" in sys.argv and not os.environ.get("FAKE_SSH_NO_JOURNAL"):
     method = os.environ.get("FAKE_SSH_METHOD", "publickey")
     user = os.environ.get("FAKE_SSH_USER", "ubuntu")
-    print("Connection from 198.51.100.7 port 51515 on 203.0.113.10 port 22")
-    print(f"Accepted {method} for {user} from 198.51.100.7 port 51515 ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
+    address = os.environ.get("FAKE_SSH_FROM", "198.51.100.7")
+    print(f"Connection from {address} port 51515 on 203.0.113.10 port 22")
+    print(f"Accepted {method} for {user} from {address} port 51515 ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
 """
 
 # The users: each has its home in FAKE_DIR/home/<user>.
@@ -206,8 +207,11 @@ for key, items in values.items():
         print(f"{key} {value}")
 """
 
+# systemctl: every unit is active, unless FAKE_SYSTEMCTL_INACTIVE.
 FAKE_SYSTEMCTL = LOGGER + """
 log("systemctl")
+if sys.argv[1:2] == ["is-active"] and os.environ.get("FAKE_SYSTEMCTL_INACTIVE"):
+    sys.exit(3)
 """
 
 # UFW, its state in FAKE_DIR/ufw.json: on with FAKE_UFW_ACTIVE until it is changed.
@@ -262,6 +266,47 @@ subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, stdout=outp
                  start_new_session=True, cwd="/")
 """
 
+# qrencode: the QR code of what it reads on its standard input, written as "QR-CODE <base64 of the input>", for the
+# tests to read what a phone would scan. It notes its arguments alone, never what it reads.
+FAKE_QRENCODE = LOGGER + """
+import base64
+log("qrencode")
+print("QR-CODE " + base64.b64encode(sys.stdin.buffer.read()).decode())
+"""
+
+# wg of the server, after the role wireguard: its peers are the public keys of the Devices of the configuration, plus
+# FAKE_WG_STALE (peers left by a reload that did not remove them), less those removed by wg set ... remove (noted in
+# FAKE_DIR/wg-removed). FAKE_WG_DOWN: the interface does not exist.
+FAKE_WG = LOGGER + """
+import pathlib
+log("wg")
+removed_file = pathlib.Path(os.environ["FAKE_DIR"]) / "wg-removed"
+removed = set(removed_file.read_text().split()) if removed_file.exists() else set()
+arguments = sys.argv[1:]
+if os.environ.get("FAKE_WG_DOWN"):
+    print("Unable to access interface: No such device", file=sys.stderr)
+    sys.exit(1)
+if arguments[:1] == ["show"] and arguments[2:] == ["peers"]:
+    settings = json.loads(pathlib.Path(os.environ["NEBULA_FORGE_CONFIG"]).read_text())
+    peers = [device["wireguard_public_key"] for device in settings.get("nebula_devices", [])]
+    peers += os.environ.get("FAKE_WG_STALE", "").split()
+    for peer in peers:
+        if peer not in removed:
+            print(peer)
+elif arguments[:1] == ["set"] and arguments[-1] == "remove":
+    with open(removed_file, "a") as file:
+        file.write(arguments[3] + "\\n")
+else:
+    sys.exit(2)
+"""
+
+# ip -j -4 route get 1.1.1.1: the server goes out with FAKE_IP_SOURCE (203.0.113.10).
+FAKE_IP = LOGGER + """
+log("ip")
+source = os.environ.get("FAKE_IP_SOURCE", "203.0.113.10")
+print(json.dumps([{"dst": "1.1.1.1", "gateway": "203.0.113.1", "dev": "eth0", "prefsrc": source}]))
+"""
+
 FAKES = {
     "apt-get": FAKE_APT_GET,
     "ps": FAKE_PS,
@@ -273,6 +318,9 @@ FAKES = {
     "timedatectl": FAKE_TIMEDATECTL,
     "ss": FAKE_SS,
     "systemd-run": FAKE_SYSTEMD_RUN,
+    "qrencode": FAKE_QRENCODE,
+    "wg": FAKE_WG,
+    "ip": FAKE_IP,
 }
 
 UBUNTU = 'PRETTY_NAME="Ubuntu 26.04 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n'
@@ -330,6 +378,8 @@ class ForgeTest(unittest.TestCase):
             NEBULA_FORGE_OS_RELEASE=str(etc / "os-release"),
             NEBULA_FORGE_SSHD_CONFIG_DIR=str(etc / "ssh/sshd_config.d"),
             NEBULA_FORGE_RUN_DIR=str(self.root / "run"),
+            # The release the assistant applies: this repository, whose Ansible is fake.
+            NEBULA_FORGE_RELEASE_DIR=str(ROOT),
             FAKE_BIN=str(self.bin_dir),
             FAKE_UFW_ACTIVE="1",
             FAKE_SSH_USER=user,

@@ -29,6 +29,8 @@ class InstallTest(ForgeTest):
         super().setUp()
         self.make_server()
         self.env["NEBULA_FORGE_FOREGROUND"] = "1"
+        # The steps after the checks of the server have their own tests (tests/test_forge_devices.py...).
+        self.env["NEBULA_FORGE_LAST_STEP"] = "preflight"
 
     def install(self, answers="", **env):
         result = self.forge("install", input=answers, **env)
@@ -287,8 +289,9 @@ class Steps(InstallTest):
         from nebula_forge import install
 
         install.check_steps(install.STEPS)
-        result = self.install()
-        for number, step in enumerate(install.STEPS, 1):
+        # Each step shows its heading before it asks: with no answer, the steps up to the first question show theirs.
+        result = self.install(NEBULA_FORGE_LAST_STEP="devices")
+        for number, step in enumerate(install.STEPS[:2], 1):
             heading = f"== Step {number} of {len(install.STEPS)}: {step.TITLE} ==\n{step.EXPLANATION}\n"
             self.assertIn(heading, result.stdout)
         for wrong in ("Two sentences. Here.", "No final point", "On\ntwo lines."):
