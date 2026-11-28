@@ -223,6 +223,17 @@ class NebulaMonitorTest(unittest.TestCase):
             self.assertNotIn(TOPIC, notification["body"])
             self.assertNotIn(TOPIC, str(notification["headers"]))
 
+    def test_alerts_not_set_up_send_nothing_and_never_fail(self):
+        self.config.write_text(self.config.read_text().replace(
+            f"ntfy_url = http://127.0.0.1:{self.ntfy.server_port}/{TOPIC}", "ntfy_url ="))
+        for command in (["disk", "--threshold", "0"], ["ping"], ["failed", "nebula-backup"],
+                        ["pulse", "shop.nightly.failure"], ["guests"]):
+            with self.subTest(command):
+                result = self.monitor(*command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("the alerts are not set up", result.stdout)
+        self.assertEqual(self.ntfy.received, [])
+
     def test_an_unreadable_configuration_is_explained(self):
         self.config = self.folder / "missing.conf"
         result = self.monitor("ping")
