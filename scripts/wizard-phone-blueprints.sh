@@ -183,44 +183,36 @@ finish() {
 # STAGES: author this section. One stage() per step the human takes.
 
 
-# The Blueprints, from the Mac then the phone: the main playbook installs the nebula CLI that installs a repository of
+# The Blueprints, from the workstation then the phone: sudo nebula update installs the nebula CLI that installs a repository of
 # the organization of the Protos as a Proto, and the Observatory with its page of the repositories, its review screen
-# and the Variables tab of each Proto; a second run of Ansible changes nothing, and the verification playbook installs
+# and the Variables tab of each Proto; a second application by sudo nebula update changes nothing, and the verification playbook installs
 # test repositories end to end, sees the warden refuse the new commands from every enclosure, and finds no value in
 # Activity. Then the wizard pushes two test repositories, one with a Blueprint (a Preview, a Pulsar, a variable to
 # generate and one to provide), one without, and, on the phone, the Observatory installs both: the first with the value
 # typed on its review screen, its Preview served, its Pulsar paused, its generated variable filled; the second bare.
-# Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-github.sh has created the GitHub App.
+# Run it from the workstation, connected to the WireGuard VPN, once the organization of the Protos is connected from the Observatory.
 #
 #   scripts/wizard-phone-blueprints.sh
 #
 # Stopped at any moment, it removes the two test Protos of this run and their repositories.
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
-ORG=$(inv nebula_github_org)
+DOMAIN=$(setting nebula_domain)
+ORG=$(organization)
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
 TRAEFIK=$(role_default traefik traefik_container)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The repository with a Blueprint, and the one without: each becomes a Proto of its name, installed from the phone.
 FULL=phone-blueprint
@@ -255,14 +247,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -429,26 +419,7 @@ show_results() {
   fi
 }
 
-# site_once: the main playbook; fails, having said why.
-site_once() {
-  ansible-playbook -i "$INVENTORY" playbooks/site.yml || { warn "site.yml failed: read the message above."; return 1; }
-}
-# site_unchanged: the main playbook again, which must change nothing; fails, having said why.
-site_unchanged() {
-  local log status=0
-  log=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$log"; then
-    warn "site.yml failed: read the message above."; status=1
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$log"; then
-    warn "This run of site.yml changed something: read the changed tasks above."; status=1
-  fi
-  rm -f "$log"
-  return "$status"
-}
-
-for tool in ssh curl python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 
 TOTAL_STAGES=9
 
@@ -461,8 +432,8 @@ say "after a single review. Its Blueprint, ${BOLD}nebula.blueprint.yml${RESET}, 
 say "what it needs: the variables of its .env, its Previews, its Pulsars. Each Proto gets a Variables"
 say "tab. The enclosures, the Nursery, a code-server and a Pulse can install nothing."
 say ""
-say "From the Mac, through WireGuard:"
-step "the main playbook installs all of it, and a second run changes nothing;"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update installs all of it, and a second run changes nothing;"
 step "the verification playbook installs test repositories end to end, sees the warden refuse"
 say "    the new commands of nebula from every enclosure, and finds no value in Activity;"
 step "the wizard pushes two test repositories to $ORG: ${BOLD}$FULL${RESET}, with a Blueprint, and"
@@ -473,22 +444,22 @@ step "$FULL installs after its review, where you type one of its variables: its 
 say "    its Pulsar is created paused, its generated variable is filled;"
 step "$BARE installs bare."
 say ""
-note "Keep an SSH session to the server open while Ansible applies: the KVM console of the hosting"
+note "Keep an SSH session to the server open while sudo nebula update applies: the KVM console of the hosting"
 note "provider is the last resort."
 say ""
 say "First, the server, the Observatory and the GitHub App must answer through WireGuard:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if ! as_dev "$NEBULA github token" >/dev/null 2>&1; then
-  warn "The platform gets no token of the GitHub App: run scripts/wizard-github.sh first, then this wizard."
+  warn "The platform gets no token of the GitHub App: connect the organization of the Protos from Account, in the Observatory, then run this recipe again."
   exit 1
 fi
 LEFT=()
@@ -502,40 +473,40 @@ if (( ${#LEFT[@]} )); then
   for proto in "${LEFT[@]}"; do remove_proto "$proto" 1 || exit 1; done
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]] or [0])' || echo 0)
-printf '  %s✓%s The server answers, the GitHub App gives tokens, and the Mac is logged in to the Observatory.\n' \
+printf '  %s✓%s The server answers, the GitHub App gives tokens, and the workstation is logged in to the Observatory.\n' \
   "$GREEN" "$RESET"
 pause "Press Enter to continue"
 STARTED=1
 
-# ── Ansible, first run ───────────────────────────────────────────────────
-stage "Apply the main playbook"
-say "From the Mac, the main playbook applies this version of nebula-forge: the nebula CLI with"
+# ── sudo nebula update, first run ───────────────────────────────────────────────────
+stage "Apply this nebula-forge"
+say "From the workstation, sudo nebula update applies this version of nebula-forge: the nebula CLI with"
 say "${BOLD}nebula proto repositories${RESET}, ${BOLD}install${RESET}, ${BOLD}env${RESET} and ${BOLD}blueprint${RESET}, the warden that keeps them out of"
 say "the enclosures, and the Observatory with its page of the repositories and its Variables tab."
 say ""
 APPLIED=failed
-if confirm "Run site.yml now?"; then
-  if site_once; then
-    printf '\n  %s✓%s site.yml applied.\n' "$GREEN" "$RESET"
+if confirm "Apply this nebula-forge now, by sudo nebula update?"; then
+  if apply_once; then
+    printf '\n  %s✓%s nebula-forge applied.\n' "$GREEN" "$RESET"
     APPLIED=held
   fi
 fi
 if [[ "$APPLIED" != held ]]; then
   if ! as_dev "$NEBULA proto install --help" >/dev/null 2>&1; then
-    warn "The nebula CLI of the server installs no repository: apply site.yml first."
+    warn "The nebula CLI of the server installs no repository: apply this nebula-forge first (sudo nebula update)."
     exit 1
   fi
-  # Applied by an earlier run: the second run of the next stage proves it again, with changed=0.
-  note "The server already installs repositories: site.yml was applied by an earlier run."
+  # Applied by an earlier run: the second run of the next stage proves it again, with 0 changed.
+  note "The server already installs repositories: this nebula-forge was applied by an earlier run."
   APPLIED=held
 fi
-result "The main playbook installs the Blueprints" "$APPLIED"
+result "sudo nebula update installs the Blueprints" "$APPLIED"
 pause "Press Enter to continue"
 
-# ── Ansible, second run, then the verification ──────────────────────────
-stage "A second run of Ansible, then the verification"
-say "From the Mac, through WireGuard:"
-step "the main playbook, run again, must change nothing: ${BOLD}changed=0${RESET};"
+# ── sudo nebula update, second run, then the verification ──────────────────────────
+stage "A second application, then the verification"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update, run again, must change nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula; for this phase: the variables of a"
 say "    Proto written, generated, revealed and removed, a Blueprint exported then declared, four test"
 say "    repositories installed (bare, with variables and an MCP token, with a Preview and a ceiling,"
@@ -544,24 +515,24 @@ say "    enclosure, the Nursery, a code-server and a Pulse, and never a value in
 note "It takes a while: every promise of Nebula is checked, with real Pulses of Claude."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml again, then verify.yml, now?"; then
-  if ! site_unchanged; then
+if confirm "Apply it again, then run verify.yml, now?"; then
+  if ! apply_unchanged; then
     :
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml again, with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge again, with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to continue"
 
 # ── The two test repositories ────────────────────────────────────────────
 stage "Two test repositories in $ORG"
-say "From the Mac, as dev on the server, the wizard creates two private repositories in $ORG:"
+say "From the workstation, as dev on the server, the wizard creates two private repositories in $ORG:"
 step "${BOLD}$FULL${RESET}: a compose file whose nginx serves one page, and a Blueprint that declares"
 say "    a Preview of it, a shell Pulsar ${BOLD}$PULSAR${RESET}, a variable ${BOLD}$GENERATED${RESET} to generate and a"
 say "    variable ${BOLD}$PROVIDED${RESET} to provide;"
@@ -658,7 +629,7 @@ fi
 if [[ ! "$SECRET" =~ ^[A-Za-z0-9]{32}$ ]]; then
   warn "The .env of $FULL does not hold a generated value of $GENERATED."; BROUGHT=failed
 fi
-# Never a value in Activity, nor in the journal of the server since the review: read on the Mac, never by a command
+# Never a value in Activity, nor in the journal of the server since the review: read on the workstation, never by a command
 # line of the server.
 for value in "$TYPED" ${SECRET:+"$SECRET"}; do
   if obs /activity | grep -qF -- "$value"; then
@@ -721,7 +692,7 @@ pause "Press Enter to continue"
 
 # ── Clean up, then results ───────────────────────────────────────────────
 stage "Clean up, then the results"
-say "From the Mac: $FULL and $BARE go, with their sessions, enclosures, containers, Preview, Pulsar,"
+say "From the workstation: $FULL and $BARE go, with their sessions, enclosures, containers, Preview, Pulsar,"
 say "volumes and what Nebula knows of their installations, then their repositories."
 CLEANED=held
 if clean_up; then

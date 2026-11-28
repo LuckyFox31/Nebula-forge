@@ -188,32 +188,26 @@ finish() {
 # next minutes runs by itself, and its report shows; while all the Pulsars are paused, a Pulse is
 # skipped. First Light is a local Proto: for the draft pull request, the wizard gives it a private
 # repository in the organization of the Protos, which it deletes at the end, and First Light is
-# local again. The wizard checks from the Mac what can be checked, through the API of the
+# local again. The wizard checks from the workstation what can be checked, through the API of the
 # Observatory, GitHub and WireGuard, and asks you for the rest. It ends with the verification
-# playbook and a second run of Ansible, which must change nothing. Run it from the Mac, connected to
+# playbook and a second application by sudo nebula update, which must change nothing. Run it from the workstation, connected to
 # the WireGuard VPN, after scripts/wizard-phone-observatory.sh. The Pulsars it asks for, their
 # reports, the repository and the remote it adds to First Light are removed at the end, even when
 # the wizard stops halfway.
 #
 #   scripts/wizard-phone-pulsars.sh
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
-ORG=$(inv nebula_github_org)
+DOMAIN=$(setting nebula_domain)
+ORG=$(organization)
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
@@ -221,8 +215,6 @@ PROTO=$(role_default first_light first_light_name)
 PROTO_DIR="$(role_default nebula_cli nebula_cli_protos_dir)/$PROTO"
 PULSES_DIR=$(role_default nebula_cli nebula_cli_pulses_dir)
 NOTIFY_UNIT=$(role_default monitoring monitoring_pulse_notify_unit)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The Pulsars of this run, on First Light.
 CLAUDE_PULSAR=phone-claude
@@ -257,14 +249,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -415,9 +405,7 @@ show_results() {
   fi
 }
 
-for tool in ssh curl python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
 
 TOTAL_STAGES=8
@@ -434,20 +422,20 @@ step "all the Pulsars paused: a Pulse run now is skipped, and noted;"
 step "then both Pulsars deleted, each action in Activity."
 say ""
 say "$PROTO is a local Proto: for the pull request, the wizard gives it a private repository,"
-say "${BOLD}$REPOSITORY${RESET}, and deletes it at the end. Then, from the Mac, the verification playbook"
-say "passes, and a second run of Ansible changes nothing."
+say "${BOLD}$REPOSITORY${RESET}, and deletes it at the end. Then, from the workstation, the verification playbook"
+say "passes, and a second application by sudo nebula update changes nothing."
 note "Turn on WireGuard on the phone: the Observatory answers only through it."
 note "The claude Pulsar runs a real claude -p, on sonnet: a few turns of your subscription."
 say ""
-say "First, the Observatory must run on the server, and let the Mac in:"
+say "First, the Observatory must run on the server, and let the workstation in:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if ! as_dev "test -d $PROTO_DIR/.git"; then
@@ -480,7 +468,7 @@ elif as_dev_gh "repo view $REPOSITORY --json name" >/dev/null 2>&1; then
   exit 1
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]], default=0)' || echo 0)
-printf '  %s✓%s The Observatory runs, the Mac is logged in, and %s is ready.\n' "$GREEN" "$RESET" "$PROTO"
+printf '  %s✓%s The Observatory runs, the workstation is logged in, and %s is ready.\n' "$GREEN" "$RESET" "$PROTO"
 pause "Press Enter to continue"
 STARTED=1
 
@@ -493,7 +481,7 @@ elif [[ -n "$ORIGIN" ]]; then
   say "$PROTO already has its repository on GitHub, ${BOLD}$REPOSITORY${RESET}: the wizard uses it, and keeps it."
   note "The draft pull request of the claude Pulsar goes there; the wizard leaves it for you to close."
 else
-  say "From the Mac, as dev on the server:"
+  say "From the workstation, as dev on the server:"
   step "create the private repository ${BOLD}$REPOSITORY${RESET}, in the organization of the Protos;"
   step "push the committed state of $PROTO to it, as origin: the Pulses clone it from there."
   note "Its work not committed stays in its folder, untouched. At the end, the repository is deleted,"
@@ -670,10 +658,10 @@ until_activity pulsar-delete "$SHELL_PULSAR" "delete it" || CLEANED=failed
 confirm "Does Activity, on the phone, show each action of this run?" || CLEANED=failed
 say ""
 if (( OWN_REPOSITORY )); then
-  say "From the Mac: the reports of both Pulsars go, then $REPOSITORY, with its draft pull request, and"
+  say "From the workstation: the reports of both Pulsars go, then $REPOSITORY, with its draft pull request, and"
   say "the remote origin of $PROTO: it is local again."
 else
-  say "From the Mac: the reports of both Pulsars go. The draft pull request stays on $REPOSITORY:"
+  say "From the workstation: the reports of both Pulsars go. The draft pull request stays on $REPOSITORY:"
   say "close it there, with its branch pulsar/$CLAUDE_PULSAR."
 fi
 if clean_up; then
@@ -684,34 +672,30 @@ fi
 result "The Pulsars deleted from the Observatory, in Activity, and what they left removed" "$CLEANED"
 pause "Press Enter to continue"
 
-# ── Ansible ──────────────────────────────────────────────────────────────
-stage "Verification, then a second run of Ansible"
-say "From the Mac, through WireGuard:"
-step "the main playbook applies this version of nebula-forge, then, run a second time, must change"
-say "    nothing: ${BOLD}changed=0${RESET};"
+# ── Verification ─────────────────────────────────────────────────────────
+stage "Verification, then a second application"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update applies this version of nebula-forge, then, run a second time, must change"
+say "    nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula, the Pulsars among them."
 note "It takes a few minutes."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml twice, then verify.yml, now?"; then
-  LOG=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml; then
-    warn "site.yml failed: read the message above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
-    warn "The second run of site.yml failed: read the message above."
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$LOG"; then
-    warn "The second run of site.yml changed something: read the changed tasks above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+if confirm "Apply it twice, then run verify.yml, now?"; then
+  if ! apply_once; then
+    :
+  elif ! apply_unchanged; then
+    :
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
-  rm -f "$LOG"
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml twice, the second with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge twice, the second with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to see the results"
 
 # ── Results ──────────────────────────────────────────────────────────────
