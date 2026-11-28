@@ -12,9 +12,10 @@
 # First Light, the example Proto, is created once, by the first run after Claude is logged in, and
 # never again (ADR 0001, exception).
 #
-# It expects SSH already on the WireGuard address (security role): the Forge moves it there itself, once it has seen a
-# connection through WireGuard, and never closes the public access otherwise. At the end, it deletes the initial user
-# of the hosting provider.
+# It expects SSH already on the WireGuard address (security role): the Forge moves it there itself (ssh_switch.py), once
+# it has seen a connection through WireGuard, and opens it again by itself when none comes after; this playbook never
+# closes the public access. The Forge deletes the initial user of the hosting provider at the end of the switch; the
+# end of this playbook only checks it again, and deletes it if it is still there and logged out.
 - name: Configure Nebula
   hosts: nebula
   become: true

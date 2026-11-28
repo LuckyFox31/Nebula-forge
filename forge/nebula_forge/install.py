@@ -28,7 +28,7 @@ one (config.py).
 import os
 import sys
 
-from . import config, devices, paths, preflight
+from . import config, devices, paths, preflight, ssh_switch
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -37,8 +37,10 @@ from .state import DONE, RUNNING, State
 STEPS = (
     preflight,  # the checks of the server, and the corrections it accepts (#246)
     devices,  # the Devices and WireGuard (#247)
-    # Cloudflare (#249), the switch of SSH to WireGuard (#248), the end of the installation and the Checkup (#250),
-    # then the Recovery Kit and the final screen (#253) come here, in this order.
+    # Cloudflare (#249) comes here.
+    ssh_switch,  # the switch of SSH to WireGuard, proven and reversible (#248)
+    # The end of the installation and the Checkup (#250), then the Recovery Kit and the final screen (#253) come here,
+    # in this order.
 )
 # For the tests alone: the name of the last step to run, as a release that holds no step after it would (sudo resets
 # the environment: the owner never sets it). Only the steps up to it run: none is ever skipped.
