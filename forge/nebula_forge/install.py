@@ -1,0 +1,202 @@
+"""sudo nebula install: the assistant in the terminal, step by step, taken up again where it stopped (ADR 0038).
+
+The assistant is an ordered list of steps, STEPS below, one module per step. A step is a module with:
+
+    NAME          its name in the resume state, never changed once released ("preflight")
+    TITLE         a few words, shown in its heading ("Checks of the server")
+    EXPLANATION   one sentence that says what it does on the server, shown before it runs
+    run(ctx)      does the step; raises ForgeError to stop the installation, with what to do
+    ENDS_INSTALLATION = True    on the last step alone: once it is done, Nebula is installed
+
+A step done is never run again. A step cut (the Forge killed, the server restarted) or failed runs again from its
+start, with the answers already given: a step asks through its Context, which keeps each answer the moment it is
+given, so nothing is asked twice. A step must therefore be safe to run again after a cut anywhere: it checks what is
+already done before doing it (Ansible does, for the roles).
+
+Where an answer goes:
+
+    ctx.ask / ctx.confirm / ctx.remember      a short fact of the step (no secret), in the resume state
+    ctx.ask_setting / ctx.save_settings       a setting of the installation, in the configuration of root
+    ctx.secret_setting                        a secret, asked without echo, kept in the configuration of root alone
+                                              (in the form the server holds it: transform, e.g. a digest)
+    ctx.ui.secret                             a secret used at once and never kept (the token of Cloudflare)
+
+The resume state never holds a secret: state.py refuses a Secret, and the configuration is the only file that keeps
+one (config.py).
+"""
+
+import sys
+
+from . import config, paths, preflight
+from .errors import ForgeError
+from .interact import Secret, Terminal
+from .state import DONE, RUNNING, State
+
+# The steps of the installation, in their order. Adding a step is a new module and one line here.
+STEPS = (
+    preflight,  # the checks of the server, and the corrections it accepts (#246)
+    # The Devices and WireGuard (#247), Cloudflare (#249), the switch of SSH to WireGuard (#248), the end of the
+    # installation and the Checkup (#250), then the Recovery Kit and the final screen (#253) come here, in this order.
+)
+# The entry of the resume state that says an installation started: once the server passed the blocking conditions,
+# it is no longer a fresh server, and the installation is taken up again instead of being refused.
+INSTALL = "install"
+INTERRUPTED_STATUS = 130
+
+
+class Context:
+    """What a step reaches: the terminal, the facts of the SSH session, its answers and the configuration."""
+
+    def __init__(self, ui, state, step, facts):
+        self.ui = ui
+        self.state = state
+        self.step = step
+        self.facts = facts
+        # Whether the step was started before and did not end well: cut, or failed.
+        self.resuming = state.status(step) is not None and state.status(step) != DONE
+
+    # The installation.
+
+    @property
+    def installation_started(self):
+        return self.state.status(INSTALL) is not None
+
+    def start_installation(self):
+        """Marks that the server passed the blocking conditions: from now on, it is an installation in progress."""
+        if not self.installation_started:
+            self.state.begin(INSTALL)
+
+    # The answers of the step, in the resume state.
+
+    def remembered(self, name, default=None):
+        return self.state.answers(self.step).get(name, default)
+
+    def remember(self, name, value):
+        if isinstance(value, Secret):
+            raise TypeError(f"{name} is a secret: it is never kept in the resume state, use secret_setting")
+        self.state.remember(self.step, name, value)
+        return value
+
+    def forget(self, name):
+        self.state.forget(self.step, name)
+
+    def ask(self, name, question, default=None, check=None):
+        answers = self.state.answers(self.step)
+        if name in answers:
+            return answers[name]
+        return self.remember(name, self.ui.ask(question, default=default, check=check))
+
+    def confirm(self, name, question, default=None):
+        answers = self.state.answers(self.step)
+        if name in answers:
+            return answers[name]
+        return self.remember(name, self.ui.confirm(question, default=default))
+
+    # The settings of the installation, in the configuration of root.
+
+    @property
+    def settings(self):
+        path = paths.config_file()
+        return dict(config.read(path).settings) if path.exists() else {}
+
+    def setting(self, name, default=None):
+        return self.settings.get(name, default)
+
+    def save_settings(self, **changes):
+        """Writes settings into the configuration at once (None removes one); a Secret is written as its value. Only
+        once the installation started: a configuration without an installation in progress is an installed server."""
+        if not self.installation_started:
+            raise ForgeError(f"the step {self.step} writes the configuration before the checks of the server passed")
+        settings = self.settings
+        for name, value in changes.items():
+            if value is None:
+                settings.pop(name, None)
+            else:
+                settings[name] = value.reveal() if isinstance(value, Secret) else value
+        config.write(settings)
+
+    def ask_setting(self, name, question, default=None, check=None):
+        settings = self.settings
+        if name in settings:
+            return settings[name]
+        value = self.ui.ask(question, default=default, check=check)
+        self.save_settings(**{name: value})
+        return value
+
+    def secret_setting(self, name, question, check=None, transform=None):
+        """A secret setting: asked without echo when the configuration lacks it, then kept there alone, as
+        transform(value) when given (the digest of a password)."""
+        settings = self.settings
+        if name in settings:
+            return settings[name]
+        value = self.ui.secret(question, check=check).reveal()
+        if transform is not None:
+            value = transform(value)
+        self.save_settings(**{name: value})
+        return value
+
+
+def check_steps(steps):
+    """Refuses a list of steps that the assistant cannot take up again or explain."""
+    names = [step.NAME for step in steps]
+    if len(set(names)) != len(names):
+        raise ValueError(f"two steps have the same name: {names}")
+    for step in steps:
+        if step.NAME == INSTALL:
+            raise ValueError(f"{INSTALL} is the entry of the whole installation, not a step")
+        sentence = step.EXPLANATION
+        if not sentence.endswith(".") or "\n" in sentence or ". " in sentence[:-1]:
+            raise ValueError(f"the step {step.NAME} must be explained in one sentence: {sentence!r}")
+        if not callable(getattr(step, "run", None)) or not step.TITLE:
+            raise ValueError(f"the step {step.NAME} needs a TITLE and run(ctx)")
+
+
+def installed(state):
+    """Whether Nebula is installed already: the assistant went to its end, or a configuration exists without an
+    installation in progress."""
+    if state.status(INSTALL) == DONE:
+        return True
+    return state.status(INSTALL) is None and paths.config_file().exists()
+
+
+def run(ui, facts, steps=STEPS):
+    check_steps(steps)
+    state = State()
+    with state.lock():
+        if installed(state):
+            raise ForgeError(
+                "Nebula is already installed on this server: sudo nebula update applies a new version, sudo nebula "
+                "configure changes a setting"
+            )
+        if state.status(INSTALL) == RUNNING:
+            ui.say("An installation of Nebula is in progress on this server: it goes on where it stopped, with the "
+                   "answers already given.")
+        for number, step in enumerate(steps, 1):
+            ui.heading(number, len(steps), step.TITLE, step.EXPLANATION)
+            if state.status(step.NAME) == DONE:
+                ui.say("Done already.")
+                continue
+            context = Context(ui, state, step.NAME, facts)
+            with state.step(step.NAME):
+                step.run(context)
+        if not getattr(steps[-1], "ENDS_INSTALLATION", False):
+            raise ForgeError(
+                "the rest of the installation is not part of this release of the Forge yet: what was done is kept, "
+                "and sudo nebula install takes it up again with a later release"
+            )
+        state.done(INSTALL)
+
+
+def main(facts, ui=None):
+    """Runs the assistant; returns its exit code. The errors are said on the standard error."""
+    ui = ui or Terminal()
+    try:
+        run(ui, facts)
+    except ForgeError as error:
+        print(f"nebula: error: {error}", file=sys.stderr, flush=True)
+        return error.status
+    except KeyboardInterrupt:
+        print("\nnebula: interrupted: run sudo nebula install again, it goes on where it stopped, with the answers "
+              "already given", file=sys.stderr, flush=True)
+        return INTERRUPTED_STATUS
+    return 0

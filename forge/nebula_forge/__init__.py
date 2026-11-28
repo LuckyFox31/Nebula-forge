@@ -11,6 +11,11 @@ One module per domain, so that each part of the Forge changes on its own:
     state       the resume state, step by step, and the lock against a second Forge
     apply       Ansible, pinned in an isolated environment, applying the roles in a local connection
     update      a release of Nebula unpacked and applied
+    install     sudo nebula install: the assistant, its ordered steps (STEPS) and what a step reaches (Context)
+    interact    what the assistant says and asks: questions, confirmations, secrets without echo, clear screen
+    session     the session of the installation, a service of root that survives the cut of SSH
+    system      the programs of the system the steps run
+    preflight   the first step: the blocking conditions, and the corrections accepted by the owner
     release     the bootstrap pasted in SSH (nebula-bootstrap.py): on its own, it imports nothing of the package
 
 Only the Python standard library is used.

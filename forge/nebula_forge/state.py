@@ -5,9 +5,14 @@ records its status, its dates and short details (a release, a count of changes),
 The lock next to it keeps a second Forge from running at the same time; the system releases it when the Forge dies,
 so an interruption never leaves it taken.
 
-    {"forge_state": 1, "steps": {"<step>": {"status": "running|done|failed", "started_at": ..., "finished_at": ...}}}
+    {"forge_state": 1, "steps": {"<step>": {"status": "running|done|failed", "started_at": ..., "finished_at": ...,
+                                            "answers": {"<name>": ...}}}}
 
 A step still "running" when a Forge starts was interrupted: killed, or cut with its SSH session.
+
+The answers of a step are what the owner already said to the assistant (nebula install), kept through the changes of
+its status so that a step taken up again never asks twice. They are short facts too: a secret is never an answer here,
+it goes into the configuration of root (install.Context.save_settings), or is asked again.
 """
 
 import contextlib
@@ -60,11 +65,20 @@ class State:
     def get(self, step):
         return dict(self.steps.get(step, {}))
 
-    def _set(self, step, status, details):
+    @staticmethod
+    def _check(step, details, what="detail"):
         for name, value in details.items():
             if not isinstance(value, DETAIL_TYPES):
-                raise TypeError(f"detail {name} of the step {step} must be a short fact, not {type(value).__name__}")
+                raise TypeError(f"{what} {name} of the step {step} must be a short fact, not {type(value).__name__}")
+
+    def _set(self, step, status, details):
+        self._check(step, details)
+        if "answers" in details:
+            raise TypeError(f"answers is not a detail of the step {step}: remember() keeps them")
         entry = {"status": status, **details}
+        answers = self.steps.get(step, {}).get("answers")
+        if answers:
+            entry["answers"] = answers
         if status == RUNNING:
             entry["started_at"] = _now()
         else:
@@ -72,6 +86,25 @@ class State:
             entry["finished_at"] = _now()
         self.steps[step] = entry
         self._save()
+
+    def answers(self, step):
+        """What the owner already answered in this step."""
+        return dict(self.steps.get(step, {}).get("answers", {}))
+
+    def remember(self, step, name, value):
+        """Keeps an answer of the step, at once: a short fact, never a secret (install.Secret is refused)."""
+        self._check(step, {name: value}, "answer")
+        entry = self.steps.setdefault(step, {})
+        entry.setdefault("answers", {})[name] = value
+        self._save()
+
+    def forget(self, step, name):
+        entry = self.steps.get(step, {})
+        if name in entry.get("answers", {}):
+            del entry["answers"][name]
+            if not entry["answers"]:
+                del entry["answers"]
+            self._save()
 
     def begin(self, step, **details):
         self._set(step, RUNNING, details)

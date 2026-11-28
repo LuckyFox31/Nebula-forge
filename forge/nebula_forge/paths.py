@@ -8,6 +8,9 @@ as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a serve
     /opt/nebula-forge                  NEBULA_FORGE_DIR      release/ (the installed release, or NEBULA_FORGE_RELEASE_DIR),
                                                              venv/ (Ansible and its collections)
     /usr/bin/python3                   NEBULA_FORGE_PYTHON   the Python of the system, which builds the environment of Ansible
+    /run/nebula-forge                  NEBULA_FORGE_RUN_DIR  the socket of the session of nebula install, root 0700
+    /etc/ssh/sshd_config.d             NEBULA_FORGE_SSHD_CONFIG_DIR   where the corrections of SSH are written
+    /etc/os-release                    NEBULA_FORGE_OS_RELEASE        the system of the server
 """
 
 import os
@@ -17,6 +20,9 @@ CONFIG_FILE = "/etc/nebula/forge/config.json"
 STATE_FILE = "/var/lib/nebula-forge/state.json"
 FORGE_DIR = "/opt/nebula-forge"
 SYSTEM_PYTHON = "/usr/bin/python3"
+RUN_DIR = "/run/nebula-forge"
+SSHD_CONFIG_DIR = "/etc/ssh/sshd_config.d"
+OS_RELEASE = "/etc/os-release"
 
 
 def _path(variable, default):
@@ -47,6 +53,23 @@ def venv_dir():
 
 def system_python():
     return os.environ.get("NEBULA_FORGE_PYTHON") or SYSTEM_PYTHON
+
+
+def run_dir():
+    return _path("NEBULA_FORGE_RUN_DIR", RUN_DIR)
+
+
+def sshd_config_dir():
+    return _path("NEBULA_FORGE_SSHD_CONFIG_DIR", SSHD_CONFIG_DIR)
+
+
+def os_release_file():
+    return _path("NEBULA_FORGE_OS_RELEASE", OS_RELEASE)
+
+
+def forge_entry():
+    """The entry point of this Forge, forge/bin/nebula-forge, which the session of nebula install runs again."""
+    return pathlib.Path(__file__).resolve().parent.parent / "bin/nebula-forge"
 
 
 def root_uid():
