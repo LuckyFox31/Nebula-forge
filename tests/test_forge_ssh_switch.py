@@ -66,13 +66,15 @@ class SwitchTest(ForgeTest):
         self.ready_for_the_switch()
 
     def ready_for_the_switch(self):
-        """The server after the steps preflight and devices: the installation in progress, a Device, no key of ops."""
+        """The server after the steps preflight, devices and cloudflare: the installation in progress, a Device, no key
+        of ops."""
         self.write_config(nebula_initial_user=None, nebula_devices=[DEVICE])
         with self.forge_environment():
             state = State()
             state.begin("install")
             state.done("preflight")
             state.done("devices")
+            state.done("cloudflare")
 
     def install(self, answers="y\n", **env):
         result = self.forge("install", input=answers, **env)
