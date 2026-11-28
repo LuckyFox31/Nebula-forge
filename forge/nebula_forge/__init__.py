@@ -16,6 +16,7 @@ One module per domain, so that each part of the Forge changes on its own:
     session     the session of the installation, a service of root that survives the cut of SSH
     system      the programs of the system the steps run
     preflight   the first step: the blocking conditions, and the corrections accepted by the owner
+    doctor      the Checkup: reads the server, changes nothing, says check by check whether it is safe
     release     the bootstrap pasted in SSH (nebula-bootstrap.py): on its own, it imports nothing of the package
 
 Only the Python standard library is used.
