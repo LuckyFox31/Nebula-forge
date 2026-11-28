@@ -9,8 +9,8 @@
       - nebula_github_app_private_key is defined
       - nebula_github_app_private_key is search('-----BEGIN (RSA )?PRIVATE KEY-----')
     fail_msg: >-
-      nebula_github_org, nebula_github_app_id and vault_github_app_private_key must be set:
-      scripts/wizard-github.sh creates the GitHub App and sets them.
+      nebula_github_org, nebula_github_app_id and nebula_github_app_private_key must be set in the configuration of
+      the installation.
     quiet: true
 
 - name: Check that the repositories of Nebula itself are set

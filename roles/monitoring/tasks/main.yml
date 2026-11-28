@@ -1,13 +1,13 @@
 ---
 # ntfy topics are 1 to 64 letters, digits, - or _: a long random one cannot be guessed.
-- name: Check that the ntfy topic is in the Vault
+- name: Check that the ntfy topic is set
   ansible.builtin.assert:
     that:
       - nebula_ntfy_topic is defined
       - nebula_ntfy_topic is match('^[A-Za-z0-9_-]{32,64}$')
     fail_msg: >-
-      vault_ntfy_topic must be set in the Vault: 32 to 64 random letters, digits, - or _.
-      scripts/wizard-monitoring.sh walks you through it.
+      nebula_ntfy_topic must be set in the configuration of the installation: 32 to 64 random letters, digits,
+      - or _.
     quiet: true
 
 - name: Install nebula-monitor
