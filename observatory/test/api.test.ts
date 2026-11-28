@@ -235,6 +235,18 @@ describe("logout", () => {
     expect((await request("/api/logout-all", { method: "POST", cookie: mac.cookie })).status).toBe(403);
     expect((await request("/api/session", { cookie: phone.cookie })).status).toBe(200);
   });
+
+  it("a new password, at the next start, ends the sessions opened with the old one", async () => {
+    // The first start notes the password and keeps the sessions; a start with the same password changes nothing.
+    expect(store.endSessionsOfAnotherPassword(vector.digest)).toBe(false);
+    const phone = await signIn();
+    expect(store.endSessionsOfAnotherPassword(vector.digest)).toBe(false);
+    expect((await request("/api/session", { cookie: phone.cookie })).status).toBe(200);
+    // sudo nebula configure password observatory wrote another digest, then the Observatory started again.
+    expect(store.endSessionsOfAnotherPassword("scrypt$32768$8$1$another$digest")).toBe(true);
+    expect((await request("/api/session", { cookie: phone.cookie })).status).toBe(401);
+    expect(store.endSessionsOfAnotherPassword("scrypt$32768$8$1$another$digest")).toBe(false);
+  });
 });
 
 describe("API", () => {

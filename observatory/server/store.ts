@@ -18,6 +18,12 @@ export interface Store {
   hasSession(id: string, now: number): boolean;
   deleteSession(id: string): void;
   deleteAllSessions(): void;
+  /**
+   * Ends every session when the password is not the one of the previous start (sudo nebula configure password
+   * observatory): a Device logged in with the old password logs in again. The first start keeps them, having nothing
+   * to compare with. Returns whether sessions were ended.
+   */
+  endSessionsOfAnotherPassword(passwordDigest: string): boolean;
   /** Counts a login attempt from an address as failed, until clearFailures(): attempts made at the same time count too. */
   recordFailure(address: string, now: number): void;
   /** The failed attempts of an address since a time, oldest first. */
@@ -96,6 +102,7 @@ export function openStore(path: string): Store {
       expires_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS config_changes (scope TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS password (id INTEGER PRIMARY KEY CHECK (id = 1), digest TEXT NOT NULL);
   `);
 
   const insertSession = db.prepare("INSERT INTO sessions (id, csrf_token, created_at, expires_at) VALUES (?, ?, ?, ?)");
@@ -119,6 +126,11 @@ export function openStore(path: string): Store {
   const deleteStarts = db.prepare("DELETE FROM github_starts WHERE session_id = ?");
   const deleteAllStarts = db.prepare("DELETE FROM github_starts");
   const selectChanges = db.prepare("SELECT scope, at FROM config_changes");
+  // The SHA-256 of the digest of the password the sessions were opened with, never the digest itself.
+  const selectPassword = db.prepare("SELECT digest FROM password WHERE id = 1");
+  const upsertPassword = db.prepare(
+    "INSERT INTO password (id, digest) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET digest = excluded.digest",
+  );
 
   return {
     createSession(now) {
@@ -145,6 +157,17 @@ export function openStore(path: string): Store {
     deleteAllSessions() {
       deleteAll.run();
       deleteAllStarts.run();
+    },
+    endSessionsOfAnotherPassword(passwordDigest) {
+      const current = digest(passwordDigest);
+      const row = selectPassword.get() as { digest: string } | undefined;
+      if (row?.digest === current) return false;
+      if (row) {
+        deleteAll.run();
+        deleteAllStarts.run();
+      }
+      upsertPassword.run(current);
+      return row !== undefined;
     },
     recordFailure(address, now) {
       insertFailure.run(address, now);

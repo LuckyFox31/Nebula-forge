@@ -47,6 +47,10 @@ function required(name: string): string {
 const config = JSON.parse(readFileSync(required("NEBULA_OBSERVATORY_CONFIG"), "utf8")) as Config;
 const stateDirectory = required("STATE_DIRECTORY");
 const store = openStore(join(stateDirectory, "observatory.db"));
+// A new password (sudo nebula configure password observatory) ends the sessions opened with the old one.
+if (store.endSessionsOfAnotherPassword(config.passwordDigest)) {
+  console.log("The password changed: every Device logs in again.");
+}
 // The metrics have a database of their own: purged after 7 days, never backed up.
 const metricsStore = openMetricsStore(join(stateDirectory, "metrics.db"));
 // Activity too: purged after 90 days, never backed up.

@@ -1,7 +1,9 @@
 ---
 # A daily backup encrypted by restic, to a bucket of an S3-compatible object storage. The password
-# of the repository and the keys of the bucket come from the Vault and live on the server, readable
+# of the repository and the keys of the bucket come from the configuration of the server, readable
 # by root alone (ADR 0014). Restoring: docs/backup-and-restore.md.
+# Skipped at the installation, they are added later by sudo nebula configure backups: until then, nothing runs.
+backup_enabled: "{{ nebula_backup_repository is defined }}"
 backup_repository: "{{ nebula_backup_repository }}"
 # Region of the storage, which signs the requests: gra for s3:https://s3.gra.io.cloud.ovh.net/...
 # Left empty, restic signs for us-east-1, which most storages but AWS refuse.

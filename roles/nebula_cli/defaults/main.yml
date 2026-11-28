@@ -25,6 +25,14 @@ nebula_cli_protos_dir: /home/dev/protos
 # and makes the token of the repository of a Proto its enclosure asks the warden for.
 nebula_cli_github_app_key: /etc/nebula/github-app.pem
 nebula_cli_github_api: https://api.github.com
+# The organization of the Protos is no longer asked at the installation: it is connected afterwards, from the
+# Observatory (ADR 0038). Until then, the settings of the CLI name none, and the Protos are local.
+nebula_cli_github_org: "{{ nebula_github_org | default('') }}"
+nebula_cli_github_app_id: "{{ nebula_github_app_id | default('') }}"
+# Never installed as a Proto nor given a token (ADR 0035): the repository of Nebula itself, and the configuration
+# repository of an installation made from the Mac, when the configuration names them.
+nebula_cli_forge_repository: "{{ nebula_forge_repository | default('LuckyFox31/Nebula-forge') }}"
+nebula_cli_config_repository: "{{ nebula_config_repository | default('') }}"
 
 # nebula proto expose puts a Preview on <subdomain>.<domain>, on the network of its Proto, to which it
 # connects the container of Traefik (traefik_container of the traefik role); never on the proxy network

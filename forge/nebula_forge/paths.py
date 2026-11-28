@@ -14,6 +14,8 @@ as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a serve
     /etc/nebula/version                NEBULA_VERSION_FILE   the version applied, written by the roles (nebula_cli)
     /etc/nebula/forge-status.json      NEBULA_FORGE_STATUS   what the Observatory may know of the base, root 0644
     /etc/systemd/system                NEBULA_FORGE_SYSTEMD_DIR       the units of the reopening of SSH (ssh_switch.py)
+    /                                  NEBULA_FORGE_SYSTEM_ROOT       put in front of the other paths of the system the
+                                                                      Forge reads (doctor.py, finish.py)
 """
 
 import os
@@ -100,3 +102,8 @@ def root_uid():
 
 def running_as_root():
     return os.geteuid() == root_uid()
+
+
+def system_path(path):
+    """A path of the system the Forge reads, behind NEBULA_FORGE_SYSTEM_ROOT in the tests (as the Checkup does)."""
+    return pathlib.Path(os.environ.get("NEBULA_FORGE_SYSTEM_ROOT", "") + str(path))

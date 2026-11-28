@@ -6,9 +6,9 @@
       - nebula_ntfy_topic is defined
       - nebula_ntfy_topic is match('^[A-Za-z0-9_-]{32,64}$')
     fail_msg: >-
-      nebula_ntfy_topic must be set in the configuration of the installation: 32 to 64 random letters, digits,
-      - or _.
+      nebula_ntfy_topic must be 32 to 64 random letters, digits, - or _: sudo nebula configure alerts sets it.
     quiet: true
+  when: monitoring_enabled | bool
 
 - name: Install nebula-monitor
   ansible.builtin.copy:
@@ -26,7 +26,8 @@
     group: root
     mode: "0755"
 
-# It holds the topic: never shown, not even with --diff.
+# It holds the topic: never shown, not even with --diff. Without alerts, its address is empty: nebula-monitor then sends
+# nothing, and says so.
 - name: Configure nebula-monitor
   ansible.builtin.template:
     src: monitoring.conf.j2
@@ -129,4 +130,16 @@
   loop: "{{ monitoring_timers }}"
   loop_control:
     label: "{{ item.unit }}"
-  when: monitoring_units_installed
+  when: monitoring_units_installed and monitoring_enabled | bool
+
+# Without alerts, the disk and the health ping would only say that nothing is sent.
+- name: Keep the timers stopped while the alerts are not set up
+  ansible.builtin.systemd_service:
+    name: "{{ item.unit }}.timer"
+    enabled: false
+    state: stopped
+    daemon_reload: true
+  loop: "{{ monitoring_timers }}"
+  loop_control:
+    label: "{{ item.unit }}"
+  when: monitoring_units_installed and not monitoring_enabled | bool

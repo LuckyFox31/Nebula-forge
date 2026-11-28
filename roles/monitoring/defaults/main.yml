@@ -1,8 +1,12 @@
 ---
-# Alerts reach the phone of the maintainer through ntfy, on a long random topic kept in the Vault
+# Alerts reach the phone of the owner through ntfy, on a long random topic kept in the configuration of the server
 # (ADR 0013): whoever knows the topic reads the alerts, and can send some.
 monitoring_ntfy_server: https://ntfy.sh
 monitoring_ntfy_topic: "{{ nebula_ntfy_topic }}"
+# The alerts may be skipped at the installation, then added by sudo nebula configure alerts: until then, the units the
+# other roles name (the failure of a unit, the end of a Pulse, the sync of the Guests) are there all the same, and send
+# nothing; the timers of the disk and of the health ping are stopped.
+monitoring_enabled: "{{ nebula_ntfy_topic is defined }}"
 
 # nebula-monitor runs as root from two timers. Its settings hold the topic: root alone reads them.
 monitoring_binary: /usr/local/sbin/nebula-monitor

@@ -20,7 +20,7 @@ configuration written is never left unapplied (a Device removed whose access wou
 leaves nothing to apply.
 """
 
-from . import apply, cloudflare, config, devices, install, paths, preflight
+from . import alerts, apply, backups, cloudflare, config, devices, install, logins, paths, preflight
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, State
@@ -29,6 +29,9 @@ from .state import DONE, State
 DOMAINS = (
     devices,  # the Devices and WireGuard (#247)
     cloudflare,  # the tunnel, the DNS and Access again, with a new administrator token (#249)
+    backups,  # the backups, added or replaced (#250)
+    alerts,  # the alerts on the phone, added or given a new topic (#250)
+    logins,  # the password of the Observatory or of code-server (#250)
 )
 STEP_PREFIX = "configure-"
 

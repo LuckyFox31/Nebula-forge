@@ -1,28 +1,28 @@
 ---
-- name: Check that the organization of the Protos and its GitHub App are set
+# The organization of the Protos is optional: it is connected from the Observatory after the installation (ADR 0038).
+# When the configuration names it, its GitHub App must come with it.
+- name: Check that the organization of the Protos, when set, comes with its GitHub App
   ansible.builtin.assert:
     that:
-      - nebula_github_org is defined
       - nebula_github_org | length > 0
       - nebula_github_app_id is defined
       - nebula_github_app_id | string is match('^[0-9]+$')
       - nebula_github_app_private_key is defined
       - nebula_github_app_private_key is search('-----BEGIN (RSA )?PRIVATE KEY-----')
     fail_msg: >-
-      nebula_github_org, nebula_github_app_id and nebula_github_app_private_key must be set in the configuration of
+      nebula_github_org, nebula_github_app_id and nebula_github_app_private_key go together in the configuration of
       the installation.
     quiet: true
+  when: nebula_github_org is defined
 
-- name: Check that the repositories of Nebula itself are set
+- name: Check the repositories of Nebula itself
   ansible.builtin.assert:
     that:
-      - nebula_forge_repository is defined
-      - nebula_config_repository is defined
-      - nebula_forge_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
-      - nebula_config_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
+      - nebula_cli_forge_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
+      - nebula_cli_config_repository is match('^([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?$')
     fail_msg: >-
-      nebula_forge_repository and nebula_config_repository must be set, each as account/repository on GitHub, or empty
-      when it is not there: Nebula refuses to install them as Protos and to give a token of them (ADR 0035).
+      nebula_forge_repository and nebula_config_repository are each account/repository on GitHub, or empty:
+      Nebula refuses to install them as Protos and to give a token of them (ADR 0035).
     quiet: true
 
 - name: Install the nebula CLI
@@ -94,6 +94,7 @@
     group: "{{ nebula_cli_user }}"
     mode: "0640"
   no_log: true
+  when: nebula_github_app_private_key is defined
 
 # Claude reads it at the start of every session of the Nursery: it learns there how to create a Proto. Owned by
 # root, mounted read only in the work folder of the Nursery, in its enclosure (ADR 0029): the Nursery reads it, but

@@ -29,7 +29,7 @@
   ansible.builtin.debug:
     msg: >-
       First Light, the example Proto, is created once Claude is logged in on the server:
-      scripts/wizard-claude.sh walks you through it, then creates it.
+      sudo nebula install logs Claude in, then creates it.
   when: not first_light_claude_ready
 
 # Each step runs a command on the server: --check cannot show more than this.

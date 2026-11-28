@@ -28,7 +28,7 @@ one (config.py).
 import os
 import sys
 
-from . import cloudflare, config, devices, paths, preflight, ssh_switch
+from . import checkup, cloudflare, config, devices, finish, paths, preflight, ssh_switch
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -39,8 +39,8 @@ STEPS = (
     devices,  # the Devices and WireGuard (#247)
     cloudflare,  # the tunnel, the DNS and Access, with an administrator token never kept (#249)
     ssh_switch,  # the switch of SSH to WireGuard, proven and reversible (#248)
-    # The end of the installation and the Checkup (#250), then the Recovery Kit and the final screen (#253) come here,
-    # in this order.
+    finish,  # the passwords, the backups and the alerts, the whole base, Claude, the Nursery and First Light (#250)
+    checkup,  # the Checkup, which ends the installation until the Recovery Kit and the final screen (#253) come here
 )
 # For the tests alone: the name of the last step to run, as a release that holds no step after it would (sudo resets
 # the environment: the owner never sets it). Only the steps up to it run: none is ever skipped.
