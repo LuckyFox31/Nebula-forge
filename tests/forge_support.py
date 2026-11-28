@@ -323,6 +323,205 @@ FAKES = {
     "ip": FAKE_IP,
 }
 
+class FakeCloudflare:
+    """The API of Cloudflare that the Forge calls (cloudflare.py), served on 127.0.0.1 for the length of a test, its
+    resources in memory. Each token has its permissions: tunnel, access_apps, access_org, access_audit, dns; an unknown
+    or revoked token is answered 401, a missing permission 403, as Cloudflare does. Every request is noted
+    (self.requests: method, path, query, body, token).
+
+        cloudflare = FakeCloudflare(self)           # stopped at the end of the test
+        cloudflare.add_token(ADMIN, ADMIN_PERMISSIONS)
+        self.env["NEBULA_FORGE_CLOUDFLARE_API"] = cloudflare.url
+    """
+
+    ACCOUNT = "0123456789abcdef0123456789abcdef"
+    ZONE = "fedcba9876543210fedcba9876543210"
+    ROUTES = (
+        ("zones", r"/zones", "dns"),
+        ("records", r"/zones/(?P<zone>\w+)/dns_records(?:/(?P<id>[\w-]+))?", "dns"),
+        ("organization", r"/accounts/(?P<account>\w+)/access/organizations", "access_org"),
+        ("identity_providers", r"/accounts/(?P<account>\w+)/access/identity_providers(?:/(?P<id>[\w-]+))?",
+         "access_org"),
+        ("policies", r"/accounts/(?P<account>\w+)/access/policies(?:/(?P<id>[\w-]+))?", "access_apps"),
+        ("apps", r"/accounts/(?P<account>\w+)/access/apps(?:/(?P<id>[\w-]+))?", "access_apps"),
+        ("users", r"/accounts/(?P<account>\w+)/access/users", "access_audit"),
+        ("tunnels", r"/accounts/(?P<account>\w+)/cfd_tunnel", "tunnel"),
+        ("tunnel_configuration", r"/accounts/(?P<account>\w+)/cfd_tunnel/(?P<id>[\w-]+)/configurations", "tunnel"),
+        ("verify", r"/user/tokens/verify", None),
+        ("account_verify", r"/accounts/(?P<account>\w+)/tokens/verify", None),
+    )
+
+    def __init__(self, test, domain="example.test"):
+        import http.server
+        import re
+        import threading
+
+        self.domain = domain
+        self.tokens = {}
+        self.revoked = set()
+        self.revoked_at_verify = set()
+        self.zones = [{"id": self.ZONE, "name": domain, "status": "active", "account": {"id": self.ACCOUNT}}]
+        # Zero Trust set up, with the fields the API computes and an inactivity rule of service tokens that is off.
+        self.organization = {
+            "name": "team", "auth_domain": "team.cloudflareaccess.com", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z", "is_ui_read_only": False, "has_migrated_private_apps": False,
+            "service_token_inactivity": {"enabled": False, "duration": None},
+        }
+        self.collections = {"identity_providers": [], "policies": [], "apps": [], "tunnels": [], "records": []}
+        self.configurations = {}
+        self.secrets = {}
+        self.requests = []
+        self.routes = [(name, re.compile(rf"^/client/v4{pattern}$"), permission) for name, pattern, permission
+                       in self.ROUTES]
+        self.counter = 0
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *arguments):
+                pass
+
+            def answer(self):
+                fake.handle(self)
+
+            do_GET = do_POST = do_PUT = do_DELETE = answer
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        test.addCleanup(self.server.server_close)
+        test.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/client/v4"
+
+    def add_token(self, token, permissions):
+        self.tokens[token] = set(permissions)
+
+    def writes(self):
+        return [(request["method"], request["path"]) for request in self.requests if request["method"] != "GET"]
+
+    def items(self, collection, **match):
+        return [item for item in self.collections[collection] if all(item.get(k) == v for k, v in match.items())]
+
+    def new_id(self, uuid=True):
+        self.counter += 1
+        return f"00000000-0000-4000-8000-{self.counter:012d}" if uuid else f"{self.counter:032x}"
+
+    def handle(self, handler):
+        import urllib.parse
+
+        url = urllib.parse.urlsplit(handler.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        length = int(handler.headers.get("Content-Length") or 0)
+        body = json.loads(handler.rfile.read(length)) if length else None
+        authorization = handler.headers.get("Authorization", "")
+        token = authorization[len("Bearer "):] if authorization.startswith("Bearer ") else None
+        self.requests.append({"method": handler.command, "path": url.path, "query": query, "body": body,
+                              "token": token})
+        status, document = self.route(handler.command, url.path, query, body, token)
+        data = json.dumps(document).encode()
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        handler.wfile.write(data)
+
+    @staticmethod
+    def error(status, code, message):
+        return status, {"success": False, "errors": [{"code": code, "message": message}], "result": None}
+
+    @staticmethod
+    def ok(result, listing=False):
+        document = {"success": True, "errors": [], "result": result}
+        if listing:
+            document["result_info"] = {"page": 1, "per_page": 1000, "count": len(result), "total_pages": 1}
+        return 200, document
+
+    def route(self, method, path, query, body, token):
+        for name, pattern, permission in self.routes:
+            match = pattern.match(path)
+            if match:
+                break
+        else:
+            return self.error(404, 7003, "No route for that URI")
+        # The owner revoked these tokens by the time the Forge checks them.
+        if name in ("verify", "account_verify") and token in self.revoked_at_verify:
+            self.revoked.add(token)
+        if token not in self.tokens or token in self.revoked:
+            return self.error(401, 1000, "Invalid API Token")
+        if name in ("verify", "account_verify"):
+            return self.ok({"id": "token-id", "status": "active"})
+        if permission not in self.tokens[token]:
+            return self.error(403, 10000, "Authentication error")
+        arguments = {key: value for key, value in match.groupdict().items() if value is not None}
+        if arguments.get("account", self.ACCOUNT) != self.ACCOUNT or arguments.get("zone", self.ZONE) != self.ZONE:
+            return self.error(403, 10000, "Authentication error")
+        return getattr(self, f"on_{name}")(method, query, body, arguments.get("id"))
+
+    def on_zones(self, method, query, body, _):
+        return self.ok([zone for zone in self.zones if zone["name"] == query.get("name")], listing=True)
+
+    def on_organization(self, method, query, body, _):
+        if self.organization is None:
+            return self.error(404, 12130, "access.api.error.not_found: organization not found")
+        if method == "PUT":
+            refused = [key for key in ("created_at", "updated_at", "is_ui_read_only", "has_migrated_private_apps")
+                       if key in body]
+            inactivity = body.get("service_token_inactivity")
+            if refused or (inactivity is not None and inactivity.get("duration") is None):
+                return self.error(400, 12000, f"invalid fields {refused or ['service_token_inactivity']}")
+            self.organization = {**self.organization, **body}
+        return self.ok(self.organization)
+
+    def collection(self, name, method, body, item_id, match=None):
+        items = self.collections[name]
+        if method == "GET":
+            return self.ok([item for item in items if all(item.get(k) == v for k, v in (match or {}).items())],
+                           listing=True)
+        if method == "POST":
+            item = {**copy_json(body), "id": self.new_id(), "created_at": "2026-11-28T00:00:00Z"}
+            items.append(item)
+            return self.ok(item)
+        if method == "PUT":
+            for index, item in enumerate(items):
+                if item["id"] == item_id:
+                    items[index] = {**copy_json(body), "id": item_id, "created_at": item["created_at"]}
+                    return self.ok(items[index])
+            return self.error(404, 7003, "not found")
+        return self.error(405, 10000, "method not allowed")
+
+    def on_identity_providers(self, method, query, body, item_id):
+        return self.collection("identity_providers", method, body, item_id)
+
+    def on_policies(self, method, query, body, item_id):
+        return self.collection("policies", method, body, item_id)
+
+    def on_apps(self, method, query, body, item_id):
+        return self.collection("apps", method, body, item_id)
+
+    def on_users(self, method, query, body, _):
+        return self.ok([], listing=True)
+
+    def on_records(self, method, query, body, item_id):
+        return self.collection("records", method, body, item_id, {"name": query["name"]} if "name" in query else None)
+
+    def on_tunnels(self, method, query, body, _):
+        if method == "POST":
+            tunnel = {"id": self.new_id(), "name": body["name"], "config_src": body["config_src"],
+                      "status": "inactive", "created_at": "2026-11-28T00:00:00Z"}
+            self.secrets[tunnel["id"]] = body["tunnel_secret"]
+            self.collections["tunnels"].append(tunnel)
+            return self.ok(tunnel)
+        return self.ok([tunnel for tunnel in self.collections["tunnels"] if tunnel["name"] == query.get("name")],
+                       listing=True)
+
+    def on_tunnel_configuration(self, method, query, body, tunnel_id):
+        if method == "PUT":
+            self.configurations[tunnel_id] = copy_json(body["config"])
+        return self.ok({"tunnel_id": tunnel_id, "config": self.configurations.get(tunnel_id), "version": 1})
+
+
+def copy_json(value):
+    return json.loads(json.dumps(value))
+
+
 UBUNTU = 'PRETTY_NAME="Ubuntu 26.04 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n'
 OWNER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITheKeyOfTheOwnerOfTheTest owner@laptop"
 

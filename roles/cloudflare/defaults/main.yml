@@ -1,6 +1,8 @@
 ---
-# Every task of this role runs on the Mac: the administrator token never reaches the server
-# (ADR 0004, ADR 0009).
+# The Forge sets Cloudflare from the server, by the API, with an administrator token held in its
+# memory alone (forge/nebula_forge/cloudflare.py, ADR 0038). These defaults repeat its names for the
+# role observatory and playbooks/verify.yml (tests/test_forge_cloudflare.py checks they agree); the
+# tasks of this role still serve playbooks/cloudflare.yml, run from the Mac, until it is removed (#255).
 cloudflare_api: https://api.cloudflare.com/client/v4
 cloudflare_headers:
   Authorization: "Bearer {{ nebula_cloudflare_admin_token }}"

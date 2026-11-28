@@ -4,7 +4,7 @@
                                           cut of SSH; run again, it comes back to it, or takes it up where it stopped
     sudo nebula update --from <archive>   apply an archive of Nebula built by hand, without checking it (maintainer)
     sudo nebula configure <domain> ...    change the configuration of the installation, then apply it (configure.py:
-                                          one module per domain, such as devices)
+                                          one module per domain, such as devices or cloudflare)
     nebula doctor [--json]                the Checkup: read the server, change nothing, say check by check whether it
                                           is safe; run without root, it says what root alone could read
 

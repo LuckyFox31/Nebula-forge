@@ -20,7 +20,7 @@ configuration written is never left unapplied (a Device removed whose access wou
 leaves nothing to apply.
 """
 
-from . import apply, config, devices, install, paths, preflight
+from . import apply, cloudflare, config, devices, install, paths, preflight
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, State
@@ -28,6 +28,7 @@ from .state import DONE, State
 # The domains of sudo nebula configure, one line each.
 DOMAINS = (
     devices,  # the Devices and WireGuard (#247)
+    cloudflare,  # the tunnel, the DNS and Access again, with a new administrator token (#249)
 )
 STEP_PREFIX = "configure-"
 

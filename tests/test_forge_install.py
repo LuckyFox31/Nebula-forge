@@ -290,7 +290,7 @@ class Steps(InstallTest):
 
         install.check_steps(install.STEPS)
         # Each step shows its heading before it asks: with no answer, the steps up to the first question show theirs.
-        result = self.install(NEBULA_FORGE_LAST_STEP="devices")
+        result = self.install(NEBULA_FORGE_LAST_STEP=install.STEPS[-1].NAME)
         for number, step in enumerate(install.STEPS[:2], 1):
             heading = f"== Step {number} of {len(install.STEPS)}: {step.TITLE} ==\n{step.EXPLANATION}\n"
             self.assertIn(heading, result.stdout)
