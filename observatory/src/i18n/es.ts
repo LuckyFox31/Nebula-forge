@@ -1027,7 +1027,7 @@ const es: Messages = {
     managedChanged: "{key} lo gestiona Ansible: conserve su valor, o quítelo.",
     managedOnProto: "{key} lo gestiona Ansible para todas las sesiones: un Proto nunca lo define.",
     managedByAnsible: "Gestionado por Ansible",
-    managedHint: "Se impone en cada ejecución de site.yml: un cambio aquí se sobrescribiría.",
+    managedHint: "Se impone en cada actualización de Nebula (sudo nebula update): un cambio aquí se sobrescribiría.",
     managedProtoHint: "Se impone para todas las sesiones: un Proto nunca lo define, porque prevalecería sobre el valor global.",
     unreadable: "El archivo no es un objeto JSON ({error}): corríjalo como JSON.",
     committed: "Confirmado",

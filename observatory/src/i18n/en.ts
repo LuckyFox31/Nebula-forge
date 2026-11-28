@@ -1029,7 +1029,7 @@ const en = {
     managedChanged: "{key} is managed by Ansible: keep its value, or leave it out.",
     managedOnProto: "{key} is managed by Ansible for every session: a Proto never sets it.",
     managedByAnsible: "Managed by Ansible",
-    managedHint: "Enforced at each run of site.yml: a change here would be overwritten.",
+    managedHint: "Enforced at each update of Nebula (sudo nebula update): a change here would be overwritten.",
     managedProtoHint: "Enforced for every session: a Proto never sets it, since it would win over the global value.",
     unreadable: "The file is no JSON object ({error}): fix it as JSON.",
     committed: "Committed",

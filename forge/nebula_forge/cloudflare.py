@@ -10,7 +10,7 @@ calls the API itself, in this process, with the standard library: the token is r
 kept in memory for the time of the step, and sent in the header of each request alone. It never reaches a file, a
 journal, the resume state, the screen the session shows again, an argument or the environment of a process: no program
 runs while it is held, and every message of an error is cleared of it. Ansible was not used for this: the token would
-have been an argument of its modules, copied with them, and a variable it can print (the role cloudflare, of the Mac).
+have been an argument of its modules, copied with them, and a variable it can print.
 
 Then the server keeps two limited tokens, asked with their permissions: the DNS token of Traefik (ADR 0004) and the
 Access token of the Observatory (ADR 0020); a token identical to the administrator token is refused. At the end, the

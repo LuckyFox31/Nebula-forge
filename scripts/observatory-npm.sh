@@ -2,7 +2,7 @@
 #
 # Runs npm on the sources of the Observatory (observatory/), in a throwaway container of the image
 # the server builds with (observatory_build_image of the observatory role): no npm install ever runs
-# on this Mac, which holds the Vault. Only the sources are mounted; the dependencies and the build
+# on the workstation of the maintainer. Only the sources are mounted; the dependencies and the build
 # stay in the container, the lockfile comes back to the sources.
 #
 #   scripts/observatory-npm.sh run check          # types, tests (Vitest) and build
