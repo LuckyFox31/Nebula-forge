@@ -102,7 +102,7 @@ describe("the sync of the Guests with Cloudflare Access", () => {
     expect(cloudflare.writes()).toEqual([]);
   });
 
-  it("never touches the objects it did not create, the wildcard and the policies of cloudflare.yml included", async () => {
+  it("never touches the objects it did not create, the wildcard and the policies the Forge sets included", async () => {
     const before = foreign(cloudflare.snapshot());
     await sync({ guests: [guest(ALICE, ["shop"]), guest(BOB, ["blog"])], protos: { blog: { requireMfa: true } } });
     await sync({ guests: [], protos: {} });
@@ -213,7 +213,7 @@ describe("the sync of the Guests with Cloudflare Access", () => {
     });
     expect(cloudflare.policies.find((p) => p.name === guestsPolicy("blog"))!.mfa_config).toEqual({ mfa_disabled: true });
     expect(cloudflare.emails(SETTINGS.guestsEnrollmentPolicy)).toEqual([ALICE]);
-    // The App Launcher and its policies stay attached as cloudflare.yml left them.
+    // The App Launcher and its policies stay attached as the Forge left them.
     const launcher = cloudflare.apps.find((candidate) => candidate.id === "launcher-app")!;
     expect((launcher.policies as { id: string }[]).map((p) => p.id)).toEqual(["owner-enrollment", "guests-enrollment"]);
 
@@ -272,7 +272,7 @@ describe("the sync of the Guests with Cloudflare Access", () => {
   it("recreates the applications from the state alone, as after a restore", async () => {
     const state = { guests: [guest(ALICE, ["shop"]), guest(BOB, ["blog"])], protos: { blog: { requireMfa: true } } };
     await sync(state);
-    // A new account, as cloudflare.yml sets it up: none of the objects of the sync.
+    // A new account, as the Forge sets it up: none of the objects of the sync.
     cloudflare = new FakeCloudflare();
     await sync(state);
     expect(app("shop")).toBeDefined();
@@ -280,7 +280,7 @@ describe("the sync of the Guests with Cloudflare Access", () => {
     expect(cloudflare.emails(SETTINGS.guestsEnrollmentPolicy)).toEqual([BOB]);
   });
 
-  it("refuses to run when a policy of cloudflare.yml is missing", async () => {
+  it("refuses to run when a policy the Forge sets is missing", async () => {
     cloudflare.policies = cloudflare.policies.filter((p) => p.name !== "Nebula owner");
     await expect(sync({ guests: [guest(ALICE, ["shop"])], protos: {} })).rejects.toThrow("Nebula owner");
     expect(cloudflare.writes()).toEqual([]);

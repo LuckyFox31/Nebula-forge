@@ -7,15 +7,15 @@ import { type CloudflareApi, CloudflareError } from "./cloudflare.ts";
 // the owner (with MFA) and a policy of the Guests of that Proto; and the emails of the Guests asked
 // for MFA, in the enrollment policy of the Guests on the App Launcher. It runs again and again with
 // the same result, and touches nothing else: neither the wildcard application nor any object of
-// playbooks/cloudflare.yml, but the emails of that enrollment policy.
+// the Forge (sudo nebula configure cloudflare), but the emails of that enrollment policy.
 
-/** The names of its own objects begin so: never a name of playbooks/cloudflare.yml. */
+/** The names of its own objects begin so: never a name the Forge sets. */
 export const APP_PREFIX = "Nebula Proto: ";
 export const POLICY_PREFIX = "Nebula Proto guests: ";
 /** Lists of Access come in pages this large: one page holds them all, or the sync refuses to guess. */
 const PAGE = "per_page=1000";
 
-/** What playbooks/cloudflare.yml set up, that the sync reads or follows (observatory role). */
+/** What the Forge set up, that the sync reads or follows (observatory role). */
 export interface AccessSettings {
   /** The domain of the Previews: only <subdomain>.<domain> goes in an application. */
   domain: string;
@@ -308,7 +308,7 @@ function single(resources: Resource[], match: (resource: Resource) => boolean, w
   const found = resources.filter(match);
   if (found.length !== 1) {
     throw new CloudflareError(
-      `${what} is ${found.length === 0 ? "missing" : `there ${found.length} times`}: run playbooks/cloudflare.yml from the Mac`,
+      `${what} is ${found.length === 0 ? "missing" : `there ${found.length} times`}: sudo nebula configure cloudflare puts it back`,
     );
   }
   return found[0]!;

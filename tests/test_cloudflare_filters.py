@@ -1,21 +1,18 @@
-"""Tests of the filter that tells whether a Cloudflare resource already has the wanted settings.
+"""Tests of the rules the Forge compares Cloudflare with (forge/nebula_forge/cloudflare.py): whether a resource already
+has the wanted settings, the enrollment policy of the Guests, and the drift of Access, which playbooks/verify.yml reads
+through the filter of the role cloudflare.
 
 Run from the root of nebula-forge (standard library only):
     python3 -m unittest discover tests
 """
 
-import importlib.util
 import pathlib
+import sys
 import unittest
 
-PLUGIN = pathlib.Path(__file__).parent.parent / "roles/cloudflare/filter_plugins/cloudflare.py"
-spec = importlib.util.spec_from_file_location("cloudflare_filters", PLUGIN)
-cloudflare_filters = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cloudflare_filters)
-filters = cloudflare_filters.FilterModule().filters()
-has_settings = filters["cloudflare_has_settings"]
-access_drift = filters["cloudflare_access_drift"]
-guests_enrollment_policy = filters["cloudflare_guests_enrollment_policy"]
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "forge"))
+
+from nebula_forge.cloudflare import access_drift, guests_enrollment_policy, has_settings  # noqa: E402
 
 
 class HasSettingsTest(unittest.TestCase):
@@ -70,7 +67,7 @@ WANTED = {
 
 
 def intact_state():
-    """What Cloudflare returns once playbooks/cloudflare.yml has run, a Guest enrolled meanwhile."""
+    """What Cloudflare returns once the Forge has set it up, a Guest enrolled meanwhile."""
     return {
         "organization": {"name": "team", "mfa_config": {"allowed_authenticators": ["totp"], "session_duration": "24h"}},
         "identity_providers": [{"id": "otp", "type": "onetimepin", "name": "One-time PIN"}],

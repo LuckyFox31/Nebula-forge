@@ -58,8 +58,6 @@
     # job of the Forge.
     - role: wireguard
       tags: wireguard
-      vars:
-        wireguard_show_clients: false
     - role: security
       tags: security
     - role: docker

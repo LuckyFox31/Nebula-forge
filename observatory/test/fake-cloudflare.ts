@@ -33,7 +33,7 @@ export class FakeCloudflare implements CloudflareApi {
   /** Makes the next requests that match fail, as Cloudflare would. */
   failing: ((call: Call) => boolean) | null = null;
 
-  /** The account as playbooks/cloudflare.yml leaves it, with objects of someone else besides. */
+  /** The account as the Forge leaves it, with objects of someone else besides. */
   constructor() {
     this.policies.push(
       policy("owner-policy", "Nebula owner", [OWNER], { mfa_disabled: false }),

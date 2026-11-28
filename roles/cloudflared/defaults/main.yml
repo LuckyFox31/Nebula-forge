@@ -9,8 +9,8 @@ cloudflared_network: "{{ docker_proxy_network }}"
 cloudflared_address: "{{ docker_cloudflared_address }}"
 
 # Token of a remotely managed tunnel: account, tunnel and secret, in base64 JSON. It is rebuilt
-# from the Vault (secret) and from what playbooks/cloudflare.yml wrote next to the inventory
-# (identifiers), so the server needs neither the API nor the administrator token (ADR 0009).
+# from the configuration of the installation, where the Forge wrote the secret it made and the
+# identifiers Cloudflare gave, so the server keeps neither the API nor the administrator token (ADR 0009).
 cloudflared_token: >-
   {{ {'a': nebula_cloudflare_account_id, 't': nebula_cloudflare_tunnel_id,
       's': nebula_cloudflare_tunnel_secret} | to_json | b64encode }}
