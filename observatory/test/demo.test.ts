@@ -9,8 +9,9 @@ import { openStore, type Store } from "../server/store.ts";
 import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
-import { DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
+import { DEMO_AVAILABLE, DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
 import { pastActivity } from "../demo/activity.ts";
+import type { Account } from "../shared/account.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
@@ -68,6 +69,7 @@ beforeEach(async () => {
     guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
     githubUrl: "",
     version: () => DEMO_VERSION,
+    available: () => DEMO_AVAILABLE,
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -103,8 +105,12 @@ async function json<T>(path: string): Promise<T> {
 }
 
 describe("demo nebula CLI", () => {
-  it("gives the email of the owner and the version of Nebula to the page Account", async () => {
-    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER, version: DEMO_VERSION });
+  it("gives the email of the owner, the version of Nebula and a new one to the page Account", async () => {
+    expect(await json<{ email: string | null }>("/api/account")).toEqual({
+      email: DEMO_OWNER,
+      version: DEMO_VERSION,
+      available: DEMO_AVAILABLE,
+    });
   });
 
   it("gives Protos in every state, and the Nursery", async () => {
@@ -164,7 +170,8 @@ describe("demo nebula CLI", () => {
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
     const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
-    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected });
+    const { available } = await json<Account>("/api/account");
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected, available });
     // The account disconnected on purpose, on which notes depends, is one of them.
     expect(protos.find((proto) => proto.name === "notes")!.github_access).toMatchObject({ state: "lost", cause: "disconnected" });
     expect(inbox.filter((item) => item.kind === "github-connection").map((item) => [item.account, item.protos])).toEqual([
