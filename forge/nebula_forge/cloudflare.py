@@ -733,9 +733,9 @@ def run(ctx):
 
 CONFIGURE = "cloudflare"
 CONFIGURE_HELP = "set Cloudflare again, with a new administrator token"
-# No role is applied by this domain: what it writes (the email, the account and the tunnel) reaches the roles traefik,
-# cloudflared and observatory at the next sudo nebula update, which the command says when it changed something.
-CONFIGURE_TAGS = ()
+# The roles that read what it writes (the email, the account and the tunnel), applied once the administrator token is
+# no longer needed: no program runs while the Forge asks for it or uses it.
+CONFIGURE_TAGS = ("traefik", "cloudflared", "observatory")
 
 
 def configure_arguments(parser):
@@ -752,11 +752,6 @@ def _email_argument(text):
         return check_email(text)
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
-
-
-def apply_again():
-    """A previous change cut after it wrote the configuration: Cloudflare was set already, and no role is applied by
-    this domain (sudo nebula update applies the configuration to the roles)."""
 
 
 def configure(ctx, arguments):
@@ -777,7 +772,14 @@ def configure(ctx, arguments):
     tunnel_id, _ = apply(api, zone, email, read_tunnel(api, zone), settings["nebula_cloudflare_tunnel_secret"], ui.say)
     changed = {"nebula_email": email, "nebula_cloudflare_account_id": zone.account_id,
                "nebula_cloudflare_tunnel_id": tunnel_id}
-    if any(settings.get(name) != value for name, value in changed.items()):
+    changes = any(settings.get(name) != value for name, value in changed.items())
+    if changes:
         ctx.save_settings(**changed)
-        ui.say("The configuration of the server changed: sudo nebula update applies it to the roles.")
     ask_revocation(ui, api, zone)
+    del api
+    if changes:
+        from . import configure as switch
+
+        ui.say(f"The configuration of the server changed: applying the roles {', '.join(CONFIGURE_TAGS)}...")
+        switch.apply_tags(switch.domain(CONFIGURE))
+        ui.say("Done.")

@@ -375,6 +375,8 @@ class Configure(CloudflareTest):
         self.assertEqual(fake.writes(), [])
         self.assertIn("Cloudflare is as Nebula sets it: nothing changed.", again.stdout)
         self.assertNotIn("The configuration of the server changed", again.stdout)
+        self.assertEqual([call for call in self.calls("playbook") if "traefik,cloudflared,observatory" in call["argv"]],
+                         [])
 
     def test_changes_the_email_access_lets_in(self):
         self.installed()
@@ -385,8 +387,13 @@ class Configure(CloudflareTest):
             self.assertEqual(self.cloudflare.items("policies", name=name)[0]["include"],
                              [{"email": {"email": "new@example.test"}}])
         self.assertEqual(self.settings()["nebula_email"], "new@example.test")
-        self.assertIn("The configuration of the server changed: sudo nebula update applies it to the roles.",
-                      result.stdout)
+        self.assertIn("The configuration of the server changed: applying the roles traefik, cloudflared, "
+                      "observatory...", result.stdout)
+        # The roles that read the email applied once the administrator token is no longer used.
+        argv = self.calls("playbook")[-1]["argv"]
+        self.assertEqual(argv[argv.index("--tags") + 1], "traefik,cloudflared,observatory")
+        self.assertLess(result.stdout.index("Cloudflare no longer accepts it."),
+                        result.stdout.index("applying the roles"))
         self.assertIsNotNone(changed_at)
 
     def test_refuses_during_an_installation_and_without_one(self):
