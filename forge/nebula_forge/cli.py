@@ -2,6 +2,9 @@
 
     sudo nebula install                   install Nebula on this server: the assistant, in a session that survives the
                                           cut of SSH; run again, it comes back to it, or takes it up where it stopped
+    sudo nebula update                    find the new version of Nebula, check its attestation, show its notes, and
+                                          once confirmed apply it, migrate, and run the Checkup
+    sudo nebula update --check            look for a new version and note it for the Observatory, install nothing
     sudo nebula update --from <archive>   apply an archive of Nebula built by hand, without checking it (maintainer)
     nebula doctor [--json]                the Checkup: read the server, change nothing, say check by check whether it
                                           is safe; run without root, it says what root alone could read
@@ -18,7 +21,7 @@ import sys
 from . import doctor, install, paths, update
 from .errors import ForgeError, NotRoot
 
-ROOT_COMMANDS = ("install", "update", "configure", "export", "session")
+ROOT_COMMANDS = ("install", "update", "configure", "export", "session", update.APPLY_COMMAND)
 # The commands the CLI and the bootstrap hand over, that this release of the Forge does not hold yet: refused with a
 # clear message, never with an error of usage.
 NOT_YET = {
@@ -44,14 +47,23 @@ def parse_arguments(argv):
     commands.add_parser("session", add_help=False)
     update_parser = commands.add_parser(
         "update",
-        help="apply a release of Nebula on this server",
-        description="Apply a release of Nebula on this server: its roles, in a local connection, from the configuration "
-        "of the installation. Run it again after an interruption: it applies everything again, without harm.",
+        help="update Nebula on this server, once you confirm",
+        description="Update Nebula on this server: find the newest version of its major on GitHub (never a "
+        "pre-version for a stable version), check its attestation, show the installed and the proposed versions and "
+        "the notes, and once confirmed apply it, play its migrations, then run the Checkup. Nothing updates by "
+        "itself. Run it again after an interruption: it goes on, without harm.",
     )
-    update_parser.add_argument(
-        "--from", dest="archive", required=True, metavar="ARCHIVE",
+    source = update_parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--from", dest="archive", metavar="ARCHIVE",
         help="a local archive nebula-<version>.tar.gz, applied WITHOUT any check of where it comes from",
     )
+    source.add_argument(
+        "--check", action="store_true",
+        help="look for the version sudo nebula update would propose and note it for the Observatory; install nothing",
+    )
+    # The Forge of a release just unpacked, run by the one that unpacked it (update.py): never typed.
+    commands.add_parser(update.APPLY_COMMAND, add_help=False)
     doctor_parser = commands.add_parser(
         "doctor",
         help="check the server, without changing anything (the Checkup)",
@@ -87,7 +99,14 @@ def main(argv=None):
 
             return session.serve()
         if arguments.command == "update":
-            update.update_from_archive(arguments.archive)
+            if arguments.archive:
+                update.update_from_archive(arguments.archive)
+            elif arguments.check:
+                update.check()
+            else:
+                update.update()
+        if arguments.command == update.APPLY_COMMAND:
+            update.apply_release()
         if arguments.command == "doctor":
             return doctor.main(arguments.json)
     except ForgeError as error:

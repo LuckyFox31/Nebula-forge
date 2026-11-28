@@ -1,9 +1,13 @@
-"""Tests of sudo nebula update --from <archive>: the roles applied on the server, in a local connection, from its
-configuration, by an Ansible the Forge pins in its own environment (ADR 0038, #244).
+"""Tests of sudo nebula update (ADR 0040, #254) and of sudo nebula update --from <archive> (#244): the version found on
+GitHub, verified, shown with its notes and confirmed, then the roles applied on the server, in a local connection,
+from its configuration, by an Ansible the Forge pins in its own environment, the migrations of the new version played
+around them, and the Checkup at the end.
 
-The Forge runs as a command (tests/forge_support.py): a fake Python of the system builds a fake environment, whose
-Python plays pip, ansible-galaxy and ansible-playbook and notes what it is given. Real Ansible is never run here: that
-the roles reach changed=0 on a second run is proven on a real server (#256).
+The Forge runs as a command (tests/forge_support.py) on the healthy server of the Checkup: a fake Python of the system
+builds a fake environment, whose Python plays pip, ansible-galaxy and ansible-playbook and notes what it is given; a
+fake GitHub on the loopback address publishes versions whose archives carry the Forge of this repository, and a fake gh
+verifies their attestations. Real Ansible is never run here: that the roles reach changed=0 on a second run is proven
+on a real server (#256). Nothing reaches GitHub.
 
 Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
@@ -22,16 +26,31 @@ import unittest
 sys.path.insert(0, os.path.dirname(__file__))
 
 import forge_support  # noqa: E402
-from forge_support import SECRETS, ForgeTest  # noqa: E402
+from forge_support import ROOT, SECRETS, ForgeTest  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "forge"))
+from nebula_forge import doctor  # noqa: E402
 
 
-class UpdateTest(ForgeTest):
+class ForgeUpdateTest(ForgeTest):
+    def setUp(self):
+        super().setUp()
+        self.make_checked_server()
+
     def update(self, archive=None, **env):
         return self.forge("update", "--from", str(archive or self.make_archive()), **env)
 
     def assertApplied(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("The base of the server is applied", result.stdout)
+        self.assertIn(f"Checkup: {len(doctor.CHECKS)} passed", result.stdout)
+
+    def programs(self):
+        """The programs the update ran, those the Checkup reads with aside."""
+        return [program for program in super().programs() if program not in forge_support.READERS]
+
+
+class UpdateTest(ForgeUpdateTest):
 
     def test_refuses_to_run_without_root(self):
         self.write_config()
@@ -69,7 +88,7 @@ class UpdateTest(ForgeTest):
         self.assertIn("server                     : ok=42   changed=3", result.stdout)
         self.assertIn("The base of the server is applied: 3 changed.", result.stdout)
         self.assertEqual({step: entry["status"] for step, entry in self.state().items()},
-                         {"release": "done", "ansible": "done", "apply": "done"})
+                         {"release": "done", "update": "done", "ansible": "done", "apply": "done"})
         self.assertEqual(self.state()["apply"]["changed"], 3)
 
     def test_installs_ansible_pinned_by_hash_in_its_own_environment(self):
@@ -149,6 +168,7 @@ class UpdateTest(ForgeTest):
         )
 
     def test_refuses_without_a_configuration(self):
+        self.config_path.unlink()
         result = self.update()
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"nebula: error: no configuration of Nebula at {self.config_path}", result.stderr)
@@ -303,10 +323,18 @@ class UpdateTest(ForgeTest):
         self.refused_archive(self.update(junk), "cannot be unpacked")
         self.refused_archive(self.update(self.root / "missing.tar.gz"), "is not a file")
 
-    def test_needs_an_archive(self):
-        result = self.forge("update")
+    def test_takes_an_archive_or_a_check_not_both(self):
+        result = self.forge("update", "--check", "--from", str(self.make_archive()))
         self.assertEqual(result.returncode, 2)
-        self.assertIn("the following arguments are required: --from", result.stderr)
+        self.assertIn("not allowed with argument", result.stderr)
+
+    def test_the_checkup_runs_at_the_end_of_a_local_archive_too(self):
+        self.write_config()
+        result = self.update()
+        self.assertApplied(result)
+        self.assertLess(result.stdout.index("The base of the server is applied"), result.stdout.index("Checkup:"))
+        self.assertEqual(self.state()["update"]["status"], "done")
+        self.assertFalse(self.state()["update"]["verified"])
 
     def test_unpacks_the_release_for_root_without_special_bits(self):
         self.write_config()
@@ -316,6 +344,382 @@ class UpdateTest(ForgeTest):
         self.assertEqual(stat.S_IMODE((self.release() / "forge/setuid").stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(self.release().stat().st_mode), 0o755)
         self.assertTrue(os.access(self.release() / "forge/bin/nebula-forge", os.X_OK))
+
+
+MIGRATION = '''
+import json, os, pathlib, signal
+
+WHEN = "{when}"
+EXPLANATION = "The Forge notes that {name} ran."
+
+
+def run(ctx):
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(json.dumps({{"program": "{name}", "argv": [str(ctx.resuming)], "cwd": str(ctx.release)}}) + "\\n")
+    marker = pathlib.Path(os.environ["FAKE_DIR"]) / "{name}-cut-once"
+    if os.environ.get("FAKE_CUT_{name}") and not marker.exists():
+        marker.touch()
+        os.kill(os.getpid(), signal.SIGKILL)
+'''
+
+
+def migration(name, when):
+    return {f"forge/nebula_forge/migrations/{name}.py": MIGRATION.format(name=name, when=when)}
+
+
+class NewVersionTest(ForgeUpdateTest):
+    """A server installed in INSTALLED, and GitHub with the versions each test publishes."""
+
+    INSTALLED = "1.2.0"
+
+    def setUp(self):
+        super().setUp()
+        self.start_github()
+        self.install(self.INSTALLED)
+
+    def install(self, version):
+        """The server in version, as the bootstrap and a first application leave it."""
+        result = self.forge("update", "--from", str(self.make_archive(version)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.log.unlink()
+
+    def nebula_update(self, answers="", **env):
+        return self.forge("update", input=answers, **env)
+
+    def installed(self):
+        return (self.release() / "VERSION").read_text().strip()
+
+    def status(self):
+        return json.loads(self.status_path.read_text())
+
+    def assertUpdated(self, result, version):
+        self.assertApplied(result)
+        self.assertEqual(self.installed(), version)
+        self.assertEqual((self.root / "etc/nebula/version").read_text().strip(), version)
+        self.assertEqual(self.state()["update"]["status"], "done")
+        self.assertEqual(self.state()["update"]["to"], version)
+
+    def assertUnchanged(self, version=None):
+        self.assertEqual(self.installed(), version or self.INSTALLED)
+        self.assertNotIn("playbook", self.programs())
+
+
+class Proposal(NewVersionTest):
+    def test_shows_the_installed_and_the_proposed_versions_and_the_notes_before_asking(self):
+        self.publish("1.2.0", notes="The first.")
+        self.publish("1.3.0", notes="Adds the Charts.\n\x1b[31mA red line\x1b[0m")
+        result = self.nebula_update("n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("Installed: Nebula 1.2.0", out)
+        self.assertIn("Proposed:  Nebula 1.3.0, its attestation verified", out)
+        self.assertIn("--- Nebula 1.3.0 · https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0", out)
+        self.assertIn("    Adds the Charts.", out)
+        # What GitHub sends never drives the terminal of root, nor its address.
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("elsewhere.example", out)
+        self.assertNotIn("The first.", out)
+        self.assertLess(out.index("Adds the Charts."), out.index("Update Nebula from 1.2.0 to 1.3.0? [y/N]"))
+        self.assertLess(out.index("The attestation is verified."), out.index("Installed: Nebula 1.2.0"))
+        self.assertIn("Nothing was changed.", out)
+        self.assertUnchanged()
+        self.assertNotIn("update", {step for step, entry in self.state().items() if entry["status"] != "done"})
+
+    def test_applies_the_version_once_confirmed_then_runs_the_checkup(self):
+        self.publish("1.3.0", notes="Adds the Charts.")
+        result = self.nebula_update("y\n", FAKE_PLAYBOOK_CHANGED="4")
+        self.assertUpdated(result, "1.3.0")
+        self.assertIn("The base of the server is applied: 4 changed.", result.stdout)
+        self.assertLess(result.stdout.index("Nebula 1.3.0 is installed."), result.stdout.index("Checkup:"))
+        self.assertTrue(self.state()["update"]["verified"])
+        self.assertEqual(self.state()["update"]["from_version"], "1.2.0")
+        self.assertEqual(self.status()["version"], "1.3.0")
+        self.assertIsNone(self.status()["update"]["available"])
+
+    def test_refuses_an_archive_whose_attestation_does_not_match(self):
+        self.publish("1.3.0", notes="Adds the Charts.")
+        self.forge_attestation("1.3.0")
+        result = self.nebula_update("y\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the attestation of nebula-1.3.0.tar.gz does not prove it was built from LuckyFox31/Nebula-forge "
+                      "at the tag v1.3.0: refused", result.stderr)
+        self.assertNotIn("Update Nebula from", result.stdout)
+        self.assertUnchanged()
+        self.assertNotIn("update", {step for step, entry in self.state().items() if entry["status"] != "done"})
+        self.assertEqual([path.name for path in self.forge_dir.glob(".release-*")], [])
+
+    def test_says_when_the_server_is_up_to_date(self):
+        self.publish("1.2.0")
+        result = self.nebula_update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Nebula 1.2.0 is up to date: no newer version is published for it.", result.stdout)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertUnchanged()
+
+    def test_reads_github_without_any_identity(self):
+        self.publish("1.3.0")
+        self.assertUpdated(self.nebula_update("y\n", GH_TOKEN="a-token", GITHUB_TOKEN="a-token"), "1.3.0")
+        self.assertEqual([r["authorization"] for r in self.github.requests if r["authorization"]], [])
+        [gh] = self.gh_calls()
+        self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN"} & set(gh["env"]))
+
+    def test_refuses_while_an_installation_is_in_progress(self):
+        state = json.loads(self.state_path.read_text())
+        state["steps"]["install"] = {"status": "running"}
+        self.state_path.write_text(json.dumps(state))
+        self.publish("1.3.0")
+        result = self.nebula_update("y\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("an installation of Nebula is in progress on this server", result.stderr)
+        self.assertUnchanged()
+
+    def test_needs_an_answer(self):
+        self.publish("1.3.0")
+        result = self.nebula_update("")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no answer to the confirmation: nothing was changed", result.stderr)
+        self.assertUnchanged()
+
+
+class Versions(NewVersionTest):
+    def test_skips_versions_within_a_major_and_shows_the_notes_of_each(self):
+        for version in ("1.2.0", "1.3.0", "1.4.0", "1.4.1"):
+            self.publish(version, notes=f"Notes of {version}.")
+        result = self.nebula_update("y\n")
+        self.assertUpdated(result, "1.4.1")
+        out = result.stdout
+        self.assertIn("It brings 3 versions; the notes of each follow, the newest first.", out)
+        self.assertLess(out.index("Notes of 1.4.1."), out.index("Notes of 1.4.0."))
+        self.assertLess(out.index("Notes of 1.4.0."), out.index("Notes of 1.3.0."))
+        self.assertNotIn("Notes of 1.2.0.", out)
+        # One download: the version proposed.
+        [gh] = self.gh_calls()
+        self.assertTrue(gh["argv"][2].endswith("nebula-1.4.1.tar.gz"))
+
+    def test_never_proposes_a_pre_version_to_a_stable_server(self):
+        self.publish("1.3.0-rc.1", notes="Notes of the pre-version.")
+        result = self.nebula_update()
+        self.assertIn("Nebula 1.2.0 is up to date", result.stdout)
+        self.assertUnchanged()
+        # Nor a version GitHub marks as a pre-version, whatever its number.
+        self.publish("1.3.0", prerelease=True)
+        self.assertIn("Nebula 1.2.0 is up to date", self.nebula_update().stdout)
+        self.publish("1.2.1", notes="Notes of 1.2.1.")
+        result = self.nebula_update("y\n")
+        self.assertUpdated(result, "1.2.1")
+        self.assertNotIn("Notes of the pre-version.", result.stdout)
+
+    def test_a_server_in_a_pre_version_is_proposed_the_newer_ones(self):
+        self.install("1.3.0-rc.1")
+        self.publish("1.3.0-rc.1")
+        self.publish("1.3.0-rc.2", notes="The second pre-version.")
+        result = self.nebula_update("y\n")
+        self.assertUpdated(result, "1.3.0-rc.2")
+        self.assertIn("Proposed:  Nebula 1.3.0-rc.2 (a pre-version)", result.stdout)
+        self.publish("1.3.0", notes="The version.")
+        self.assertUpdated(self.nebula_update("y\n"), "1.3.0")
+
+    def test_a_major_version_says_what_it_asks_and_wants_its_number(self):
+        self.install("1.4.1")
+        self.publish("1.4.1")
+        upgrading = ("# Updating Nebula\n\n## 2\n\nMove the backups to a bucket of their own first.\n\n"
+                     "## 3\n\nSomething for later.\n")
+        self.publish("2.0.0", notes="A new major.", files={"UPGRADING.md": upgrading})
+        refused = self.nebula_update("y\n")
+        self.assertEqual(refused.returncode, 0, refused.stderr)
+        self.assertIn("Nebula 2.0.0 is a new major version: it asks for an action of yours.", refused.stdout)
+        self.assertIn("    Move the backups to a bucket of their own first.", refused.stdout)
+        self.assertNotIn("Something for later.", refused.stdout)
+        self.assertIn("Type 2.0.0 to update to this major version, anything else to stop", refused.stdout)
+        self.assertIn("Nothing was changed.", refused.stdout)
+        self.assertUnchanged("1.4.1")
+        self.assertUpdated(self.nebula_update("2.0.0\n"), "2.0.0")
+
+    def test_a_major_version_without_its_section_sends_to_its_notes(self):
+        self.install("1.4.1")
+        self.publish("2.0.0")
+        result = self.nebula_update("n\n")
+        self.assertIn("Its archive says nothing of it: read its notes, on "
+                      "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v2.0.0, before updating.", result.stdout)
+        self.assertUnchanged("1.4.1")
+
+    def test_a_new_major_waits_for_the_last_version_of_the_major(self):
+        self.publish("1.3.0", notes="Notes of 1.3.0.")
+        self.publish("2.0.0", notes="Notes of 2.0.0.")
+        result = self.nebula_update("y\n")
+        self.assertUpdated(result, "1.3.0")
+        self.assertNotIn("Notes of 2.0.0.", result.stdout)
+        self.assertIn("Nebula 2.0.0 is published too: once this update is applied, sudo nebula update proposes it.",
+                      result.stdout)
+        # The Observatory says it next.
+        self.assertEqual(self.status()["update"]["available"],
+                         {"version": "2.0.0", "major": True, "prerelease": False,
+                          "url": "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v2.0.0"})
+        self.assertIn("Nebula 2.0.0 is a new major version", self.nebula_update("n\n").stdout)
+
+    def test_never_skips_a_major(self):
+        self.install("1.4.1")
+        self.publish("2.0.0")
+        self.publish("2.1.0")
+        self.publish("3.0.0")
+        result = self.nebula_update("n\n")
+        self.assertIn("Proposed:  Nebula 2.1.0", result.stdout)
+        self.assertIn("Nebula 3.0.0 is published too", result.stdout)
+
+
+class Migrations(NewVersionTest):
+    def test_the_new_version_plays_its_migrations_around_its_roles(self):
+        files = {**migration("m9001_before", "before-roles"), **migration("m9002_after", "after-roles")}
+        self.assertFalse((ROOT / "forge/nebula_forge/migrations/m9001_before.py").exists())
+        self.publish("1.3.0", files=files)
+        result = self.nebula_update("y\n")
+        self.assertUpdated(result, "1.3.0")
+        self.assertEqual([p for p in self.programs() if p in ("m9001_before", "playbook", "m9002_after")],
+                         ["m9001_before", "playbook", "m9002_after"])
+        self.assertIn("Migration m9001_before: The Forge notes that m9001_before ran.", result.stdout)
+        self.assertEqual(self.calls("m9001_before")[0]["cwd"], str(self.release()))
+        self.assertEqual(self.state()["migration:m9001_before"]["status"], "done")
+        # A migration done is never played again, by a later version that still holds it.
+        self.log.unlink()
+        self.publish("1.3.1", files=files)
+        self.assertUpdated(self.nebula_update("y\n"), "1.3.1")
+        self.assertEqual(self.calls("m9001_before"), [])
+        self.assertEqual(self.calls("m9002_after"), [])
+
+    def test_a_local_archive_plays_its_migrations_too(self):
+        archive = self.make_archive("1.2.1-test", files=migration("m9001_before", "before-roles"))
+        self.assertApplied(self.update(archive))
+        self.assertEqual(len(self.calls("m9001_before")), 1)
+
+
+class Resume(NewVersionTest):
+    def test_an_update_cut_in_a_migration_goes_on_without_asking_again(self):
+        self.publish("1.3.0", files=migration("m9001_before", "before-roles"))
+        cut = self.nebula_update("y\n", FAKE_CUT_m9001_before="1")
+        self.assertEqual(cut.returncode, -signal.SIGKILL)
+        self.assertEqual(self.state()["update"]["status"], "running")
+        self.assertEqual(self.state()["migration:m9001_before"]["status"], "running")
+        again = self.nebula_update("", FAKE_CUT_m9001_before="1")
+        self.assertUpdated(again, "1.3.0")
+        self.assertRegex(again.stdout, r"The update of Nebula from 1\.2\.0 to 1\.3\.0, started at \S+Z, was cut: it goes "
+                                       r"on, without asking again\.")
+        self.assertNotIn("Update Nebula from", again.stdout)
+        self.assertIn("Migration m9001_before (taken up again):", again.stdout)
+        self.assertEqual([call["argv"] for call in self.calls("m9001_before")], [["False"], ["True"]])
+        # Its release was in place: neither downloaded nor checked again.
+        self.assertEqual(len(self.gh_calls()), 1)
+
+    def test_an_update_cut_while_applying_the_roles_goes_on(self):
+        self.publish("1.3.0")
+        cut = self.nebula_update("y\n", FAKE_PLAYBOOK_KILL_FORGE="1")
+        self.assertEqual(cut.returncode, -signal.SIGKILL)
+        again = self.nebula_update("")
+        self.assertUpdated(again, "1.3.0")
+        self.assertIn("The previous application, started at", again.stdout)
+
+    def test_a_failed_update_is_taken_up_again(self):
+        self.publish("1.3.0")
+        failed = self.nebula_update("y\n", FAKE_PLAYBOOK_FAILS="1")
+        self.assertEqual(failed.returncode, 1)
+        self.assertEqual(self.state()["update"]["status"], "failed")
+        self.assertEqual(self.installed(), "1.3.0")
+        # A newer version published since changes nothing: the update goes on to the version confirmed.
+        self.publish("1.4.0")
+        again = self.nebula_update("")
+        self.assertUpdated(again, "1.3.0")
+        self.assertIn("to 1.3.0, started at", again.stdout)
+        self.assertIn("failed: it goes on, without asking again.", again.stdout)
+
+    def test_an_update_cut_before_its_release_was_in_place_downloads_and_checks_it_again(self):
+        self.publish("1.3.0")
+        state = json.loads(self.state_path.read_text())
+        state["steps"]["update"] = {"status": "running", "from_version": "1.2.0", "to": "1.3.0", "verified": True,
+                                    "next": None, "started_at": "2026-11-28T10:00:00Z"}
+        self.state_path.write_text(json.dumps(state))
+        self.assertUpdated(self.nebula_update(""), "1.3.0")
+        self.assertEqual(len(self.gh_calls()), 1)
+
+    def test_a_local_archive_cut_is_applied_again_by_hand(self):
+        archive = self.make_archive("1.2.1-test")
+        cut = self.update(archive, FAKE_PLAYBOOK_KILL_FORGE="1")
+        self.assertEqual(cut.returncode, -signal.SIGKILL)
+        result = self.nebula_update("")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"the update to 1.2.1-test from a local archive did not finish: run sudo nebula update --from "
+                      f"{archive} again", result.stderr)
+        self.assertApplied(self.update(archive))
+
+    def test_the_checkup_failing_is_said_once_the_update_is_applied(self):
+        self.publish("1.3.0")
+        self.write("etc/ufw/ufw.conf", "ENABLED=no\n")
+        result = self.nebula_update("y\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Failed: firewall.", result.stdout)
+        self.assertIn("nebula: error: Nebula 1.3.0 is installed, but a check of the Checkup above fails", result.stderr)
+        self.assertEqual(self.state()["update"]["status"], "done")
+        self.assertEqual(self.installed(), "1.3.0")
+
+
+class Check(NewVersionTest):
+    def check(self):
+        return self.forge("update", "--check")
+
+    def test_notes_the_version_for_the_observatory_and_installs_nothing(self):
+        self.publish("1.3.0")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Nebula 1.3.0 is available: sudo nebula update installs it, once you confirm.", result.stdout)
+        status = self.status()
+        self.assertEqual(status["forge_status"], 1)
+        self.assertEqual(status["version"], "1.2.0")
+        self.assertEqual(status["update"]["available"],
+                         {"version": "1.3.0", "major": False, "prerelease": False,
+                          "url": "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0"})
+        self.assertIsNone(status["update"]["error"])
+        self.assertRegex(status["update"]["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(stat.S_IMODE(self.status_path.stat().st_mode), 0o644)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(self.programs(), [])
+        self.assertUnchanged()
+        for secret in SECRETS.values():
+            self.assertNotIn(secret, self.status_path.read_text())
+
+    def test_a_major_version_is_noted_as_one(self):
+        self.install("1.4.1")
+        self.publish("2.0.0")
+        self.assertEqual(self.check().returncode, 0)
+        self.assertTrue(self.status()["update"]["available"]["major"])
+
+    def test_notes_nothing_for_a_server_up_to_date_or_a_pre_version(self):
+        self.publish("1.3.0-rc.1")
+        result = self.check()
+        self.assertIn("Nebula 1.2.0 is up to date.", result.stdout)
+        self.assertIsNone(self.status()["update"]["available"])
+
+    def test_keeps_what_it_knew_when_github_cannot_be_read(self):
+        self.publish("1.3.0")
+        self.check()
+        self.route_releases(status=500)
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GitHub answered 500", result.stderr)
+        self.assertEqual(self.status()["update"]["available"]["version"], "1.3.0")
+        self.assertIn("GitHub answered 500", self.status()["update"]["error"])
+
+    def test_waits_for_an_update_in_progress(self):
+        self.publish("1.3.0")
+        self.nebula_update("y\n", FAKE_PLAYBOOK_FAILS="1")
+        result = self.check()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("An installation or an update of Nebula is in progress", result.stdout)
+
+    def test_needs_root(self):
+        self.publish("1.3.0")
+        before = self.status_path.read_text()
+        result = self.forge("update", "--check", NEBULA_FORGE_ROOT_UID=str(os.geteuid() + 1))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.status_path.read_text(), before)
+        self.assertEqual(self.github.requests, [])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@
                                  nebula-bootstrap.py       the bootstrap pasted in SSH (forge/nebula_forge/release.py)
 
 Refused (exit code 1): a tag that is not v<VERSION>, a VERSION that is not 1.x.y or 1.x.y-rc.n, an archive that would
-hold a file of the maintainer or lack the Forge. With GITHUB_OUTPUT set, it also writes there version, prerelease
+hold a file of the maintainer or lack the Forge, a major version (2.0.0 on) whose UPGRADING.md does not say, under
+"## <major>", what updating to it asks of the owner. With GITHUB_OUTPUT set, it also writes there version, prerelease
 (true or false), archive and bootstrap, for the next steps of the workflow.
 
 Run from the root of nebula-forge, or anywhere with --root. Only the Python standard library is used.
@@ -38,8 +39,28 @@ NEEDED = ("VERSION", FORGE_ENTRY, "forge/nebula_forge/__init__.py", "forge/ansib
           "forge/requirements-ansible.txt", "requirements.yml", "playbooks/site.yml")
 
 
+# What updating to a major version asks of the owner: a section "## <major>" each, required from the major 2 on.
+UPGRADING = "UPGRADING.md"
+
+
 class BuildError(Exception):
     pass
+
+
+def has_section(archive, member, major):
+    """Whether UPGRADING.md, in the archive, says something under "## <major>"."""
+    try:
+        with tarfile.open(archive) as tar, tar.extractfile(member) as file:
+            lines = file.read().decode("utf-8", "replace").splitlines()
+    except (KeyError, AttributeError, tarfile.TarError, OSError):
+        return False
+    inside, said = False, False
+    for line in lines:
+        if line.startswith("## "):
+            inside = line[3:].strip() == str(major)
+        elif inside and line.strip():
+            said = True
+    return said
 
 
 def build(root, tag, output):
@@ -63,6 +84,10 @@ def build(root, tag, output):
     for needed in NEEDED:
         if needed not in names:
             raise BuildError(f"the archive would lack {needed}")
+    major = int(version.split(".")[0])
+    if major > 1 and not has_section(archive, top + UPGRADING, major):
+        raise BuildError(f"{version} is a major version: {UPGRADING} must say, under ## {major}, what updating to it "
+                         "asks of the owner (sudo nebula update shows it before asking)")
     bootstrap = output / "nebula-bootstrap.py"
     shutil.copyfile(root / BOOTSTRAP, bootstrap)
     return {"version": version, "prerelease": "true" if "-" in version else "false", "archive": str(archive),
