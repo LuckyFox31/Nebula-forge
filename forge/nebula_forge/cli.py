@@ -8,6 +8,8 @@
     sudo nebula update --from <archive>   apply an archive of Nebula built by hand, without checking it (maintainer)
     sudo nebula configure <domain> ...    change the configuration of the installation, then apply it (configure.py:
                                           one module per domain, such as devices or cloudflare)
+    sudo nebula export                    make a new Recovery Kit, encrypted with a new passphrase shown once, for a
+                                          Device to download (recovery.py)
     nebula doctor [--json]                the Checkup: read the server, change nothing, say check by check whether it
                                           is safe; run without root, it says what root alone could read
 
@@ -20,21 +22,19 @@ import argparse
 import os
 import sys
 
-from . import configure, doctor, install, paths, update
+from . import configure, doctor, install, paths, recovery, update
 from .errors import ForgeError, NotRoot
 
 ROOT_COMMANDS = ("install", "update", "configure", "export", "session", "ssh-reopen", update.APPLY_COMMAND)
 # The commands the CLI and the bootstrap hand over, that this release of the Forge does not hold yet: refused with a
 # clear message, never with an error of usage.
-NOT_YET = {
-    "export": "export the Recovery Kit",
-}
+NOT_YET = {}
 INTERRUPTED_STATUS = 130
 
 
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(prog="nebula", description="Install and update the base of a Nebula server.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{install,update,configure,doctor}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{install,update,configure,export,doctor}")
     for command, purpose in NOT_YET.items():
         commands.add_parser(command, description=f"{purpose.capitalize()}.", add_help=False)
     commands.add_parser(
@@ -45,6 +45,7 @@ def parse_arguments(argv):
         "is taken up where it stopped, without asking again what was answered.",
     )
     configure.add_parser(commands)
+    recovery.add_parser(commands)
     # The session of the installation, started by install as a service of root (session.py): never typed.
     commands.add_parser("session", add_help=False)
     # Run by the units of systemd that open SSH to the public again while its switch to WireGuard is not proven
@@ -118,6 +119,8 @@ def main(argv=None):
             update.apply_release()
         if arguments.command == "configure":
             configure.run(arguments)
+        if arguments.command == "export":
+            recovery.export_command()
         if arguments.command == "doctor":
             return doctor.main(arguments.json)
     except ForgeError as error:

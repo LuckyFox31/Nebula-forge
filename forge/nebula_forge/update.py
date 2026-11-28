@@ -343,6 +343,7 @@ def apply_release():
             raise
         record_installed(version, details.get("next"))
         status.note_base_parts(configuration.settings)
+        status.note_config(configuration)
         state.done(STEP_UPDATE, **details, changed=recap.changed)
     say(f"The base of the server is applied: {recap.changed} changed.")
     say(f"Nebula {version} is installed. The Checkup follows: it reads the server, and changes nothing.")

@@ -20,7 +20,7 @@ configuration written is never left unapplied (a Device removed whose access wou
 leaves nothing to apply.
 """
 
-from . import alerts, apply, backups, cloudflare, config, devices, install, logins, paths, preflight
+from . import alerts, apply, backups, cloudflare, config, devices, install, logins, paths, preflight, status
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, State
@@ -71,7 +71,7 @@ class Context:
                 settings.pop(name, None)
             else:
                 settings[name] = value.reveal() if isinstance(value, Secret) else value
-        config.write(settings)
+        status.note_config(config.write(settings))
 
     def ask_setting(self, name, question, default=None, check=None):
         if name in self.settings:

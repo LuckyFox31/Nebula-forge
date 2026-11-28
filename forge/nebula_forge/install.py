@@ -28,7 +28,7 @@ one (config.py).
 import os
 import sys
 
-from . import checkup, cloudflare, config, devices, finish, paths, preflight, ssh_switch
+from . import checkup, cloudflare, config, devices, final, finish, paths, preflight, rebuild, ssh_switch, status
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -36,11 +36,13 @@ from .state import DONE, RUNNING, State
 # The steps of the installation, in their order. Adding a step is a new module and one line here.
 STEPS = (
     preflight,  # the checks of the server, and the corrections it accepts (#246)
+    rebuild,  # a server rebuilt from its Recovery Kit takes its configuration back (#253)
     devices,  # the Devices and WireGuard (#247)
     cloudflare,  # the tunnel, the DNS and Access, with an administrator token never kept (#249)
     ssh_switch,  # the switch of SSH to WireGuard, proven and reversible (#248)
     finish,  # the passwords, the backups and the alerts, the whole base, Claude, the Nursery and First Light (#250)
-    checkup,  # the Checkup, which ends the installation until the Recovery Kit and the final screen (#253) come here
+    checkup,  # the Checkup (#250)
+    final,  # the Recovery Kit and the final screen, which end the installation (#253)
 )
 # For the tests alone: the name of the last step to run, as a release that holds no step after it would (sudo resets
 # the environment: the owner never sets it). Only the steps up to it run: none is ever skipped.
@@ -120,7 +122,7 @@ class Context:
                 settings.pop(name, None)
             else:
                 settings[name] = value.reveal() if isinstance(value, Secret) else value
-        config.write(settings)
+        status.note_config(config.write(settings))
 
     def ask_setting(self, name, question, default=None, check=None):
         settings = self.settings
