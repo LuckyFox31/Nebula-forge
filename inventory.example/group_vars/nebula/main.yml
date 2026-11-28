@@ -148,11 +148,17 @@ nebula_cloudflare_access_token: "{{ vault_cloudflare_access_token }}"
 # Password of code-server (code.<domain>), 12 characters or more. Only its SHA-256 digest reaches
 # the server (ADR 0010).
 nebula_code_server_password: "{{ vault_code_server_password }}"
+# Or, in place of the password, its SHA-256 digest in hexadecimal: what the configuration of a server
+# installed by the Forge keeps (ADR 0038). Set one of the two only.
+# nebula_code_server_password_digest: <64 hexadecimal characters>
 
 # Password of the Observatory (nebula.<domain>), 12 characters or more, its own: not the one of
 # code-server. Only its scrypt digest reaches the server, readable by dev only (ADR 0017).
 # scripts/wizard-observatory.sh walks you through it.
 nebula_observatory_password: "{{ vault_observatory_password }}"
+# Or, in place of the password, its scrypt digest (scrypt$32768$8$1$<salt>$<key>): what the
+# configuration of a server installed by the Forge keeps (ADR 0038). Set one of the two only.
+# nebula_observatory_password_digest: scrypt$32768$8$1$<salt>$<key>
 
 # Private key of the GitHub App of the server (ADR 0028). It lives on the server, readable by the
 # platform only, never by an enclosure: with it, the platform creates the repository of each Proto, and

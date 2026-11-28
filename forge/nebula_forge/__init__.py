@@ -1,0 +1,16 @@
+"""The Forge: installs and updates the base of a Nebula server, from the server itself (ADR 0038).
+
+The owner only ever types nebula: the CLI hands the commands of the base over to forge/bin/nebula-forge.
+One module per domain, so that each part of the Forge changes on its own:
+
+    cli         the arguments and the commands, and the refusal without root
+    paths       where the Forge keeps its files, each replaceable by a NEBULA_FORGE_* variable for the tests
+    errors      the errors the Forge reports, without a traceback
+    config      the configuration of the installation, readable by root alone (replaces the inventory and the Vault)
+    passwords   the digests of the passwords, computed on the server
+    state       the resume state, step by step, and the lock against a second Forge
+    apply       Ansible, pinned in an isolated environment, applying the roles in a local connection
+    update      a release of Nebula unpacked and applied
+
+Only the Python standard library is used.
+"""

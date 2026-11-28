@@ -296,6 +296,9 @@ request: by nebula when asked from a terminal or the Eyepiece, by the Observator
 The warden refuses approve, deny, grant and revoke to every enclosure: the owner decides from the Observatory, with
 the password, or from a terminal.
 
+install, update, configure, export and doctor are the commands of the base of the server: nebula hands them over to
+the Forge of the installed release (ADR 0038), before it reads its settings. sudo nebula update --help tells more.
+
 The Nursery calls it to create a Proto on demand; the Observatory calls it for every action.
 Its settings are read from /etc/nebula/nebula.conf, or from the file named by NEBULA_CONFIG.
 nebula --version prints the installed version of Nebula, one for the CLI, the warden and the Observatory (ADR 0040),
@@ -342,6 +345,11 @@ CONFIG_FILE = "/etc/nebula/nebula.conf"
 # The installed version of Nebula, one line written by Ansible from VERSION of the archive: the same for the CLI, the
 # warden and the Observatory (ADR 0040).
 VERSION_FILE = "/etc/nebula/version"
+
+# The commands of the base of the server, handed over to the Forge of the installed release (ADR 0038) before
+# nebula.conf is read: a fresh server has none yet. NEBULA_FORGE_ENTRY replaces the path for the tests.
+FORGE_COMMANDS = ("install", "update", "configure", "export", "doctor")
+FORGE_ENTRY = "/opt/nebula-forge/release/forge/bin/nebula-forge"
 
 # A Proto name is also a subdomain and a systemd instance: one DNS label, lowercase.
 NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -12168,7 +12176,18 @@ def parse_arguments():
     return arguments
 
 
+def hand_over_to_the_forge(arguments):
+    """Runs the Forge in place of nebula, with the same arguments: it refuses itself what needs root."""
+    entry = os.environ.get("NEBULA_FORGE_ENTRY") or FORGE_ENTRY
+    if not os.path.isfile(entry):
+        print(f"nebula: error: the Forge is not installed on this server: {entry} is missing", file=sys.stderr)
+        return 1
+    os.execv(sys.executable, [sys.executable, "-I", entry, *arguments])
+
+
 def main():
+    if sys.argv[1:2] and sys.argv[1] in FORGE_COMMANDS:
+        return hand_over_to_the_forge(sys.argv[1:])
     arguments = parse_arguments()
     try:
         config = load_config()

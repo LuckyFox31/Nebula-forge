@@ -1,0 +1,20 @@
+---
+# Anti-lockout: this role never closes the public access. It applies the firewall, and keeps SSH on WireGuard, only once
+# SSH already listens on the WireGuard address of the server alone. The Forge moves it there itself, after it has seen
+# a connection of a Device arrive through WireGuard, and opens it again alone when none comes (ADR 0038).
+- name: Read the addresses the SSH server listens on
+  ansible.builtin.command: sshd -T
+  check_mode: false
+  register: security_sshd_settings
+  changed_when: false
+
+- name: Check that SSH listens on the WireGuard address alone
+  vars:
+    security_listen_addresses: "{{ security_sshd_settings.stdout_lines | select('match', 'listenaddress ') | list }}"
+  ansible.builtin.assert:
+    that: security_listen_addresses == ['listenaddress ' ~ security_ssh_listen_address ~ ':22']
+    fail_msg: >-
+      SSH does not listen on {{ security_ssh_listen_address }} alone ({{ security_listen_addresses | join(', ') }}):
+      nothing is closed. The Forge moves SSH to WireGuard once it has seen a connection of a Device through it,
+      then applies the firewall.
+    quiet: true

@@ -1,17 +1,22 @@
 ---
-- name: Check that the password of the Observatory is in the Vault
+# The configuration of the server keeps the scrypt digest alone (ADR 0038); the password itself is still accepted, for
+# the inventory of the Mac until it goes away.
+- name: Check that the password of the Observatory, or its digest, is set
   ansible.builtin.assert:
-    that:
-      - nebula_observatory_password is defined
-      - nebula_observatory_password | length >= 12
+    that: >-
+      (nebula_observatory_password_digest is defined
+      and nebula_observatory_password_digest is match('^scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+$'))
+      or (nebula_observatory_password_digest is not defined and nebula_observatory_password is defined
+      and nebula_observatory_password | length >= 12)
     fail_msg: >-
-      vault_observatory_password must be set in the Vault, with 12 characters or more:
-      scripts/wizard-observatory.sh walks you through it.
+      nebula_observatory_password_digest, the scrypt digest of a password of 12 characters or more, must be set in
+      the configuration of the installation.
     quiet: true
+  no_log: true
 
 # The Access token lets the Observatory invite Guests on the Previews (ADR 0020). It has the
 # shape of a Cloudflare token, as the wizard checks, and is not the administrator token.
-- name: Check that the Cloudflare Access token is in the Vault
+- name: Check that the Cloudflare Access token is set
   ansible.builtin.assert:
     that:
       - nebula_cloudflare_access_token is defined
@@ -20,9 +25,8 @@
       - nebula_cloudflare_account_id is defined
       - nebula_cloudflare_account_id is match('^[0-9a-f]{32}$')
     fail_msg: >-
-      vault_cloudflare_access_token must be set in the Vault, apart from the administrator token, and
-      nebula_cloudflare_account_id written by playbooks/cloudflare.yml: scripts/wizard-cloudflare.sh
-      walks you through it.
+      nebula_cloudflare_access_token, apart from the administrator token, and nebula_cloudflare_account_id,
+      given by the creation of the tunnel, must be set in the configuration of the installation.
     quiet: true
   no_log: true
 

@@ -88,8 +88,11 @@
             ttl: 1
             comment: Previews of Nebula, through the tunnel (managed by nebula-forge)
 
-    # Not secrets: the account and the tunnel are useless without the secret of the Vault.
-    - name: Write the identifiers of the tunnel next to the inventory
+    # Not secrets: the account and the tunnel are useless without the secret of the tunnel. The role reads no inventory:
+    # the playbook that runs it says where to write them, if anywhere; cloudflare_account_id and cloudflare_tunnel_id
+    # stay set for what runs next.
+    - name: Write the identifiers of the tunnel where the playbook asks
+      when: cloudflare_generated_vars is defined
       ansible.builtin.copy:
         dest: "{{ cloudflare_generated_vars }}"
         content: |

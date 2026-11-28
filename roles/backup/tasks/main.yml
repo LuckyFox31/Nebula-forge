@@ -1,5 +1,5 @@
 ---
-- name: Check that the backup settings are in the inventory and the Vault
+- name: Check that the backup settings are set
   ansible.builtin.assert:
     that:
       - nebula_backup_repository is defined
@@ -12,9 +12,9 @@
       - nebula_backup_secret_access_key | length > 0
       - "'REPLACE_WITH' not in nebula_backup_password ~ nebula_backup_access_key_id ~ nebula_backup_secret_access_key"
     fail_msg: >-
-      nebula_backup_repository (s3:https://<endpoint>/<bucket>) must be set in main.yml, and
-      vault_backup_password (32 characters or more), vault_backup_access_key_id and
-      vault_backup_secret_access_key in the Vault. scripts/wizard-backup.sh walks you through it.
+      nebula_backup_repository (s3:https://<endpoint>/<bucket>), nebula_backup_password (32 characters or more),
+      nebula_backup_access_key_id and nebula_backup_secret_access_key must be set in the configuration of the
+      installation.
     quiet: true
   no_log: true
 

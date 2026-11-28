@@ -6,12 +6,12 @@
   ansible.builtin.set_fact:
     wireguard_key_pattern: '^[A-Za-z0-9+/]{43}=$'
 
-- name: Check that the server private key comes from the Vault
+- name: Check the private key of the server
   ansible.builtin.assert:
     that: nebula_wireguard_server_private_key is match(wireguard_key_pattern)
     fail_msg: >-
-      vault_wireguard_server_private_key is not a WireGuard key. Generate one with
-      "wg genkey" (brew install wireguard-tools) and store it with ansible-vault edit.
+      nebula_wireguard_server_private_key is not a WireGuard key: the configuration of the
+      installation needs the one "wg genkey" gives.
     quiet: true
 
 - name: Check each Device

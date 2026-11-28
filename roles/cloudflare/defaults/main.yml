@@ -110,6 +110,3 @@ cloudflare_access_wanted:
   guests_enrollment_policy: "{{ cloudflare_access_guests_enrollment_policy }}"
   wildcard_app: "{{ cloudflare_access_wildcard_app }}"
   app_launcher: "{{ cloudflare_access_app_launcher }}"
-
-# Identifiers of the tunnel, written next to the inventory for the cloudflared role.
-cloudflare_generated_vars: "{{ inventory_dir }}/group_vars/nebula/cloudflare.yml"

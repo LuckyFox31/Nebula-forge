@@ -14,5 +14,7 @@
   vars:
     ansible_connection: local
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    # Identifiers of the tunnel, written next to the inventory for the cloudflared role.
+    cloudflare_generated_vars: "{{ inventory_dir }}/group_vars/nebula/cloudflare.yml"
   roles:
     - role: cloudflare
