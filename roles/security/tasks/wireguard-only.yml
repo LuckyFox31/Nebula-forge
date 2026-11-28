@@ -56,3 +56,21 @@
         name: "{{ nebula_initial_user }}"
         state: absent
         remove: true
+
+    # The host often lets its initial user run sudo by a file of its own (cloud-init: 90-cloud-init-users): its rule
+    # goes with the user, so that a later user of the same name never gets it. Only a whole rule of one line goes.
+    - name: Find the rules of sudo of the initial user
+      ansible.builtin.find:
+        paths: /etc/sudoers.d
+        file_type: file
+        contains: '^{{ nebula_initial_user | regex_escape }}\s+ALL\s*='
+      register: security_initial_user_sudoers
+
+    - name: Remove the rules of sudo of the initial user
+      ansible.builtin.lineinfile:
+        path: "{{ item.path }}"
+        regexp: '^{{ nebula_initial_user | regex_escape }}\s+ALL\s*=[^\\]*$'
+        state: absent
+      loop: "{{ security_initial_user_sudoers.files }}"
+      loop_control:
+        label: "{{ item.path }}"
