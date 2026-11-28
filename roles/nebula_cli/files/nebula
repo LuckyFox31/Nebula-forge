@@ -4082,6 +4082,15 @@ NO_ORGANIZATION = ("the organization of the Protos is not connected yet: its own
                    "Observatory (or by nebula github connection start --organization, over SSH)")
 
 
+def organization_name(config):
+    """The name of the organization of the Protos, for a message; what it is when it cannot be told."""
+    try:
+        organization = protos_organization(config)
+    except NebulaError:
+        organization = None
+    return organization.account if organization else "the organization of the Protos"
+
+
 def protos_organization(config, state=None):
     """The connection of the organization of the Protos; None while it is not connected."""
     return next((connection for connection, _ in all_connections(config, state)
@@ -6989,7 +6998,7 @@ def clone_source(source, folder, config):
         raise NebulaError(
             f"cannot read {source}: {result.stderr.strip()}\n"
             f"It does not exist, or the server cannot read it: nebula reads the public repositories of "
-            f"GitHub, those of the organization of the Protos and those granted by a connected account only"
+            f"GitHub, those of {organization_name(config)} and those granted by a connected account only"
             + (f": {reason}" if reason else "")
         )
     if at_commit:
