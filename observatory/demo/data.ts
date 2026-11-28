@@ -1,4 +1,4 @@
-import type { AvailableVersion, RecoveryKitStatus } from "../shared/account.ts";
+import type { AvailableVersion, BaseParts, RecoveryKitStatus } from "../shared/account.ts";
 import type { ProtoGithubAccess } from "../shared/protos.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
@@ -348,6 +348,12 @@ export const DEMO_OWNER = "you@example.com";
 /** The version of Nebula the demo says is installed, as /etc/nebula/version would (ADR 0040). */
 export const DEMO_VERSION = "1.0.0";
 /** The version the demo says sudo nebula update would propose, as /etc/nebula/forge-status.json would. */
+/**
+ * Whether the backups and the alerts are set up, as the Forge notes it (ADR 0038): both were skipped at the
+ * installation, so that the Inbox reminds them.
+ */
+export const DEMO_BASE: BaseParts = { backups: false, alerts: false };
+
 export const DEMO_AVAILABLE: AvailableVersion = {
   version: "1.1.0",
   major: false,

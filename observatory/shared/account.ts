@@ -11,6 +11,11 @@ export interface Account {
   /** The version sudo nebula update would propose, as the Forge last noted it; null when there is none. */
   available: AvailableVersion | null;
   /**
+   * Whether the backups and the alerts are set up, as the Forge noted it; null where it did not (an installation of
+   * before the Forge). The Inbox reminds those that are not: the owner sets them up over SSH (ADR 0038).
+   */
+  base: BaseParts | null;
+  /**
    * The Recovery Kit against the configuration of the server, as the Forge noted them (#253); null where the Forge
    * did not say when the configuration last changed.
    */
@@ -28,6 +33,14 @@ export interface RecoveryKitStatus {
   exportedAt: string | null;
   /** Whether it is missing, or holds an older configuration: the Inbox asks for a new one. */
   stale: boolean;
+}
+
+/** The parts of the base the owner may skip at the installation, then set up with sudo nebula configure. */
+export interface BaseParts {
+  /** Whether the backups are set up (sudo nebula configure backups). */
+  backups: boolean;
+  /** Whether the alerts on the phone are set up (sudo nebula configure alerts). */
+  alerts: boolean;
 }
 
 /** A new version of Nebula, installed by the owner alone, over SSH, with sudo nebula update. */

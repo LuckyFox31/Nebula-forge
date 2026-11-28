@@ -14,7 +14,10 @@ after the Proto in the Claude app: the work on the Proto then goes on in that se
 Tell the user to open it there. The name is also the subdomain of its first Preview: 1 to 63
 lowercase letters, digits and dashes, starting and ending with a letter or a digit. `--local`
 creates a local git repository instead, without a repository on GitHub, only when the user asks
-for it.
+for it. While the owner has not connected the organization of the Protos yet, the command refuses
+a repository on GitHub and says so: tell the user that the owner connects it from Account, in the
+Observatory, and offer a local Proto meanwhile, or one in another organization `nebula proto
+accounts` lists.
 
 The organization of the Protos is always the default. Only when the user asks for another one, run
 `nebula proto accounts`, which prints the names of the organizations of GitHub a Proto can be

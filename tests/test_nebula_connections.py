@@ -174,7 +174,7 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.assertFalse(self.connections_file.exists())
 
     def test_refuses_the_organization_of_the_protos_whatever_its_case(self):
-        self.assert_refused(self.start(ORG.upper()), "organization of the Protos", "Ansible")
+        self.assert_refused(self.start(ORG.upper()), "is the organization of the Protos", "connected already")
 
     def test_refuses_an_account_already_connected(self):
         self.connect()
@@ -575,7 +575,7 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.connect()
         result = self.nebula("github", "connection", "list")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for text in (ORG, "managed", "acme", "pending-install"):
+        for text in (ORG, "the organization of the Protos", "acme", "pending-install"):
             self.assertIn(text, result.stdout)
 
     # --- Activity --------------------------------------------------------------------
@@ -721,10 +721,11 @@ class NebulaConnectionsTest(unittest.TestCase):
         self.assertEqual(self.entry(number), before)
         self.assertEqual(self.disconnect(number, "--forget").returncode, 0)
 
-    def test_the_organization_of_the_protos_is_never_disconnected_nor_reconnected(self):
-        for result in (self.disconnect("organization"), self.disconnect("organization", "--forget"),
-                       self.reconnect("organization"), self.paste("organization", cli_tests.app_key()[0])):
-            self.assert_refused(result, "managed by Ansible")
+    def test_the_organization_of_the_protos_is_never_disconnected_nor_its_app_of_the_settings_reconnected(self):
+        for result in (self.disconnect("organization"), self.disconnect("organization", "--forget")):
+            self.assert_refused(result, "never disconnected")
+        for result in (self.reconnect("organization"), self.paste("organization", cli_tests.app_key()[0])):
+            self.assert_refused(result, "settings of nebula")
         self.assertEqual(self.github.requests, [])
         self.assert_refused(self.disconnect("0123456789ab"), "no connection")
         self.assert_refused(self.reconnect("0123456789ab"), "no connection")

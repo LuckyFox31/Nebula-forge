@@ -23,7 +23,7 @@ Le journal des actions faites sur Nebula depuis l'Observatory, l'Eyepiece ou la 
 _À éviter_ : historique, logs, journal d'audit
 
 **Inbox** :
-Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, une GitHub Connection à reconnecter, ou suspendue, retirée ou déconnectée alors qu'un Proto en dépend, un Proto qui a perdu l'accès à son propre dépôt, un Pulsar en échec répété, un Guest dont l'accès a pris fin. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu.
+Ce qui, dans l'Observatory, attend une décision ou une action du propriétaire : une demande de Privileged Proto, un Proto proche de son plafond de mémoire ou dont un conteneur a été tué pour l'avoir dépassé, une GitHub Connection à reconnecter, ou suspendue, retirée ou déconnectée alors qu'un Proto en dépend, un Proto qui a perdu l'accès à son propre dépôt, un Pulsar en échec répété, un Guest dont l'accès a pris fin, l'organisation des Protos pas encore connectée, des sauvegardes ou des alertes non configurées, une nouvelle version de Nebula. Un incident qui se résout de lui-même n'y entre pas ; ce qui y entre en sort quand le propriétaire a agi ou que la cause a disparu. Les sauvegardes et les alertes non configurées, que le propriétaire a pu passer à l'installation, sont de simples rappels : elles comptent dans l'Inbox, mais ne changent jamais la phrase-titre.
 _À éviter_ : Needs you, notifications, alertes, tâches
 
 **Eyepiece** (oculaire) :
@@ -35,11 +35,11 @@ Une adresse email, autre que celle du propriétaire, autorisée par l'Observator
 _À éviter_ : utilisateur, membre, collaborateur, visiteur
 
 **GitHub Connection** :
-L'accès que le propriétaire a donné à Nebula sur des dépôts choisis d'un compte GitHub (organisation ou compte personnel). Celle de l'organisation des Protos vient de l'installation ; les autres se font et se défont depuis l'Observatory. Comme Activity, c'est un mot courant que l'interface traduit (Connexion GitHub, Conexión de GitHub, GitHub-Verbindung).
+L'accès que le propriétaire a donné à Nebula sur des dépôts choisis d'un compte GitHub (organisation ou compte personnel). Toutes se font depuis l'Observatory, avec le mot de passe, ou par la CLI en SSH : celle de l'organisation des Protos au premier lancement, par le même parcours que les autres ; les autres se font et se défont de même. Comme Activity, c'est un mot courant que l'interface traduit (Connexion GitHub, Conexión de GitHub, GitHub-Verbindung).
 _À éviter_ : groupe, compte lié, intégration
 
 **Organisation des Protos** :
-L'organisation GitHub dédiée aux Protos, choisie à l'installation de Nebula : la maison par défaut de leurs dépôts. Un Proto peut aussi avoir le sien dans un autre compte, par une GitHub Connection.
+L'organisation GitHub dédiée aux Protos, connectée par le propriétaire dans l'Observatory au premier lancement, comme toute GitHub Connection : la maison par défaut de leurs dépôts. Elle est unique et ne se déconnecte pas ; elle se reconnecte si sa clé est perdue. Tant qu'elle manque, un nouveau Proto est local, ou a son dépôt dans une autre organisation connectée qui le permet. Un Proto peut aussi avoir le sien dans un autre compte, par une GitHub Connection.
 _À éviter_ : groupe GitHub, compte principal
 
 **Forge** :

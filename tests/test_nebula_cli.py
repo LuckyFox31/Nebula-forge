@@ -1583,8 +1583,8 @@ class NebulaCliTest(unittest.TestCase):
         self.github.installed = False
         result = self.nebula("github", "token")
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"the GitHub App is not installed on {ORG}", result.stderr)
-        self.assertIn("scripts/wizard-github.sh", result.stderr)
+        self.assertIn(f"the GitHub App of {ORG}, the organization of the Protos, is not installed on it", result.stderr)
+        self.assertIn("install it on GitHub", result.stderr)
 
     def test_github_token_says_so_when_it_cannot_read_the_key_of_the_app(self):
         self.app_key.unlink()

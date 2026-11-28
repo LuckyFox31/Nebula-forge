@@ -68,7 +68,7 @@ export interface DemoState {
   /** The GitHub connections, as nebula github connection lists them, and those started; absent from a state of before. */
   connections?: GithubConnection[];
   disconnected?: DisconnectedAccount[];
-  connectionStarts?: Record<string, { account: string; kind: ConnectionKind; level: ConnectionLevel; createRepositories: boolean; again?: string }>;
+  connectionStarts?: Record<string, { account: string; kind: ConnectionKind; level: ConnectionLevel; createRepositories: boolean; again?: string; organization?: boolean }>;
 }
 
 /** The time zone of the Nebula of the demo: that of its Pulsars. */

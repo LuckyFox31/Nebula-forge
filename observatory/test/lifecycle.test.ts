@@ -149,6 +149,28 @@ describe("creating a Proto", () => {
     expect(await response.json()).toMatchObject({ error: message, entry: { action: "create", proto: "shop", result: "failed", error: message } });
   });
 
+  it("creates a local Proto, without GitHub, and never with an account too", async () => {
+    const session = await signIn();
+    expect((await create(session, { name: "shop", local: true })).status).toBe(200);
+    expect(fake.calls()).toEqual(["proto create --local -- shop"]);
+    expect((await create(session, { name: "shop", local: false })).status).toBe(200);
+    expect(fake.calls().at(-1)).toBe("proto create -- shop");
+    for (const body of [{ name: "shop", local: true, account: "acme" }, { name: "shop", local: "yes" }]) {
+      expect((await create(session, body)).status).toBe(400);
+    }
+    expect(fake.calls()).toHaveLength(2);
+  });
+
+  it("gives as is why a Proto has no repository while the organization of the Protos is not connected (ADR 0038)", async () => {
+    const session = await signIn();
+    const message =
+      "no Proto can have a repository on GitHub yet: the organization of the Protos is not connected yet: its owner connects it from Account, in the Observatory. Until then, create a local Proto (--local)";
+    fake.setFailure(message);
+    const response = await create(session, { name: "shop" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: message, entry: { action: "create", proto: "shop", result: "failed", error: message } });
+  });
+
   it("takes the organization of the Protos without an account, and refuses one that is no name", async () => {
     const session = await signIn();
     expect((await create(session, { name: "shop", account: null })).status).toBe(200);

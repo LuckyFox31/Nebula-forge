@@ -79,8 +79,14 @@ function pulsars(list: RecentPulsar[], paused = false): PulsarsOverview {
   return { pulsars: list, paused };
 }
 
+/** The organization of the Protos, connected (ADR 0038): a snapshot has it, unless a test says otherwise. */
+const ORGANIZATION = connection("organization", { managed: true, level: "full", create_repositories: true });
+
 function snapshot(fields: Partial<SkySnapshot> = {}): SkySnapshot {
-  return { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], disconnected: [], connections: [], ...fields };
+  const shot = { now: NOW, sample: null, listening: NOW - 30 * MINUTE, protos: [], pulsars: pulsars([]), guests: [], disconnected: [], connections: [ORGANIZATION], ...fields };
+  // The connections a test gives keep the organization of the Protos, unless they have one.
+  if (fields.connections && !fields.connections.some((each) => each.managed)) shot.connections = [ORGANIZATION, ...fields.connections];
+  return shot;
 }
 
 function connection(id: string, fields: Partial<GithubConnection> = {}): GithubConnection {
@@ -182,6 +188,46 @@ describe("Inbox", () => {
     });
   });
 
+  it("lists the organization of the Protos to connect once the connections are read without it, and drops it once connected", () => {
+    const missing = snapshot({ protos: [proto("shop")], connections: [] });
+    missing.connections = [connection("acme")];
+    expect(readInbox(missing)).toEqual([{ kind: "github-organization", id: "github-organization", since: null }]);
+    // Before the connections are read, or when they cannot be: nothing invented.
+    expect(readInbox({ ...missing, connections: null })).toEqual([]);
+    expect(readInbox(snapshot({ protos: [proto("shop")] }))).toEqual([]);
+    // An action of the owner waits: the sky is calm, and says it.
+    expect(readHeadline({ ...missing, listening: null })).toMatchObject({ state: "calm", kinds: [{ kind: "github-organization", count: 1 }] });
+    // More serious than a connection out of reach.
+    missing.connections.push(connection("restored", { state: "needs-key" }));
+    expect(kinds(missing)).toEqual(["github-organization", "github-connection:restored"]);
+  });
+
+  it("reminds the backups then the alerts not set up, without changing the weather, and drops each once set up", () => {
+    const available = { version: "1.3.0", major: false, prerelease: false, url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0", checkedAt: null };
+    const guests: Guest[] = [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }];
+    const shot = snapshot({ listening: null, protos: [proto("shop")], base: { backups: false, alerts: false }, available, guests });
+    expect(kinds(shot)).toEqual(["guest-lost:carol@friends.example", "backups-missing", "alerts-missing", "version-available:1.3.0"]);
+    expect(readInbox({ ...shot, guests: [], available: null })).toEqual([
+      { kind: "backups-missing", id: "backups-missing", since: null },
+      { kind: "alerts-missing", id: "alerts-missing", since: null },
+    ]);
+    expect(kinds({ ...shot, base: { backups: true, alerts: false } })).not.toContain("backups-missing");
+    expect(kinds({ ...shot, base: { backups: false, alerts: true } })).not.toContain("alerts-missing");
+    // The Forge does not say (an installation of before it), or not read yet: nothing reminded.
+    expect(kinds({ ...shot, base: null })).toEqual(["guest-lost:carol@friends.example", "version-available:1.3.0"]);
+    expect(kinds({ ...shot, base: undefined })).toEqual(["guest-lost:carol@friends.example", "version-available:1.3.0"]);
+    // A choice of the owner at the installation never keeps the sky calm: it stays clear, and the rest is counted alone.
+    expect(readHeadline({ ...shot, guests: [], available: null })).toMatchObject({ state: "clear" });
+    expect(readHeadline(shot)).toEqual({
+      state: "calm",
+      count: 2,
+      kinds: [
+        { kind: "guest-lost", count: 1 },
+        { kind: "version-available", count: 1 },
+      ],
+    });
+  });
+
   it("lists a Recovery Kit to make again, before a new version, and drops it once made", () => {
     const stale = { configChangedAt: "2026-10-24T08:00:00Z", exportedAt: "2026-10-01T09:00:00Z", stale: true };
     expect(readInbox(snapshot({ recoveryKit: stale }))).toEqual([
@@ -202,6 +248,14 @@ describe("Inbox", () => {
       state: "calm",
       kinds: [{ kind: "recovery-kit", count: 1 }],
     });
+  });
+
+  it("asks for a Recovery Kit after the backups and the alerts not set up, and only it keeps the sky calm", () => {
+    const stale = { configChangedAt: "2026-10-24T08:00:00Z", exportedAt: null, stale: true };
+    const available = { version: "1.3.0", major: false, prerelease: false, url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0", checkedAt: null };
+    const shot = snapshot({ listening: null, protos: [proto("shop")], base: { backups: false, alerts: false }, recoveryKit: stale, available });
+    expect(kinds(shot)).toEqual(["backups-missing", "alerts-missing", "recovery-kit:2026-10-24T08:00:00Z", "version-available:1.3.0"]);
+    expect(readHeadline({ ...shot, available: null })).toMatchObject({ state: "calm", count: 1, kinds: [{ kind: "recovery-kit", count: 1 }] });
   });
 
   it("lists a connection to connect again, and one out of reach on which a Proto depends, once for all its Protos", () => {
@@ -268,7 +322,7 @@ describe("Inbox", () => {
     ]);
     expect(readHeadline({ ...shot, listening: null })).toMatchObject({ state: "calm", kinds: [{ kind: "github-connection", count: 1 }] });
     // Connected again, or without a Proto that depends on it any more.
-    expect(readInbox({ ...shot, protos: [linked("notes", "gone", null)], disconnected: [], connections: [connection("gone", { protos: ["notes"] })] })).toEqual([]);
+    expect(readInbox({ ...shot, protos: [linked("notes", "gone", null)], disconnected: [], connections: [ORGANIZATION, connection("gone", { protos: ["notes"] })] })).toEqual([]);
     expect(readInbox({ ...shot, protos: [], disconnected: [gone("gone", [])] })).toEqual([]);
   });
 
@@ -280,7 +334,7 @@ describe("Inbox", () => {
     });
     expect(readInbox(shot)).toEqual([]);
     // A loss known before the outage stays, and says it is the last known state.
-    expect(readInbox({ ...shot, connections: [connection("acme", { state: "suspended", protos: ["atlas"], error })] })).toMatchObject([{ cause: "suspended", error }]);
+    expect(readInbox({ ...shot, connections: [ORGANIZATION, connection("acme", { state: "suspended", protos: ["atlas"], error })] })).toMatchObject([{ cause: "suspended", error }]);
   });
 
   it("sorts from the most serious kind to the least, then the fuller Proto, then the oldest", () => {

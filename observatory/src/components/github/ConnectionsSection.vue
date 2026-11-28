@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
 import { Building2, ExternalLink, KeyRound, Plus, RefreshCw, TriangleAlert, Unplug, UserRound } from "@lucide/vue";
@@ -15,13 +15,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatMoment } from "@/lib/format";
 import { useGithubStore } from "@/stores/github";
 
-// The GitHub connections, in Account (ADR 0035): the organization of the Protos, managed by Ansible, then each account
-// the owner connected, with its state, the permissions it really has and the Protos that depend on it. Its repositories
-// and its permissions change on GitHub alone; one whose App waits to be installed is taken up again from here.
+// The GitHub connections, in Account (ADR 0035): the organization of the Protos, then each account the owner connected,
+// with its state, the permissions it really has and the Protos that depend on it. Its repositories and its permissions
+// change on GitHub alone; one whose App waits to be installed is taken up again from here. While the organization of the
+// Protos is not connected, at the first launch (ADR 0038), the section says so first, and connects it by the same path,
+// the password typed again; once connected, it is a single one, never disconnected.
 defineProps<{ index: number }>();
 const { t, te } = useI18n();
 const github = useGithubStore();
 const connecting = ref(false);
+const connectingOrganization = ref(false);
+/** Whether the connections are read and the organization of the Protos is not among them. */
+const noOrganization = computed(() => github.connections !== null && !github.connections.some((each) => each.managed));
 const disconnecting = ref<GithubConnection | null>(null);
 const reconnecting = ref<LostAccount | null>(null);
 
@@ -67,7 +72,8 @@ function hint(connection: GithubConnection): string | null {
     case "missing":
       return t(connection.managed ? "github.hints.missingManaged" : "github.hints.missing");
     case "needs-key":
-      return t(connection.managed ? "github.hints.needsKeyManaged" : "github.hints.needsKey");
+      // The App of the settings, before the Forge, is never connected again from here.
+      return t(connection.managed ? (connection.app.slug ? "github.hints.needsKeyOrganization" : "github.hints.needsKeyManaged") : "github.hints.needsKey");
     default:
       return null;
   }
@@ -79,6 +85,24 @@ function hint(connection: GithubConnection): string | null {
     <SectionHeader id="account-github" :index="index" :title="t('github.title')" />
     <p class="-mt-2 text-sm text-mute">{{ t("github.description") }}</p>
     <p v-if="github.error" role="alert" class="m-0 text-sm break-words text-bad">{{ github.error }}</p>
+    <div
+      v-if="noOrganization"
+      id="github-organization"
+      class="flex flex-col gap-3 rounded-[14px] bg-highlight-soft px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--highlight)] sm:flex-row sm:items-center sm:justify-between"
+      role="status"
+    >
+      <div class="flex min-w-0 items-start gap-3">
+        <Building2 class="mt-0.5 size-5 shrink-0 text-highlight" aria-hidden="true" />
+        <div class="flex min-w-0 flex-col gap-1">
+          <b>{{ t("github.organization.missing") }}</b>
+          <span class="text-sm text-mute">{{ t("github.organization.missingHint") }}</span>
+        </div>
+      </div>
+      <Button size="lg" class="shrink-0" @click="connectingOrganization = true">
+        <Plus aria-hidden="true" />
+        {{ t("github.organization.open") }}
+      </Button>
+    </div>
     <Skeleton v-if="github.connections === null && !github.error" class="h-16" :aria-label="t('github.loading')" />
     <RowList v-else-if="github.connections">
       <ListRow v-for="connection in github.connections" :id="`github-${connection.id}`" :key="connection.id">
@@ -126,7 +150,7 @@ function hint(connection: GithubConnection): string | null {
             <span class="block">{{ t("github.approve") }}</span>
           </span>
         </template>
-        <template v-if="!connection.managed" #actions>
+        <template #actions>
           <Button v-if="connection.manage_url && isInstalled(connection)" as="a" :href="connection.manage_url" variant="outline" size="sm" class="max-md:h-11" :aria-label="t('github.manageAccount', { account: connection.account })">
             <ExternalLink aria-hidden="true" />
             {{ t("github.manage") }}
@@ -135,11 +159,17 @@ function hint(connection: GithubConnection): string | null {
             <ExternalLink aria-hidden="true" />
             {{ t("github.resume") }}
           </Button>
-          <Button v-else-if="connection.state === 'needs-key'" size="sm" class="max-md:h-11" :aria-label="t('github.reconnect.account', { account: connection.account })" @click="reconnecting = connection">
+          <Button
+            v-else-if="connection.state === 'needs-key' && (!connection.managed || connection.app.slug)"
+            size="sm"
+            class="max-md:h-11"
+            :aria-label="t('github.reconnect.account', { account: connection.account })"
+            @click="reconnecting = connection"
+          >
             <KeyRound aria-hidden="true" />
             {{ t("github.reconnect.open") }}
           </Button>
-          <Button variant="destructive" size="sm" class="max-md:h-11" :aria-label="t('github.disconnect.account', { account: connection.account })" @click="disconnecting = connection">
+          <Button v-if="!connection.managed" variant="destructive" size="sm" class="max-md:h-11" :aria-label="t('github.disconnect.account', { account: connection.account })" @click="disconnecting = connection">
             <Unplug aria-hidden="true" />
             {{ t("github.disconnect.open") }}
           </Button>
@@ -190,6 +220,7 @@ function hint(connection: GithubConnection): string | null {
       </Button>
     </div>
     <ConnectAccountDialog v-model:open="connecting" />
+    <ConnectAccountDialog v-model:open="connectingOrganization" organization />
     <DisconnectDialog v-model:connection="disconnecting" />
     <ReconnectDialog v-model:account="reconnecting" />
   </section>

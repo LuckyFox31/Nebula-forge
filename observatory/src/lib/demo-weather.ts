@@ -112,9 +112,11 @@ export function demoWeather(snapshot: SkySnapshot, state: SkyState): SkySnapshot
     protos: calmProtos,
     pulsars: passing(snapshot.pulsars),
     guests,
-    connections: [],
+    // Not read: neither a connection out of reach, nor the organization of the Protos to connect (ADR 0038).
+    connections: null,
     disconnected: [],
     available: null,
+    base: null,
   };
   const withSample = (change: (sample: Sample) => Sample): SkySnapshot => ({ ...snapshot, sample: sample && change(sample) });
 

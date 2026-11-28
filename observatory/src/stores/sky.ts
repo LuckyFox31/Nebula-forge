@@ -78,6 +78,7 @@ export const useSkyStore = defineStore("sky", () => {
       disconnected: github.disconnected,
       available: account.available,
       recoveryKit: account.recoveryKit,
+      base: account.base,
     };
     return override.value ? override.value(read) : read;
   });

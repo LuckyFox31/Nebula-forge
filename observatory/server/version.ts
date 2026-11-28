@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { AvailableVersion } from "../shared/account.ts";
+import type { AvailableVersion, BaseParts } from "../shared/account.ts";
 
 /** Where Ansible writes the installed version of Nebula, one for the CLI, the warden and the Observatory (ADR 0040). */
 export const VERSION_FILE = "/etc/nebula/version";
@@ -48,6 +48,26 @@ export function readAvailable(file: string = FORGE_STATUS_FILE, installed: strin
     url: `${RELEASES}${version}`,
     checkedAt: typeof checkedAt === "string" ? checkedAt : null,
   };
+}
+
+/**
+ * Whether the backups and the alerts are set up, as the Forge last noted it (forge/nebula_forge/status.py, base_parts);
+ * null when the status is missing, not one, or says nothing of them: then the Inbox reminds nothing. Read again at each
+ * call: sudo nebula configure changes it without restarting the Observatory.
+ */
+export function readBaseParts(file: string = FORGE_STATUS_FILE): BaseParts | null {
+  let status: unknown;
+  try {
+    status = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!isObject(status) || status.forge_status !== 1) return null;
+  const { backups, alerts } = status;
+  if (!isObject(backups) || !isObject(alerts) || typeof backups.configured !== "boolean" || typeof alerts.configured !== "boolean") {
+    return null;
+  }
+  return { backups: backups.configured, alerts: alerts.configured };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -139,9 +139,11 @@
                                  list the GitHub connections (ADR 0035), that of the organization of the Protos
                                  included, as last read: see nebula github connection list --help
     nebula github connection start <account> --kind organization|user [--level read|contribute|full]
-                                 [--create-repositories] [--origin O] [--json]
+                                 [--create-repositories] [--organization] [--origin O] [--json]
                                  start to connect an account of GitHub by a private GitHub App of its own: print the
-                                 page to open on a Device, whose form asks GitHub for that App, or its manifest in JSON
+                                 page to open on a Device, whose form asks GitHub for that App, or its manifest in JSON;
+                                 with --organization, as the organization of the Protos, the home of their repositories:
+                                 a single one, never disconnected (ADR 0038)
     nebula github connection complete <id> [--origin O] [--json]
                                  end it, within the hour: exchange the code GitHub gave for the App, read on stdin,
                                  never given as an argument (or the whole address GitHub came back to); check that the
@@ -151,7 +153,8 @@
     nebula github connection disconnect <id> [--forget] [--origin O] [--json]
                                  cut the access to an account: uninstall its App on GitHub, then delete its key; its
                                  Protos, their links and its repositories stay. Nothing is erased when GitHub cannot
-                                 uninstall it, unless --forget, which leaves the App installed
+                                 uninstall it, unless --forget, which leaves the App installed. Never the organization
+                                 of the Protos
     nebula github connection reconnect <id> [--level read|contribute|full] [--create-repositories] [--origin O] [--json]
                                  connect an account again by a new App, as start does, once disconnected or without a key
                                  GitHub accepts (after a restore): its Protos find their links again
@@ -673,7 +676,9 @@ def load_config():
         section = parser["nebula"]
         return {
             "protos_dir": pathlib.Path(section["protos_dir"]),
-            "github_org": section["github_org"],
+            # Those of the GitHub App of the organization of the Protos that Ansible set up before the Forge (ADR 0038),
+            # kept when given; empty otherwise: the owner connects it from the Observatory, as any connection.
+            "github_org": section.get("github_org", "").strip(),
             "domain": section["domain"],
             "traefik_container": section["traefik_container"],
             "traefik_api": section.get("traefik_api", "http://127.0.0.1:8080"),
@@ -705,8 +710,9 @@ def load_config():
             "warden_wait": float(section.get("warden_wait", "30")),
             "nursery_name": section["nursery_name"],
             "nursery_instructions": pathlib.Path(section["nursery_instructions"]),
-            "github_app_id": section["github_app_id"],
-            "github_app_key": pathlib.Path(section["github_app_key"]),
+            "github_app_id": section.get("github_app_id", "").strip(),
+            "github_app_key": (pathlib.Path(section["github_app_key"].strip())
+                               if section.get("github_app_key", "").strip() else None),
             "github_api": section.get("github_api", GITHUB_API).rstrip("/"),
             "managed_settings": managed_settings(section["managed_settings"], path),
             "slices_parent": section.get("slices_parent", SLICES_PARENT),
@@ -954,7 +960,7 @@ def create_proto(name, config, local=False, account=None, origin=DEFAULT_ORIGIN)
         # Before its session starts, which may give it any origin.
         note_local([name], config)
     elif connection.managed:
-        create_github_repository(name, folder, config)
+        create_github_repository(name, folder, connection, config)
     else:
         access_error = create_connected_repository(name, folder, connection, config)
     try:
@@ -984,12 +990,12 @@ def create_local_repository(folder):
     print(f"Created the local git repository {folder}, without GitHub")
 
 
-def create_github_repository(name, folder, config):
+def create_github_repository(name, folder, organization, config):
     """The repository of a new Proto, created by the platform with a token of the GitHub App on the organization:
     no enclosure ever holds a token that creates or deletes a repository (ADR 0028)."""
-    repository = f"{config['github_org']}/{name}"
+    repository = f"{organization.account}/{name}"
     environment = github_environment(github_token(config, permissions=CREATE_PERMISSIONS)["token"])
-    repository_id = numeric_id(post_repository(config["github_org"], name, environment))
+    repository_id = numeric_id(post_repository(organization.account, name, environment))
     if repository_id is None:
         raise NebulaError(
             f"GitHub gave no id for the repository {repository}, which exists now: delete it before trying again "
@@ -1080,11 +1086,6 @@ def base64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def app_jwt(config):
-    """The JWT of the GitHub App of the organization of the Protos."""
-    return signed_jwt(config["github_app_id"], config["github_app_key"])
-
-
 def signed_jwt(app_id, key):
     """The JWT a GitHub App signs with its private key, a file, RS256, by openssl: the standard library of Python signs
     nothing."""
@@ -1162,16 +1163,31 @@ def github_token(config, permissions=None, repository_id=None, proto=None, repos
     """A token of the installation of the GitHub App on the organization of the Protos, valid one hour: limited to
     the repository of a Proto (its numeric id), or to a repository by its name, when given, with these permissions, or all
     those of the App; within: those of them its installation really has, as connection_token, "permissions". Returns
-    {"token", "expires_at"}, and with a repository what GitHub says of it, "repositories", or None."""
-    org = config["github_org"]
-    jwt = app_jwt(config)
+    {"token", "expires_at"}, and with a repository what GitHub says of it, "repositories", or None. Raises NoOrganization
+    while the organization of the Protos is not connected."""
+    try:
+        organization = find_connection(ORGANIZATION_CONNECTION, config)
+    except NoOrganization:
+        raise
+    except NebulaError:
+        # The connections cannot be read: the App of the settings, before the Forge, needs none of them.
+        if not settings_organization(config):
+            raise
+        organization = connection_of(ORGANIZATION_CONNECTION, {}, config)
+    org = organization.account
+    if not organization.key.is_file():
+        raise AccessLost("needs-key", f"nebula has no key of the GitHub App of {org}, the organization of the Protos, in "
+                                      f"{organization.key}: its owner connects it again from Account, in the Observatory")
+    jwt = signed_jwt(organization.app_id, organization.key)
     try:
         installation = app_request("GET", f"/orgs/{urllib.parse.quote(org)}/installation", jwt, config)
         number, real = installation["id"], installation.get("permissions")
     except GitHubRefusal as error:
         if error.status == 404:
-            raise AccessLost("missing", f"the GitHub App is not installed on {org}: scripts/wizard-github.sh installs it, "
-                                        "on all its repositories") from None
+            where = install_url(organization.slug) if organization.slug else "on GitHub"
+            raise AccessLost("missing", f"the GitHub App of {org}, the organization of the Protos, is not installed on it: "
+                                        f"install it {'from ' if organization.slug else ''}{where}, on all its "
+                                        "repositories") from None
         if error.status == 401:
             raise AccessLost("needs-key", f"GitHub refuses the GitHub App: {error}") from None
         raise NebulaError(f"GitHub refuses the GitHub App: {error}") from None
@@ -1250,8 +1266,10 @@ def proto_github_token(proto, config):
     existing_proto(proto, config)
     link = read_links(config).get(proto)
     if link is None:
+        organization = protos_organization(config)
+        home = organization.account if organization else "the organization of the Protos"
         raise NebulaError(f"{proto} is linked to no repository on GitHub, so it has no token: it is a local Proto, or "
-                          f"nebula proto migrate, run as dev, links it to {config['github_org']}/{proto} when that "
+                          f"nebula proto migrate, run as dev, links it to {home}/{proto} when that "
                           "repository exists and is its origin, with --relink when it was local before")
     connection = next((each for each, _ in all_connections(config) if each.id == link["connection"]), None)
     if connection is None:
@@ -1298,7 +1316,10 @@ def print_github_token(proto, admin, as_json, config):
         token = proto_github_token(proto, config)
         token.pop("permissions")
     else:
-        token = github_token(config, permissions=None if admin else ORGANIZATION_READ_PERMISSIONS)
+        try:
+            token = github_token(config, permissions=None if admin else ORGANIZATION_READ_PERMISSIONS)
+        except NoOrganization:
+            raise NoOrganization(f"no token of the organization of the Protos: {NO_ORGANIZATION}") from None
     print(json.dumps(token) if as_json else token["token"])
 
 
@@ -1462,7 +1483,7 @@ def linked_name(proto, access):
     the Proto until it is (ADR 0028). None when not known."""
     link = access.links[proto]
     noted = access.noted.get(proto, {}).get("repository")
-    if noted is None and link["connection"] == ORGANIZATION_CONNECTION:
+    if noted is None and link["connection"] == ORGANIZATION_CONNECTION and ORGANIZATION_CONNECTION in access.connections:
         return f"{access.connections[ORGANIZATION_CONNECTION][0].account}/{proto}"
     return noted
 
@@ -3686,9 +3707,8 @@ class NotOurs(NotLinkable):
     """Its origin is not that of its repository in the organization: it is local for nebula."""
 
 
-def repository_to_link(proto, origin, token, config):
+def repository_to_link(proto, origin, token, org, config):
     """The numeric id of <organization>/<proto>, which must be the origin of the Proto and exist on GitHub."""
-    org = config["github_org"]
     if origin.lower() != f"{org}/{proto}".lower():
         raise NotOurs(f"its origin is {origin}, not {org}/{proto}")
     path = f"/repos/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(proto, safe='')}"
@@ -3720,6 +3740,11 @@ def migrate_links(relink, config):
     except NebulaError as error:
         return [f"Left to link: {error}"], True
     token, linked, unlinked, local, kept, refused, left, to_record = None, [], [], [], [], [], [], []
+    try:
+        organization = protos_organization(config)
+    except NebulaError as error:
+        return [f"Left to link: {error}"], True
+    org = organization.account if organization else None
     for folder in proto_folders(config["protos_dir"]):
         proto = folder.name
         if not NAME_PATTERN.fullmatch(proto) or proto == NURSERY or (proto in links and proto != relink):
@@ -3733,17 +3758,22 @@ def migrate_links(relink, config):
                 local.append(proto)
             else:
                 refused.append(f"  {proto}: it is recorded as local, whatever its origin became ({origin}); if "
-                               f"{config['github_org']}/{proto} is its repository, nebula proto migrate --relink {proto} "
-                               "links it")
+                               f"{org or 'the organization of the Protos'}/{proto} is its repository, nebula proto "
+                               f"migrate --relink {proto} links it")
             continue
         try:
             if origin is None:
                 local.append(proto)
                 to_record.append(proto)
+            elif org is None:
+                # Its repository may be in the organization of the Protos, once connected: neither linked nor local yet.
+                left.append(f"  {proto}: its origin is {origin}, and {NO_ORGANIZATION}; then run nebula proto migrate "
+                            "again")
+                continue
             else:
-                if token is None and origin.lower() == f"{config['github_org']}/{proto}".lower():
+                if token is None and origin.lower() == f"{org}/{proto}".lower():
                     token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-                write_link(proto, repository_to_link(proto, origin, token, config), config)
+                write_link(proto, repository_to_link(proto, origin, token, org, config), config)
                 linked.append(proto)
                 continue
         except NotLinkable as error:
@@ -3787,13 +3817,16 @@ def migrate_links(relink, config):
 #                             could not be read since}},
 #    "disconnected": {"<id>": {"account", "account_id", "kind", "app_id", "slug", "level", "create_repositories",
 #                              "disconnected_at", "uninstalled"}},
-#    "requests": {"<id>": {"account", "account_id", "kind", "level", "create_repositories", "at"}}}
+#    "requests": {"<id>": {"account", "account_id", "kind", "level", "create_repositories", "at", "organization"}}}
 # A request is a start not completed yet: it becomes the connection of the same id, and is worth an hour, as the code of
 # GitHub. An account disconnected keeps its id, which the links of its Protos name: connected again, by the same App or
 # another one, it takes that id back, so they find their repositories. It is the same account by its numeric id on GitHub
-# alone: another one under the same name has an id of its own, and inherits nothing. The connection of the organization of
-# the Protos, which Ansible sets up, is not in it, but for what was read of it: its App and its key are those of the
-# settings.
+# alone: another one under the same name has an id of its own, and inherits nothing.
+# The organization of the Protos, the home of their repositories, is connected by the owner as any other (ADR 0038), by a
+# start with "organization": its connection has the id organization, which the links of its Protos name, and its key is
+# organization.pem; a single one, never disconnected, connected again when its key is lost. Before the Forge, Ansible set
+# its App up in the settings of nebula (github_org, github_app_id, github_app_key): while no other is connected, that one
+# stays, its entry holding what was read of it alone.
 #
 # The rest of nebula reaches them by three functions: find_connection, connection_token and read_connection.
 CONNECTION_ID = re.compile(r"[0-9a-f]{12}")
@@ -3812,6 +3845,8 @@ CONNECTION_LEVELS = {
     "full": {**METADATA, "contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write"},
 }
 DEFAULT_LEVEL = "contribute"
+# The organization of the Protos: its App pushes workflows and creates repositories (ADR 0028).
+ORGANIZATION_LEVEL = "full"
 PERMISSION_RANKS = ("read", "write", "admin")
 # pending-install: its App is on no account yet; missing: it is no more; needs-key: the server has no key GitHub accepts
 # (after a restore). GitHub that does not answer is no state: the last one read stays.
@@ -3841,21 +3876,24 @@ CONNECTIONS_JSON_FORMAT = """\
 With --json, nebula prints one JSON object, for the Observatory and scripts. Fields may be added,
 never renamed nor removed; a start and a completion print one entry, or what is said below:
 
-  {"connections": [                     that of the organization of the Protos, then in order of the accounts
+  {"connections": [                     that of the organization of the Protos once connected, then in order of the
+                                        accounts
     {"id": "3f2a9c1d0e8b",              organization for that of the organization of the Protos
      "account": "acme",
      "account_id": 41,                  its numeric id on GitHub; null when not known
      "kind": "organization",            or user, a personal account
-     "managed": false,                  whether Ansible manages it: neither changed nor disconnected by nebula
+     "managed": false,                  whether it is the organization of the Protos, the home of their repositories:
+                                        a single one, never disconnected (ADR 0038)
      "state": "active",                 as last read on GitHub: pending-install, active, suspended, missing or
                                         needs-key; null for the organization while never read
-     "level": "contribute",             read, contribute or full, as chosen at its start; null when managed
+     "level": "contribute",             read, contribute or full, as chosen at its start; null for the App of the
+                                        settings (the organization of the Protos before the Forge)
      "create_repositories": false,      whether it was started with the creation of repositories
      "creation_refusal": "permission",  why no Proto can be created in it, as last read: personal-account, GitHub lets an
                                         App create repositories in an organization only; unavailable, its App is not
                                         active; permission, its App may not (Administration); null when one can be
      "app": {"id": 777, "slug": "nebula-acme-1a2b3c"},
-                                        slug null when managed
+                                        slug null for the App of the settings
      "permissions": {"contents": "write"},
                                         those the installation really has, as last read; null when never read
      "repository_selection": "selected",
@@ -3866,18 +3904,20 @@ never renamed nor removed; a start and a completion print one entry, or what is 
                                         known one, never a loss of access
      "protos": ["shop"],                the Protos linked to one of its repositories
      "install_url": "https://github.com/apps/nebula-acme-1a2b3c/installations/new",
-                                        where the owner installs the App and chooses its repositories; null when
-                                        managed
+                                        where the owner installs the App and chooses its repositories; null for the
+                                        App of the settings
      "manage_url": "https://github.com/organizations/acme/settings/installations/5777",
                                         where the owner changes its repositories, approves a change of permissions, or
-                                        lifts a suspension; null when managed, or not installed as last read
+                                        lifts a suspension; null for the App of the settings, or when not installed
+                                        as last read
      "settings_url": "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c",
-                                        the settings of the App; null when managed
+                                        the settings of the App; null for the App of the settings
      "permissions_url": "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c/permissions",
                                         where the owner changes its permissions, which GitHub then asks to approve on
-                                        its installation; null when managed
+                                        its installation; null for the App of the settings
      "delete_url": "https://github.com/organizations/acme/settings/apps/nebula-acme-1a2b3c/advanced"}],
-                                        where the owner deletes the App, which no API does; null when managed
+                                        where the owner deletes the App, which no API does; null for the App of the
+                                        settings
    "disconnected": [                    the accounts disconnected on which a Proto depends, in order
     {"id": "3f2a9c1d0e8b", "account": "acme", "account_id": 41, "kind": "organization",
      "level": "contribute", "create_repositories": false, "app": {"id": 777, "slug": "nebula-acme-1a2b3c"},
@@ -3925,18 +3965,27 @@ def connections_lock(config):
 def valid_connection(connection_id, entry):
     if not isinstance(entry, dict) or entry.get("state") not in (None, *CONNECTION_STATES):
         return False
-    if connection_id == ORGANIZATION_CONNECTION:
+    if connection_id == ORGANIZATION_CONNECTION and "app_id" not in entry:
+        # What was read of the App of the settings, before the Forge.
         return True
+    if connection_id == ORGANIZATION_CONNECTION:
+        return (valid_account_fields(entry) and entry["kind"] == "organization" and valid_slug(entry)
+                and numeric_id({"id": entry.get("app_id")}) is not None and entry.get("state") is not None)
     return (CONNECTION_ID.fullmatch(connection_id) and valid_request(connection_id, entry) and valid_slug(entry)
             and numeric_id({"id": entry.get("app_id")}) is not None
             and entry.get("state") is not None)
 
 
 def valid_request(connection_id, entry):
-    return (CONNECTION_ID.fullmatch(connection_id) and isinstance(entry, dict) and isinstance(entry.get("account"), str)
+    return CONNECTION_ID.fullmatch(connection_id) and valid_account_fields(entry)
+
+
+def valid_account_fields(entry):
+    return (isinstance(entry, dict) and isinstance(entry.get("account"), str)
             and GITHUB_LOGIN.fullmatch(entry["account"]) and numeric_id({"id": entry.get("account_id")}) is not None
             and entry.get("kind") in CONNECTION_KINDS and entry.get("level") in CONNECTION_LEVELS
-            and isinstance(entry.get("create_repositories"), bool) and isinstance(entry.get("reconnect", False), bool))
+            and isinstance(entry.get("create_repositories"), bool) and isinstance(entry.get("reconnect", False), bool)
+            and isinstance(entry.get("organization", False), bool))
 
 
 def valid_disconnected(connection_id, entry):
@@ -3979,29 +4028,73 @@ def connection_key(connection_id, config):
     return config["connection_keys_dir"] / f"{connection_id}.pem"
 
 
+def settings_organization(config):
+    """Whether the settings of nebula give the GitHub App of the organization of the Protos, as Ansible set it up before
+    the Forge (ADR 0038): its name, its id and its key, all three."""
+    return bool(config["github_org"] and config["github_app_id"] and config["github_app_key"])
+
+
+def is_settings_app(connection):
+    """Whether a connection goes through the App of the settings: that of the organization of the Protos before the Forge,
+    whose key nebula did not keep, and of which it knows no slug."""
+    return connection.managed and connection.slug is None
+
+
 def connection_of(connection_id, entry, config):
-    if connection_id == ORGANIZATION_CONNECTION:
+    """The connection of that id, None for the organization of the Protos while it is not connected. managed: whether it
+    is the organization of the Protos, connected as any other, or by the App of the settings."""
+    if connection_id == ORGANIZATION_CONNECTION and "app_id" not in entry:
+        if not settings_organization(config):
+            return None
         return Connection(connection_id, config["github_org"], entry.get("account_id"), "organization", True,
                           config["github_app_id"], config["github_app_key"], None)
-    return Connection(connection_id, entry["account"], entry["account_id"], entry["kind"], False, str(entry["app_id"]),
+    return Connection(connection_id, entry["account"], entry["account_id"], entry["kind"],
+                      connection_id == ORGANIZATION_CONNECTION, str(entry["app_id"]),
                       connection_key(connection_id, config), entry["slug"])
 
 
 def all_connections(config, state=None):
-    """Every connection, that of the organization of the Protos first, each with its entry in the state."""
+    """Every connection, that of the organization of the Protos first when it is connected, each with its entry in the
+    state."""
     entries = (state or read_connections(config))["connections"]
     others = sorted((number for number in entries if number != ORGANIZATION_CONNECTION),
                     key=lambda number: entries[number]["account"].lower())
-    return [(connection_of(number, entries.get(number, {}), config), entries.get(number, {}))
-            for number in (ORGANIZATION_CONNECTION, *others)]
+    pairs = [(connection_of(number, entries.get(number, {}), config), entries.get(number, {}))
+             for number in (ORGANIZATION_CONNECTION, *others)]
+    return [(connection, entry) for connection, entry in pairs if connection is not None]
 
 
 def find_connection(connection_id, config):
     """The connection of that id, as a link gives it, organization included."""
     found = next((connection for connection, _ in all_connections(config) if connection.id == connection_id), None)
+    if found is None and connection_id == ORGANIZATION_CONNECTION:
+        raise NoOrganization(NO_ORGANIZATION)
     if found is None:
         raise NebulaError(f"no connection '{connection_id}': see nebula github connection list")
     return found
+
+
+class NoOrganization(NebulaError):
+    """The organization of the Protos is not connected yet: nothing that needs it goes on."""
+
+
+NO_ORGANIZATION = ("the organization of the Protos is not connected yet: its owner connects it from Account, in the "
+                   "Observatory (or by nebula github connection start --organization, over SSH)")
+
+
+def organization_name(config):
+    """The name of the organization of the Protos, for a message; what it is when it cannot be told."""
+    try:
+        organization = protos_organization(config)
+    except NebulaError:
+        organization = None
+    return organization.account if organization else "the organization of the Protos"
+
+
+def protos_organization(config, state=None):
+    """The connection of the organization of the Protos; None while it is not connected."""
+    return next((connection for connection, _ in all_connections(config, state)
+                 if connection.id == ORGANIZATION_CONNECTION), None)
 
 
 def connection_installation(connection, jwt, config):
@@ -4078,7 +4171,9 @@ def creation_refusal(connection, state, permissions):
     """Why no Proto is created in the account of a connection, by its state and its real permissions: a key of
     CREATION_REFUSALS; None when one can be."""
     if connection.managed:
-        return None
+        # Connected with the creation of repositories, as the home of the Protos must be; that of the settings is never
+        # read before it is used.
+        return "unavailable" if not is_settings_app(connection) and state not in (None, "active") else None
     if connection.kind != "organization":
         return "personal-account"
     if state != "active":
@@ -4093,7 +4188,13 @@ def creation_connection(account, origin, config):
     where its repository cannot be created, as GitHub says now. The Nursery is told one same thing of every account it may
     not use, connected or not, read or not: it learns the names of the others alone (ADR 0035)."""
     if account is None:
-        return find_connection(ORGANIZATION_CONNECTION, config)
+        organization = protos_organization(config)
+        if organization is None:
+            raise NoOrganization(
+                "no Proto can have a repository on GitHub yet: " + NO_ORGANIZATION + ". Until then, create a local Proto "
+                "(--local), or one in another connected organization that allows it (--account; nebula proto accounts "
+                "lists them)")
+        return organization
     connection, entry = next((pair for pair in all_connections(config) if pair[0].account.lower() == account.lower()),
                              (None, None))
     hidden = None
@@ -4186,7 +4287,7 @@ def print_credential(config):
 def read_connection(connection, entry, config):
     """What GitHub says of a connection now: the fields of its entry it changes, its state among them. Raises
     NebulaError when GitHub does not tell, which is no state."""
-    if not connection.managed and not connection.key.is_file():
+    if not connection.key.is_file():
         return {"state": "needs-key"}
     try:
         installation = connection_installation(connection, signed_jwt(connection.app_id, connection.key), config)
@@ -4197,7 +4298,7 @@ def read_connection(connection, entry, config):
         raise
     if installation is None:
         # Never installed, as long as its permissions were never read.
-        never = not connection.managed and entry.get("permissions") is None
+        never = not is_settings_app(connection) and entry.get("permissions") is None
         return {"state": "pending-install" if never else "missing", "installation_id": None, "read_at": utc_now()}
     account, permissions = installation.get("account"), installation.get("permissions")
     if not isinstance(permissions, dict):
@@ -4207,7 +4308,7 @@ def read_connection(connection, entry, config):
               "permissions": {name: level for name, level in permissions.items() if isinstance(level, str)},
               "repository_selection": selection if selection in ("all", "selected") else None,
               "installation_id": numeric_id(installation), "read_at": utc_now()}
-    if connection.managed:
+    if is_settings_app(connection):
         number = numeric_id(account)
         return {**fields, **({} if number is None else {"account_id": number})}
     # The account or the App may have a new name: their ids tell they are the same.
@@ -4245,15 +4346,15 @@ def connection_protos(config):
 
 def connection_state(connection, entry):
     """Its state as last read on GitHub, but needs-key without its key."""
-    return "needs-key" if not connection.managed and not connection.key.is_file() else entry.get("state")
+    return "needs-key" if not connection.key.is_file() else entry.get("state")
 
 
 def describe_connection(connection, entry, protos):
     """protos: those of connection_protos."""
     state, error = connection_state(connection, entry), entry.get("read_error")
-    if not connection.managed and not connection.key.is_file():
+    if not connection.key.is_file():
         error = None
-    installation_id = None if connection.managed else entry.get("installation_id")
+    installation_id = None if is_settings_app(connection) else entry.get("installation_id")
     settings_url = app_settings_url(connection.kind, connection.account, connection.slug) if connection.slug else None
     app_id = int(connection.app_id) if connection.app_id.isdigit() else connection.app_id
     return {
@@ -4298,7 +4399,7 @@ def print_connections(described, disconnected, as_json):
         return
     print_table([("ID", "ACCOUNT", "KIND", "STATE")] + [
         (entry["id"], entry["account"], entry["kind"],
-         ("managed" if entry["managed"] else entry["state"])
+         (entry["state"] or "never read") + (", the organization of the Protos" if entry["managed"] else "")
          + (f" (as last read: {entry['error']})" if entry["error"] else ""))
         for entry in described] + [
         (entry["id"], entry["account"], entry["kind"],
@@ -4365,9 +4466,9 @@ def refresh_connections(number, as_json, config):
     with connections_lock(config):
         state = read_connections(config)
         for connection, fields, _ in answers:
-            current = state["connections"].get(connection.id, {} if connection.managed else None)
+            current = state["connections"].get(connection.id, {} if is_settings_app(connection) else None)
             # One that went meanwhile does not come back, and what was read of an App is not said of another.
-            if current is None or (not connection.managed and str(current["app_id"]) != connection.app_id):
+            if current is None or (not is_settings_app(connection) and str(current.get("app_id")) != connection.app_id):
                 continue
             merged = {**current, **fields}
             if merged["read_error"] is None:
@@ -4380,18 +4481,24 @@ def refresh_connections(number, as_json, config):
                       describe_all_disconnected(state, protos) if number is None else [], as_json)
 
 
-def check_unconnected(account, account_id, state, config, reconnect=False):
-    """Refuses an account that has its connection already, by its id on GitHub, unless it is connected again."""
-    organization = all_connections(config, state)[0][0]
-    # By its id too, once read: renamed on GitHub, it keeps its former name in the settings.
-    if account.lower() == config["github_org"].lower() or (account_id is not None
-                                                           and account_id == organization.account_id):
-        raise NebulaError(f"{account} is the organization of the Protos: it is connected already, by the GitHub App "
-                          "Ansible manages")
+def check_unconnected(account, account_id, state, config, reconnect=False, organization=False):
+    """Refuses an account that has its connection already, by its id on GitHub, unless it is connected again; and, as the
+    organization of the Protos, another one while it is connected: it is a single one, never disconnected."""
+    home = protos_organization(config, state)
+    if organization and home is not None and not reconnect:
+        raise NebulaError(f"the organization of the Protos is connected already: {home.account}. It is a single one, "
+                          "never disconnected; connect another account as a connection of its own")
+    # By its id too, once read: renamed on GitHub, it may keep its former name.
+    if home is not None and not (organization and reconnect) and (
+            account.lower() == home.account.lower() or (account_id is not None and account_id == home.account_id)):
+        raise NebulaError(f"{account} is the organization of the Protos: it is connected already")
     for connection, entry in all_connections(config, state):
         if not connection.managed and connection.account_id == account_id and not reconnect:
             rest = ""
-            if entry["state"] == "needs-key" or not connection.key.is_file():
+            if organization:
+                rest = ("; an account connected already does not become the organization of the Protos, which must be "
+                        "another organization of GitHub")
+            elif entry["state"] == "needs-key" or not connection.key.is_file():
                 rest = f"; nebula has no key of its App GitHub accepts: nebula github connection reconnect {connection.id}"
             elif entry["state"] == "pending-install":
                 rest = f"; its GitHub App waits to be installed: {install_url(connection.slug)}"
@@ -4446,9 +4553,17 @@ def connection_action(action, account, origin, config, run_action):
     return result
 
 
-def start_connection(account, kind, level, create_repositories, origin, as_json, config):
+def start_connection(account, kind, level, create_repositories, origin, as_json, config, organization=False):
+    """organization: as the organization of the Protos, an organization whose App has every permission a Proto and the
+    platform need (ADR 0028), the creation of repositories included."""
+    if organization:
+        if kind != "organization":
+            raise NebulaError("the organization of the Protos is an organization of GitHub, never a personal account: "
+                              "--organization goes with --kind organization")
+        level, create_repositories = ORGANIZATION_LEVEL, True
     request = connection_action("start", lambda: account, origin, config,
-                                lambda: request_connection(account, kind, level, create_repositories, origin, config))
+                                lambda: request_connection(account, kind, level, create_repositories, origin, config,
+                                                           organization=organization))
     print_start(request, as_json)
 
 
@@ -4467,14 +4582,15 @@ def print_start(request, as_json):
           f"within the hour give it to nebula github connection complete {request['id']}", file=sys.stderr)
 
 
-def request_connection(account, kind, level, create_repositories, origin, config, again=None):
-    """again: the id on GitHub of the account, to connect it again, and never another one that took its name."""
+def request_connection(account, kind, level, create_repositories, origin, config, again=None, organization=False):
+    """again: the id on GitHub of the account, to connect it again, and never another one that took its name.
+    organization: as the organization of the Protos."""
     if not GITHUB_LOGIN.fullmatch(account):
         raise NebulaError(f"'{account}' is not the name of an account of GitHub")
     if create_repositories and kind != "organization":
         raise NebulaError("GitHub lets an App create repositories in an organization only: for a personal account, "
                           "create the repository on GitHub, then give the App access to it")
-    check_unconnected(account, None, read_connections(config), config)
+    check_unconnected(account, None, read_connections(config), config, again is not None, organization)
     login, account_id = read_account(account, kind, config)
     if again not in (None, account_id):
         raise NebulaError(f"the account {login} of GitHub is another one than that Nebula knew (id {account_id}, not "
@@ -4482,13 +4598,15 @@ def request_connection(account, kind, level, create_repositories, origin, config
     number = secrets.token_hex(6)
     with connections_lock(config):
         state = read_connections(config)
-        check_unconnected(login, account_id, state, config, again is not None)
-        # A new start replaces the one before.
+        check_unconnected(login, account_id, state, config, again is not None, organization)
+        # A new start replaces the one before, and there is a single start of the organization of the Protos.
         state["requests"] = {key: request for key, request in live_requests(state).items()
-                             if request["account_id"] != account_id}
+                             if request["account_id"] != account_id
+                             and not (organization and request.get("organization"))}
         state["requests"][number] = {"account": login, "account_id": account_id, "kind": kind, "level": level,
                                      "create_repositories": create_repositories, "at": utc_now(),
-                                     **({"reconnect": True} if again is not None else {})}
+                                     **({"reconnect": True} if again is not None else {}),
+                                     **({"organization": True} if organization else {})}
         save_connections(state, config)
     suffix = f"-{secrets.token_hex(3)}"
     url = config["observatory_url"]
@@ -4574,8 +4692,9 @@ def exchange_code(number, text, config):
         check_app(app, slug, owner, request, config)
         with connections_lock(config):
             state = read_connections(config)
-            check_unconnected(account, request["account_id"], state, config, request.get("reconnect", False))
-            number = known_connection(request["account_id"], state) or number
+            home = request.get("organization", False)
+            check_unconnected(account, request["account_id"], state, config, request.get("reconnect", False), home)
+            number = ORGANIZATION_CONNECTION if home else known_connection(request["account_id"], state) or number
             entry = {**{key: request[key] for key in ("account", "account_id", "kind", "level", "create_repositories")},
                      "app_id": app["id"], "slug": slug, "connected_at": utc_now(), "state": "pending-install"}
             keep_connection(number, entry, app["pem"], state, config)
@@ -4639,12 +4758,17 @@ def keep_connection(number, entry, pem, state, config):
         raise
 
 
-def owned_connection(number, state):
-    """The entry of a connection the owner may change, connected or not, and whether it is connected: never that of the
-    organization of the Protos."""
-    if number == ORGANIZATION_CONNECTION:
-        raise NebulaError("the connection of the organization of the Protos is managed by Ansible: it is never "
-                          "disconnected, nor changed from here (scripts/wizard-github.sh)")
+def owned_connection(number, state, config, disconnecting=False):
+    """The entry of a connection the owner may change, connected or not, and whether it is connected. That of the
+    organization of the Protos is never disconnected; it is connected again (needs-key, after a restore or a lost key)
+    when it was connected as any other, never when its App is that of the settings."""
+    if number == ORGANIZATION_CONNECTION and disconnecting:
+        raise NebulaError("the organization of the Protos is never disconnected: it is the home of the Protos and of "
+                          "their repositories. To cut its access, uninstall its App on GitHub")
+    if number == ORGANIZATION_CONNECTION and "app_id" not in state["connections"].get(number, {}):
+        raise NebulaError("the GitHub App of the organization of the Protos is that of the settings of nebula "
+                          "(github_app_id, github_app_key), as before the Forge: it is never changed from here"
+                          if settings_organization(config) else NO_ORGANIZATION)
     for kind in ("connections", "disconnected"):
         if number in state[kind]:
             return state[kind][number], kind == "connections"
@@ -4653,10 +4777,11 @@ def owned_connection(number, state):
 
 def connection_account(number, config):
     """The account of a connection, for Activity; None for one nebula does not know."""
-    if number == ORGANIZATION_CONNECTION:
-        return config["github_org"]
     try:
-        return owned_connection(number, read_connections(config))[0]["account"]
+        if number == ORGANIZATION_CONNECTION:
+            organization = protos_organization(config)
+            return organization and organization.account
+        return owned_connection(number, read_connections(config), config)[0]["account"]
     except NebulaError:
         return None
 
@@ -4681,7 +4806,7 @@ def uninstall_app(connection, config):
 def disconnect_account(number, forget, config):
     """Uninstalls the App of a connection, then deletes its key; the links of its Protos stay, with its id. With forget,
     an App that could not be uninstalled stops nothing: returns the entry, and why."""
-    entry, connected = owned_connection(number, read_connections(config))
+    entry, connected = owned_connection(number, read_connections(config), config, disconnecting=True)
     if not connected:
         raise NebulaError(f"{entry['account']} is disconnected already")
     connection, reason = connection_of(number, entry, config), None
@@ -4749,9 +4874,13 @@ def needs_reconnection(number, entry, config):
 def reconnect_connection(number, level, create_repositories, origin, as_json, config):
     """Starts to connect an account again by a new App: what it may do is as before unless told."""
     def request():
-        entry, connected = owned_connection(number, read_connections(config))
+        entry, connected = owned_connection(number, read_connections(config), config)
         if connected:
             needs_reconnection(number, entry, config)
+        if number == ORGANIZATION_CONNECTION:
+            # Its new App has what the organization of the Protos needs, whatever is asked.
+            return request_connection(entry["account"], "organization", ORGANIZATION_LEVEL, True, origin, config,
+                                      entry["account_id"], organization=True)
         return request_connection(entry["account"], entry["kind"], level or entry["level"],
                                   entry["create_repositories"] if level is None and not create_repositories
                                   else create_repositories, origin, config, entry["account_id"])
@@ -4783,7 +4912,7 @@ def reconnect_with_key(number, text, origin, as_json, config):
 def keep_new_key(number, text, config):
     """Connects an account again by its own App, with a new key of it: kept once GitHub said it is of that App, still of
     that account, and private."""
-    known, connected = owned_connection(number, read_connections(config))
+    known, connected = owned_connection(number, read_connections(config), config)
     pem = private_key(text)
     make_keys_dir(config)
     keys, path = config["connection_keys_dir"], None
@@ -4827,7 +4956,7 @@ def keep_new_key(number, text, config):
              **({} if connected else {"connected_at": utc_now()}), **fields}
     with connections_lock(config):
         state = read_connections(config)
-        current, still = owned_connection(number, state)
+        current, still = owned_connection(number, state, config)
         if still != connected or current["app_id"] != known["app_id"]:
             raise NebulaError(f"the connection of {connection.account} changed meanwhile: nothing was kept, read it again")
         state["requests"] = {key: request for key, request in live_requests(state).items()
@@ -6818,8 +6947,14 @@ def level_flag(proto):
 def read_environment(config, *git_settings):
     """gh and git reading GitHub with a token of the GitHub App on the organization of the Protos, read only: the
     public repositories, and the private ones of the organization (ADR 0028). Never a prompt for a password: dev
-    has no terminal behind the Observatory."""
-    return github_environment(github_token(config, permissions=READ_PERMISSIONS)["token"], *git_settings)
+    has no terminal behind the Observatory. Raises NoOrganization, which says why, while the organization of the Protos
+    is not connected: gh reads nothing without a token."""
+    try:
+        token = github_token(config, permissions=READ_PERMISSIONS)["token"]
+    except NoOrganization:
+        raise NoOrganization("nebula reads the public repositories of GitHub with a token of the organization of the "
+                             f"Protos, and {NO_ORGANIZATION}") from None
+    return github_environment(token, *git_settings)
 
 
 def source_environment(repository, config, read_organization=None):
@@ -6832,7 +6967,10 @@ def source_environment(repository, config, read_organization=None):
         return github_environment(read_token(repository, config)), None
     except NebulaError as error:
         reason = str(error)
-    return (read_organization or functools.partial(read_environment, config))(), reason
+    try:
+        return (read_organization or functools.partial(read_environment, config))(), reason
+    except NoOrganization as error:
+        raise NoOrganization(f"{error}" + (f". {reason}" if reason else "")) from None
 
 
 def clone_source(source, folder, config):
@@ -6860,7 +6998,7 @@ def clone_source(source, folder, config):
         raise NebulaError(
             f"cannot read {source}: {result.stderr.strip()}\n"
             f"It does not exist, or the server cannot read it: nebula reads the public repositories of "
-            f"GitHub, those of {config['github_org']} and those granted by a connected account only"
+            f"GitHub, those of {organization_name(config)} and those granted by a connected account only"
             + (f": {reason}" if reason else "")
         )
     if at_commit:
@@ -10042,14 +10180,15 @@ INSTALL_STATUSES = ("pending", "done", "failed", "skipped")
 REPOSITORIES_JSON_FORMAT = """\
 JSON format (--json), the repositories the GitHub App of each connection reaches, sorted by name. Fields may be
 added, never renamed nor removed:
-  {"organization": "my-protos",
+  {"organization": "my-protos",           the organization of the Protos; null while it is not connected
    "connections": [{                      that of the organization of the Protos, then in order of the accounts
      "id": "3f2a9c1d0e8b",                organization for that of the organization of the Protos
      "account": "acme",
      "kind": "organization",              or user, a personal account
-     "managed": false,                    whether Ansible manages it
+     "managed": false,                    whether it is the organization of the Protos
      "manage_url": "https://github.com/organizations/acme/settings/installations/5777",
-                                          where its repositories are chosen on GitHub; null when managed
+                                          where its repositories are chosen on GitHub; null for the App of the
+                                          settings (the organization of the Protos before the Forge)
      "error": null}],                     why its repositories cannot be listed, while the others are; null otherwise
    "repositories": [{
      "id": 1296269,                       its numeric id on GitHub
@@ -10354,12 +10493,16 @@ def list_repositories(as_json, config):
                             "manage_url": described["manage_url"] or described["install_url"], "error": error})
     entries.sort(key=lambda entry: (entry["name"], entry["account"].lower()))
     if as_json:
-        print(json.dumps({"organization": config["github_org"], "connections": connections, "repositories": entries},
+        organization = next((each["account"] for each in connections if each["managed"]), None)
+        print(json.dumps({"organization": organization, "connections": connections, "repositories": entries},
                          indent=2))
         return
     for connection in connections:
         if connection["error"]:
             print(f"Cannot list the repositories of {connection['account']}: {connection['error']}", file=sys.stderr)
+    if not connections:
+        print(f"No GitHub App reaches a repository: {NO_ORGANIZATION}")
+        return
     if not entries:
         print("No GitHub App reaches a repository")
         return
@@ -10373,9 +10516,13 @@ def find_repository(name, repository, config):
     """The repository nebula proto install names, as GitHub describes it, with its connection, and the token of the
     organization it was read with, None in a connected account: --repository <account>/<repository>, else
     <organization>/<name>."""
-    organization = find_connection(ORGANIZATION_CONNECTION, config)
     if repository is None:
-        connection, wanted = organization, name
+        try:
+            connection, wanted = find_connection(ORGANIZATION_CONNECTION, config), name
+        except NoOrganization:
+            raise NoOrganization(f"{name} would be a repository of the organization of the Protos, and {NO_ORGANIZATION}; "
+                                 "a repository of another connected account is installed with --repository "
+                                 "<account>/<repository>") from None
     else:
         account, _, wanted = repository.partition("/")
         if not GITHUB_LOGIN.fullmatch(account) or not GITHUB_REPOSITORY.fullmatch(wanted) or wanted in (".", ".."):
@@ -10386,7 +10533,7 @@ def find_repository(name, repository, config):
             raise NebulaError(f"no connection reaches {account}: see nebula github connection list")
     if connection.managed:
         token = github_token(config, permissions=READ_PERMISSIONS)["token"]
-        return connection, repository_metadata(wanted, token, config), token
+        return connection, repository_metadata(connection.account, wanted, token, config), token
     # Never by its name alone, which answers for any public repository of the account: among those granted.
     found = next((each for each in account_repositories(connection, config) if each["name"].lower() == wanted.lower()),
                  None)
@@ -10401,10 +10548,9 @@ def check_organization_name(name, connection, metadata):
         raise NebulaError(f"in {connection.account}, a Proto is named after its repository: {metadata['name']}")
 
 
-def repository_metadata(name, token, config):
+def repository_metadata(org, name, token, config):
     """What GitHub says of the repository <organization>/<name>: it must exist, nebula never creates nor forks one
     to install it."""
-    org = config["github_org"]
     path = f"/repos/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(name, safe='')}"
     try:
         answer = app_request("GET", path, token, config)
@@ -11740,6 +11886,10 @@ def parse_arguments():
                                   help=f"what its App may do; default: {DEFAULT_LEVEL}; full adds the workflows")
     connection_start.add_argument("--create-repositories", action="store_true",
                                   help="also create repositories, which lets its key delete them: an organization only")
+    connection_start.add_argument("--organization", action="store_true",
+                                  help="as the organization of the Protos, a single one, never disconnected: the home of "
+                                       f"their repositories, whose App has the level {ORGANIZATION_LEVEL} and creates "
+                                       "repositories")
     connection_complete = connection_actions.add_parser(
         "complete", help="end a start with the code of GitHub, read on stdin, never an argument",
     )
@@ -12273,7 +12423,7 @@ def main():
                 list_connections(arguments.json, config)
             elif arguments.connection_action == "start":
                 start_connection(arguments.account, arguments.kind, arguments.level, arguments.create_repositories,
-                                 arguments.origin, arguments.json, config)
+                                 arguments.origin, arguments.json, config, arguments.organization)
             elif arguments.connection_action == "complete":
                 text = (getpass.getpass("Code or address of GitHub: ") if sys.stdin.isatty() else sys.stdin.read())
                 complete_connection(arguments.id, text, arguments.origin, arguments.json, config)
