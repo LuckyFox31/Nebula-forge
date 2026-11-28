@@ -203,7 +203,7 @@ const age = computed(() => {
         {{ t("inbox.guestLost.extend") }}
       </Button>
       <Button v-else-if="item.kind === 'github-organization'" as-child size="sm" class="max-md:h-11">
-        <RouterLink :to="{ name: 'account', hash: '#github' }">
+        <RouterLink :to="{ name: 'account', hash: '#github-organization' }">
           {{ t("inbox.githubOrganization.connect") }}
           <ArrowRight aria-hidden="true" />
         </RouterLink>
