@@ -8,6 +8,7 @@ import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
+import { readVersion, VERSION_FILE } from "./version.ts";
 
 // Started by the user unit of dev (observatory role), with:
 //   NEBULA_OBSERVATORY_CONFIG  the configuration written by Ansible, readable by dev only;
@@ -21,6 +22,8 @@ interface Config {
   codeServerUrl: string;
   /** The folder of the Protos: the metrics count the containers of its folders. */
   protosDir: string;
+  /** The installed version of Nebula, written by Ansible (nebula_cli role): /etc/nebula/version by default. */
+  versionFile?: string;
   guests: {
     /** The state file of the Guests, backed up by restic. */
     file: string;
@@ -61,6 +64,7 @@ const app = createApp({
     ownerEmail: config.guests.access.ownerEmail,
     startSync: () => startUserUnit(config.guests.syncUnit),
   },
+  version: () => readVersion(config.versionFile ?? VERSION_FILE),
 });
 
 /** Starts a user unit of dev, without waiting for it. */

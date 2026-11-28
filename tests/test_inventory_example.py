@@ -39,7 +39,9 @@ def used_variables():
     # Role names, such as nebula_cli, show up in paths: they are no variables. The results a task
     # registers, prefixed with the name of its role, are no settings either.
     roles = {path.name for path in (ROOT / "roles").iterdir()}
-    return names - role_defaults() - roles - registered
+    # The package of the Forge, forge/nebula_forge, shows up in paths too.
+    packages = {path.name for path in (ROOT / "forge").iterdir()} if (ROOT / "forge").is_dir() else set()
+    return names - role_defaults() - roles - packages - registered
 
 
 def keys(path):

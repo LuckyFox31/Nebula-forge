@@ -1625,6 +1625,8 @@ const en = {
   accountPage: {
     owner: "Owner",
     noEmail: "Unknown",
+    version: "Version of Nebula",
+    noVersion: "Unknown",
     ownerHint: "The email given at installation. It and the password of the Observatory are changed by the wizard, from your Mac.",
     device: "This Device",
     deviceHint: "The language and the theme are kept on this Device only: each Device has its own.",

@@ -41,6 +41,14 @@
     group: root
     mode: "0755"
 
+- name: Write the installed version of Nebula
+  ansible.builtin.copy:
+    content: "{{ nebula_cli_version }}\n"
+    dest: "{{ nebula_cli_version_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Configure the nebula CLI
   ansible.builtin.template:
     src: nebula.conf.j2

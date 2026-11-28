@@ -121,6 +121,8 @@ export interface AppOptions {
   githubUrl?: string;
   /** How long a return of GitHub, whose code is worth one use, waits for an action under way on the connections. */
   githubReturnWaitMs?: number;
+  /** The installed version of Nebula (ADR 0040), read at each request; none by default. */
+  version?: () => string | null;
 }
 
 /** What an action runs on, out of the Protos, their Pulsars and their Charts. */
@@ -158,6 +160,7 @@ export function createApp({
   disk = () => readDisk("/"),
   githubUrl = "https://github.com",
   githubReturnWaitMs = 30_000,
+  version,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -262,7 +265,7 @@ export function createApp({
 
   // The account of the owner, for the page Account and the sidebar: their email, already known for the
   // Guests (nebula_email), and nothing else. null where the Guests are not set up.
-  api.get("/account", (c) => c.json({ email: guests?.ownerEmail ?? null } satisfies Account));
+  api.get("/account", (c) => c.json({ email: guests?.ownerEmail ?? null, version: version?.() ?? null } satisfies Account));
 
   api.post("/logout", (c) => {
     store.deleteSession(c.get("session").id);

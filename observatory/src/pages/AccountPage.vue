@@ -68,6 +68,10 @@ async function logout(everywhere: boolean) {
           <MonoLabel as="dt">{{ t("accountPage.owner") }}</MonoLabel>
           <dd class="ml-auto min-w-0 font-display text-lg font-semibold break-all md:text-[22px]">{{ account.email ?? t("accountPage.noEmail") }}</dd>
         </div>
+        <div class="flex flex-wrap items-baseline gap-3 border-b border-line py-3">
+          <MonoLabel as="dt">{{ t("accountPage.version") }}</MonoLabel>
+          <dd class="ml-auto min-w-0 font-mono text-sm break-all">{{ account.version ?? t("accountPage.noVersion") }}</dd>
+        </div>
       </dl>
       <p class="text-[15px] leading-relaxed text-mute">{{ t("accountPage.ownerHint") }}</p>
     </section>

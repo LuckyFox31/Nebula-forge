@@ -1,16 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
+import { readVersion } from "../server/version.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { Account } from "../shared/account.ts";
 import { installFakeNebula } from "./fake-nebula.ts";
 import { noMetrics } from "./no-metrics.ts";
 
 // The account of the owner, for the page Account and the sidebar: the email of the owner, served to a
-// signed-in Device only, and null where the Guests, which know it, are not set up.
+// signed-in Device only, and null where the Guests, which know it, are not set up. With it, the installed version of
+// Nebula, read from /etc/nebula/version at each request (ADR 0040).
 
 const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.meta.url), "utf8")) as {
   password: string;
@@ -40,7 +42,7 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-function app(withGuests = true) {
+function app(withGuests = true, version?: () => string | null) {
   return createApp({
     store,
     activity,
@@ -49,6 +51,7 @@ function app(withGuests = true) {
     codeServerUrl: "https://code.example.com",
     metrics: noMetrics,
     guests: withGuests ? { file: join(directory, "guests.json"), ownerEmail: OWNER, startSync: async () => {} } : undefined,
+    version,
   });
 }
 
@@ -68,7 +71,7 @@ describe("the account of the owner", () => {
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
     expect(response.status).toBe(200);
-    expect((await response.json()) as Account).toEqual({ email: OWNER });
+    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null });
   });
 
   it("refuses a Device without a session", async () => {
@@ -94,6 +97,20 @@ describe("the account of the owner", () => {
     const observatory = app(false);
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
-    expect((await response.json()) as Account).toEqual({ email: null });
+    expect((await response.json()) as Account).toEqual({ email: null, version: null });
+  });
+
+  it("gives the installed version of Nebula, read again at each request", async () => {
+    const file = join(directory, "version");
+    writeFileSync(file, "1.2.0\n");
+    const observatory = app(true, () => readVersion(file));
+    const cookie = await signIn(observatory);
+    const read = async () =>
+      ((await (await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } })).json()) as Account).version;
+    expect(await read()).toBe("1.2.0");
+    writeFileSync(file, "1.3.0-rc.1\n");
+    expect(await read()).toBe("1.3.0-rc.1");
+    rmSync(file);
+    expect(await read()).toBeNull();
   });
 });

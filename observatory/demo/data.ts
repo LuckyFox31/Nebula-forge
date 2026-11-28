@@ -344,6 +344,8 @@ export function seed(now: number): DemoState {
 
 /** The email of the owner of the Nebula of the demo: never a Guest. */
 export const DEMO_OWNER = "you@example.com";
+/** The version of Nebula the demo says is installed, as /etc/nebula/version would (ADR 0040). */
+export const DEMO_VERSION = "1.0.0";
 
 /**
  * The Guests the demo starts with, around a time, one per kind of row of the timeline of the page

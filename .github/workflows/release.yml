@@ -1,0 +1,68 @@
+# Publishes a version of Nebula (ADR 0040): a tag v1.x.y, or v1.x.y-rc.n for a pre-version, pushed by the maintainer
+# makes the archive nebula-<version>.tar.gz and the bootstrap nebula-bootstrap.py, attests their provenance with
+# Sigstore, through GitHub's OIDC token (no key to keep), and publishes them as a release, with the bundle of the
+# attestation, nebula-<version>.tar.gz.sigstore.json. The bootstrap and sudo nebula update check that bundle before
+# running anything (forge/nebula_forge/release.py): it proves the archive was built here, at that tag, by this file.
+# A pre-version is published as such, never as the latest release: it is installed only when asked for by its number.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      # The release and its files.
+      contents: write
+      # The OIDC token for the certificate of Sigstore, the attestation and its storage record.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Refuses a tag that is not v$(cat VERSION).
+      - name: Build the archive and the bootstrap
+        id: build
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/build-release.py --tag "$TAG" --output dist
+
+      - name: Attest their provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.build.outputs.archive }}
+            ${{ steps.build.outputs.bootstrap }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.build.outputs.version }}
+          PRERELEASE: ${{ steps.build.outputs.prerelease }}
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+          BOOTSTRAP: ${{ steps.build.outputs.bootstrap }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "$ARCHIVE.sigstore.json"
+          # A stable version is the latest one by GitHub's own rule (date and version); a pre-version never is.
+          kind=()
+          if [ "$PRERELEASE" = true ]; then
+            kind=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sigstore.json" "$BOOTSTRAP" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nebula $VERSION" --generate-notes "${kind[@]}"
