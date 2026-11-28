@@ -8,6 +8,7 @@ import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
+import { readRecoveryKit } from "./recovery-kit.ts";
 import { FORGE_STATUS_FILE, readAvailable, readVersion, VERSION_FILE } from "./version.ts";
 
 // Started by the user unit of dev (observatory role), with:
@@ -72,6 +73,7 @@ const app = createApp({
   },
   version: () => readVersion(config.versionFile ?? VERSION_FILE),
   available: (installed) => readAvailable(config.forgeStatusFile ?? FORGE_STATUS_FILE, installed),
+  recoveryKit: () => readRecoveryKit(config.forgeStatusFile ?? FORGE_STATUS_FILE),
 });
 
 /** Starts a user unit of dev, without waiting for it. */

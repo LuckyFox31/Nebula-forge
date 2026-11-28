@@ -182,6 +182,28 @@ describe("Inbox", () => {
     });
   });
 
+  it("lists a Recovery Kit to make again, before a new version, and drops it once made", () => {
+    const stale = { configChangedAt: "2026-10-24T08:00:00Z", exportedAt: "2026-10-01T09:00:00Z", stale: true };
+    expect(readInbox(snapshot({ recoveryKit: stale }))).toEqual([
+      { kind: "recovery-kit", id: "recovery-kit:2026-10-24T08:00:00Z", since: Date.parse("2026-10-24T08:00:00Z"), exportedAt: "2026-10-01T09:00:00Z" },
+    ]);
+    const never = { configChangedAt: "2026-10-24T08:00:00Z", exportedAt: null, stale: true };
+    expect(readInbox(snapshot({ recoveryKit: never }))).toMatchObject([{ kind: "recovery-kit", exportedAt: null }]);
+    const available = { version: "1.3.0", major: false, prerelease: false, url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.3.0", checkedAt: null };
+    const guests: Guest[] = [{ email: "carol@friends.example", protos: ["blog"], expiresAt: "2026-10-24T19:42:00Z" }];
+    expect(kinds(snapshot({ recoveryKit: stale, available, guests }))).toEqual([
+      "guest-lost:carol@friends.example",
+      "recovery-kit:2026-10-24T08:00:00Z",
+      "version-available:1.3.0",
+    ]);
+    expect(readInbox(snapshot({ recoveryKit: { ...stale, stale: false } }))).toEqual([]);
+    expect(readInbox(snapshot({ recoveryKit: null }))).toEqual([]);
+    expect(readHeadline(snapshot({ listening: null, protos: [proto("shop")], recoveryKit: stale }))).toMatchObject({
+      state: "calm",
+      kinds: [{ kind: "recovery-kit", count: 1 }],
+    });
+  });
+
   it("lists a connection to connect again, and one out of reach on which a Proto depends, once for all its Protos", () => {
     const shot = snapshot({
       connections: [
