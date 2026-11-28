@@ -1,6 +1,6 @@
 ---
 # UDP port of WireGuard, the only port open on the public IP (ADR 0002).
-# Set nebula_wireguard_port in the inventory to change it.
+# nebula_wireguard_port of the configuration of the installation changes it.
 security_wireguard_port: "{{ nebula_wireguard_port | default(443) }}"
 
 # The Nebula network is fixed (see the wireguard role): SSH ends up listening on the

@@ -4,7 +4,3 @@
 
 - name: Set up the WireGuard server
   ansible.builtin.import_tasks: server.yml
-
-- name: Show the client configuration of each Device
-  ansible.builtin.import_tasks: clients.yml
-  when: wireguard_show_clients | bool

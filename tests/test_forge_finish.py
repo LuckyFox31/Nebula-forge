@@ -39,7 +39,6 @@ NOT_SET_YET = (
     "nebula_observatory_password_digest", "nebula_code_server_password_digest", "nebula_ntfy_topic",
     "nebula_backup_repository", "nebula_backup_region", "nebula_backup_password", "nebula_backup_access_key_id",
     "nebula_backup_secret_access_key", "nebula_github_org", "nebula_github_app_id", "nebula_github_app_private_key",
-    "nebula_config_repository",
 )
 GENERATE_BOTH = "y\ny\n"
 SKIP_ALERTS = "n\n"

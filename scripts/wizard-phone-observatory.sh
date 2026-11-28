@@ -187,29 +187,23 @@ finish() {
 # Proto and drives its Claude session; once Claude has set up a stack, it starts the Proto, exposes a
 # Preview, follows the logs, restarts one service and opens code-server; then it removes the
 # Preview, cleans Docker, deletes a volume and the Proto, and Activity keeps every action. The
-# wizard checks from the Mac what can be checked, through the API of the Observatory and through
-# WireGuard, and asks you for the rest. It ends with the verification playbook and a second run of
-# Ansible, which must change nothing. Run it from the Mac, connected to the WireGuard VPN, after
-# scripts/wizard-observatory.sh. The test Proto it asks for is deleted from the Observatory at the end.
+# wizard checks from the workstation what can be checked, through the API of the Observatory and through
+# WireGuard, and asks you for the rest. It ends with the verification playbook and a second application
+# by sudo nebula update, which must change nothing. Run it from the workstation, connected to the WireGuard VPN, after
+# sudo nebula install. The test Proto it asks for is deleted from the Observatory at the end.
 #
 #   scripts/wizard-phone-observatory.sh
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
+DOMAIN=$(setting nebula_domain)
 OBSERVATORY="nebula.$DOMAIN"
 CODE_SERVER="code.$DOMAIN"
 DEV=$(role_default claude claude_user)
@@ -219,8 +213,6 @@ TRAEFIK=$(role_default traefik traefik_container)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 # The image the verification playbook runs its test containers from: curl comes with it.
 TEST_IMAGE=nginx:alpine
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 # The same rule as the nebula CLI, checked here too because the name goes into commands run on the
 # server: one DNS label, and not a reserved name.
 NAME_PATTERN='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
@@ -241,14 +233,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 # On the way out, whatever happened: the session ends, and its cookie jar goes.
@@ -336,9 +326,7 @@ show_results() {
   fi
 }
 
-for tool in ssh curl python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 
 TOTAL_STAGES=10
 
@@ -354,23 +342,23 @@ step "once Claude has set up a stack, start the Proto, expose a Preview, and ope
 step "follow the logs live, restart a single service, open code-server on the folder of the Proto;"
 step "remove the Preview, clean Docker, delete a volume, then the Proto: each action is in Activity."
 say ""
-say "Then, from the Mac: a container of the Preview is refused the Observatory and code-server, the"
-say "verification playbook passes, and a second run of Ansible changes nothing."
+say "Then, from the workstation: a container of the Preview is refused the Observatory and code-server, the"
+say "verification playbook passes, and a second application by sudo nebula update changes nothing."
 note "Turn on WireGuard on the phone: the Observatory and code-server answer only through it."
 say ""
-say "First, the Observatory must run on the server, and let the Mac in:"
+say "First, the Observatory must run on the server, and let the workstation in:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]], default=0)' || echo 0)
-printf '  %s✓%s The Observatory runs, and the Mac is logged in.\n' "$GREEN" "$RESET"
+printf '  %s✓%s The Observatory runs, and the workstation is logged in.\n' "$GREEN" "$RESET"
 pause "Press Enter to continue"
 
 # ── Metrics ──────────────────────────────────────────────────────────────
@@ -521,7 +509,7 @@ pause "Press Enter to continue"
 
 # ── A Preview against the services of the Devices ────────────────────────
 stage "A container of the Preview is refused the Observatory and code-server"
-say "From inside the container of the Preview, the Mac asks for $OBSERVATORY and $CODE_SERVER:"
+say "From inside the container of the Preview, the workstation asks for $OBSERVATORY and $CODE_SERVER:"
 step "straight, as a page of the Preview would;"
 step "through Traefik, posing as a Device in X-Forwarded-For."
 say ""
@@ -582,31 +570,27 @@ confirm "Does Activity, on the phone, show each action of this run?" || CLEANED=
 result "The Preview removed, Docker cleaned, a volume and the Proto deleted, all in Activity" "$CLEANED"
 pause "Press Enter to continue"
 
-# ── Ansible ──────────────────────────────────────────────────────────────
-stage "Verification, then a second run of Ansible"
-say "From the Mac, through WireGuard:"
-step "the main playbook, run again on an installed server, must change nothing: ${BOLD}changed=0${RESET};"
+# ── Verification ─────────────────────────────────────────────────────────
+stage "Verification, then a second application"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update, on an installed server, must change nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula, the Observatory among them."
 note "It takes a few minutes."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml, then verify.yml, now?"; then
-  LOG=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
-    warn "site.yml failed: read the message above."
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$LOG"; then
-    warn "site.yml changed something on an installed server: read the changed tasks above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+if confirm "Apply it, then run verify.yml, now?"; then
+  if ! apply_unchanged; then
+    :
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s Its application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
-  rm -f "$LOG"
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge, with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to see the results"
 
 # ── Results ──────────────────────────────────────────────────────────────

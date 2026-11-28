@@ -1,8 +1,7 @@
-"""Filters of the cloudflare role, and of playbooks/verify.yml.
+"""Filters of playbooks/verify.yml, kept with the names of the role cloudflare.
 
 What Nebula sets at Cloudflare is described once, by the Forge (forge/nebula_forge/cloudflare.py), which sets it from
-the server (#249): these filters are its functions, so that the role of the Mac and the verification compare with the
-same rules.
+the server (#249): these filters are its functions, so that the verification compares with the same rules.
 """
 
 import pathlib
@@ -14,15 +13,9 @@ if str(_FORGE) not in sys.path:
 
 from nebula_forge import cloudflare as _cloudflare  # noqa: E402
 
-cloudflare_has_settings = _cloudflare.has_settings
-cloudflare_guests_enrollment_policy = _cloudflare.guests_enrollment_policy
 cloudflare_access_drift = _cloudflare.access_drift
 
 
 class FilterModule:
     def filters(self):
-        return {
-            "cloudflare_has_settings": cloudflare_has_settings,
-            "cloudflare_guests_enrollment_policy": cloudflare_guests_enrollment_policy,
-            "cloudflare_access_drift": cloudflare_access_drift,
-        }
+        return {"cloudflare_access_drift": cloudflare_access_drift}

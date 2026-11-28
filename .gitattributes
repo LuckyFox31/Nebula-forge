@@ -2,6 +2,8 @@
 # ADR 0040): the proof and the recipes of the maintainer, the tests and the working documents. The archive holds what
 # a server installs and runs, nothing more.
 /playbooks/verify.yml export-ignore
+/playbooks/inventory/verify.yml export-ignore
+/ansible.cfg export-ignore
 /scripts/wizard-phone-*.sh export-ignore
 /scripts/find-secret-files.py export-ignore
 /scripts/build-release.py export-ignore

@@ -1,9 +1,9 @@
 import { scrypt, timingSafeEqual } from "node:crypto";
 
-// Same format as the Ansible filter that computes the digest on the Mac
-// (roles/observatory/filter_plugins/observatory.py): scrypt$<N>$<r>$<p>$<salt>$<key>, base64url.
+// Same format as the digest the Forge computes on the server
+// (forge/nebula_forge/passwords.py): scrypt$<N>$<r>$<p>$<salt>$<key>, base64url.
 const DIGEST = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)$/;
-// scrypt needs 128 * N * r bytes: 32 MiB with the parameters of the role, the default limit of Node.
+// scrypt needs 128 * N * r bytes: 32 MiB with the parameters of the Forge, the default limit of Node.
 const MAXMEM = 64 * 1024 * 1024;
 
 interface ScryptParams {

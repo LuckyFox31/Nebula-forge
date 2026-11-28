@@ -216,6 +216,13 @@ NOTHING_ELSE = "nebula offers nothing else here"
 BASE_COMMANDS = ("install", "update", "configure", "export", "doctor")
 BASE_REASON = ("the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure: "
                "sudo nebula {command} there")
+# The commands of the Forge that nobody types: the Forge itself runs them, as root (the reopening of SSH, the second
+# half of an update). Refused for the same reason.
+FORGE_COMMANDS = ("ssh-reopen", "update-apply")
+FORGE_REASON = ("the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure: "
+                "the Forge runs nebula {command} itself")
+BASE_REASONS = {**{command: BASE_REASON.format(command=command) for command in BASE_COMMANDS},
+                **{command: FORGE_REASON.format(command=command) for command in FORGE_COMMANDS}}
 # What the platform alone does, and why: refused in an enclosure, whatever follows.
 PLATFORM_COMMANDS = {
     "guests": "the Guests are managed from the Observatory alone",
@@ -231,7 +238,7 @@ PLATFORM_COMMANDS = {
     "chart": "the Charts are managed from the Observatory alone; the session reads and writes the files of .nebula/charts "
              "in its folder itself",
     # The commands of the base of the server (ADR 0038): the Forge, run by its owner as root, in SSH; never an enclosure.
-    **{command: BASE_REASON.format(command=command) for command in BASE_COMMANDS},
+    **BASE_REASONS,
 }
 PLATFORM_PROTO_ACTIONS = {
     "create": "the Protos are created by the Nursery",
@@ -1763,7 +1770,7 @@ def pulse_command(name, arguments):
     words = [argument for argument in arguments if not argument.startswith("-")]
     if not words:
         raise Answer(0, stdout=f"nebula in the Pulse {name}: {PULSE_REASON}.\n")
-    reason = BASE_REASON.format(command=words[0]) if words[0] in BASE_COMMANDS else PULSE_REASON
+    reason = BASE_REASONS.get(words[0], PULSE_REASON)
     raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Pulse {name}: {reason}.")
 
 

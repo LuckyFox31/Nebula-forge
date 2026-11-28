@@ -1,7 +1,7 @@
 """Restoring the backups of a previous server on this one, from the assistant (ADR 0014, 0015, #253).
 
 A rebuilt server whose bucket holds the backups of a previous one backs up nothing until it is restored or declared new
-(backups.guard). Restoring, as scripts/wizard-backup.sh did from the Mac:
+(backups.guard). Restoring:
 
     1. the snapshots of the bucket are listed (nebula-backup restic snapshots), the owner picks one, the latest by
        default;

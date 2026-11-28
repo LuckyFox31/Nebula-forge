@@ -185,35 +185,29 @@ finish() {
 
 # The whole promise of Nebula, from the phone only: the Nursery creates a Proto, its session builds
 # and exposes a page, the Preview opens behind Cloudflare Access, a change shows up live, and a
-# permission request of Claude can be answered in the Claude app. The wizard checks from the Mac
-# what can be checked, and asks you for the rest. Run it from the Mac, connected to the WireGuard
-# VPN, after scripts/wizard-claude.sh. It changes nothing by itself: the test Proto it asks for
+# permission request of Claude can be answered in the Claude app. The wizard checks from the workstation
+# what can be checked, and asks you for the rest. Run it from the workstation, connected to the WireGuard
+# VPN, once Claude is logged in on the server (sudo nebula install does it). It changes nothing by itself: the test Proto it asks for
 # stays, like any Proto.
 #
 #   scripts/wizard-phone.sh
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-MAIN="$CONFIG/inventory/group_vars/nebula/main.yml"
-cd "$FORGE"
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
+DOMAIN=$(setting nebula_domain)
 DEV=$(role_default claude claude_user)
 NURSERY=$(role_default claude claude_nursery_name)
 NURSERY_INSTANCE=$(role_default claude claude_nursery_instance)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
 TRAEFIK=$(role_default traefik traefik_container)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 # The same rule as the nebula CLI, checked here too because the name goes into commands run on the
 # server: one DNS label, and not a reserved name.
 NAME_PATTERN='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
@@ -266,9 +260,7 @@ show_results() {
   fi
 }
 
-for tool in ssh curl python3; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 
 TOTAL_STAGES=7
 
@@ -290,7 +282,7 @@ if [[ "$(as_dev "systemctl --user is-active claude-rc@$NURSERY_INSTANCE" 2>/dev/
   printf '  %s✓%s The %s is running.\n' "$GREEN" "$RESET" "$NURSERY"
 else
   warn "The $NURSERY is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-claude.sh first."
+  warn "on the workstation? Otherwise, log Claude in first (sudo -iu dev claude auth login --claudeai)."
   exit 1
 fi
 pause "Press Enter to continue"

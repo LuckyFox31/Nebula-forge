@@ -1027,7 +1027,7 @@ const fr: Messages = {
     managedChanged: "{key} est géré par Ansible : gardez sa valeur, ou retirez-le.",
     managedOnProto: "{key} est géré par Ansible pour toutes les sessions : un Proto ne le règle jamais.",
     managedByAnsible: "Géré par Ansible",
-    managedHint: "Imposé à chaque passage de site.yml : une modification ici serait écrasée.",
+    managedHint: "Imposé à chaque mise à jour de Nebula (sudo nebula update) : une modification ici serait écrasée.",
     managedProtoHint: "Imposé pour toutes les sessions : un Proto ne le règle jamais, il l'emporterait sur la valeur globale.",
     unreadable: "Le fichier n'est pas un objet JSON ({error}) : corrigez-le en JSON.",
     committed: "Commité",

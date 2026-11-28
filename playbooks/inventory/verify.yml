@@ -1,0 +1,10 @@
+---
+# The inventory of playbooks/verify.yml alone, which the maintainer runs from a workstation, a Device, through WireGuard
+# (ansible.cfg names it). It holds no setting of the installation: verify.yml reads them in the configuration of the
+# server. The host keeps its name, server, as in the inventory of the Forge (forge/inventory.yml).
+nebula:
+  hosts:
+    server:
+      ansible_host: 10.8.0.1
+      ansible_user: ops
+      ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new

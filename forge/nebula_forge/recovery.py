@@ -1,5 +1,5 @@
 """The Recovery Kit: one encrypted file that holds the whole configuration of the installation and its secrets, to rebuild
-the server from it (ADR 0038, #253). It replaces the private configuration repository of the Mac.
+the server from it (ADR 0038, #253). It replaced the private configuration repository of the Mac (ADR 0038).
 
     sudo nebula export      makes a new Recovery Kit, with a new passphrase, for a Device to download
 

@@ -9,6 +9,4 @@ wireguard_interface: wg0
 wireguard_network: 10.8.0.0/24
 wireguard_server_ip: 10.8.0.1
 
-# Whether the role prints, for each Device, the configuration to complete in its WireGuard app (bootstrap.yml).
-# The Forge gives the Devices their configuration itself (#247): site.yml turns it off.
-wireguard_show_clients: true
+# The Forge gives each Device its configuration itself, a QR code or a file (#247): this role sets up the server alone.

@@ -27,6 +27,9 @@ from nebula_forge.errors import ConfigError  # noqa: E402
 VARIABLE = re.compile(r"\bnebula_[a-z0-9_]+")
 KEY = re.compile(r"^([a-z0-9_]+):(?:\s|$)", re.MULTILINE)
 REGISTERED = re.compile(r"^\s*register:\s*([a-z0-9_]+)\s*$", re.MULTILINE)
+# Settings of the Forge alone, which no role reads: the public IP, for the configuration of the Devices (devices.py)
+# and the Checkup (doctor.py), since the Devices get their configuration from the Forge (#247).
+FORGE_ONLY = {"nebula_public_ip"}
 
 
 def variables_of_the_roles():
@@ -65,7 +68,7 @@ class ConfigTest(ForgeTest):
         self.write_config()
         keys = set(json.loads(self.config_path.read_text())) - {"forge_schema", "forge_changed_at"}
         self.assertEqual(keys, set(SETTINGS))
-        self.assertTrue(keys <= variables_of_the_roles())
+        self.assertTrue(keys <= variables_of_the_roles() | FORGE_ONLY)
 
     def test_writing_the_same_settings_changes_nothing(self):
         with unittest.mock.patch.object(config, "now", return_value="2026-11-28T10:00:00Z"):
@@ -140,7 +143,8 @@ class ConfigTest(ForgeTest):
     def test_knows_every_setting_the_roles_read(self):
         """Each variable of an installation the roles read is a setting, or one the server never keeps."""
         self.assertEqual(sorted(variables_of_the_roles() - set(config.SETTINGS) - set(config.NEVER_KEPT)), [])
-        self.assertEqual(sorted(set(config.SETTINGS) - variables_of_the_roles()), [])
+        self.assertEqual(sorted(set(config.SETTINGS) - variables_of_the_roles() - FORGE_ONLY), [])
+        self.assertEqual(FORGE_ONLY & variables_of_the_roles(), set())
 
     def test_marks_the_secrets(self):
         secrets = {name for name, setting in config.SETTINGS.items() if setting.secret}

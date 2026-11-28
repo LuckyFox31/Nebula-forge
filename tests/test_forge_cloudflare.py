@@ -509,8 +509,7 @@ class Description(unittest.TestCase):
         namespace = {"__file__": str(plugin), "__name__": "cloudflare_filters"}
         exec(compile(plugin.read_text(), str(plugin), "exec"), namespace)
         filters = namespace["FilterModule"]().filters()
-        self.assertIs(filters["cloudflare_access_drift"], cloudflare.access_drift)
-        self.assertIs(filters["cloudflare_has_settings"], cloudflare.has_settings)
+        self.assertEqual(filters, {"cloudflare_access_drift": cloudflare.access_drift})
 
     def test_access_drift_sees_the_settings_the_forge_sets_as_intact(self):
         from nebula_forge import cloudflare

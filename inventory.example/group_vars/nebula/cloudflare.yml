@@ -1,6 +1,0 @@
----
-# Managed by Ansible (nebula-forge) — do not edit by hand
-# Written by playbooks/cloudflare.yml for the cloudflared role. Commit it with the
-# rest of the configuration.
-nebula_cloudflare_account_id: "REPLACED_BY_PLAYBOOKS_CLOUDFLARE_YML"
-nebula_cloudflare_tunnel_id: "REPLACED_BY_PLAYBOOKS_CLOUDFLARE_YML"

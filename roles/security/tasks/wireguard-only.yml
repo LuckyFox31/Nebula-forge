@@ -47,7 +47,7 @@
         fail_msg: >-
           {{ nebula_initial_user }} still runs processes (an open SSH session?):
           {{ security_initial_user_processes.stdout_lines }}. Open a session as
-          ops@{{ security_ssh_listen_address }}, log {{ nebula_initial_user }} out, then run site.yml again.
+          ops@{{ security_ssh_listen_address }}, log {{ nebula_initial_user }} out, then run the same sudo nebula command again.
         quiet: true
       when: ansible_facts.getent_passwd[nebula_initial_user] is not none
 

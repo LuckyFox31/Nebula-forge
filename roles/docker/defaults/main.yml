@@ -13,7 +13,7 @@ docker_proxy_network: proxy
 
 # Fixed subnet of the proxy network, a /24 ending in .0: Traefik only lets the address of the
 # tunnel connector in on the entry point of the tunnel (ADR 0024). Set nebula_proxy_subnet in the
-# inventory if it collides with a network of the hosting provider.
+# configuration of the installation if it collides with a network of the hosting provider.
 docker_proxy_subnet: "{{ nebula_proxy_subnet | default('172.16.80.0/24') }}"
 docker_proxy_prefix: "{{ docker_proxy_subnet | regex_replace('[.]0/24$', '') }}"
 # Docker gives the containers their addresses from the upper half only: the fixed ones below

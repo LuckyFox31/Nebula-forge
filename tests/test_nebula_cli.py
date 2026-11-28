@@ -1517,7 +1517,7 @@ class NebulaCliTest(unittest.TestCase):
             "contents": "read", "pull_requests": "read", "issues": "read"}}])
 
     def test_github_token_admin_has_every_permission_of_the_app_on_the_organization(self):
-        # Only when asked: the verification and the wizards create and delete test repositories with it.
+        # Only when asked: the verification and the recipes of the maintainer create and delete test repositories with it.
         result = self.nebula("github", "token", "--admin", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"token": "ghs_org_1", "expires_at": "2099-01-01T00:00:00Z"})
@@ -2083,7 +2083,7 @@ class NebulaCliTest(unittest.TestCase):
         result = self.expose("shop", "web", "--port", "80", FAKE_NO_TRAEFIK="1")
         self.assertEqual(result.returncode, 1)
         self.assertIn("No such container: traefik", result.stderr)
-        self.assertIn("site.yml", result.stderr)
+        self.assertIn("sudo nebula update", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
 

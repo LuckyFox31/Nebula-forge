@@ -183,13 +183,13 @@ finish() {
 # STAGES: author this section. One stage() per step the human takes.
 
 
-# The GitHub connections, from the Mac then the phone (ADR 0035): the main playbook installs the nebula CLI and the
+# The GitHub connections, from the workstation then the phone (ADR 0035): sudo nebula update installs the nebula CLI and the
 # Observatory that connect other accounts of GitHub; nebula proto migrate links the Protos to their repositories; a second
-# run of Ansible changes nothing, and the verification playbook passes. Then, on a second organization of GitHub made for
+# application changes nothing, and the verification playbook passes. Then, on a second organization of GitHub made for
 # the test, set on "Only select repositories": the account connected from the phone, the granted repository installed as a
 # Proto and the other one out of reach, a push, a Proto created from the Observatory then by the Nursery, the repository
 # withdrawn then given back with the Inbox, the account disconnected, and the cleanup.
-# Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-github.sh has created the GitHub App of the
+# Run it from the workstation, connected to the WireGuard VPN, once the organization of the Protos is connected from the Observatory of the
 # organization of the Protos, which this wizard never connects, changes nor disconnects.
 #
 #   scripts/wizard-phone-github.sh
@@ -197,23 +197,17 @@ finish() {
 # Stopped at any moment, it offers to remove the test Protos of this run and to disconnect the test organization, and says
 # what is left on GitHub: the test repositories and the GitHub App, which only their owner deletes.
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
-ORG=$(inv nebula_github_org)
+DOMAIN=$(setting nebula_domain)
+ORG=$(organization)
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 NURSERY=$(role_default claude claude_nursery_name)
@@ -224,8 +218,6 @@ NEBULA=$(role_default nebula_cli nebula_cli_binary)
 ENCLOSURE=$(role_default nebula_cli nebula_cli_enclosure_container)
 KEYS_DIR=$(role_default nebula_cli nebula_cli_connection_keys_dir)
 LINKS_FILE=$(role_default nebula_cli nebula_cli_links_file)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The repositories the human makes in the test organization: one granted to the App of Nebula, one never.
 GRANTED=phone-github-granted
@@ -263,14 +255,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -442,41 +432,18 @@ show_results() {
   fi
 }
 
-# site_once: the main playbook; fails, having said why.
-site_once() {
-  ansible-playbook -i "$INVENTORY" playbooks/site.yml || { warn "site.yml failed: read the message above."; return 1; }
-}
-# site_unchanged: the main playbook again, which must change nothing; fails, having said why.
-site_unchanged() {
-  local log status=0
-  log=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$log"; then
-    warn "site.yml failed: read the message above."; status=1
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$log"; then
-    warn "This run of site.yml changed something: read the changed tasks above."; status=1
+# forge_repository: the repository of Nebula itself, never installed as a Proto nor given a token (ADR 0035): the one
+# the configuration names, else that of the nebula_cli role.
+forge_repository() {
+  local named
+  named=$(setting nebula_forge_repository)
+  if [[ -z "$named" ]]; then
+    named=$(role_default nebula_cli nebula_cli_forge_repository | sed -n "s/.*default('\([^']*\)').*/\1/p")
   fi
-  rm -f "$log"
-  return "$status"
+  printf '%s' "$named"
 }
 
-# setting_missing KEY: is KEY not set in main.yml, or still the value of inventory.example? Empty is a value: not on GitHub.
-setting_missing() {
-  python3 -c '
-import re, sys, yaml
-value = yaml.safe_load(open(sys.argv[1])).get(sys.argv[2])
-sys.exit(not (not isinstance(value, str) or value.startswith("my-account/")
-              or not re.fullmatch(r"([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)?", value)))' "$MAIN" "$1"
-}
-# origin_of FOLDER: the account/repository on GitHub a folder has as its origin, or nothing.
-origin_of() {
-  local origin
-  origin=$(git -C "$1" remote get-url origin 2>/dev/null) || return 0
-  if [[ "$origin" =~ github\.com[:/]([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]%.git}"; fi
-}
-
-for tool in ssh curl git python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 
 TOTAL_STAGES=13
 
@@ -487,10 +454,10 @@ stage "What we are about to do"
 say "Nebula now reaches other accounts of GitHub than $ORG, each by a private GitHub App of its own, on"
 say "the repositories you choose on GitHub. Each Proto is linked by the platform to a single repository."
 say ""
-say "From the Mac, through WireGuard:"
-step "the main playbook installs all of it, and ${BOLD}nebula proto migrate${RESET} links your Protos to their"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update installs all of it, and ${BOLD}nebula proto migrate${RESET} links your Protos to their"
 say "    repositories;"
-step "a second run of Ansible changes nothing, and the verification playbook passes."
+step "a second application by sudo nebula update changes nothing, and the verification playbook passes."
 say "Then, on your phone, with a ${BOLD}second organization${RESET} of GitHub, made for the test, never $ORG:"
 step "you connect it, installed on ${BOLD}Only select repositories${RESET}: one repository of two;"
 step "the granted one installs as a Proto, which pushes to it; the other one is out of reach;"
@@ -498,41 +465,29 @@ step "a Proto is created in it from the Observatory, then by the $NURSERY;"
 step "you take the repository back, then give it again: the Inbox tells;"
 step "you disconnect the organization, and all that was made goes."
 say ""
-note "Keep an SSH session to the server open while Ansible applies: the KVM console of the hosting"
+note "Keep an SSH session to the server open while sudo nebula update applies: the KVM console of the hosting"
 note "provider is the last resort."
 say ""
-say "Two settings of nebula-config must be there ${BOLD}before site.yml${RESET}, which refuses to run without:"
-say "the repositories of Nebula itself, never installed as Protos nor given a token."
-for pair in "nebula_forge_repository $FORGE" "nebula_config_repository $CONFIG"; do
-  key=${pair%% *}
-  while setting_missing "$key"; do
-    warn "$key is not set in $MAIN."
-    found=$(origin_of "${pair#* }")
-    say "Add this line to it (account/repository on GitHub, or \"\" when it is not there):"
-    say "    ${BOLD}$key: ${found:-your-account/${key//_/-}}${RESET}"
-    confirm "Is it set now?" || { warn "Set it, then run this wizard again."; exit 1; }
-  done
-done
-printf '  %s✓%s nebula_forge_repository and nebula_config_repository are set.\n' "$GREEN" "$RESET"
-note "Commit them in nebula-config, when you have just added them."
+FORGE_REPOSITORY=$(forge_repository)
+say "The repository of Nebula itself, ${BOLD}$FORGE_REPOSITORY${RESET}, is never installed as a Proto nor given a token."
 say ""
 say "Then the server, the Observatory, the $NURSERY and the GitHub App of $ORG must answer:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if [[ "$(as_dev "systemctl --user is-active claude-rc@$NURSERY_INSTANCE" 2>/dev/null)" != active ]]; then
-  warn "The $NURSERY is not running: run scripts/wizard-claude.sh first."
+  warn "The $NURSERY is not running: log Claude in on the server first (sudo -iu dev claude auth login --claudeai)."
   exit 1
 fi
 if ! as_dev "$NEBULA github token" >/dev/null 2>&1; then
-  warn "The platform gets no token of the GitHub App: run scripts/wizard-github.sh first, then this wizard."
+  warn "The platform gets no token of the GitHub App: connect the organization of the Protos from Account, in the Observatory, then run this recipe again."
   exit 1
 fi
 for name in "$CREATED" "$NURSED"; do
@@ -552,33 +507,33 @@ if (( ${#LEFT[@]} )); then
   for proto in "${LEFT[@]}"; do as_dev "$NEBULA proto delete $proto --volumes" >/dev/null || exit 1; done
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]] or [0])' || echo 0)
-printf '  %s✓%s The server answers, the GitHub App gives tokens, and the Mac is logged in to the Observatory.\n' \
+printf '  %s✓%s The server answers, the GitHub App gives tokens, and the workstation is logged in to the Observatory.\n' \
   "$GREEN" "$RESET"
 pause "Press Enter to continue"
 
-# ── Ansible, first run ───────────────────────────────────────────────────
-stage "Apply the main playbook"
-say "From the Mac, the main playbook applies this version of nebula-forge: the nebula CLI with"
+# ── sudo nebula update, first run ───────────────────────────────────────────────────
+stage "Apply this nebula-forge"
+say "From the workstation, sudo nebula update applies this version of nebula-forge: the nebula CLI with"
 say "${BOLD}nebula github connection${RESET}, the warden that keeps it out of the enclosures, the backup without the"
 say "keys of the connections, and the Observatory."
 say ""
 APPLIED=failed
-if confirm "Run site.yml now?"; then
-  if site_once; then
-    printf '\n  %s✓%s site.yml applied.\n' "$GREEN" "$RESET"
+if confirm "Apply this nebula-forge now, by sudo nebula update?"; then
+  if apply_once; then
+    printf '\n  %s✓%s nebula-forge applied.\n' "$GREEN" "$RESET"
     APPLIED=held
   fi
 fi
 if [[ "$APPLIED" != held ]]; then
   if ! as_dev "$NEBULA github connection list --json" >/dev/null 2>&1; then
-    warn "The nebula CLI of the server knows no GitHub connection: apply site.yml first."
+    warn "The nebula CLI of the server knows no GitHub connection: apply this nebula-forge first (sudo nebula update)."
     exit 1
   fi
-  # Applied by an earlier run: the second run of the next stages proves it again, with changed=0.
-  note "The server already knows the GitHub connections: site.yml was applied by an earlier run."
+  # Applied by an earlier run: the second run of the next stages proves it again, with 0 changed.
+  note "The server already knows the GitHub connections: this nebula-forge was applied by an earlier run."
   APPLIED=held
 fi
-result "The main playbook installs the GitHub connections" "$APPLIED"
+result "sudo nebula update installs the GitHub connections" "$APPLIED"
 pause "Press Enter to continue"
 
 # ── Migration ────────────────────────────────────────────────────────────
@@ -616,29 +571,29 @@ confirm "Is every Proto you push to GitHub linked, now or by an earlier run?" ||
 result "nebula proto migrate links the Protos to their repositories, with its report, and changes nothing again" "$MIGRATED"
 pause "Press Enter to continue"
 
-# ── Ansible, second run, then the verification ──────────────────────────
-stage "A second run of Ansible, then the verification"
-say "From the Mac, through WireGuard:"
-step "the main playbook, run again, must change nothing: ${BOLD}changed=0${RESET};"
+# ── sudo nebula update, second run, then the verification ──────────────────────────
+stage "A second application, then the verification"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update, run again, must change nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula; for this phase, on $ORG alone and"
 say "    without making an App: the rights of the keys, their absence from the backup and from every"
 say "    enclosure, each refused command, the migration, and the tokens of a single repository."
 note "It takes a while: every promise of Nebula is checked, with real Pulses of Claude."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml again, then verify.yml, now?"; then
-  if ! site_unchanged; then
+if confirm "Apply it again, then run verify.yml, now?"; then
+  if ! apply_unchanged; then
     :
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml again, with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge again, with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to continue"
 
 # ── The test organization ────────────────────────────────────────────────
@@ -654,8 +609,8 @@ while :; do
     warn "This is not the name of an organization."
   elif same "$TEST_ORG" "$ORG"; then
     warn "$ORG is the organization of the Protos: the wizard never touches its connection."
-  elif same "$TEST_ORG" "$(inv nebula_forge_repository | cut -d/ -f1)" || same "$TEST_ORG" "$(inv nebula_config_repository | cut -d/ -f1)"; then
-    warn "$TEST_ORG holds nebula-forge or your configuration: take an organization made for the test."
+  elif same "$TEST_ORG" "${FORGE_REPOSITORY%%/*}"; then
+    warn "$TEST_ORG holds nebula-forge: take an organization made for the test."
   else
     break
   fi
@@ -725,7 +680,7 @@ for action in connection-start connection-complete; do
   activity "e[\"action\"] == \"$action\" and e[\"result\"] == \"succeeded\" and (e.get(\"account\") or \"\").lower() == \"$TEST_ORG\".lower()" \
     || { warn "Activity holds no $action on $TEST_ORG."; CONNECTED=failed; }
 done
-# Read on the Mac: never a key nor a token in Activity, nor in the journal of the server since the start.
+# Read on the workstation: never a key nor a token in Activity, nor in the journal of the server since the start.
 if obs /activity | grep -qE 'PRIVATE KEY|ghs_' \
     || "${SSH[@]}" "$SERVER" "sudo journalctl --since @$SINCE --output cat" 2>/dev/null | grep -qE 'PRIVATE KEY-----|ghs_'; then
   warn "Activity, or the journal of the server, holds a key or a token."; CONNECTED=failed
@@ -921,7 +876,7 @@ pause "Press Enter to continue"
 
 # ── Clean up, then results ───────────────────────────────────────────────
 stage "Clean up, then the results"
-say "From the Mac, on the server: ${BOLD}${PROTOS[*]}${RESET} go, with their sessions, enclosures,"
+say "From the workstation, on the server: ${BOLD}${PROTOS[*]}${RESET} go, with their sessions, enclosures,"
 say "volumes and links, and the connection of $TEST_ORG, if it is still there. Nebula keeps the"
 say "disconnected account in its list, without a key, out of sight once no Proto depends on it."
 CLEANED=held

@@ -1311,7 +1311,7 @@ def repository_token(connection, number, config, permissions, proto):
 
 def print_github_token(proto, admin, as_json, config):
     """The token of a Proto; else, on the whole organization, read only, or with every permission of the App when
-    asked (--admin): the verification and the wizards create and delete test repositories with it."""
+    asked (--admin): the verification and the recipes of the maintainer create and delete test repositories with it."""
     if proto:
         token = proto_github_token(proto, config)
         token.pop("permissions")
@@ -2328,7 +2328,7 @@ def traefik_networks(config, required):
     if required:
         raise NebulaError(
             f"Traefik serves the Previews, and Docker cannot find its container: {result.stderr.strip()}\n"
-            "Apply site.yml (--tags traefik) from the Mac, then try again"
+            "Apply the base of the server again with sudo nebula update, then try again"
         )
     return set()
 
@@ -3109,7 +3109,7 @@ def run_nursery(config):
     # Never without its instructions: the Nursery would not know what it is for. Ansible writes them (nebula_cli role).
     if not config["nursery_instructions"].is_file():
         raise NebulaError(f"the instructions of the Nursery are missing: {config['nursery_instructions']}; "
-                          "site.yml --tags nebula_cli writes them")
+                          "sudo nebula update writes them again")
     mounts = share_with_enclosures(config)
     mounts.append(mount_option(config["nursery_instructions"], work / NURSERY_INSTRUCTIONS, read_only=True))
     create_enclosure(NURSERY, config["nursery_name"], work, socket_dir, mounts, read_tokens(config), config)
@@ -3281,9 +3281,9 @@ def enclosure_image(config):
     try:
         image = path.read_text().strip()
     except (OSError, ValueError) as error:
-        raise NebulaError(f"could not read the image of the enclosures: {error}; site.yml --tags enclosure builds it")
+        raise NebulaError(f"could not read the image of the enclosures: {error}; sudo nebula update builds it again")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        raise NebulaError(f"{path} does not hold the id of the image of the enclosures; site.yml --tags enclosure builds it")
+        raise NebulaError(f"{path} does not hold the id of the image of the enclosures; sudo nebula update builds it again")
     return image
 
 
@@ -3299,7 +3299,7 @@ def start_code_server(proto, idle_timeout, as_json, config):
     else:
         if not config["code_server_config"].is_file():
             raise NebulaError(f"the settings of code-server are missing: {config['code_server_config']}; "
-                              "site.yml --tags code_server writes them")
+                              "sudo nebula update writes them again")
         socket_dir = warden_socket_dir(CODE_SERVER_SOCKETS.format(proto=proto), config)
         prepare_enclosure_home(proto, folder, config)
         network = connect_code_server_network(proto, config)
@@ -3542,8 +3542,8 @@ def is_of_account(repository, connection):
     return (repository_owner(repository) or connection.account).lower() == connection.account.lower()
 
 
-# nebula-forge and the configuration repository (forbidden_repositories of the settings): never a Proto, never a token of
-# one, even when granted on GitHub. A token that reads a whole account is of the platform alone.
+# nebula-forge, the repository of Nebula itself (forbidden_repositories of the settings): never a Proto, never a token of
+# it, even when granted on GitHub. A token that reads a whole account is of the platform alone.
 FORBIDDEN_REASON = "Nebula is built from it, and a session that writes in it could change the whole server (ADR 0035)"
 
 

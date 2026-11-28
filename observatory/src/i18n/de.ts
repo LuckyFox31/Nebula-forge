@@ -1027,7 +1027,7 @@ const de: Messages = {
     managedChanged: "{key} wird von Ansible verwaltet: Behalten Sie den Wert, oder lassen Sie ihn weg.",
     managedOnProto: "{key} wird von Ansible für alle Sitzungen verwaltet: Ein Proto setzt ihn nie.",
     managedByAnsible: "Von Ansible verwaltet",
-    managedHint: "Bei jedem Lauf von site.yml erzwungen: Eine Änderung hier würde überschrieben.",
+    managedHint: "Bei jeder Aktualisierung von Nebula erzwungen (sudo nebula update): Eine Änderung hier würde überschrieben.",
     managedProtoHint: "Für alle Sitzungen erzwungen: Ein Proto setzt ihn nie, da er den globalen Wert überstimmen würde.",
     unreadable: "Die Datei ist kein JSON-Objekt ({error}): Korrigieren Sie sie als JSON.",
     committed: "Committet",
