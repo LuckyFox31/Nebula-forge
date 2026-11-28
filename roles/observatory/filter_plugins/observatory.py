@@ -1,4 +1,4 @@
-"""Filters of the observatory role. They run on the Mac, where Ansible runs."""
+"""Filters of the observatory role. They run where Ansible runs: on the server itself, with the Forge (ADR 0038)."""
 
 import base64
 import hashlib

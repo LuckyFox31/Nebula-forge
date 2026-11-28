@@ -52,8 +52,10 @@
   register: observatory_current_config
   failed_when: false
 
-# Only the scrypt digest of the password reaches the server, computed on the Mac (ADR 0017).
+# Only the scrypt digest of the password reaches the Observatory (ADR 0017): the one of the configuration of the
+# server, computed there by the Forge (ADR 0038), or else one computed here, where Ansible runs.
 - name: Compute the digest of the password of the Observatory
+  when: nebula_observatory_password_digest is not defined
   vars:
     observatory_current_digest: >-
       {{ ((observatory_current_config.content | default('') | b64decode or '{}') | from_json).passwordDigest | default('') }}
@@ -61,6 +63,12 @@
     observatory_password_digest: >-
       {{ nebula_observatory_password | observatory_password_digest(observatory_current_digest,
          observatory_scrypt_n, observatory_scrypt_r, observatory_scrypt_p) }}
+  no_log: true
+
+- name: Take the digest of the password from the configuration of the server
+  ansible.builtin.set_fact:
+    observatory_password_digest: "{{ nebula_observatory_password_digest }}"
+  when: nebula_observatory_password_digest is defined
   no_log: true
 
 # The sync of the Guests follows what playbooks/cloudflare.yml sets up in Access: the names of its

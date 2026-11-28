@@ -3,8 +3,8 @@
 # it the address it listens on, in its container, and the folder of its Proto. Traefik serves it on
 # {{ code_server_host }}/<proto>/, for the Devices only (WireGuard).
 auth: password
-# SHA-256 digest of the password of the Vault (ADR 0010): one password for every Proto.
-hashed-password: {{ nebula_code_server_password | hash('sha256') }}
+# SHA-256 digest of the password (ADR 0010): one password for every Proto.
+hashed-password: {{ nebula_code_server_password_digest if nebula_code_server_password_digest is defined else nebula_code_server_password | hash('sha256') }}
 cert: false
 # Versions are pinned by nebula-forge.
 disable-update-check: true
