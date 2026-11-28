@@ -29,6 +29,8 @@ class InstallTest(ForgeTest):
         super().setUp()
         self.make_server()
         self.env["NEBULA_FORGE_FOREGROUND"] = "1"
+        # The first step alone: the next ones have their own tests (test_forge_cloudflare.py...).
+        self.env["NEBULA_FORGE_STEPS"] = "preflight"
 
     def install(self, answers="", **env):
         result = self.forge("install", input=answers, **env)
@@ -287,10 +289,14 @@ class Steps(InstallTest):
         from nebula_forge import install
 
         install.check_steps(install.STEPS)
-        result = self.install()
-        for number, step in enumerate(install.STEPS, 1):
-            heading = f"== Step {number} of {len(install.STEPS)}: {step.TITLE} ==\n{step.EXPLANATION}\n"
-            self.assertIn(heading, result.stdout)
+        result = self.install(NEBULA_FORGE_STEPS="")
+        heading = f"== Step 1 of {len(install.STEPS)}: {install.STEPS[0].TITLE} ==\n{install.STEPS[0].EXPLANATION}\n"
+        self.assertIn(heading, result.stdout)
+        for step in install.STEPS:
+            with self.subTest(step.NAME):
+                result = self.install(NEBULA_FORGE_STEPS=step.NAME)
+                self.assertIn(f"== Step 1 of 1: {step.TITLE} ==\n{step.EXPLANATION}\n", result.stdout)
+        self.assertIn("NEBULA_FORGE_STEPS names no step nope", self.install(NEBULA_FORGE_STEPS="nope").stderr)
         for wrong in ("Two sentences. Here.", "No final point", "On\ntwo lines."):
             fake = type("Step", (), {"NAME": "x", "TITLE": "X", "EXPLANATION": wrong, "run": staticmethod(print)})
             with self.subTest(wrong), self.assertRaises(ValueError):

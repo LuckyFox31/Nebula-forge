@@ -25,9 +25,10 @@ The resume state never holds a secret: state.py refuses a Secret, and the config
 one (config.py).
 """
 
+import os
 import sys
 
-from . import config, paths, preflight
+from . import cloudflare, config, paths, preflight
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -35,8 +36,10 @@ from .state import DONE, RUNNING, State
 # The steps of the installation, in their order. Adding a step is a new module and one line here.
 STEPS = (
     preflight,  # the checks of the server, and the corrections it accepts (#246)
-    # The Devices and WireGuard (#247), Cloudflare (#249), the switch of SSH to WireGuard (#248), the end of the
-    # installation and the Checkup (#250), then the Recovery Kit and the final screen (#253) come here, in this order.
+    # The Devices and WireGuard (#247) come here.
+    cloudflare,  # the tunnel, the DNS and Access, with an administrator token never kept (#249)
+    # The switch of SSH to WireGuard (#248), the end of the installation and the Checkup (#250), then the Recovery Kit
+    # and the final screen (#253) come here, in this order.
 )
 # The entry of the resume state that says an installation started: once the server passed the blocking conditions,
 # it is no longer a fresh server, and the installation is taken up again instead of being refused.
@@ -187,11 +190,23 @@ def run(ui, facts, steps=STEPS):
         state.done(INSTALL)
 
 
+def selected(steps):
+    """The steps the assistant runs: all of them; for the tests alone, those NEBULA_FORGE_STEPS names (a comma between
+    two), so that the test of a step answers no other step (sudo resets the environment: the owner never sets it)."""
+    names = [name for name in os.environ.get("NEBULA_FORGE_STEPS", "").split(",") if name]
+    if not names:
+        return steps
+    unknown = set(names) - {step.NAME for step in steps}
+    if unknown:
+        raise ForgeError(f"NEBULA_FORGE_STEPS names no step {', '.join(sorted(unknown))}")
+    return tuple(step for step in steps if step.NAME in names)
+
+
 def main(facts, ui=None):
     """Runs the assistant; returns its exit code. The errors are said on the standard error."""
     ui = ui or Terminal()
     try:
-        run(ui, facts)
+        run(ui, facts, selected(STEPS))
     except ForgeError as error:
         print(f"nebula: error: {error}", file=sys.stderr, flush=True)
         return error.status

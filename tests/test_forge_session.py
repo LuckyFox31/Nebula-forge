@@ -32,6 +32,7 @@ class SessionTest(ForgeTest):
     def setUp(self):
         super().setUp()
         self.make_server()
+        self.env["NEBULA_FORGE_STEPS"] = "preflight"
         self.addCleanup(self.stop_service)
 
     def run_dir(self):
