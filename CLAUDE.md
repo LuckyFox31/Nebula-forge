@@ -80,6 +80,16 @@ Sous-domaines réservés (jamais utilisés pour une Preview) : `code`, `nebula`,
 9. **Le Vault ne s'ouvre jamais depuis le serveur** : Ansible tourne uniquement depuis le Mac.
 10. **Aucune session Claude, aucun Pulse ni code-server hors d'une enceinte.** La session de chaque Proto, la Nursery, la commande de chaque Pulse et le code-server de chaque Proto tournent dans un conteneur durci de l'image d'enceinte (root seulement dans `userns-remap`, capacités minimales, `no-new-privileges`, racine en lecture seule), qui ne voit que le dossier de son Proto (aucun pour la Nursery, le clone pour un Pulse), dont le seul Docker est le socket du gardien (la Nursery n'en a aucun) et dont la CLI `nebula` n'envoie que des demandes au gardien, qui reconnaît le Proto et le rôle par le socket (ADR 0026, ADR 0027, ADR 0029, ADR 0031). Jamais de session ni d'outil d'un Proto sous `dev`, ni de montage de `docker.sock`, d'un dossier d'un autre Proto ou d'un secret de la plateforme dans une enceinte ; seul le propriétaire lève la politique de création d'un Proto, en tout ou rien, depuis l'Observatory avec le mot de passe ou par la CLI en SSH (Privileged Proto, ADR 0030).
 
+### Règles qui changent à la fin de la phase 19
+
+La phase 19 (Forge, ADR 0038 à 0040) installe Nebula depuis le serveur. **Tant qu'elle n'est pas validée, les règles ci-dessus s'appliquent telles qu'elles sont écrites.** À sa validation, trois d'entre elles deviennent :
+
+- **Règle 4** : aucun secret en clair dans un dépôt. Les secrets d'une installation sont dans la configuration du serveur, lisible par root seul, et dans le Recovery Kit, que le propriétaire garde hors du serveur ; jamais dans `nebula-forge`.
+- **Règle 8** : le serveur ne conserve jamais la clé privée d'un Device. La Forge peut la générer en mémoire et l'afficher une fois ; seule la clé publique est gardée (ADR 0039).
+- **Règle 9** : supprimée avec le Vault. Le token administrateur de Cloudflare n'est jamais écrit sur le serveur : l'assistant le garde en mémoire le temps de s'en servir (ADR 0038).
+
+Un ticket de la phase 19 applique la nouvelle règle dans son périmètre ; tout autre travail garde l'ancienne.
+
 ### Règles anti-blocage (modifications SSH / pare-feu / WireGuard)
 
 Une erreur sur ces rôles peut couper l'accès au serveur. Toujours :
@@ -185,6 +195,8 @@ scripts/observatory-npm.sh run demo                                      # mode 
   - Validé si : depuis le téléphone, chaque page suit le style E, en clair comme en sombre ; la phrase-titre change d'état en situation réelle (au moins Calm, Clear et Signal lost) ; l'Inbox liste une demande de Privileged Proto et un Proto proche de son plafond ; `run check` passe, `site.yml` donne `changed=0` au second passage et `verify.yml` passe
 - [x] Phase 18 — GitHub Connections : connecter d'autres comptes GitHub (organisations ou compte personnel) depuis l'Observatory, une GitHub App privée par compte, dépôts choisis sur GitHub, chaque Proto lié à son dépôt par identifiant (ADR 0035, spec #221)
   - Validé si : depuis le téléphone, un compte de test est connecté, un dépôt coché s'installe et sa session y pousse, un dépôt non coché reste hors d'atteinte, un Proto y est créé depuis l'Observatory et la Nursery, le retrait d'un dépôt apparaît dans l'Inbox puis en sort une fois rétabli, la déconnexion coupe l'accès sans supprimer de Proto ; `site.yml` donne `changed=0` au second passage et `verify.yml` passe
+- [ ] Phase 19 — Forge : installer Nebula depuis le serveur par une ligne de commande collée en SSH, sans Mac, sans Vault et sans dépôt de configuration ; assistant dans le terminal (conditions préalables, Devices par QR code, bascule de SSH prouvée, Cloudflare), Checkup (`nebula doctor`), Recovery Kit, version unique `1.x.y` publiée et attestée, `sudo nebula update` et `sudo nebula configure` (ADR 0038 à 0040, spec #242)
+  - Validé si : sur un serveur réinstallé, la ligne de commande installe une pré-version jusqu'au Checkup, sans Mac ; le téléphone rejoint WireGuard par le QR code ; aucun port TCP ne répond sur l'IP publique ; la sauvegarde de l'installation précédente est restaurée par l'assistant ; l'organisation des Protos est connectée depuis l'Observatory ; une reconstruction à partir du Recovery Kit est rejouée ; `sudo nebula update` donne `changed=0` au second passage et `verify.yml` passe depuis un poste de développement ; la `1.0.0` est publiée
 
 ## Compétences des agents
 
