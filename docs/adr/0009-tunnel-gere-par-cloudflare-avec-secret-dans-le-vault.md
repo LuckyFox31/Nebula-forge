@@ -4,6 +4,8 @@ La configuration Cloudflare (tunnel, enregistrement DNS wildcard, Access) est un
 
 Le jeton du tunnel est un secret présent sur le serveur, lisible par `dev` (ADR 0003) : il permet de faire tourner un connecteur de ce tunnel, pas de modifier Cloudflare, et tout ce qu'il sert reste derrière Access.
 
+**Amendé par l'ADR 0038** : le tunnel est créé par la Forge, sur le serveur. Son secret et ses identifiants sont dans la configuration du serveur, lisible par root seul, et dans le Recovery Kit, plus dans le Vault ni dans le dépôt de configuration.
+
 ## Considered Options
 
 - Lire le jeton par l'API à chaque passage de `site.yml` : écarté, le playbook principal dépendrait de l'API et du token administrateur.

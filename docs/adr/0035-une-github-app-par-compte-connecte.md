@@ -14,6 +14,8 @@ Nebula n'atteignait que l'organisation des Protos, par l'App de l'installation, 
 
 **Déconnecter** désinstalle l'App par l'API, puis efface la clé ; si GitHub est injoignable, « Oublier quand même » se demande explicitement. L'App elle-même se supprime sur GitHub. Un Proto qui perd l'accès à son dépôt continue de tourner : seuls `git push` et ses Pulses échouent, avec la raison ; le lien est gardé, et rendre l'accès rétablit tout.
 
+**Amendé par l'ADR 0038** : l'App de l'organisation des Protos n'est plus gérée par Ansible. Le propriétaire la connecte dans l'Observatory, à son premier lancement, par le même parcours que les autres ; elle reste unique, et ne se déconnecte pas.
+
 Cet ADR complète l'ADR 0028 et y remplace le dépôt nommé d'après le Proto ; il remplace dans l'ADR 0033 le nom imposé, pour les comptes connectés seulement.
 
 ## Considered Options
