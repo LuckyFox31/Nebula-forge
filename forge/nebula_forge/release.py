@@ -21,6 +21,10 @@ temporary folder removed at the end.
 Then the archive is unpacked into the folder of the platform, /opt/nebula-forge/release, its version is printed, and
 the Forge opens: forge/bin/nebula-forge install, from the archive.
 
+Pasted again on a server where the Forge left an installation, the line replaces nothing before the Forge has read
+its state: an installation in progress opens the Forge of the release already unpacked, which takes it up where it
+stopped (or comes back to its session); an installation done is refused, with sudo nebula update to apply a new version.
+
 The same module serves sudo nebula update (fetch_verified, verify_archive, unpack): an archive is checked the same way
 whoever downloads it.
 
@@ -28,7 +32,8 @@ Exit codes: 0 never here (the Forge replaces the process); 1 on any error, nothi
 
 For the tests, environment variables replace the addresses and paths: NEBULA_FORGE_GITHUB_API (the API of GitHub),
 NEBULA_FORGE_GH (a gh to use instead of the pinned one), NEBULA_FORGE_GH_DOWNLOAD (the releases of the GitHub CLI),
-NEBULA_FORGE_RELEASE_DIR (the folder of the platform). Plain http is accepted for the loopback address alone.
+NEBULA_FORGE_RELEASE_DIR (the folder of the platform), NEBULA_FORGE_STATE and NEBULA_FORGE_CONFIG (the state and the
+configuration of the Forge). Plain http is accepted for the loopback address alone.
 
 Only the Python standard library is used.
 """
@@ -58,6 +63,11 @@ GITHUB_API = "https://api.github.com"
 RELEASE_DIR = "/opt/nebula-forge/release"
 # The entry point of the Forge, in the archive.
 FORGE_ENTRY = "forge/bin/nebula-forge"
+# What the Forge leaves of an installation (paths.py and state.py of the package, which this file does not import):
+# a server where an installation is in progress, or done, keeps its release until the Forge has read its state.
+STATE_FILE = "/var/lib/nebula-forge/state.json"
+CONFIG_FILE = "/etc/nebula/forge/config.json"
+INSTALL_ENTRY = "install"
 
 # One version for the whole of Nebula: 1.x.y, or a pre-version 1.x.y-rc.n (ADR 0040).
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?")
@@ -364,10 +374,57 @@ def parse_release(text):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def installation(state_file=None, config_file=None):
+    """What the Forge left on this server: "installed", "in-progress" or None, read before anything is replaced. The
+    state is the one of the Forge (state.py, the entry "install"), read here without importing it."""
+    state_file = pathlib.Path(state_file or os.environ.get("NEBULA_FORGE_STATE") or STATE_FILE)
+    config_file = pathlib.Path(config_file or os.environ.get("NEBULA_FORGE_CONFIG") or CONFIG_FILE)
+    status = None
+    if state_file.exists():
+        try:
+            steps = json.loads(state_file.read_text()).get("steps") or {}
+            status = (steps.get(INSTALL_ENTRY) or {}).get("status")
+        except (OSError, ValueError, AttributeError) as error:
+            raise ReleaseError(f"cannot read the state of the Forge, {state_file} ({error}): nothing was replaced; "
+                               "run sudo nebula install, which reads it") from None
+    if status == "done":
+        return "installed"
+    if status is not None:
+        return "in-progress"
+    return "installed" if config_file.exists() else None
+
+
+def resume(release_dir, arguments):
+    """An installation in progress goes on with the version it unpacked: the Forge reads its state first."""
+    entry = release_dir / FORGE_ENTRY
+    try:
+        version = (release_dir / "VERSION").read_text().strip()
+    except OSError:
+        version = "unknown"
+    print(f"An installation of Nebula {version} is in progress on this server: nothing is downloaded, the Forge "
+          "takes it up where it stopped.", flush=True)
+    if arguments.release and arguments.release != version:
+        print(f"The version {arguments.release} asked for is not installed: install it, once this installation is "
+              "done, with sudo nebula update.", flush=True)
+    sys.stderr.flush()
+    try:
+        os.execv(sys.executable, [sys.executable, "-I", str(entry), "install"])
+    except OSError as error:
+        raise ReleaseError(f"cannot open the Forge, {entry}: {error}") from None
+
+
 def bootstrap(argv):
     arguments = parse_arguments(argv)
     if os.geteuid() != 0:
         raise ReleaseError("the installation of Nebula needs root: paste the line with sudo")
+    found = installation()
+    if found == "installed":
+        raise ReleaseError("Nebula is already installed on this server: sudo nebula update installs a new version, "
+                           "and the installed one was not replaced")
+    if found == "in-progress":
+        release_dir = pathlib.Path(os.environ.get("NEBULA_FORGE_RELEASE_DIR") or RELEASE_DIR)
+        if (release_dir / FORGE_ENTRY).is_file():
+            resume(release_dir, arguments)
     with tempfile.TemporaryDirectory(prefix="nebula-bootstrap-") as workdir:
         release, archive = fetch_verified(workdir, arguments.release)
         version = release["version"]

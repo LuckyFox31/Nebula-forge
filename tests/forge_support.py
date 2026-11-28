@@ -142,12 +142,141 @@ sys.exit(2)
 """
 
 FAKE_APT_GET = LOGGER + """
+import shutil
 log("apt-get")
 if "python3-venv" in sys.argv:
     open(os.environ["FAKE_DIR"] + "/python3-venv", "w").close()
+if "ufw" in sys.argv and os.environ.get("FAKE_BIN"):
+    shutil.copy(os.environ["FAKE_DIR"] + "/ufw", os.environ["FAKE_BIN"] + "/ufw")
 """
 
-FAKES = {"apt-get": FAKE_APT_GET}
+# The processes above the Forge (ps -eo pid=,ppid=,comm=): its parent is the Forge, under sudo, bash and the two
+# processes of sshd of the session of the owner, unless FAKE_NO_SSH.
+FAKE_PS = LOGGER + """
+log("ps")
+forge = os.getppid()
+if os.environ.get("FAKE_NO_SSH"):
+    print(f"{forge} 1 python3")
+else:
+    print(f"{forge} 4300 python3\\n4300 4243 sudo\\n4243 4242 bash\\n4242 4241 sshd-session\\n4241 900 sshd-session\\n"
+          "900 1 sshd")
+print("1 0 systemd")
+"""
+
+# What sshd wrote for the session: FAKE_SSH_METHOD (publickey) and FAKE_SSH_USER (ubuntu), nothing with
+# FAKE_SSH_NO_JOURNAL.
+FAKE_JOURNALCTL = LOGGER + """
+log("journalctl")
+if "_PID=4241" in sys.argv and not os.environ.get("FAKE_SSH_NO_JOURNAL"):
+    method = os.environ.get("FAKE_SSH_METHOD", "publickey")
+    user = os.environ.get("FAKE_SSH_USER", "ubuntu")
+    print("Connection from 198.51.100.7 port 51515 on 203.0.113.10 port 22")
+    print(f"Accepted {method} for {user} from 198.51.100.7 port 51515 ssh2: ED25519 SHA256:abcdefTheKeyOfTheTest")
+"""
+
+# The users: each has its home in FAKE_DIR/home/<user>.
+FAKE_GETENT = LOGGER + """
+log("getent")
+user = sys.argv[-1]
+print(f"{user}:x:1000:1000::{os.environ['FAKE_DIR']}/home/{user}:/bin/bash")
+"""
+
+# sshd -T: a hardened sshd, changed by FAKE_SSHD (JSON), then by the file of the Forge in the folder of sshd, then by
+# FAKE_SSHD_FIRST (a file read before the Forge's). sshd -t fails with FAKE_SSHD_T_FAILS.
+FAKE_SSHD = LOGGER + """
+import pathlib
+log("sshd")
+if "-t" in sys.argv:
+    if os.environ.get("FAKE_SSHD_T_FAILS"):
+        print("/etc/ssh/sshd_config.d/00-nebula.conf line 2: Bad configuration option: Nope", file=sys.stderr)
+        sys.exit(255)
+    sys.exit(0)
+values = {"port": ["22"], "passwordauthentication": ["no"], "kbdinteractiveauthentication": ["no"],
+          "permitrootlogin": ["no"], "authorizedkeysfile": [".ssh/authorized_keys .ssh/authorized_keys2"]}
+values.update(json.loads(os.environ.get("FAKE_SSHD") or "{}"))
+written = pathlib.Path(os.environ.get("NEBULA_FORGE_SSHD_CONFIG_DIR", "/nonexistent")) / "00-nebula.conf"
+if written.exists():
+    for line in written.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, value = line.split(None, 1)
+            values[key.lower()] = [value]
+values.update(json.loads(os.environ.get("FAKE_SSHD_FIRST") or "{}"))
+for key, items in values.items():
+    for value in items:
+        print(f"{key} {value}")
+"""
+
+FAKE_SYSTEMCTL = LOGGER + """
+log("systemctl")
+"""
+
+# UFW, its state in FAKE_DIR/ufw.json: on with FAKE_UFW_ACTIVE until it is changed.
+FAKE_UFW = LOGGER + """
+import pathlib
+log("ufw")
+path = pathlib.Path(os.environ["FAKE_DIR"]) / "ufw.json"
+state = json.loads(path.read_text()) if path.exists() else {"active": bool(os.environ.get("FAKE_UFW_ACTIVE")),
+                                                            "rules": [], "defaults": {}}
+arguments = sys.argv[1:]
+if arguments == ["status"]:
+    print("Status: active" if state["active"] else "Status: inactive")
+elif arguments[:1] == ["allow"]:
+    state["rules"].append(arguments[1:])
+elif arguments[:1] == ["default"]:
+    state["defaults"][arguments[2]] = arguments[1]
+elif arguments == ["--force", "enable"]:
+    state["active"] = True
+path.write_text(json.dumps(state))
+"""
+
+# The clock: synchronized, unless FAKE_NTP_OFF until timedatectl set-ntp true.
+FAKE_TIMEDATECTL = LOGGER + """
+log("timedatectl")
+marker = os.environ["FAKE_DIR"] + "/ntp-on"
+if sys.argv[1:2] == ["show"]:
+    print("no" if os.environ.get("FAKE_NTP_OFF") and not os.path.exists(marker) else "yes")
+elif sys.argv[1:] == ["set-ntp", "true"]:
+    open(marker, "w").close()
+"""
+
+# The ports in use (ss -Hltnp): FAKE_SS, one line of ss each.
+FAKE_SS = LOGGER + """
+log("ss")
+sys.stdout.write(os.environ.get("FAKE_SS", ""))
+"""
+
+# systemd-run: starts the command of the service apart, with the variables of --setenv, its output in
+# FAKE_DIR/service.log.
+FAKE_SYSTEMD_RUN = LOGGER + """
+import subprocess
+log("systemd-run")
+arguments = sys.argv[1:]
+options, command = arguments[:arguments.index("--")], arguments[arguments.index("--") + 1:]
+environment = dict(os.environ)
+for option in options:
+    if option.startswith("--setenv="):
+        name, _, value = option[len("--setenv="):].partition("=")
+        environment[name] = value
+output = open(os.environ["FAKE_DIR"] + "/service.log", "ab")
+subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                 start_new_session=True, cwd="/")
+"""
+
+FAKES = {
+    "apt-get": FAKE_APT_GET,
+    "ps": FAKE_PS,
+    "journalctl": FAKE_JOURNALCTL,
+    "getent": FAKE_GETENT,
+    "sshd": FAKE_SSHD,
+    "systemctl": FAKE_SYSTEMCTL,
+    "ufw": FAKE_UFW,
+    "timedatectl": FAKE_TIMEDATECTL,
+    "ss": FAKE_SS,
+    "systemd-run": FAKE_SYSTEMD_RUN,
+}
+
+UBUNTU = 'PRETTY_NAME="Ubuntu 26.04 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n'
+OWNER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITheKeyOfTheOwnerOfTheTest owner@laptop"
 
 
 class ForgeTest(unittest.TestCase):
@@ -185,6 +314,38 @@ class ForgeTest(unittest.TestCase):
             "FAKE_VENV_PYTHON": str(venv_python),
             "TMPDIR": str(self.root),
         }
+
+    def make_server(self, user="ubuntu"):
+        """A fresh Ubuntu 26.04 LTS, ready for Nebula, for nebula install: the owner in an SSH session opened with
+        his key, the key authorized, sshd hardened, UFW on, the clock synchronized, nothing on the web ports. The PATH
+        holds the fakes and the system alone, so that no Docker of the machine of the tests is seen. Tests change one
+        thing each (FAKE_* variables, files)."""
+        etc = self.root / "etc"
+        (etc / "ssh/sshd_config.d").mkdir(parents=True, exist_ok=True)
+        (etc / "os-release").write_text(UBUNTU)
+        self.authorize_key(user)
+        self.fake("ufw", FAKE_UFW, folder=self.fake_dir)
+        self.env.update(
+            PATH=f"{self.bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            NEBULA_FORGE_OS_RELEASE=str(etc / "os-release"),
+            NEBULA_FORGE_SSHD_CONFIG_DIR=str(etc / "ssh/sshd_config.d"),
+            NEBULA_FORGE_RUN_DIR=str(self.root / "run"),
+            FAKE_BIN=str(self.bin_dir),
+            FAKE_UFW_ACTIVE="1",
+            FAKE_SSH_USER=user,
+        )
+
+    def authorize_key(self, user, text=OWNER_KEY + "\n"):
+        ssh = self.fake_dir / "home" / user / ".ssh"
+        ssh.mkdir(parents=True, exist_ok=True)
+        (ssh / "authorized_keys").write_text(text)
+
+    def sshd_file(self):
+        return self.root / "etc/ssh/sshd_config.d/00-nebula.conf"
+
+    def ufw(self):
+        path = self.fake_dir / "ufw.json"
+        return json.loads(path.read_text()) if path.exists() else None
 
     def fake(self, name, source, folder=None):
         """A fake program, in Python, at the head of the PATH unless another folder is given."""
