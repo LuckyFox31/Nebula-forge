@@ -4,9 +4,9 @@
 # One folder per Proto; the Claude session of a Proto (claude-rc@<Proto>) works in it.
 protos_dir = {{ nebula_cli_protos_dir }}
 # The GitHub organization of the Protos, the only one the server reaches, through its GitHub App (ADR 0028): its id,
-# its private key and the API of GitHub.
-github_org = {{ nebula_github_org }}
-github_app_id = {{ nebula_github_app_id }}
+# its private key and the API of GitHub. Empty until it is connected (ADR 0038): the Protos are local until then.
+github_org = {{ nebula_cli_github_org }}
+github_app_id = {{ nebula_cli_github_app_id }}
 github_app_key = {{ nebula_cli_github_app_key }}
 github_api = {{ nebula_cli_github_api }}
 # A Preview is served on <subdomain>.<domain>, behind Cloudflare Access.
@@ -36,7 +36,7 @@ links_file = {{ nebula_cli_links_file }}
 connections_file = {{ nebula_cli_connections_file }}
 connection_keys_dir = {{ nebula_cli_connection_keys_dir }}
 # Never installed as a Proto nor given a token: nebula-forge and the configuration repository (ADR 0035).
-forbidden_repositories = {{ [nebula_forge_repository, nebula_config_repository] | select | join(', ') }}
+forbidden_repositories = {{ [nebula_cli_forge_repository, nebula_cli_config_repository] | select | join(', ') }}
 observatory_url = {{ nebula_cli_observatory_url }}
 # The settings of Claude Ansible enforces in ~/.claude/settings.json (claude role): nebula config never
 # changes them, and refuses them in the settings of a Proto (ADR 0021).
