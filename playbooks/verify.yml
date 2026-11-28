@@ -139,6 +139,8 @@
     verify_warden_dir: "{{ nebula_cli_protos_dir }}/{{ verify_warden_proto }}"
     # A container of another Compose project, started straight on the Docker of the server.
     verify_warden_other: nebula-verify-warden-other
+    verify_warden_spoofed_image: "nebula-verify-registry.example/app:{{ verify_warden_proto }}"
+    verify_warden_own_image: "{{ verify_warden_proto }}-image:verify"
     # A test Proto whose privileged compose file the warden refuses, then lets through once the Observatory approved
     # its request with the password, then refuses again once revoked (ADR 0030); deleted at the end.
     verify_privileged_proto: nebula-verify-privileged
@@ -3958,6 +3960,12 @@
                     volumes: [./data:/data, cache:/cache]
                 volumes:
                   cache: {}
+            - name: build.yaml
+              content: |
+                services:
+                  web:
+                    image: {{ verify_warden_spoofed_image }}
+                    build: .
             - name: privileged.yaml
               content: |
                 services:
@@ -4039,6 +4047,44 @@
           register: verify_warden_refused
           changed_when: false
           failed_when: false
+
+        # Docker shares its images between the Protos, and BuildKit names an image as it likes (ADR 0037): a Proto runs
+        # an image by a name only if it was pulled under it, or if the name is its own.
+        - name: Through the warden, build an image under the name of an image of a registry, and one under the name of the Proto
+          ansible.builtin.command:
+            argv: [docker, buildx, build, --tag, "{{ item }}", "-"]
+            stdin: |
+              FROM {{ verify_docker_test_image }}
+              LABEL verify=1
+          loop: ["{{ verify_warden_spoofed_image }}", "{{ verify_warden_own_image }}"]
+          register: verify_warden_spoof_builds
+          changed_when: true
+          failed_when: verify_warden_spoof_builds.rc != 0
+
+        - name: Through the warden, try a container of each image built
+          ansible.builtin.command:
+            argv: [docker, create, --name, "{{ verify_warden_proto }}-image-{{ index }}", --network,
+                   "{{ verify_warden_proto }}_default", --label, "com.docker.compose.project={{ verify_warden_proto }}",
+                   "{{ item }}"]
+          loop: ["{{ verify_warden_spoofed_image }}", "{{ verify_warden_own_image }}"]
+          loop_control:
+            index_var: index
+          register: verify_warden_images
+          changed_when: verify_warden_images.rc == 0
+          failed_when: false
+
+        - name: Assert that the warden runs an image built on the server under a name of the Proto only
+          ansible.builtin.assert:
+            that:
+              - verify_warden_images.results[0].rc != 0
+              - "'runs the image ' ~ verify_warden_spoofed_image ~ ', which was not pulled under this name' in verify_warden_images.results[0].stderr"
+              - "'docker compose pull' in verify_warden_images.results[0].stderr"
+              - verify_warden_images.results[1].rc == 0
+            fail_msg: >-
+              the warden must refuse an image built under the name of an image of a registry, and run one built under
+              the name of the Proto (site.yml --tags warden): {{ verify_warden_images.results | map(attribute='rc') | list }}
+              {{ verify_warden_images.results | map(attribute='stderr') | list }}
+            quiet: true
 
         - name: Read whether the container of another project still runs
           ansible.builtin.command:
@@ -4128,6 +4174,25 @@
               {{ verify_warden_build.rc }} {{ verify_warden_build.stderr }}; Activity holds {{ verify_warden_entries }}
             quiet: true
 
+        - name: As dev, try to start a compose file that builds its image under a name that is not of the Proto
+          ansible.builtin.command:
+            argv: ["{{ nebula_cli_binary }}", proto, start, "{{ verify_warden_proto }}"]
+          environment:
+            COMPOSE_FILE: build.yaml
+          register: verify_warden_build_name
+          changed_when: false
+          failed_when: false
+
+        - name: Assert that nebula refuses a compose file that builds its image under a name that is not of the Proto
+          ansible.builtin.assert:
+            that:
+              - verify_warden_build_name.rc == 5
+              - "'web: image: builds its image under ' ~ verify_warden_spoofed_image in verify_warden_build_name.stderr"
+            fail_msg: >-
+              nebula proto start must refuse a service that builds its image under {{ verify_warden_spoofed_image }}
+              (site.yml --tags nebula_cli): {{ verify_warden_build_name.rc }} {{ verify_warden_build_name.stderr }}
+            quiet: true
+
       always:
         - name: Through the warden, stop the test Proto of the warden and remove its volumes
           ansible.builtin.command:
@@ -4143,6 +4208,8 @@
           loop:
             - [docker, container, rm, --force, "{{ verify_warden_other }}"]
             - [docker, image, rm, --force, "{{ verify_warden_proto }}-host"]
+            - [docker, container, rm, --force, "{{ verify_warden_proto }}-image-0", "{{ verify_warden_proto }}-image-1"]
+            - [docker, image, rm, --force, "{{ verify_warden_spoofed_image }}", "{{ verify_warden_own_image }}"]
           environment:
             DOCKER_HOST: unix://{{ warden_docker_socket }}
           register: verify_warden_removed

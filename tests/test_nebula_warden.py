@@ -78,10 +78,13 @@ class FakeDocker(socketserver.ThreadingUnixStreamServer):
     def add_volume(self, name, labels):
         self.volumes[name] = {"Name": name, "Driver": "local", "Labels": labels, "Mountpoint": f"/var/lib/docker/volumes/{name}/_data"}
 
-    def add_image(self, name, labels=None):
+    def add_image(self, name, labels=None, pulled=True):
+        """An image pulled under its name, with the digest of its registry; or built on the server, without one."""
         identifier = "sha256:" + self.new_id()
         tags = [name if ":" in name else f"{name}:latest"]
-        self.images[name] = {"Id": identifier, "RepoTags": tags, "RepoDigests": [], "Config": {"Labels": labels or {}},
+        repository = name.rpartition(":")[0] if ":" in name.rpartition("/")[2] else name
+        digests = [f"{repository}@sha256:{identifier[-64:]}"] if pulled else []
+        self.images[name] = {"Id": identifier, "RepoTags": tags, "RepoDigests": digests, "Config": {"Labels": labels or {}},
                              "Os": "linux", "Architecture": "arm64" if os.uname().machine in ("arm64", "aarch64") else "amd64",
                              "Created": "2026-01-01T00:00:00Z", "Size": 1000}
         return identifier
@@ -305,7 +308,7 @@ class FakeDockerHandler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"Descriptor": {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": "sha256:" + "0" * 64, "size": 1},
                                     "Platforms": [{"architecture": "amd64", "os": "linux"}]})
         if path == "/build":
-            return self.stream([{"stream": "Step 1/1 : FROM busybox\n"}, {"aux": {"ID": docker.add_image("built")}}])
+            return self.stream([{"stream": "Step 1/1 : FROM busybox\n"}, {"aux": {"ID": docker.add_image("built", pulled=False)}}])
         if path in ("/session", "/grpc"):
             return self.hijack(b"session\n")
         if path == "/networks":
@@ -1325,6 +1328,81 @@ class PulseObjects(ProtoObjects):
     def create_in_pulse(self, folder=None, **host):
         body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(folder or self.clone)), **host)
         return self.request("POST", f"{API}/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE)
+
+
+class ImageOrigin(PulseObjects):
+    """Docker shares its images between the Protos, and a build of BuildKit names its image as it likes: a Proto runs an
+    image by a name only if it was pulled under it, or if the name is its own (ADR 0037)."""
+
+    def create_image(self, image, proto="shop"):
+        body = compose_container(proto, "web", pathlib.Path(os.path.realpath(self.protos_dir / proto)))
+        body["Image"] = image
+        return f"/containers/create?name={proto}-web-1", body
+
+    def relay_image(self, image):
+        path, body = self.create_image(image)
+        self.assertRelayed("POST", path, 201, body)
+
+    def test_refuses_an_image_built_under_the_name_of_an_image_of_a_registry(self):
+        self.docker.add_image("postgres:17", pulled=False)
+        self.docker.add_image("ghcr.io/acme/api:1.2", pulled=False)
+        for image in ("postgres:17", "ghcr.io/acme/api:1.2"):
+            with self.subTest(image=image):
+                self.assertRefused("POST", *self.create_image(image), says=[
+                    f"web: image: runs the image {image}, which was not pulled under this name but built on the server",
+                    "docker compose pull", "name the image you build shop-<name>"])
+        self.assertEqual(self.activity_entries()[-1][:5], ("docker", "shop", "web", "docker", "failed"))
+
+    def test_runs_an_image_pulled_under_its_name(self):
+        for image in ("postgres:17", "library/redis:7", "docker.io/library/node:22", "ghcr.io/acme/api:1.2",
+                      "registry.example.com:5000/team/app:dev"):
+            with self.subTest(image=image):
+                self.docker.add_image(image)
+                self.relay_image(image)
+
+    def test_refuses_an_image_pulled_under_another_name(self):
+        identifier = self.docker.add_image("acme/evil:1")
+        self.docker.images["postgres:17"] = {**self.docker.images["acme/evil:1"], "RepoTags": ["postgres:17"]}
+        self.assertRefused("POST", *self.create_image("postgres:17"), says=["runs the image postgres:17"])
+        self.assertTrue(identifier)
+
+    def test_runs_an_image_built_under_a_name_of_the_proto(self):
+        for image in ("shop-web", "shop-web:dev", "shop-admin-web", "docker.io/library/shop-api:1"):
+            with self.subTest(image=image):
+                self.docker.add_image(image, pulled=False)
+                self.relay_image(image)
+
+    def test_refuses_an_image_built_under_the_name_of_another_proto(self):
+        self.docker.add_image("blog-web", pulled=False)
+        self.docker.add_image("shopping-web", pulled=False)
+        self.docker.add_image("acme/shop-web", pulled=False)
+        for image in ("blog-web", "shopping-web", "acme/shop-web"):
+            with self.subTest(image=image):
+                self.assertRefused("POST", *self.create_image(image), says=[f"runs the image {image}"])
+
+    def test_runs_an_image_by_its_digest_or_its_id(self):
+        identifier = self.docker.add_image("blog-web", pulled=False)
+        for image in (identifier, identifier.removeprefix("sha256:")[:12], f"postgres@sha256:{'1' * 64}"):
+            with self.subTest(image=image):
+                self.relay_image(image)
+
+    def test_lets_a_privileged_proto_run_any_image(self):
+        self.make_privileged("shop")
+        self.docker.add_image("postgres:17", pulled=False)
+        self.relay_image("postgres:17")
+
+    def test_lets_a_pulse_run_an_image_of_its_project_or_of_its_proto(self):
+        for image in (f"{self.PROJECT}-web", "shop-web"):
+            with self.subTest(image=image):
+                self.docker.add_image(image, pulled=False)
+                body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(self.clone)))
+                body["Image"] = image
+                self.assertRelayed("POST", f"/containers/create?name={self.PROJECT}-web-2", 201, body, proto=self.PULSE)
+        self.docker.add_image("blog-web", pulled=False)
+        body = compose_container(self.PROJECT, "web", pathlib.Path(os.path.realpath(self.clone)))
+        body["Image"] = "blog-web"
+        self.assertRefused("POST", f"/containers/create?name={self.PROJECT}-web-2", body, proto=self.PULSE,
+                           says=["runs the image blog-web"])
 
 
 class Escapes(ProtoObjects):

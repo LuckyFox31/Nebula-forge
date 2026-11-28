@@ -891,6 +891,42 @@ def security_refusal(option):
     return None
 
 
+def repository_of(reference):
+    """The repository of the name of an image, as Docker reads it, its tag and digest left out: postgres:17 is
+    docker.io/library/postgres, ghcr.io/acme/api:1 ghcr.io/acme/api."""
+    name = str(reference).split("@")[0]
+    head, slash, last = name.rpartition("/")
+    name = head + slash + last.split(":")[0]
+    first, _, rest = name.partition("/")
+    if not rest:
+        return f"docker.io/library/{name}"
+    if "." in first or ":" in first or first == "localhost":
+        return name.removeprefix("index.")
+    return f"docker.io/{name}"
+
+
+def image_origin_refusal(reference, image, scope):
+    """Why a Proto may not run an image by this name: Docker shares its images between the Protos, and a build of
+    another one, BuildKit included, gives its image whatever name it likes (ADR 0037). A name the image was pulled under,
+    whose digest of the registry no build can make, or one of the Proto (<proto>-, docker compose names its images so),
+    may; a digest or an id designates what cannot be written over. (why, fix), or None."""
+    reference = str(reference or "")
+    identifier = str(image.get("Id") or "").removeprefix("sha256:")
+    short = reference.removeprefix("sha256:")
+    if not image or "@" in reference or (short and re.fullmatch(r"[0-9a-f]+", short) and identifier.startswith(short)):
+        return None
+    repository = repository_of(reference)
+    if any(repository_of(digest) == repository for digest in image.get("RepoDigests") or []):
+        return None
+    name = repository.removeprefix("docker.io/library/")
+    if any(name.startswith(f"{prefix}-") for prefix in {scope.project, scope.proto}):
+        return None
+    return (f"runs the image {reference}, which was not pulled under this name but built on the server, where another "
+            "Proto may build an image under any name",
+            f"pull it again with docker compose pull if it is that of a registry, or name the image you build "
+            f"{scope.proto}-<name> (or remove image: from the service that has build:)")
+
+
 def refused_creation(what, name, proto, lines, liftable=True):
     """The message of a creation the policy refuses: one line per refusal (where, key, why, fix), and how to ask for a
     Privileged Proto when it would lift them."""
@@ -1138,6 +1174,8 @@ def create_container(exchange, match):
     policy = [] if privileged else [(service or name, key, reason, fix) for key, reason, fix in scope.container_refusals(body)]
     # The container carries the labels of its image too, a LABEL of a Dockerfile of the Proto included.
     image = scope.image(body.get("Image"))
+    if not privileged and (origin := image_origin_refusal(body.get("Image"), image, scope)):
+        policy.append((service or name, "image", *origin))
     route = scope.route_refusal({**labels_of(image), **labels})
     lines = policy + ([(service or name, "labels", *route)] if route else [])
     if lines:
