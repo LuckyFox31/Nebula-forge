@@ -4,6 +4,7 @@
 /playbooks/verify.yml export-ignore
 /playbooks/inventory/verify.yml export-ignore
 /ansible.cfg export-ignore
+/scripts/wizard-phone.sh export-ignore
 /scripts/wizard-phone-*.sh export-ignore
 /scripts/find-secret-files.py export-ignore
 /scripts/build-release.py export-ignore

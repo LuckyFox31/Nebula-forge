@@ -538,6 +538,7 @@ class BuildRelease(unittest.TestCase):
             "forge/requirements-ansible.txt": "",
             "requirements.yml": "---\n",
             "scripts/wizard-phone-pulsars.sh": "#!/bin/bash\n",
+            "scripts/wizard-phone.sh": "#!/bin/bash\n",
             "scripts/find-secret-files.py": "#!/usr/bin/env python3\n",
             "scripts/build-release.py": "#!/usr/bin/env python3\n",
             "scripts/scan-tcp-ports.py": "#!/usr/bin/env python3\n",
@@ -648,10 +649,19 @@ class BuildRelease(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("playbooks/verify.yml", result.stderr)
 
+    def test_refuses_an_archive_that_would_hold_a_recipe_of_the_maintainer(self):
+        attributes = self.repository / ".gitattributes"
+        attributes.write_text(attributes.read_text().replace("/scripts/wizard-phone.sh export-ignore\n", ""))
+        self.commit()
+        result, _ = self.build("v1.2.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("scripts/wizard-phone.sh", result.stderr)
+
     def test_the_repository_itself_leaves_the_files_of_the_maintainer_out(self):
         # A folder marked export-ignore is left out whole by git archive (see above), its files read unspecified.
         paths = ["playbooks/verify.yml", "playbooks/inventory/verify.yml", "ansible.cfg", "tests", "docs", "prototypes",
-                 ".github", "scripts/wizard-phone-pulsars.sh", "scripts/find-secret-files.py", "scripts/build-release.py"]
+                 ".github", "scripts/wizard-phone-pulsars.sh", "scripts/wizard-phone.sh", "scripts/wizard-phone-lib.sh",
+                 "scripts/find-secret-files.py", "scripts/build-release.py"]
         result = subprocess.run(["git", "-C", str(ROOT), "check-attr", "export-ignore", "--", *paths],
                                 capture_output=True, text=True, check=True)
         for line in result.stdout.splitlines():
