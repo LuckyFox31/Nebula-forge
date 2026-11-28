@@ -2922,9 +2922,28 @@ mv "$1.nebula" "$1"
 """
 
 
+@contextlib.contextmanager
+def enclosure_home_lock(proto, config):
+    """One preparation of the home of an enclosure at a time: the session of a new Proto and its code-server start
+    together, and each would empty the staging folder of the other."""
+    config["enclosures_dir"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(config["enclosures_dir"] / f".{proto}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def prepare_enclosure_home(proto, folder, config, dev_config=None):
     """Gives the enclosure its home, with the history of its Proto at its first start, and the keys of the platform
     in its ~/.claude.json at each one."""
+    try:
+        with enclosure_home_lock(proto, config):
+            prepare_enclosure_home_locked(proto, folder, config, dev_config)
+    except OSError as error:
+        raise NebulaError(f"could not give the enclosure of {proto} its home {enclosure_home(proto, config)}: "
+                          f"{error}") from None
+
+
+def prepare_enclosure_home_locked(proto, folder, config, dev_config):
     home = enclosure_home(proto, config)
     dev_config = read_dev_claude_config() if dev_config is None else dev_config
     try:
@@ -3093,6 +3112,7 @@ def remove_enclosure(proto, config):
     home = enclosure_home(proto, config)
     if home.exists():
         erase_folder(home)
+    (config["enclosures_dir"] / f".{proto}.lock").unlink(missing_ok=True)
     network = enclosure_network(proto)
     if docker_network_exists(network):
         result = run("docker", "network", "rm", network)
