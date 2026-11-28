@@ -47,6 +47,7 @@ class CloudflareTest(ForgeTest):
         self.make_server()
         self.env["NEBULA_FORGE_FOREGROUND"] = "1"
         # The steps before Cloudflare done first, so that each test answers the step Cloudflare alone.
+        self.without_recovery_kit()
         devices = self.forge("install", input=DEVICES, NEBULA_FORGE_LAST_STEP="devices")
         self.assertEqual(self.state()["devices"]["status"], "done", devices.stdout + devices.stderr)
         self.env["NEBULA_FORGE_LAST_STEP"] = "cloudflare"
