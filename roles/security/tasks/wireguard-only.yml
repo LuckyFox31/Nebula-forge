@@ -1,12 +1,12 @@
 ---
-# Runs at the very end of site.yml. Moves SSH to the WireGuard address, then deletes the
-# initial user of the hosting provider. Anti-lockout: nothing is closed before the SSH
-# connection in use, and a new one from the Mac, are proven to go through WireGuard
-# (checked again here, so this file never runs without it).
+# Runs at the very end of site.yml. Keeps SSH on the WireGuard address, then deletes the
+# initial user of the hosting provider. Anti-lockout: it runs only once SSH already listens on
+# WireGuard alone (checked again here, so this file never closes the public access itself): the
+# Forge moves SSH there after it has seen a connection of a Device through WireGuard (ADR 0038).
 # Safety net if it goes wrong: the rescue console of the hosting provider.
 
-- name: Check that the connection in use goes through WireGuard
-  ansible.builtin.import_tasks: through-wireguard.yml
+- name: Check that SSH already listens on WireGuard alone
+  ansible.builtin.import_tasks: ssh-on-wireguard.yml
 
 - name: Make SSH listen on the WireGuard address only
   ansible.builtin.template:
@@ -20,14 +20,6 @@
 
 - name: Move SSH now
   ansible.builtin.meta: flush_handlers
-
-- name: Check from the Mac that ops still logs in through WireGuard
-  ansible.builtin.command: "{{ security_ops_probe }}"
-  delegate_to: localhost
-  connection: local
-  become: false
-  check_mode: false
-  changed_when: false
 
 # root cannot be deleted: its SSH login is refused instead (see sshd.yml).
 - name: Delete the initial user of the hosting provider

@@ -9,11 +9,6 @@ security_wireguard_interface: wg0
 security_wireguard_network: 10.8.0.0/24
 security_ssh_listen_address: 10.8.0.1
 
-# Run from the Mac: proves that ops logs in through WireGuard and uses sudo.
-security_ops_probe: >-
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
-  ops@{{ security_ssh_listen_address }} sudo -n true
-
 # Kernel settings of /etc/sysctl.d/99-nebula.conf. UFW applies /etc/ufw/sysctl.conf
 # whenever it starts or reloads: never set a key here to a value that file contradicts.
 # IP forwarding is left alone: Docker turns it on for its networks.
