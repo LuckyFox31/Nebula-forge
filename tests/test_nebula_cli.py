@@ -2083,7 +2083,7 @@ class NebulaCliTest(unittest.TestCase):
         result = self.expose("shop", "web", "--port", "80", FAKE_NO_TRAEFIK="1")
         self.assertEqual(result.returncode, 1)
         self.assertIn("No such container: traefik", result.stderr)
-        self.assertIn("site.yml", result.stderr)
+        self.assertIn("sudo nebula update", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((self.protos / "shop" / "compose.override.yml").exists())
 
