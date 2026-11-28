@@ -145,6 +145,8 @@ class ReleaseTest(unittest.TestCase):
             # Root has no identity on GitHub; a token that would be there anyway never reaches gh.
             "GH_TOKEN": "a-token-that-must-not-reach-gh",
             "TMPDIR": str(self.root),
+            "NEBULA_FORGE_STATE": str(self.root / "var/lib/nebula-forge/state.json"),
+            "NEBULA_FORGE_CONFIG": str(self.root / "etc/nebula/forge/config.json"),
         }
 
     # The release of a version on the fake GitHub, with its archive and the bundle of its attestation.
@@ -360,6 +362,67 @@ class Bootstrap(ReleaseTest):
         # No write for the group or the others, whatever the archive says.
         for path in self.release_dir.rglob("*"):
             self.assertFalse(path.stat().st_mode & 0o022, path)
+
+    def leave_installation(self, status, version="1.1.0"):
+        """What a Forge left: its release unpacked, and its state with the entry of the installation."""
+        self.release_dir.mkdir(parents=True)
+        (self.release_dir / "VERSION").write_text(f"{version}\n")
+        (self.release_dir / "forge/bin").mkdir(parents=True)
+        (self.release_dir / "forge/bin/nebula-forge").write_text(FAKE_FORGE)
+        state = pathlib.Path(self.env["NEBULA_FORGE_STATE"])
+        state.parent.mkdir(parents=True)
+        steps = {"preflight": {"status": "done"}, **({"install": {"status": status}} if status else {})}
+        state.write_text(json.dumps({"forge_state": 1, "steps": steps}))
+
+    def test_takes_up_an_installation_in_progress_with_its_release_before_anything_is_replaced(self):
+        self.leave_installation("running")
+        archive = self.publish("1.2.0", latest=True)
+        self.attest(archive, "1.2.0")
+        for arguments in ((), ("--release", "1.2.0")):
+            with self.subTest(arguments=arguments):
+                result = self.bootstrap(*arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("An installation of Nebula 1.1.0 is in progress on this server: nothing is downloaded, "
+                              "the Forge takes it up where it stopped.", result.stdout)
+                self.assertEqual((self.release_dir / "VERSION").read_text(), "1.1.0\n")
+                self.assertEqual(self.forge_calls()[-1]["argv"], ["install"])
+                self.assertEqual(self.github.requests, [])
+        self.assertIn("The version 1.2.0 asked for is not installed", result.stdout)
+
+    def test_refuses_a_server_where_nebula_is_installed_and_keeps_its_release(self):
+        for status in ("done", None):
+            with self.subTest(status=status):
+                shutil.rmtree(self.root / "opt", ignore_errors=True)
+                shutil.rmtree(self.root / "var", ignore_errors=True)
+                self.leave_installation(status)
+                config = pathlib.Path(self.env["NEBULA_FORGE_CONFIG"])
+                if status is None:
+                    config.parent.mkdir(parents=True, exist_ok=True)
+                    config.write_text("{}")
+                archive = self.publish("1.2.0", latest=True)
+                self.attest(archive, "1.2.0")
+                result = self.bootstrap()
+                self.assertRefused(result, "Nebula is already installed on this server: sudo nebula update installs "
+                                   "a new version")
+                self.assertEqual((self.release_dir / "VERSION").read_text(), "1.1.0\n")
+                self.assertEqual(self.github.requests, [])
+
+    def test_downloads_the_release_of_an_installation_in_progress_that_lost_it(self):
+        self.leave_installation("running")
+        shutil.rmtree(self.release_dir)
+        archive = self.publish("1.2.0", latest=True)
+        self.attest(archive, "1.2.0")
+        result = self.bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.release_dir / "VERSION").read_text(), "1.2.0\n")
+        self.assertEqual(self.forge_calls()[-1]["argv"], ["install"])
+
+    def test_refuses_to_replace_a_release_whose_state_it_cannot_read(self):
+        self.leave_installation("running")
+        pathlib.Path(self.env["NEBULA_FORGE_STATE"]).write_text("{not json")
+        result = self.bootstrap()
+        self.assertRefused(result, "cannot read the state of the Forge", "nothing was replaced")
+        self.assertEqual((self.release_dir / "VERSION").read_text(), "1.1.0\n")
 
     def test_needs_root(self):
         archive = self.publish("1.2.0", latest=True)
