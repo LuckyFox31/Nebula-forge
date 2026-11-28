@@ -31,7 +31,10 @@ export interface RecoveryKitStatus {
   configChangedAt: string;
   /** When the last Recovery Kit downloaded was made (ISO 8601); null when none was. */
   exportedAt: string | null;
-  /** Whether it is missing, or holds an older configuration: the Inbox asks for a new one. */
+  /**
+   * Whether it is missing, or holds an older configuration or other GitHub connections than the server has now (one
+   * added, connected again by another App, or removed since): the Inbox asks for a new one.
+   */
   stale: boolean;
 }
 

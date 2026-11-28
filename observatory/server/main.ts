@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -8,7 +9,7 @@ import { createApp } from "./app.ts";
 import { createSampler } from "./metrics.ts";
 import { openMetricsStore } from "./metrics-store.ts";
 import { openStore } from "./store.ts";
-import { readRecoveryKit } from "./recovery-kit.ts";
+import { connectionsFingerprint, readRecoveryKit } from "./recovery-kit.ts";
 import { FORGE_STATUS_FILE, readAvailable, readBaseParts, readVersion, VERSION_FILE } from "./version.ts";
 
 // Started by the user unit of dev (observatory role), with:
@@ -27,6 +28,10 @@ interface Config {
   versionFile?: string;
   /** What the Forge lets the Observatory know of the base, a new version among it: /etc/nebula/forge-status.json by default. */
   forgeStatusFile?: string;
+  /** The GitHub connections the CLI keeps, and the folder of the keys of their Apps, of which the Inbox reads the names
+   * alone, to tell when the Recovery Kit no longer holds them: those of dev (~/.config/nebula) by default. */
+  connectionsFile?: string;
+  connectionKeysDir?: string;
   guests: {
     /** The state file of the Guests, backed up by restic. */
     file: string;
@@ -73,7 +78,13 @@ const app = createApp({
   },
   version: () => readVersion(config.versionFile ?? VERSION_FILE),
   available: (installed) => readAvailable(config.forgeStatusFile ?? FORGE_STATUS_FILE, installed),
-  recoveryKit: () => readRecoveryKit(config.forgeStatusFile ?? FORGE_STATUS_FILE),
+  recoveryKit: () =>
+    readRecoveryKit(config.forgeStatusFile ?? FORGE_STATUS_FILE, () =>
+      connectionsFingerprint(
+        config.connectionsFile ?? join(homedir(), ".config/nebula/connections.json"),
+        config.connectionKeysDir ?? join(homedir(), ".config/nebula/connection-keys"),
+      ),
+    ),
   base: () => readBaseParts(config.forgeStatusFile ?? FORGE_STATUS_FILE),
 });
 
