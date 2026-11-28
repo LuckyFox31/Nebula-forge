@@ -82,11 +82,44 @@ class ProtosOrganizationTest(unittest.TestCase):
     def test_what_needs_the_organization_says_why_it_cannot(self):
         for arguments, says in ((("github", "token"), "no token of the organization of the Protos"),
                                 (("github", "token", "--admin"), "not connected yet"),
-                                (("proto", "install", "--plan", "shop"), "--repository <account>/<repository>"),
-                                (("skill", "inspect", "octocat/public"), "public repositories of GitHub")):
+                                (("proto", "install", "--plan", "shop"), "--repository <account>/<repository>")):
             with self.subTest(arguments=arguments):
                 self.assert_refused(self.nebula(*arguments), says, "Account, in the Observatory")
                 self.assertNotIn("Traceback", self.nebula(*arguments).stderr)
+        self.assertEqual(self.github.token_requests(), [])
+
+    def github_served_from_the_remotes(self):
+        """git of the CLI reaching https://github.com/<owner>/<name> in the bare repositories of FAKE_GH_REMOTES, as
+        anyone reads a public repository: by the global settings of git of dev, which the CLI keeps."""
+        remotes = pathlib_of(self.env["FAKE_GH_REMOTES"])
+        (pathlib_of(self.env["HOME"]) / ".gitconfig").write_text(
+            f'[url "file://{remotes}/"]\n\tinsteadOf = https://github.com/\n')
+
+    def test_a_public_skill_is_read_anonymously_by_git_alone(self):
+        self.github_served_from_the_remotes()
+        commit = cli_tests.NebulaCliTest.add_skill_source(self, "octocat/public", {
+            "skills/tdd/SKILL.md": cli_tests.NebulaCliTest.skill_file("tdd", "Test-driven development.")})
+        result = self.nebula("skill", "inspect", "--json", "--", "octocat/public")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        found = json.loads(result.stdout)
+        self.assertEqual((found["source"], found["commit"]), ("octocat/public", commit))
+        self.assertEqual([skill["name"] for skill in found["skills"]], ["tdd"])
+        # Without a token, nor gh, which reads nothing without one.
+        self.assertEqual(self.github.token_requests(), [])
+        self.assertFalse([call for call in self.calls() if call.startswith("gh ")])
+        result = self.nebula("skill", "add", "--global", "--skill", "tdd", "--", "octocat/public")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = self.nebula("skill", "list", "--global", "--check", "--json")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        [skill] = json.loads(listed.stdout)["skills"]
+        self.assertEqual((skill["name"], skill["latest"], skill["latest_error"]), ("tdd", commit, None))
+
+    def test_a_repository_that_is_not_public_says_why_without_the_organization(self):
+        self.github_served_from_the_remotes()
+        result = self.nebula("skill", "inspect", "--", "octocat/private-or-missing")
+        self.assert_refused(result, "cannot read", "only the public repositories are read, anonymously",
+                            "Account, in the Observatory")
+        self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.github.token_requests(), [])
 
     def test_lists_no_repository_and_no_organization(self):
