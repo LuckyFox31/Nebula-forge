@@ -40,7 +40,9 @@ def variables_of_the_roles():
             names.update(VARIABLE.findall(text))
             registered.update(REGISTERED.findall(text))
     roles = {path.name for path in (ROOT / "roles").iterdir()}
-    return names - defaults - roles - registered
+    # The package of the Forge, which the filters of the role cloudflare import: not a variable.
+    package = {"nebula_forge"}
+    return names - defaults - roles - registered - package
 
 
 class ConfigTest(ForgeTest):
