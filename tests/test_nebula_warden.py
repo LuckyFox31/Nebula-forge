@@ -1762,6 +1762,11 @@ CONNECTION_COMMANDS = (
     ("github", "connection", "reconnect", "0123456789ab"), ("github", "connection", "reconnect", "--key", "0123456789ab"),
 )
 CONNECTIONS_REFUSED = "the GitHub connections are managed by the owner of Nebula alone"
+# The commands of the base of the server (the Forge, ADR 0038), as the owner types them in SSH: refused to every
+# enclosure, with a reason of their own.
+BASE_COMMANDS = (("install",), ("install", "--release", "1.0.0"), ("update",), ("update", "--from", "nebula-1.0.0.tar.gz"),
+                 ("configure",), ("configure", "--devices"), ("export",), ("doctor", "--json"))
+BASE_REFUSED = "the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure"
 
 
 class CommandsTest(WardenTest):
@@ -1903,6 +1908,16 @@ class Commands(CommandsTest):
         for proto, says in (("shop", "the repository of shop alone"), ("shop+code-server", "the repository of shop alone")):
             with self.subTest(proto=proto):
                 self.assertCommandRefused("github", "credential", "get", proto=proto, says=[says])
+
+    def test_refuses_the_commands_of_the_base_of_the_server(self):
+        for arguments in BASE_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, says=["refused in the enclosure of shop", BASE_REFUSED,
+                                                            f"sudo nebula {arguments[0]} there"])
+        entries = self.activity_entries()
+        self.assertEqual(len(entries), len(BASE_COMMANDS))
+        self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "session", "failed")})
+        self.assertIn(BASE_REFUSED, entries[0][5])
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
@@ -2198,6 +2213,14 @@ class CodeServerCommands(CommandsTest):
                 self.assertCommandRefused(*arguments, proto="shop+code-server", says=[CONNECTIONS_REFUSED])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "code-server", "failed")})
 
+    def test_refuses_the_commands_of_the_base_of_the_server(self):
+        for arguments in BASE_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop+code-server", says=[BASE_REFUSED])
+        entries = self.activity_entries()
+        self.assertEqual(len(entries), len(BASE_COMMANDS))
+        self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "code-server", "failed")})
+
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
                           ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
@@ -2332,6 +2355,14 @@ class NurseryCommands(CommandsTest):
                 self.assertNurseryRefused(*arguments, says=[CONNECTIONS_REFUSED])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", None, None, "nursery", "failed")})
 
+    def test_refuses_the_commands_of_the_base_of_the_server(self):
+        for arguments in BASE_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertNurseryRefused(*arguments, says=[BASE_REFUSED, f"sudo nebula {arguments[0]} there"])
+        entries = self.activity_entries()
+        self.assertEqual(len(entries), len(BASE_COMMANDS))
+        self.assertEqual({entry[:5] for entry in entries}, {("nebula", None, None, "nursery", "failed")})
+
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
                           ("proto", "install", "evil", "--accept", "--retry", "session"), ("proto", "repositories", "--json")):
@@ -2423,6 +2454,15 @@ class PulseCommands(CommandsTest):
             with self.subTest(arguments=arguments):
                 self.assertCommandRefused(*arguments, proto="shop.nightly", says=["refused in the Pulse shop.nightly"])
         self.assertEqual({entry[:5] for entry in self.activity_entries()}, {("nebula", "shop", None, "pulse", "failed")})
+
+    def test_refuses_the_commands_of_the_base_of_the_server(self):
+        for arguments in BASE_COMMANDS:
+            with self.subTest(arguments=arguments):
+                self.assertCommandRefused(*arguments, proto="shop.nightly",
+                                          says=["refused in the Pulse shop.nightly", BASE_REFUSED])
+        entries = self.activity_entries()
+        self.assertEqual(len(entries), len(BASE_COMMANDS))
+        self.assertEqual({entry[:5] for entry in entries}, {("nebula", "shop", None, "pulse", "failed")})
 
     def test_refuses_the_installation_of_a_repository(self):
         for arguments in (("proto", "install", "shop", "--accept"), ("proto", "install", "evil", "--plan", "--json"),
