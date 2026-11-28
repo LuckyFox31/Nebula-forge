@@ -48,6 +48,12 @@ SKIP_BOTH = GENERATE_BOTH + SKIP_ALERTS + SKIP_BACKUPS
 NEW_BUCKET = f"y\n{BUCKET}\n\n{ACCESS_KEY}\n{SECRET_KEY}\nn\n"
 PREVIOUS_BUCKET = f"y\n{BUCKET}\ngra\n{ACCESS_KEY}\n{SECRET_KEY}\ny\n{OLD_BACKUP_PASSWORD}\n"
 ALERTS = "y\n\ny\n"
+# The bucket holds the backups of a previous server (ADR 0015): restore none now, then keep them, or declare it new.
+KEEP_WAITING = "n\nn\n"
+DECLARE_NEW = "n\ny\n"
+LIST_SNAPSHOTS = ["restic", "snapshots", "--tag", "nebula", "--json"]
+# The final screen read, then the Recovery Kit said downloaded.
+KEPT_AND_DOWNLOADED = "\ny\n"
 NURSERY = "claude-rc@nursery.service"
 OBSERVATORY = "nebula-observatory.service"
 
@@ -218,23 +224,24 @@ class Finish(FinishTest):
 
     def test_a_rebuilt_server_never_backs_up_before_it_is_restored_or_declared_new(self):
         """ADR 0015: kept for a restoration, nebula-backup is never told to start fresh."""
-        result = self.install(GENERATE_BOTH + SKIP_ALERTS + PREVIOUS_BUCKET + "n\n", FAKE_RESTIC="exists",
+        result = self.install(GENERATE_BOTH + SKIP_ALERTS + PREVIOUS_BUCKET + KEEP_WAITING, FAKE_RESTIC="exists",
                               FAKE_BACKUP_STATE="awaiting-restore")
         self.assertEndOfThisRelease(result)
         settings = self.settings()
         self.assertEqual(settings["nebula_backup_password"], OLD_BACKUP_PASSWORD)
         self.assertEqual(settings["nebula_backup_region"], "gra")
         self.assertIn("This server backs up nothing until it is restored from them, or declared new", result.stdout)
-        self.assertEqual([call["argv"] for call in self.calls("nebula-backup")], [["state"]])
+        self.assertEqual([call["argv"] for call in self.calls("nebula-backup")], [["state"], LIST_SNAPSHOTS])
         self.assertEqual(self.state()["finish"]["answers"]["backups_previous_server"], "waiting")
         self.assertNotIn("backups_password_unshown", self.state()["finish"]["answers"])
         self.assertNoSecretOutsideTheConfiguration(OLD_BACKUP_PASSWORD, SECRET_KEY)
 
     def test_a_rebuilt_server_declared_new_starts_fresh_once_agreed(self):
-        result = self.install(GENERATE_BOTH + SKIP_ALERTS + PREVIOUS_BUCKET + "y\n", FAKE_RESTIC="exists",
+        result = self.install(GENERATE_BOTH + SKIP_ALERTS + PREVIOUS_BUCKET + DECLARE_NEW, FAKE_RESTIC="exists",
                               FAKE_BACKUP_STATE="awaiting-restore")
         self.assertEndOfThisRelease(result)
-        self.assertEqual([call["argv"] for call in self.calls("nebula-backup")], [["state"], ["start-fresh"]])
+        self.assertEqual([call["argv"] for call in self.calls("nebula-backup")],
+                         [["state"], LIST_SNAPSHOTS, ["start-fresh"]])
         self.assertEqual(self.state()["finish"]["answers"]["backups_previous_server"], "fresh")
 
     def test_a_bucket_restic_cannot_read_is_refused_then_skipped(self):
@@ -303,12 +310,15 @@ class Finish(FinishTest):
 
 
 class WholeEnd(FinishTest):
-    """finish then checkup, the last step until the Recovery Kit (#253): the Checkup, then the passwords shown once."""
+    """finish, checkup, then the final screen with the Recovery Kit (#253, tests/test_forge_recovery.py): the Checkup,
+    then the passwords shown once."""
 
     LAST_STEP = ""
 
     def setUp(self):
         super().setUp()
+        # The home of ops, where the Recovery Kit waits to be downloaded.
+        (self.fake_dir / "home/ops").mkdir(parents=True)
         settings = self.settings()
         self.make_checked_server()
         # The configuration of the server at the end of the switch, which the healthy server of the Checkup rewrote.
@@ -319,10 +329,11 @@ class WholeEnd(FinishTest):
         self.answer("systemctl start nebula-health-ping.service", "")
 
     def test_ends_with_the_checkup_and_shows_each_generated_password_once(self):
-        result = self.install(SKIP_BOTH + "\n")
+        result = self.install(SKIP_BOTH + KEPT_AND_DOWNLOADED)
         self.assertEqual(result.returncode, 0, result.output)
         self.assertEqual(self.state()["install"]["status"], "done")
         self.assertEqual(self.state()["checkup"]["status"], "done")
+        self.assertEqual(self.state()["final"]["status"], "done")
         self.assertIn("Nebula is installed.", result.stdout)
         self.assertIn("https://nebula.example.test", result.stdout)
         self.assertIn("https://first-light.example.test", result.stdout)
@@ -346,7 +357,7 @@ class WholeEnd(FinishTest):
         first = self.install(SKIP_BOTH, NEBULA_FORGE_LAST_STEP="finish")
         self.assertEndOfThisRelease(first)
         digest = self.settings()["nebula_observatory_password_digest"]
-        second = self.install("\n")
+        second = self.install(KEPT_AND_DOWNLOADED)
         self.assertEqual(second.returncode, 0, second.output)
         self.assertIn("The password generated for the Observatory was lost when the installation stopped", second.stdout)
         [(password,)] = [match.groups() for match in re.finditer(r"Password of the Observatory +(\S+)", second.stdout)]
@@ -356,7 +367,7 @@ class WholeEnd(FinishTest):
         self.assertEqual(self.tags()[2:], ["observatory", "code_server"])
 
     def test_the_password_of_the_backups_generated_is_shown_at_the_end(self):
-        result = self.install(GENERATE_BOTH + SKIP_ALERTS + NEW_BUCKET + "\n")
+        result = self.install(GENERATE_BOTH + SKIP_ALERTS + NEW_BUCKET + KEPT_AND_DOWNLOADED)
         self.assertEqual(result.returncode, 0, result.output)
         password = self.settings()["nebula_backup_password"]
         self.assertIn(f"Password of the backups", result.stdout)
@@ -404,13 +415,13 @@ class Configure(ForgeTest):
         self.assertEqual(self.state()["configure-backups"]["status"], "done")
 
     def test_the_backups_of_a_previous_server_wait_for_their_restoration(self):
-        result = self.configure("backups", input=PREVIOUS_BUCKET[2:] + "n\n", FAKE_RESTIC="exists",
+        result = self.configure("backups", input=PREVIOUS_BUCKET[2:] + KEEP_WAITING, FAKE_RESTIC="exists",
                                 FAKE_BACKUP_STATE="awaiting-restore")
         self.assertEqual(result.returncode, 0, result.output)
         self.assertIn("backs up nothing until it is restored", result.stdout)
         self.assertNotIn(["start-fresh"], [call["argv"] for call in self.calls("nebula-backup")])
         # Asked again, it may be declared new, the settings kept.
-        again = self.configure("backups", input="y\nn\n", FAKE_BACKUP_STATE="awaiting-restore")
+        again = self.configure("backups", input=DECLARE_NEW + "n\n", FAKE_BACKUP_STATE="awaiting-restore")
         self.assertEqual(again.returncode, 0, again.output)
         self.assertIn(["start-fresh"], [call["argv"] for call in self.calls("nebula-backup")])
         self.assertEqual(self.settings()["nebula_backup_password"], OLD_BACKUP_PASSWORD)

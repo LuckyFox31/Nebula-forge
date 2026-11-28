@@ -9,7 +9,7 @@ import { openStore, type Store } from "../server/store.ts";
 import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
-import { DEMO_AVAILABLE, DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
+import { DEMO_AVAILABLE, DEMO_OWNER, DEMO_RECOVERY_KIT, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
 import { pastActivity } from "../demo/activity.ts";
 import type { Account } from "../shared/account.ts";
 import type { GuestsView } from "../shared/guests.ts";
@@ -70,6 +70,7 @@ beforeEach(async () => {
     githubUrl: "",
     version: () => DEMO_VERSION,
     available: () => DEMO_AVAILABLE,
+    recoveryKit: () => DEMO_RECOVERY_KIT,
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -110,6 +111,7 @@ describe("demo nebula CLI", () => {
       email: DEMO_OWNER,
       version: DEMO_VERSION,
       available: DEMO_AVAILABLE,
+      recoveryKit: DEMO_RECOVERY_KIT,
     });
   });
 
@@ -170,8 +172,8 @@ describe("demo nebula CLI", () => {
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
     const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
-    const { available } = await json<Account>("/api/account");
-    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected, available });
+    const { available, recoveryKit } = await json<Account>("/api/account");
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected, available, recoveryKit });
     // The account disconnected on purpose, on which notes depends, is one of them.
     expect(protos.find((proto) => proto.name === "notes")!.github_access).toMatchObject({ state: "lost", cause: "disconnected" });
     expect(inbox.filter((item) => item.kind === "github-connection").map((item) => [item.account, item.protos])).toEqual([

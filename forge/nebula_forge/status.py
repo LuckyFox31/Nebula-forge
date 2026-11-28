@@ -11,7 +11,11 @@ writes its own top-level keys through update(); the others stay as they are.
                              or null,          what sudo nebula update would propose, never applied from here
                 "error": null or "..."},       why GitHub could not be read at the last check; available is the last known
      "backups": {"configured": false},          whether the backups are set up: skipped at the installation, added by
-     "alerts": {"configured": true}}            sudo nebula configure backups, alerts (the Inbox reminds them, #251)
+     "alerts": {"configured": true},            sudo nebula configure backups, alerts (the Inbox reminds them, #251)
+     "config_changed_at": "...Z",              when the configuration last changed (its forge_changed_at)
+     "recovery_kit": {"exported_at": "...Z",   when the last Recovery Kit downloaded was made (recovery.py), and the
+                      "config_changed_at": "...Z"}   date of the configuration it holds: the Inbox asks for a new one
+                                               while they differ, or while there is none (#253)
 """
 
 import datetime
@@ -57,6 +61,16 @@ def base_parts(settings):
         "backups": {"configured": "nebula_backup_repository" in settings},
         "alerts": {"configured": "nebula_ntfy_topic" in settings},
     }
+
+
+def note_config(configuration):
+    """Writes when the configuration last changed, from what config.write returned, read, or the date itself."""
+    changed_at = getattr(configuration, "changed_at", configuration)
+    if not isinstance(changed_at, str):
+        raise ForgeError("the date of the configuration is not a date")
+    if read().get("config_changed_at") == changed_at:
+        return None
+    return update(config_changed_at=changed_at)
 
 
 def note_base_parts(settings):

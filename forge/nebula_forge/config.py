@@ -111,6 +111,18 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def later_than(previous, candidate):
+    """candidate, or one second after previous when candidate is not later (ISO 8601 dates of now())."""
+    try:
+        before = datetime.datetime.fromisoformat(previous.replace("Z", "+00:00"))
+        after = datetime.datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+    except ValueError:
+        return candidate
+    if after > before:
+        return candidate
+    return (before + datetime.timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+
+
 def validate(settings):
     """Refuses a setting the roles do not know, one the server never keeps, and a value of the wrong type."""
     if not isinstance(settings, dict):
@@ -168,11 +180,14 @@ def write(settings, path=None):
     path = pathlib.Path(path or paths.config_file())
     settings = dict(settings)
     validate(settings)
+    changed_at = now()
     if path.is_file():
         current = read(path)
         if current.settings == settings:
             return current
-    changed_at = now()
+        # Strictly later than the previous change, even within the same second: the Observatory tells a Recovery Kit
+        # out of date by this date alone (#253).
+        changed_at = later_than(current.changed_at, changed_at)
     document = {SCHEMA_KEY: SCHEMA, CHANGED_AT_KEY: changed_at, **dict(sorted(settings.items()))}
     files.write_private(path, json.dumps(document, indent=2) + "\n")
     return Config(settings, changed_at, path)

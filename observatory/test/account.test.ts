@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
+import { readRecoveryKit } from "../server/recovery-kit.ts";
 import { readAvailable, readVersion } from "../server/version.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { Account } from "../shared/account.ts";
@@ -71,7 +72,7 @@ describe("the account of the owner", () => {
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
     expect(response.status).toBe(200);
-    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null, available: null });
+    expect((await response.json()) as Account).toEqual({ email: OWNER, version: null, available: null, recoveryKit: null });
   });
 
   it("refuses a Device without a session", async () => {
@@ -97,7 +98,7 @@ describe("the account of the owner", () => {
     const observatory = app(false);
     const cookie = await signIn(observatory);
     const response = await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } });
-    expect((await response.json()) as Account).toEqual({ email: null, version: null, available: null });
+    expect((await response.json()) as Account).toEqual({ email: null, version: null, available: null, recoveryKit: null });
   });
 
   it("gives the installed version of Nebula, read again at each request", async () => {
@@ -150,6 +151,41 @@ describe("the account of the owner", () => {
     writeFileSync(versionFile, "1.3.0\n");
     expect(await read()).toBeNull();
     for (const broken of ["{", JSON.stringify({ forge_status: 2, update: { available: { version: "1.4.0" } } }), JSON.stringify({ forge_status: 1, update: { available: { version: "1.4; rm" } } })]) {
+      writeFileSync(statusFile, broken);
+      expect(await read()).toBeNull();
+    }
+  });
+
+  it("says whether the Recovery Kit holds the configuration as it is, read again at each request", async () => {
+    const statusFile = join(directory, "forge-status.json");
+    const status = (fields: object) => writeFileSync(statusFile, JSON.stringify({ forge_status: 1, version: "1.2.0", ...fields }));
+    const observatory = createApp({
+      store,
+      activity,
+      passwordDigest: vector.digest,
+      remoteAddress: () => "172.18.0.2",
+      codeServerUrl: "https://code.example.com",
+      metrics: noMetrics,
+      recoveryKit: () => readRecoveryKit(statusFile),
+    });
+    const cookie = await signIn(observatory);
+    const read = async () =>
+      ((await (await observatory.request("/api/account", { headers: { Host: HOST, Cookie: cookie } })).json()) as Account).recoveryKit;
+    // No status, or one that does not say when the configuration changed: nothing is known.
+    expect(await read()).toBeNull();
+    status({});
+    expect(await read()).toBeNull();
+    // Never exported.
+    status({ config_changed_at: "2026-11-28T10:00:00Z" });
+    expect(await read()).toEqual({ configChangedAt: "2026-11-28T10:00:00Z", exportedAt: null, stale: true });
+    // Exported from the configuration as it is.
+    const kit = { exported_at: "2026-11-28T10:05:00Z", config_changed_at: "2026-11-28T10:00:00Z" };
+    status({ config_changed_at: "2026-11-28T10:00:00Z", recovery_kit: kit });
+    expect(await read()).toEqual({ configChangedAt: "2026-11-28T10:00:00Z", exportedAt: "2026-11-28T10:05:00Z", stale: false });
+    // The configuration changed since, by sudo nebula configure.
+    status({ config_changed_at: "2026-11-28T11:00:00Z", recovery_kit: kit });
+    expect(await read()).toEqual({ configChangedAt: "2026-11-28T11:00:00Z", exportedAt: "2026-11-28T10:05:00Z", stale: true });
+    for (const broken of ["{", JSON.stringify({ forge_status: 2, config_changed_at: "2026-11-28T10:00:00Z" }), JSON.stringify({ forge_status: 1, config_changed_at: "yesterday" })]) {
       writeFileSync(statusFile, broken);
       expect(await read()).toBeNull();
     }

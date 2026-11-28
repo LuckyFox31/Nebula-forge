@@ -55,6 +55,7 @@ class DevicesTest(ForgeTest):
         self.make_server()
         self.env["NEBULA_FORGE_FOREGROUND"] = "1"
         self.env["NEBULA_FORGE_LAST_STEP"] = "devices"
+        self.without_recovery_kit()
 
     def install(self, answers="", **env):
         result = self.forge("install", input=answers, **env)

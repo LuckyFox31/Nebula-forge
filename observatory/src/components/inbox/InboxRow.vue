@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { I18nT, useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { ArrowRight, ArrowUpCircle, ExternalLink, FolderGit2, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
+import { ArrowRight, ArrowUpCircle, ExternalLink, FolderGit2, KeyRound, MemoryStick, ShieldQuestion, TriangleAlert, Unplug, UserX } from "@lucide/vue";
 import type { PulseSummary } from "../../../shared/pulsars";
 import type { Guest } from "../../../shared/guests";
 import { CellGauge, ListRow } from "@/components/equinox";
@@ -15,7 +15,8 @@ import type { InboxItem } from "@/lib/sky";
 // and Raise ceiling lead to the page of the Proto, where the request is decided and the ceiling set;
 // Reconnect and See the connection lead to the connection in Account; a repository to grant again opens
 // GitHub, where that is done. See report and Extend open their panel in place (InboxList holds them). A new
-// version of Nebula links to its notes: it is installed over SSH alone, never from here (ADR 0040).
+// version of Nebula links to its notes: it is installed over SSH alone, never from here (ADR 0040). A Recovery Kit to
+// make again names its command, sudo nebula export, run over SSH alone (#253).
 const props = defineProps<{ item: InboxItem; now: number }>();
 const emit = defineEmits<{ report: [pulse: PulseSummary]; extend: [guest: Guest] }>();
 const { t } = useI18n();
@@ -29,6 +30,7 @@ const LOOK = {
   "github-repository": { icon: FolderGit2, tone: "bad" },
   "pulsar-failing": { icon: TriangleAlert, tone: "bad" },
   "guest-lost": { icon: UserX, tone: "mute" },
+  "recovery-kit": { icon: KeyRound, tone: "warn" },
   "version-available": { icon: ArrowUpCircle, tone: "highlight" },
 } as const;
 /** Whether the action on a connection is to connect its account again. */
@@ -97,6 +99,7 @@ const age = computed(() => {
         <template #email><b class="wrap-anywhere">{{ item.guest.email }}</b></template>
       </I18nT>
     </template>
+    <template v-else-if="item.kind === 'recovery-kit'">{{ item.exportedAt ? t("inbox.recoveryKit.title") : t("inbox.recoveryKit.titleNever") }}</template>
     <template v-else>
       <I18nT :keypath="item.available.major ? 'inbox.versionAvailable.titleMajor' : 'inbox.versionAvailable.title'" scope="global">
         <template #version><b>{{ item.available.version }}</b></template>
@@ -125,6 +128,10 @@ const age = computed(() => {
       </template>
       <span v-else-if="item.kind === 'github-repository'" class="wrap-anywhere">{{ t(`proto.githubAccess.causes.${item.cause}`, { account: item.account }) }}</span>
       <template v-else-if="item.kind === 'guest-lost'">{{ t("inbox.guestLost.description", { protos: formatList(item.guest.protos) }) }}</template>
+      <template v-else-if="item.kind === 'recovery-kit'">
+        {{ item.exportedAt ? t("inbox.recoveryKit.description", { date: formatMoment(item.exportedAt) }) : t("inbox.recoveryKit.descriptionNever") }}
+        <code class="font-mono">sudo nebula export</code>
+      </template>
       <template v-else>
         {{ item.available.major ? t("inbox.versionAvailable.descriptionMajor") : t("inbox.versionAvailable.description") }}
         <code class="font-mono">sudo nebula update</code>
@@ -186,7 +193,7 @@ const age = computed(() => {
         {{ t("inbox.guestLost.extend") }}
       </Button>
       <Button
-        v-else
+        v-else-if="item.kind === 'version-available'"
         as="a"
         :href="item.available.url"
         variant="outline"

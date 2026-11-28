@@ -27,7 +27,7 @@ import {
   SESSION_ACTIONS,
   skillUpdateAction,
 } from "../shared/activity.ts";
-import type { Account, AvailableVersion } from "../shared/account.ts";
+import type { Account, AvailableVersion, RecoveryKitStatus } from "../shared/account.ts";
 import { changesSomething, CSRF_HEADER } from "../shared/csrf.ts";
 import { type CleanEstimate, type CleanResult, type CleanView, type DiskUse, LAST_CLEANS, type Volume } from "../shared/docker.ts";
 import { readHistoryQuery } from "../shared/metrics.ts";
@@ -128,6 +128,8 @@ export interface AppOptions {
    * installed; none by default. The Observatory only says it: no route updates Nebula (ADR 0040).
    */
   available?: (installed: string | null) => AvailableVersion | null;
+  /** The Recovery Kit against the configuration, as the Forge noted them (#253), read at each request; none by default. */
+  recoveryKit?: () => RecoveryKitStatus | null;
 }
 
 /** What an action runs on, out of the Protos, their Pulsars and their Charts. */
@@ -167,6 +169,7 @@ export function createApp({
   githubReturnWaitMs = 30_000,
   version,
   available,
+  recoveryKit,
 }: AppOptions) {
   const app = new Hono<Env>();
   const protos = () => readProtos(cli, codeServerUrl, () => store.configChanges());
@@ -274,7 +277,12 @@ export function createApp({
   // Nebula installed, and the one sudo nebula update would propose (ADR 0040).
   api.get("/account", (c) => {
     const installed = version?.() ?? null;
-    return c.json({ email: guests?.ownerEmail ?? null, version: installed, available: available?.(installed) ?? null } satisfies Account);
+    return c.json({
+      email: guests?.ownerEmail ?? null,
+      version: installed,
+      available: available?.(installed) ?? null,
+      recoveryKit: recoveryKit?.() ?? null,
+    } satisfies Account);
   });
 
   api.post("/logout", (c) => {

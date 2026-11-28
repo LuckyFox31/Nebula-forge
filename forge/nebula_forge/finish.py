@@ -11,8 +11,9 @@ Once SSH goes through WireGuard alone, the Forge:
     5. applies the base again: the Nursery starts, and First Light is created, once, as a local Proto (the organization
        of the Protos is connected afterwards, from the Observatory);
     6. checks that the Observatory and the Nursery run and that First Light was created;
-    7. when the bucket of the backups holds those of a previous server, keeps this server from backing up until it is
-       restored or declared new (ADR 0015, backups.guard);
+    7. puts back the keys of the GitHub Apps a Recovery Kit brought (recovery.place_staged, #253); when the bucket of
+       the backups holds those of a previous server, proposes to restore one of them (restore.py), and otherwise keeps
+       this server from backing up until it is restored or declared new (ADR 0015, backups.guard);
     8. sends a test alert, and writes for the Observatory whether the backups and the alerts are set up (status.py).
 
 Taken up after a cut, it asks nothing already answered: the passwords and the parts set up are in the configuration,
@@ -26,7 +27,7 @@ the password of the backups when the Forge generated it, from the configuration.
 import json
 import os
 
-from . import alerts, apply, backups, config, logins, paths, status, system
+from . import alerts, apply, backups, config, logins, paths, recovery, status, system
 from .errors import ForgeError
 from .interact import Secret
 
@@ -148,6 +149,8 @@ def run(ctx):
     apply_base(ui, "Applying the base again: the Nursery starts, and First Light is created.")
     check_end()
     ui.say(f"The Observatory and the Nursery run, and First Light is created, at {FIRST_LIGHT_DIR}.")
+    # The keys of the GitHub Apps a Recovery Kit brought (rebuild.py), now that dev and its home exist.
+    recovery.place_staged(ui)
 
     settings = ctx.settings
     if backups.configured(settings):

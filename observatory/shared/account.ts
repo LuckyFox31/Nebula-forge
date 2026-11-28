@@ -10,6 +10,24 @@ export interface Account {
   version: string | null;
   /** The version sudo nebula update would propose, as the Forge last noted it; null when there is none. */
   available: AvailableVersion | null;
+  /**
+   * The Recovery Kit against the configuration of the server, as the Forge noted them (#253); null where the Forge
+   * did not say when the configuration last changed.
+   */
+  recoveryKit: RecoveryKitStatus | null;
+}
+
+/**
+ * Whether the last Recovery Kit downloaded holds the configuration as it is: sudo nebula export makes a new one, over
+ * SSH alone. The kit itself and its passphrase never reach the Observatory.
+ */
+export interface RecoveryKitStatus {
+  /** When the configuration of the server last changed (ISO 8601). */
+  configChangedAt: string;
+  /** When the last Recovery Kit downloaded was made (ISO 8601); null when none was. */
+  exportedAt: string | null;
+  /** Whether it is missing, or holds an older configuration: the Inbox asks for a new one. */
+  stale: boolean;
 }
 
 /** A new version of Nebula, installed by the owner alone, over SSH, with sudo nebula update. */

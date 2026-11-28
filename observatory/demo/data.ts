@@ -1,4 +1,4 @@
-import type { AvailableVersion } from "../shared/account.ts";
+import type { AvailableVersion, RecoveryKitStatus } from "../shared/account.ts";
 import type { ProtoGithubAccess } from "../shared/protos.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
@@ -354,6 +354,13 @@ export const DEMO_AVAILABLE: AvailableVersion = {
   prerelease: false,
   url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.1.0",
   checkedAt: null,
+};
+
+/** The Recovery Kit of the demo, made before the last change of its configuration: the Inbox asks for a new one. */
+export const DEMO_RECOVERY_KIT: RecoveryKitStatus = {
+  configChangedAt: "2026-11-20T09:12:00Z",
+  exportedAt: "2026-11-02T18:40:00Z",
+  stale: true,
 };
 
 /**

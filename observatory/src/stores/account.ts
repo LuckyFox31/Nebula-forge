@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import type { Account, AvailableVersion } from "../../shared/account";
+import type { Account, AvailableVersion, RecoveryKitStatus } from "../../shared/account";
 import { api } from "@/lib/api";
 
 // The account of the owner: their email, read once the frame opens, for the account block of the
@@ -13,6 +13,8 @@ export const useAccountStore = defineStore("account", () => {
   const version = ref<string | null>(null);
   // A new version of Nebula, which the owner installs over SSH; null until read, or when there is none.
   const available = ref<AvailableVersion | null>(null);
+  // The last Recovery Kit against the configuration; null until read, or where the Forge did not say.
+  const recoveryKit = ref<RecoveryKitStatus | null>(null);
   const loaded = ref(false);
 
   /** Reads the account once; a failure leaves the email unknown, the pages showing it without. */
@@ -28,6 +30,7 @@ export const useAccountStore = defineStore("account", () => {
       email.value = account.email;
       version.value = account.version;
       available.value = account.available;
+      recoveryKit.value = account.recoveryKit ?? null;
       loaded.value = true;
     } catch {
       // Unknown: the account block shows "Owner" until it is read on the next frame.
@@ -37,5 +40,5 @@ export const useAccountStore = defineStore("account", () => {
   /** The initial of the owner, as the avatar of the account shows it; N, of Nebula, without an email. */
   const initial = computed(() => (email.value?.trim()[0] ?? "N").toUpperCase());
 
-  return { email, version, available, loaded, initial, load, refresh };
+  return { email, version, available, recoveryKit, loaded, initial, load, refresh };
 });

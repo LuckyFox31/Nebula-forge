@@ -517,17 +517,111 @@ if answer == "error":
 sys.exit({"exists": 0, "empty": 10, "wrong": 12, "error": 1}[answer])
 """
 
-# nebula-backup (roles/backup): state says FAKE_BACKUP_STATE (new), in-service once start-fresh ran.
+# nebula-backup (roles/backup): state says FAKE_BACKUP_STATE (new), in-service once start-fresh or restore ran.
+# restic snapshots lists FAKE_BACKUP_SNAPSHOTS (JSON; one snapshot of old-server by default), restic ls --json <id>
+# <folder> the paths of FAKE_BACKUP_LS ({folder: [paths]}) in that folder; restore <id> refuses an id that is neither
+# latest nor the start of a listed one.
 FAKE_NEBULA_BACKUP = LOGGER + """
 import pathlib
+maybe_kill_forge("nebula-backup " + " ".join(sys.argv[1:]))
 log("nebula-backup")
 marker = pathlib.Path(os.environ["FAKE_DIR"]) / "backup-in-service"
-if sys.argv[1:] == ["state"]:
+snapshots = json.loads(os.environ.get("FAKE_BACKUP_SNAPSHOTS") or json.dumps([
+    {"id": "a1b2c3d4" + "0" * 56, "short_id": "a1b2c3d4", "time": "2026-11-27T03:00:05.123Z", "hostname": "old-server"},
+]))
+arguments = sys.argv[1:]
+if arguments == ["state"]:
     print("in-service" if marker.exists() else os.environ.get("FAKE_BACKUP_STATE", "new"))
-elif sys.argv[1:] == ["start-fresh"]:
+elif arguments == ["start-fresh"]:
     marker.touch()
+elif arguments[:2] == ["restic", "snapshots"]:
+    print(json.dumps(snapshots))
+elif arguments[:3] == ["restic", "ls", "--json"]:
+    folder = arguments[4]
+    print(json.dumps({"struct_type": "snapshot", "id": arguments[3]}))
+    for path in json.loads(os.environ.get("FAKE_BACKUP_LS") or "{}").get(folder, []):
+        print(json.dumps({"struct_type": "node", "path": path}))
+elif arguments[:1] == ["restore"] and len(arguments) == 2:
+    if arguments[1] != "latest" and not any(entry["id"].startswith(arguments[1]) for entry in snapshots):
+        print(f"nebula-backup: restic restore failed: no snapshot {arguments[1]}", file=sys.stderr)
+        sys.exit(1)
+    marker.touch()
+    print(f"Snapshot {arguments[1]} restored: this server backs up from now on.")
 else:
     sys.exit(2)
+"""
+
+# nebula, the CLI of the platform (sudo -iu dev nebula proto delete first-light): notes its arguments.
+FAKE_NEBULA = LOGGER + """
+log("nebula")
+"""
+
+# gpg: with FAKE_GPG_REAL (the GnuPG of the machine), notes its call, then runs it as it is called (the pipe of the
+# passphrase and the standard input inherited). Otherwise a stand-in of the tests alone, no cryptography: a keyed hash
+# of the passphrase marks a wrong one, another the content, so that a wrong passphrase, a changed file and a file that
+# is no message are told apart as gpg tells them, with its status lines. It notes the names of its variables, never a
+# value, and never reads the passphrase but from its pipe.
+FAKE_GPG = LOGGER + """
+import base64, hashlib, hmac
+real = os.environ.get("FAKE_GPG_REAL")
+if real:
+    log("gpg", variables=sorted(os.environ))
+    os.execv(real, [real, *sys.argv[1:]])
+arguments = sys.argv[1:]
+descriptor = int(arguments[arguments.index("--passphrase-fd") + 1])
+with os.fdopen(descriptor, "rb") as pipe:
+    phrase = pipe.read().split(b"\\n")[0]
+# Whether the passphrase reached gpg another way too: an argument, or a variable of its environment.
+elsewhere = bool(phrase) and any(phrase.decode() in value for value in [*arguments, *os.environ.values()])
+log("gpg", variables=sorted(os.environ), phrase_elsewhere=elsewhere)
+data = sys.stdin.buffer.read()
+key = hashlib.sha256(b"fake-gpg-key" + phrase).digest()
+check = hashlib.sha256(b"fake-gpg-check" + key).digest()[:8]
+
+def stream(length):
+    out, counter = b"", 0
+    while len(out) < length:
+        out += hashlib.sha256(key + counter.to_bytes(8, "big")).digest()
+        counter += 1
+    return out[:length]
+
+def status(*lines):
+    for line in lines:
+        print(f"[GNUPG:] {line}", file=sys.stderr)
+
+if "--symmetric" in arguments:
+    body = bytes(a ^ b for a, b in zip(data, stream(len(data))))
+    mac = hmac.new(key, body, "sha256").digest()
+    comment = arguments[arguments.index("--comment") + 1] if "--comment" in arguments else ""
+    encoded = base64.b64encode(b"FAKEGPG" + check + mac + body).decode()
+    lines = [encoded[index:index + 64] for index in range(0, len(encoded), 64)]
+    sys.stdout.write("-----BEGIN PGP MESSAGE-----\\nComment: " + comment + "\\n\\n" + "\\n".join(lines)
+                     + "\\n-----END PGP MESSAGE-----\\n")
+    status("BEGIN_ENCRYPTION 2 9", "END_ENCRYPTION")
+    sys.exit(0)
+text = data.decode(errors="replace")
+try:
+    inner = text.split("-----BEGIN PGP MESSAGE-----", 1)[1].split("-----END PGP MESSAGE-----", 1)[0]
+    raw = base64.b64decode("".join(inner.split("\\n\\n", 1)[1].split()), validate=True)
+    assert raw.startswith(b"FAKEGPG")
+except Exception:
+    print("gpg: no valid OpenPGP data found.", file=sys.stderr)
+    status("NODATA 1", "FAILURE gpg-exit 33554433")
+    sys.exit(2)
+raw = raw[len(b"FAKEGPG"):]
+stored_check, mac, body = raw[:8], raw[8:40], raw[40:]
+status("NEED_PASSPHRASE_SYM 9 3 10", "BEGIN_DECRYPTION", "DECRYPTION_INFO 2 9 0 0")
+if not hmac.compare_digest(stored_check, check):
+    status("ERROR symkey_decrypt.maybe_error 11_BAD_PASSPHRASE", "DECRYPTION_FAILED")
+    print("gpg: decryption failed: Bad session key", file=sys.stderr)
+    status("END_DECRYPTION")
+    sys.exit(2)
+if not hmac.compare_digest(mac, hmac.new(key, body, "sha256").digest()):
+    print("gpg: WARNING: encrypted message has been manipulated!", file=sys.stderr)
+    status("BADMDC", "DECRYPTION_FAILED", "END_DECRYPTION")
+    sys.exit(2)
+sys.stdout.buffer.write(bytes(a ^ b for a, b in zip(body, stream(len(body)))))
+status("DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION")
 """
 
 FAKES = {
@@ -551,7 +645,11 @@ FAKES = {
     "claude": FAKE_CLAUDE,
     "restic": FAKE_RESTIC,
     "nebula-backup": FAKE_NEBULA_BACKUP,
+    "nebula": FAKE_NEBULA,
+    "gpg": FAKE_GPG,
 }
+# The GnuPG of the machine of the tests, for the tests that prove the Recovery Kit with the real one (FAKE_GPG_REAL).
+REAL_GPG = shutil.which("gpg")
 
 class FakeCloudflare:
     """The API of Cloudflare that the Forge calls (cloudflare.py), served on 127.0.0.1 for the length of a test, its
@@ -1149,6 +1247,14 @@ class ForgeTest(unittest.TestCase):
         """The variables of the Forge, for code of the Forge imported by the test."""
         with unittest.mock.patch.dict(os.environ, self.env):
             yield
+
+    def without_recovery_kit(self):
+        """The question of the Recovery Kit answered no, at the start of nebula install (rebuild.py): for the tests of
+        the steps after it, so that each answers its own step alone."""
+        from nebula_forge.state import State
+
+        with self.forge_environment():
+            State().done("rebuild")
 
     def write_config(self, **changes):
         """Writes the configuration of the test server through the Forge itself, with changes (None removes)."""
