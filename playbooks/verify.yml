@@ -1,5 +1,6 @@
 ---
-# Checks the observable behaviour of a Nebula server, from the Mac.
+# Checks the observable behaviour of a Nebula server, from a workstation of the maintainer, Linux or macOS, through
+# WireGuard: the proof of the maintainer, never shipped to the owner (ADR 0038, ADR 0040).
 # It changes nothing, except for test containers it starts and removes, a test repository it creates
 # then deletes in the organization of the Protos, test Protos it exposes or backs up then removes, the
 # browsers of Playwright of the platform it launches as dev, also through Playwright MCP (kept in the
@@ -49,11 +50,22 @@
 # of dev), and the backups it runs (three more snapshots, forgotten by the retention). Each phase adds its
 # own checks.
 #
-# Checks marked "from the Mac" open real connections with the Mac's own keys,
-# the way a Device or an attacker would. The others read the server's effective state as ops.
-# Like the main playbook, it goes through WireGuard: the Mac must be connected to the VPN.
-# The Cloudflare administrator token only serves from the Mac, to read the status of the tunnel and
-# the settings of Access.
+# Checks marked "from the workstation" open real connections with the workstation's own keys, the way a Device or an
+# attacker would. The others read the server's effective state as ops. The workstation is a Device: connected to the
+# VPN, its SSH key one of ops.
+#
+# It needs no Vault, no keychain and no configuration repository (ADR 0038). What it knows of the installation:
+# - its settings, read at its start in the configuration of the server (/etc/nebula/forge/config.json, root 0600) with
+#   sudo as ops, and kept in the memory of Ansible alone, as site.yml reads them;
+# - the organization of the Protos, read in the GitHub connections of dev (nebula github connection list), where the
+#   owner connects it from the Observatory;
+# - the passwords of the Observatory and of code-server, whose digests alone the server keeps: read from
+#   NEBULA_OBSERVATORY_PASSWORD and NEBULA_CODE_SERVER_PASSWORD, or else asked at its start, without echo.
+# The administrator token of Cloudflare exists nowhere anymore: Access is read with the Access token of the server.
+#
+# From the root of nebula-forge, whose ansible.cfg names the inventory (playbooks/inventory/verify.yml):
+#     ansible-galaxy collection install -r requirements.yml
+#     ansible-playbook playbooks/verify.yml
 - name: Verify Nebula
   hosts: nebula
   gather_facts: false
@@ -76,9 +88,20 @@
     - ../roles/monitoring/defaults/main.yml
     - ../roles/backup/defaults/main.yml
   vars:
-    ansible_host: 10.8.0.1
-    ansible_user: ops
-    ansible_ssh_common_args: -o StrictHostKeyChecking=accept-new
+    # The configuration of the installation, written by the Forge (forge/nebula_forge/paths.py).
+    verify_forge_config: /etc/nebula/forge/config.json
+    # The settings that are secrets (forge/nebula_forge/config.py): never in clear in nebula-forge.
+    verify_secret_settings:
+      - nebula_wireguard_server_private_key
+      - nebula_cloudflare_tunnel_secret
+      - nebula_cloudflare_dns_token
+      - nebula_cloudflare_access_token
+      - nebula_ntfy_topic
+      - nebula_backup_password
+      - nebula_backup_access_key_id
+      - nebula_backup_secret_access_key
+    verify_access_headers:
+      Authorization: "Bearer {{ nebula_cloudflare_access_token }}"
     verify_timezone_expected: "{{ nebula_timezone | default('Europe/Paris') }}"
     verify_ssh: >-
       ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new
@@ -196,7 +219,7 @@
       - "{{ verify_connections_key }}"
       - "{{ nebula_cli_connections_file }}"
       - "{{ nebula_cli_links_file }}"
-      - "{{ nebula_cli_github_app_key }}"
+      - "{{ verify_organization_key }}"
     # Refused to every enclosure: each would be harmless, were it not (an account, an id and a Proto that do not exist).
     verify_connections_commands:
       - [github, connection, list]
@@ -410,16 +433,110 @@
         method: POST
         path: /api/logout-all
         status: "401"
-    # Directories where a copy of the administrator token could hide, container settings included.
+    # Directories where a copy of a secret could hide, container settings included.
     verify_secret_directories: >-
       /etc /opt /srv /root /home /usr/local /tmp /var/tmp /var/lib/docker/containers
       {{ docker_remapped_root }}/containers
   tasks:
-    # --- Bootstrap ---------------------------------------------------------
+    # --- What the verification knows of the installation (ADR 0038) ---------
 
-    # Only conclusive when the Mac's key was authorized for root (initial user root):
+    - name: Read the configuration of the installation
+      ansible.builtin.slurp:
+        src: "{{ verify_forge_config }}"
+      become: true
+      register: verify_forge_config_file
+      failed_when: false
+      no_log: true
+
+    - name: Assert that the Forge installed this server
+      ansible.builtin.assert:
+        that: verify_forge_config_file.content is defined
+        fail_msg: >-
+          {{ verify_forge_config }} cannot be read with sudo as ops: verify.yml checks a server the Forge installed
+          (sudo nebula install), through WireGuard
+        quiet: true
+
+    # The settings become the variables of the roles, under their own names, as site.yml reads them (include_vars).
+    - name: Take the settings of the installation
+      ansible.builtin.set_fact:
+        "{{ item.key }}": "{{ item.value }}"  # noqa: var-naming[no-jinja]
+      loop: >-
+        {{ verify_forge_config_file.content | b64decode | from_json | dict2items | rejectattr('key', 'match', 'forge_') | list }}
+      loop_control:
+        label: "{{ item.key }}"
+      no_log: true
+
+    # The server keeps their digests alone (ADR 0010, ADR 0017, ADR 0038): the maintainer gives them.
+    - name: Ask for the password of the Observatory
+      ansible.builtin.pause:
+        prompt: The password of the Observatory (or set NEBULA_OBSERVATORY_PASSWORD)
+        echo: false
+      register: verify_observatory_prompt
+      when: lookup('ansible.builtin.env', 'NEBULA_OBSERVATORY_PASSWORD') | length == 0
+
+    - name: Ask for the password of code-server
+      ansible.builtin.pause:
+        prompt: The password of code-server (or set NEBULA_CODE_SERVER_PASSWORD)
+        echo: false
+      register: verify_code_server_prompt
+      when: lookup('ansible.builtin.env', 'NEBULA_CODE_SERVER_PASSWORD') | length == 0
+
+    - name: Keep the passwords of the Observatory and of code-server, in memory
+      ansible.builtin.set_fact:
+        verify_observatory_password: >-
+          {{ lookup('ansible.builtin.env', 'NEBULA_OBSERVATORY_PASSWORD') or verify_observatory_prompt.user_input | default('') }}
+        verify_code_server_password: >-
+          {{ lookup('ansible.builtin.env', 'NEBULA_CODE_SERVER_PASSWORD') or verify_code_server_prompt.user_input | default('') }}
+      no_log: true
+
+    # That of the Observatory is proven by its first login, below.
+    - name: Assert that the password of code-server is the one of the server
+      ansible.builtin.assert:
+        that:
+          - verify_observatory_password | length > 0
+          - verify_code_server_password | hash('sha256') == nebula_code_server_password_digest | default('')
+        fail_msg: >-
+          the password of the Observatory is empty, or that of code-server is not the one of the server
+          (sudo nebula configure password code-server sets another)
+        quiet: true
+      no_log: true
+
+    # The owner connects it from Account, in the Observatory (ADR 0038); a server of before the Forge named it in its
+    # settings, with the key of its App in /etc/nebula/github-app.pem.
+    - name: As dev, read the GitHub connections
+      ansible.builtin.command:
+        argv: ["{{ nebula_cli_binary }}", github, connection, list, --json]
+      become: true
+      become_user: dev
+      register: verify_connections_list
+      changed_when: false
+
+    - name: Note how the organization of the Protos is connected
+      ansible.builtin.set_fact:
+        verify_github_settings_app: "{{ nebula_github_org is defined }}"
+        verify_github_organization: >-
+          {{ (verify_connections_list.stdout | from_json).connections | selectattr('id', 'equalto', 'organization') | list }}
+
+    - name: Assert that the organization of the Protos is connected
+      ansible.builtin.assert:
+        that: verify_github_organization | length == 1
+        fail_msg: >-
+          the organization of the Protos is not connected: connect it from Account, in the Observatory, before the
+          verification, which creates its test repositories there
+        quiet: true
+
+    - name: Note the organization of the Protos and the key of its GitHub App
+      ansible.builtin.set_fact:
+        nebula_github_org: "{{ verify_github_organization[0].account }}"
+        verify_organization_key: >-
+          {{ nebula_cli_github_app_key if verify_github_settings_app
+             else nebula_cli_connection_keys_dir ~ '/organization.pem' }}
+
+    # --- SSH: keys only, never root (ADR 0002) -----------------------------
+
+    # Only conclusive when the workstation's key was authorized for root (initial user root):
     # the sshd -T check below proves the root login ban in every case.
-    - name: From the Mac, try to log in as root with the Mac's keys
+    - name: From the workstation, try to log in as root with the workstation's keys
       ansible.builtin.command: "{{ verify_ssh }} root@10.8.0.1 true"
       delegate_to: localhost
       connection: local
@@ -435,7 +552,7 @@
         fail_msg: "root login was not refused: rc={{ verify_root_login.rc }} {{ verify_root_login.stderr }}"
         quiet: true
 
-    - name: From the Mac, ask the server which authentication methods it offers
+    - name: From the workstation, ask the server which authentication methods it offers
       ansible.builtin.command: >-
         {{ verify_ssh }} -o PreferredAuthentications=none -o PubkeyAuthentication=no
         root@10.8.0.1 true
@@ -488,7 +605,7 @@
       changed_when: false
 
     # Each line of "wg show allowed-ips" reads "<public key><tab><address>/32".
-    - name: Assert that the peers are exactly the Devices of the inventory
+    - name: Assert that the peers are exactly the Devices of the configuration
       vars:
         verify_actual_peers: "{{ verify_wireguard_peers.stdout_lines | map('split') | map('join', ' ') | sort }}"
         verify_expected_peers: >-
@@ -500,7 +617,7 @@
         fail_msg: "the WireGuard peers differ from nebula_devices: {{ verify_wireguard_peers.stdout_lines }}"
         quiet: true
 
-    - name: From the Mac, log in as ops with a Device key through WireGuard and use sudo
+    - name: From the workstation, log in as ops with a Device key through WireGuard and use sudo
       ansible.builtin.command: "{{ verify_ssh }} ops@10.8.0.1 sudo -n true"
       delegate_to: localhost
       connection: local
@@ -512,32 +629,50 @@
       ansible.builtin.assert:
         that: verify_ops_wireguard_login.rc == 0
         fail_msg: >-
-          ops cannot log in through WireGuard or cannot use sudo (is the Mac connected to the VPN?):
+          ops cannot log in through WireGuard or cannot use sudo (is the workstation connected to the VPN?):
           {{ verify_ops_wireguard_login.stderr }}
         quiet: true
 
-    # Partial tunnel: only the Nebula network goes through WireGuard. macOS route lookups.
-    - name: From the Mac, find the interfaces used to reach Nebula and the Internet
-      ansible.builtin.command: "route -n get {{ item }}"
+    # Partial tunnel: only the Nebula network goes through WireGuard. Prints the interface towards Nebula, the one
+    # towards the Internet, and whether the first is a WireGuard one: by ip on Linux (the tunnel of wg-quick is named
+    # after its file, nebula.conf), by route on macOS, where the app of WireGuard opens a utun interface.
+    - name: From the workstation, find the interfaces used to reach Nebula and the Internet
+      ansible.builtin.shell: |
+        set -euo pipefail
+        interface() {
+          if [ "$(uname -s)" = Darwin ]; then
+            route -n get "$1" | sed -n 's/^ *interface: *//p'
+          else
+            ip -o route get "$1" | sed -n 's/.* dev \([^ ]*\).*/\1/p'
+          fi
+        }
+        nebula=$(interface 10.8.0.1)
+        internet=$(interface 1.1.1.1)
+        if [ "$(uname -s)" = Darwin ]; then
+          link=$nebula
+        else
+          link=$(ip -d -o link show dev "$nebula")
+        fi
+        case "$link" in utun* | *" wireguard "*) kind=wireguard ;; *) kind=other ;; esac
+        echo "$nebula $internet $kind"
+      args:
+        executable: /bin/bash
       delegate_to: localhost
       connection: local
-      loop:
-        - 10.8.0.1
-        - 1.1.1.1
       register: verify_routes
       changed_when: false
 
     - name: Assert that only the Nebula network goes through the tunnel
       vars:
-        verify_nebula_interface: "{{ verify_routes.results[0].stdout | regex_search('interface: (\\S+)', '\\1') | first }}"
-        verify_internet_interface: "{{ verify_routes.results[1].stdout | regex_search('interface: (\\S+)', '\\1') | first }}"
+        verify_route_fields: "{{ verify_routes.stdout.split() + ['', '', ''] }}"
       ansible.builtin.assert:
         that:
-          - verify_nebula_interface is match('utun')
-          - verify_internet_interface != verify_nebula_interface
+          - verify_route_fields[2] == 'wireguard'
+          - verify_route_fields[1] | length > 0
+          - verify_route_fields[1] != verify_route_fields[0]
         fail_msg: >-
-          Nebula goes through {{ verify_nebula_interface }} and the Internet through
-          {{ verify_internet_interface }}: the tunnel must carry 10.8.0.0/24 only
+          Nebula goes through {{ verify_route_fields[0] }} ({{ verify_route_fields[2] }}) and the Internet through
+          {{ verify_route_fields[1] }}: the tunnel must be a WireGuard one, and carry 10.8.0.0/24 only
         quiet: true
 
     # --- Main playbook -----------------------------------------------------
@@ -614,7 +749,7 @@
     # --- Firewall and SSH on WireGuard (ADR 0002) ---------------------------
 
     # Scans the 65535 TCP ports of the public IP, like a bot would: about a minute.
-    - name: From the Mac, scan every TCP port of the public IP
+    - name: From the workstation, scan every TCP port of the public IP
       ansible.builtin.command: >-
         {{ ansible_playbook_python }} {{ playbook_dir }}/../scripts/scan-tcp-ports.py {{ nebula_public_ip }}
       delegate_to: localhost
@@ -991,7 +1126,7 @@
           retries: 10
           delay: 1
 
-        - name: From the Mac, reach the container published on every address through WireGuard
+        - name: From the workstation, reach the container published on every address through WireGuard
           ansible.builtin.wait_for:
             host: 10.8.0.1
             port: "{{ verify_docker_test_containers[1].port }}"
@@ -1020,7 +1155,7 @@
             quiet: true
 
         # A dropped connection attempt fails after a few seconds: the port counts as stopped.
-        - name: From the Mac, assert that no test container is visible on the public IP
+        - name: From the workstation, assert that no test container is visible on the public IP
           ansible.builtin.wait_for:
             host: "{{ nebula_public_ip }}"
             port: "{{ item.port }}"
@@ -1093,46 +1228,48 @@
           {{ verify_enclosure_image.results | map(attribute='stdout') | list }}
         quiet: true
 
-    # The administrator token stays on the Mac: only the tunnel status is read with it.
-    - name: From the Mac, read the status of the tunnel at Cloudflare
-      ansible.builtin.uri:
-        url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/cfd_tunnel/{{ nebula_cloudflare_tunnel_id }}"
-        headers: "{{ cloudflare_headers }}"
-      delegate_to: localhost
-      connection: local
-      vars:
-        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    # The administrator token of Cloudflare, which read the status of the tunnel, is kept nowhere (ADR 0038): the
+    # connector tells it itself. Its metrics server, on the loopback of its container (a port of 20241 to 20245),
+    # answers 200 on /ready once it holds a connection to Cloudflare; asked from a container in its network.
+    - name: As dev, ask the tunnel connector whether it is connected to Cloudflare
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --network=container:{{ cloudflared_container }}
+          - "{{ verify_docker_test_image }}"
+          - sh
+          - -c
+          - >-
+            for port in 20241 20242 20243 20244 20245; do
+            curl --silent --fail --max-time 5 "http://127.0.0.1:$port/ready" && exit 0; done; exit 1
+      become: true
+      become_user: dev
       register: verify_tunnel
-      until: verify_tunnel.json.result.status | default('') == 'healthy'
+      until: verify_tunnel.rc == 0
       retries: 6
       delay: 5
-
-    # Nothing else knows the administrator token: only its hash goes to the server.
-    - name: Look for the administrator token on the server
-      ansible.builtin.script: >-
-        {{ playbook_dir }}/../scripts/find-secret-files.py
-        {{ nebula_cloudflare_admin_token | hash('sha256') }} {{ nebula_cloudflare_admin_token | length }}
-        {{ verify_secret_directories }}
-      args:
-        executable: python3
-      become: true
-      register: verify_admin_token_files
       changed_when: false
+      failed_when: false
 
-    - name: Assert that the administrator token is nowhere on the server
+    - name: Assert that the tunnel connector is connected to Cloudflare
       ansible.builtin.assert:
-        that: verify_admin_token_files.stdout_lines == []
-        fail_msg: "the Cloudflare administrator token is on the server: {{ verify_admin_token_files.stdout_lines }}"
+        that:
+          - verify_tunnel.rc == 0
+          - (verify_tunnel.stdout | from_json).readyConnections | default(0) | int > 0
+        fail_msg: >-
+          the tunnel connector holds no connection to Cloudflare (docker logs {{ cloudflared_container }}):
+          {{ verify_tunnel.stdout }} {{ verify_tunnel.stderr }}
         quiet: true
 
     # The Access token of the server can change Access on the whole account (ADR 0020): what
     # the Forge set (forge/nebula_forge/cloudflare.py) must still be there. Read with the Access token
     # itself, which reads all four: the administrator token is never kept (ADR 0038).
-    - name: From the Mac, read the Zero Trust organization, the login methods, the policies and the applications of Access
+    - name: From the workstation, read the Zero Trust organization, the login methods, the policies and the applications of Access
       ansible.builtin.uri:
         url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/{{ item }}?per_page={{ cloudflare_access_page_size }}"
-        headers:
-          Authorization: "Bearer {{ nebula_cloudflare_access_token }}"
+        headers: "{{ verify_access_headers }}"
       no_log: true
       delegate_to: localhost
       connection: local
@@ -1145,7 +1282,7 @@
         - apps
       register: verify_access
 
-    - name: Assert that Access is as playbooks/cloudflare.yml set it
+    - name: Assert that Access is as the Forge set it
       vars:
         verify_access_state: >-
           {{ dict(verify_access.results | map(attribute='item')
@@ -1167,7 +1304,8 @@
         quiet: true
 
     # The Access token goes to the configuration of the Observatory, readable by dev only (its
-    # mode is checked with the Observatory), and nowhere else.
+    # mode is checked with the Observatory), and to the configuration of the installation, readable by root alone, from
+    # which the Forge writes it there (ADR 0038): nowhere else.
     - name: Look for the Access token on the server
       ansible.builtin.script: >-
         {{ playbook_dir }}/../scripts/find-secret-files.py
@@ -1179,10 +1317,12 @@
       register: verify_access_token_files
       changed_when: false
 
-    - name: Assert that the Access token is in the configuration of the Observatory only
+    - name: Assert that the Access token is in the configurations of the Observatory and of the installation only
       ansible.builtin.assert:
-        that: verify_access_token_files.stdout_lines == [observatory_config]
-        fail_msg: "the Access token must be in {{ observatory_config }} only: {{ verify_access_token_files.stdout_lines }}"
+        that: verify_access_token_files.stdout_lines | sort == [observatory_config, verify_forge_config] | sort
+        fail_msg: >-
+          the Access token must be in {{ observatory_config }} and {{ verify_forge_config }} only:
+          {{ verify_access_token_files.stdout_lines }}
         quiet: true
 
     # A test Preview, started by dev like a Proto would: a container on the proxy network with
@@ -1219,7 +1359,7 @@
           delay: 1
           changed_when: false
 
-        - name: From the Mac, open the test Preview without logging in
+        - name: From the workstation, open the test Preview without logging in
           ansible.builtin.uri:
             url: "https://{{ verify_preview_host }}/"
             follow_redirects: none
@@ -1250,8 +1390,8 @@
 
     # --- code-server, for the Devices only (ADR 0002, ADR 0004, ADR 0010, ADR 0017)
 
-    # The resolver of the Mac, like a browser: some routers refuse answers with private addresses.
-    - name: From the Mac, resolve the services of the Devices
+    # The resolver of the workstation, like a browser: some routers refuse answers with private addresses.
+    - name: From the workstation, resolve the services of the Devices
       ansible.builtin.command:
         argv:
           - "{{ ansible_playbook_python }}"
@@ -1304,7 +1444,7 @@
     # validate_certs is on: the certificate must be a valid one for code.<domain>. The first one
     # can take a minute to come from Let's Encrypt. Out of the code-server of a Proto, code.<domain> sends a Device to
     # the Observatory.
-    - name: From the Mac, through WireGuard, open code.<domain>
+    - name: From the workstation, through WireGuard, open code.<domain>
       ansible.builtin.uri:
         url: "{{ verify_code_server_url }}/"
         follow_redirects: none
@@ -1325,7 +1465,7 @@
         quiet: true
 
     # A container of the proxy network reaches port 443 of Traefik, and could ask it for code.<domain>
-    # or nebula.<domain>: only the WireGuard network gets in (ADR 0017). The Mac reaches them through
+    # or nebula.<domain>: only the WireGuard network gets in (ADR 0017). The workstation reaches them through
     # WireGuard; a container started by dev gets a 403 from the middleware, before the service is
     # asked. It claims a WireGuard address in X-Forwarded-For: websecure must not trust it.
     - name: As dev, from a container of the proxy network, ask Traefik for code-server and the Observatory
@@ -1452,7 +1592,7 @@
     # Outside the VPN: the public IP answers on no TCP port (checked above). Cloudflare is the
     # other way in: ask it for code.<domain> directly, at the address of the Previews. Any answer
     # but the login of code-server, a timeout included, means it is not served.
-    - name: From the Mac, find the address Cloudflare serves the Previews on
+    - name: From the workstation, find the address Cloudflare serves the Previews on
       ansible.builtin.command:
         argv:
           - "{{ ansible_playbook_python }}"
@@ -1464,7 +1604,7 @@
       register: verify_cloudflare_address
       changed_when: false
 
-    - name: From the Mac, ask Cloudflare for code-server
+    - name: From the workstation, ask Cloudflare for code-server
       ansible.builtin.command:
         argv:
           - curl
@@ -1587,7 +1727,7 @@
       ansible.builtin.assert:
         that:
           - (verify_observatory_settings | from_json).passwordDigest is match('^scrypt\$')
-          - nebula_observatory_password not in verify_observatory_settings
+          - verify_observatory_password not in verify_observatory_settings
           - verify_observatory_config_files.results | map(attribute='stat.pw_name') | unique == [observatory_user]
           - verify_observatory_config_files.results | map(attribute='stat.mode') | list == ['0700', '0600']
         fail_msg: >-
@@ -1626,18 +1766,18 @@
         quiet: true
 
     # Only a password made of token characters can be looked for (scripts/find-secret-files.py):
-    # the one the wizard generates is.
+    # the one the Forge generates is.
     - name: Look for the password of the Observatory on the server
       ansible.builtin.script: >-
         {{ playbook_dir }}/../scripts/find-secret-files.py
-        {{ nebula_observatory_password | hash('sha256') }} {{ nebula_observatory_password | length }}
+        {{ verify_observatory_password | hash('sha256') }} {{ verify_observatory_password | length }}
         {{ verify_secret_directories }}
       args:
         executable: python3
       become: true
       register: verify_observatory_password_files
       changed_when: false
-      when: nebula_observatory_password is match('^[A-Za-z0-9_-]+$')
+      when: verify_observatory_password is match('^[A-Za-z0-9_-]+$')
 
     - name: Assert that the password of the Observatory is nowhere on the server
       ansible.builtin.assert:
@@ -1646,7 +1786,7 @@
         quiet: true
 
     # validate_certs is on: the certificate must be a valid one for nebula.<domain>.
-    - name: From the Mac, through WireGuard, ask the Observatory for a session without logging in
+    - name: From the workstation, through WireGuard, ask the Observatory for a session without logging in
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/session"
         status_code: [401]
@@ -1659,7 +1799,7 @@
       retries: 12
       delay: 5
 
-    - name: From the Mac, log in to the Observatory with a wrong password
+    - name: From the workstation, log in to the Observatory with a wrong password
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
@@ -1673,13 +1813,13 @@
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
       register: verify_observatory_wrong
 
-    - name: From the Mac, log in to the Observatory with the password of the Vault
+    - name: From the workstation, log in to the Observatory with its password
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       delegate_to: localhost
       connection: local
@@ -1716,7 +1856,7 @@
             quiet: true
           no_log: true
 
-        - name: From the Mac, open the overview of the Observatory with the session
+        - name: From the workstation, open the overview of the Observatory with the session
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/session"
             headers: "{{ verify_observatory_cookie }}"
@@ -1728,14 +1868,14 @@
 
         # The page Account and the sidebar (spec #195): the email of the owner, the one of the Guests, and nothing
         # without a session.
-        - name: From the Mac, ask for the account of the owner without a session
+        - name: From the workstation, ask for the account of the owner without a session
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/account"
             status_code: [401]
           delegate_to: localhost
           connection: local
 
-        - name: From the Mac, read the account of the owner through the Observatory
+        - name: From the workstation, read the account of the owner through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/account"
             headers: "{{ verify_observatory_cookie }}"
@@ -1755,7 +1895,7 @@
               not the email of the owner, nebula_email (site.yml --tags observatory)
             quiet: true
 
-        - name: From the Mac, read the Protos through the Observatory
+        - name: From the workstation, read the Protos through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos"
             headers: "{{ verify_observatory_cookie }}"
@@ -1788,7 +1928,7 @@
 
         # Every action goes through the nebula CLI of the server and lands in Activity: one on a Proto
         # that does not exist changes nothing, and fails with the message of the CLI.
-        - name: From the Mac, restart a Proto that does not exist through the Observatory
+        - name: From the workstation, restart a Proto that does not exist through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_missing_proto }}/restart"
             method: POST
@@ -1799,7 +1939,7 @@
           register: verify_observatory_action
           no_log: true
 
-        - name: From the Mac, read Activity through the Observatory
+        - name: From the workstation, read Activity through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_observatory_cookie }}"
@@ -1827,7 +1967,7 @@
         # The journal of Equinox (spec #195), a page at a time: 30 entries, the cursor of the next page and the count of
         # each result; filtered by Proto, action and result, the failed restart above; and the entries of each day, in
         # the time zone of the server.
-        - name: From the Mac, read a page of Activity, a filtered page and the entries per day through the Observatory
+        - name: From the workstation, read a page of Activity, a filtered page and the entries per day through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity{{ item }}"
             headers: "{{ verify_observatory_cookie }}"
@@ -1842,7 +1982,7 @@
           no_log: true
 
         # A server with 30 entries or fewer has no next page.
-        - name: From the Mac, read the next page of Activity through the Observatory
+        - name: From the workstation, read the next page of Activity through the Observatory
           ansible.builtin.uri:
             url: >-
               {{ verify_observatory_url }}/api/activity?limit=30&after={{ verify_observatory_journal.results[0].json.next | urlencode }}
@@ -1896,7 +2036,7 @@
 
         # The logs of a service come through the nebula CLI too: those of a Proto that does not exist
         # end the stream at once, with the message of the CLI.
-        - name: From the Mac, follow the logs of a Proto that does not exist through the Observatory
+        - name: From the workstation, follow the logs of a Proto that does not exist through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_missing_proto }}/services/web/logs/events"
             headers: "{{ verify_observatory_cookie }}"
@@ -1918,7 +2058,7 @@
             quiet: true
 
         # One sample a minute, the first one a minute after the start: a fresh server may wait for it.
-        - name: From the Mac, read the metrics of the last hour through the Observatory
+        - name: From the workstation, read the metrics of the last hour through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
             headers: "{{ verify_observatory_cookie }}"
@@ -1949,7 +2089,7 @@
         # The sky of Equinox (spec #195): the last 12 hours by hour, each one with its average and its maximum, for
         # the server and for each Proto; an hour without a sample has no point. SQLite may round an average a hair
         # above the maximum of equal samples: the margins allow it.
-        - name: From the Mac, read the metrics of the last 12 hours by hour through the Observatory
+        - name: From the workstation, read the metrics of the last 12 hours by hour through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/metrics/history?range=12h&step=1h"
             headers: "{{ verify_observatory_cookie }}"
@@ -1992,7 +2132,7 @@
         # The uptime of the server comes with each sample (spec #195): the headline tells how long the server has been
         # up. curl leaves after 3 seconds, like a page that closes; the cookie goes through its input, never on its
         # command line.
-        - name: From the Mac, follow the metrics through the Observatory for 3 seconds
+        - name: From the workstation, follow the metrics through the Observatory for 3 seconds
           ansible.builtin.command:
             argv:
               - curl
@@ -2038,7 +2178,7 @@
           environment:
             XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[observatory_user][1] }}"
           vars:
-            # The block runs on the Mac; this task runs on the server, with its own Python.
+            # The block runs on the workstation; this task runs on the server, with its own Python.
             ansible_python_interpreter: auto_silent
           register: verify_observatory_memory
 
@@ -2067,7 +2207,7 @@
               of its files ({{ verify_observatory_page_cache }} bytes): more than 100 MB
             quiet: true
 
-        - name: From the Mac, log out of the Observatory without the CSRF token
+        - name: From the workstation, log out of the Observatory without the CSRF token
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -2078,7 +2218,7 @@
           no_log: true
 
       always:
-        - name: From the Mac, log out of the Observatory
+        - name: From the workstation, log out of the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -2091,7 +2231,7 @@
 
     # Outside the VPN, Cloudflare is the other way in: ask it for nebula.<domain> at the address of
     # the Previews. The Observatory would answer that nobody is logged in.
-    - name: From the Mac, ask Cloudflare for the Observatory
+    - name: From the workstation, ask Cloudflare for the Observatory
       ansible.builtin.command:
         argv:
           - curl
@@ -2381,9 +2521,12 @@
       changed_when: false
       failed_when: false
 
+    # The key of the App of the organization of the Protos: among the keys of the connections, dev 0600 (ADR 0035), or,
+    # on a server of before the Forge, in /etc/nebula/github-app.pem, root:dev 0640.
     - name: Read the private key of the GitHub App
       ansible.builtin.stat:
-        path: "{{ nebula_cli_github_app_key }}"
+        path: "{{ verify_organization_key }}"
+      become: true
       register: verify_github_app_key
 
     - name: Assert that dev is logged in to GitHub nowhere, and that the key of the GitHub App is the platform's
@@ -2391,12 +2534,13 @@
         that:
           - verify_github_login.rc != 0
           - verify_github_app_key.stat.exists
-          - verify_github_app_key.stat.pw_name == 'root'
+          - verify_github_app_key.stat.pw_name == ('root' if verify_github_settings_app else nebula_cli_user)
           - verify_github_app_key.stat.gr_name == nebula_cli_user
-          - verify_github_app_key.stat.mode == '0640'
+          - verify_github_app_key.stat.mode == ('0640' if verify_github_settings_app else '0600')
         fail_msg: >-
           gh of dev must have no login of its own ({{ verify_github_login.rc }}: {{ verify_github_login.stdout }}), and the
-          key of the GitHub App must be {{ nebula_cli_github_app_key }}, root:{{ nebula_cli_user }} 0640
+          key of the GitHub App of the organization must be {{ verify_organization_key }},
+          {{ 'root:' ~ nebula_cli_user ~ ' 0640' if verify_github_settings_app else nebula_cli_user ~ ' 0600' }}
           (site.yml --tags devtools,nebula_cli)
         quiet: true
 
@@ -2424,7 +2568,7 @@
             that: verify_github_create.rc == 0
             fail_msg: >-
               the GitHub App cannot create a repository in {{ nebula_github_org }}: {{ verify_github_create.stderr }}
-              (scripts/wizard-github.sh)
+              (connect the organization of the Protos again, from Account in the Observatory)
             quiet: true
 
       always:
@@ -2438,40 +2582,24 @@
           changed_when: true
           failed_when: verify_github_delete.rc != 0 and verify_github_create.rc | default(1) == 0
 
-    # The configuration repository is the private repository of the maintainer par excellence.
-    - name: From the Mac, read the address of the configuration repository
-      ansible.builtin.command: git -C {{ inventory_dir }} remote get-url origin  # noqa: command-instead-of-module (read only)
-      delegate_to: localhost
-      connection: local
-      register: verify_config_remote
+    # The repository of Nebula itself is never installed as a Proto nor given a token (ADR 0035): nebula reads it in
+    # forbidden_repositories of its settings, which tests/test_nebula_cli.py checks it refuses.
+    - name: Read the repositories nebula refuses to install
+      ansible.builtin.command: grep --extended-regexp '^forbidden_repositories *=' /etc/nebula/nebula.conf
+      register: verify_forbidden_repositories
       changed_when: false
       failed_when: false
 
-    - name: Note the configuration repository, when it lives on GitHub
-      ansible.builtin.set_fact:
-        verify_config_repository: >-
-          {{ verify_config_remote.stdout | regex_search('github[.]com[:/]([^/]+/[^/]+?)(?:[.]git)?/?$', '\1')
-             | default([''], true) | first }}
-
-    - name: As dev, open the configuration repository with a token of the GitHub App
-      ansible.builtin.shell: token="$(nebula github token)" && GH_TOKEN="$token" exec gh api repos/{{ verify_config_repository }}
-      become: true
-      become_user: dev
-      register: verify_config_access
-      changed_when: false
-      failed_when: false
-      when: verify_config_repository | length > 0
-
-    - name: Assert that the GitHub App does not see the configuration repository
+    - name: Assert that the repository of Nebula itself is refused
+      vars:
+        verify_forbidden: >-
+          {{ verify_forbidden_repositories.stdout.split('=', 1)[-1].split(',') | map('trim') | map('lower') | list }}
       ansible.builtin.assert:
-        that:
-          - verify_config_access.rc != 0
-          - verify_config_access.stderr is search('HTTP 404')
+        that: nebula_cli_forge_repository | lower in verify_forbidden
         fail_msg: >-
-          the GitHub App reaches {{ verify_config_repository }}: {{ verify_config_access.rc }}
-          {{ verify_config_access.stderr }}
+          /etc/nebula/nebula.conf must refuse {{ nebula_cli_forge_repository }} (site.yml --tags nebula_cli):
+          {{ verify_forbidden_repositories.stdout }} {{ verify_forbidden_repositories.stderr }}
         quiet: true
-      when: verify_config_repository | length > 0
 
     # What the installation of the App was given: the repositories of the organization alone.
     - name: As dev, list the repositories the GitHub App reaches
@@ -2517,7 +2645,7 @@
           - verify_claude_auth.loggedIn | default(false) | bool
           - verify_claude_auth.authMethod | default('') == 'claude.ai'
         fail_msg: >-
-          Claude Code is missing under dev, or not logged in with claude.ai (scripts/wizard-claude.sh):
+          Claude Code is missing under dev, or not logged in with claude.ai (sudo -iu dev claude auth login --claudeai):
           {{ verify_claude.results | map(attribute='stdout') | list }}
           {{ verify_claude.results | map(attribute='stderr') | select | list }}
         quiet: true
@@ -2891,13 +3019,13 @@
 
         # A page of the Observatory that follows the logs, then closes: its follow on the server ends
         # with it. The session ends whatever happens.
-        - name: From the Mac, log in to the Observatory to follow the logs of the test Proto
+        - name: From the workstation, log in to the Observatory to follow the logs of the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -2913,7 +3041,7 @@
           block:
             # curl leaves after 3 seconds, like a page that closes; the cookie goes through its input,
             # never on its command line.
-            - name: From the Mac, follow the logs of the test Proto through the Observatory for 3 seconds
+            - name: From the workstation, follow the logs of the test Proto through the Observatory for 3 seconds
               ansible.builtin.command:
                 argv:
                   - curl
@@ -2961,7 +3089,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after following the logs
+            - name: From the workstation, log out of the Observatory after following the logs
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -2977,7 +3105,7 @@
               no_log: true
               when: verify_logs_login.json.csrfToken is defined
 
-        - name: From the Mac, open the exposed test Proto without logging in
+        - name: From the workstation, open the exposed test Proto without logging in
           ansible.builtin.uri:
             url: "https://{{ verify_expose_host }}/"
             follow_redirects: none
@@ -3058,13 +3186,13 @@
         # The same Preview, exposed then removed from the Observatory, through the same CLI: what it
         # proposes, a refused subdomain with the message of the CLI, then Access, and Activity. The
         # session ends whatever happens.
-        - name: From the Mac, log in to the Observatory to expose the test Proto
+        - name: From the workstation, log in to the Observatory to expose the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -3097,7 +3225,7 @@
               register: verify_restart_before
               changed_when: false
 
-            - name: From the Mac, restart the web service of the test Proto alone through the Observatory
+            - name: From the workstation, restart the web service of the test Proto alone through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/restart"
                 method: POST
@@ -3140,7 +3268,7 @@
                   {{ verify_restart_started_after }} after
                 quiet: true
 
-            - name: From the Mac, read what the Observatory proposes for the Preview of the test Proto
+            - name: From the workstation, read what the Observatory proposes for the Preview of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/preview"
                 headers: "{{ verify_previews_headers }}"
@@ -3153,7 +3281,7 @@
               register: verify_previews_proposal
               no_log: true
 
-            - name: From the Mac, expose the test Proto on a reserved subdomain through the Observatory
+            - name: From the workstation, expose the test Proto on a reserved subdomain through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/expose"
                 method: POST
@@ -3171,7 +3299,7 @@
               register: verify_previews_refused
               no_log: true
 
-            - name: From the Mac, expose the test Proto on the proposed subdomain and port through the Observatory
+            - name: From the workstation, expose the test Proto on the proposed subdomain and port through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/expose"
                 method: POST
@@ -3198,7 +3326,7 @@
               delay: 1
               changed_when: false
 
-            - name: From the Mac, open the test Proto exposed by the Observatory without logging in
+            - name: From the workstation, open the test Proto exposed by the Observatory without logging in
               ansible.builtin.uri:
                 url: "https://{{ verify_expose_host }}/"
                 follow_redirects: none
@@ -3213,7 +3341,7 @@
               retries: 6
               delay: 5
 
-            - name: From the Mac, remove the Preview of the test Proto through the Observatory
+            - name: From the workstation, remove the Preview of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_previews_service }}/unexpose"
                 method: POST
@@ -3237,7 +3365,7 @@
               changed_when: false
               failed_when: false
 
-            - name: From the Mac, read Activity after the Previews of the test Proto
+            - name: From the workstation, read Activity after the Previews of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/activity"
                 headers: "{{ verify_previews_headers }}"
@@ -3274,7 +3402,7 @@
                 quiet: true
 
             # One sample a minute: the test Proto, started a moment ago, shows up in the next one.
-            - name: From the Mac, read the metrics of the test Proto through the Observatory
+            - name: From the workstation, read the metrics of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/metrics/history?range=1h"
                 headers: "{{ verify_previews_headers }}"
@@ -3304,7 +3432,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after acting on the test Proto
+            - name: From the workstation, log out of the Observatory after acting on the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -3595,7 +3723,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, open the Preview of the second test Proto without logging in
+        - name: From the workstation, open the Preview of the second test Proto without logging in
           ansible.builtin.uri:
             url: "https://{{ verify_isolation_second }}.{{ nebula_domain }}/"
             follow_redirects: none
@@ -3625,7 +3753,7 @@
               a container of the proxy network {{ verify_tunnel_from_proxy.stdout | default('nothing') }}
               {{ verify_tunnel_from_proxy.stderr }}, the tunnel connector
               {{ verify_tunnel_from_cloudflared.stdout | truncate(100) }} {{ verify_tunnel_from_cloudflared.stderr }},
-              and the Mac {{ verify_tunnel_anonymous.location | default('no redirection to Access') }};
+              and the workstation {{ verify_tunnel_anonymous.location | default('no redirection to Access') }};
               the tunnel connector is on {{ verify_tunnel_cloudflared_networks.stdout }}
             quiet: true
 
@@ -4490,13 +4618,13 @@
           register: verify_privileged_request
           changed_when: verify_privileged_request.rc == 0
 
-        - name: From the Mac, log in to the Observatory to decide on the request
+        - name: From the workstation, log in to the Observatory to decide on the request
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -4512,7 +4640,7 @@
               Cookie: "{{ verify_privileged_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
               X-CSRF-Token: "{{ verify_privileged_login.json.csrfToken }}"
           block:
-            - name: From the Mac, read the request of the test Proto in the Observatory
+            - name: From the workstation, read the request of the test Proto in the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos"
                 headers: "{{ verify_privileged_headers }}"
@@ -4524,14 +4652,14 @@
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               register: verify_privileged_listed
 
-            - name: From the Mac, try to approve the request with a wrong password
+            - name: From the workstation, try to approve the request with a wrong password
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/approve"
                 method: POST
                 headers: "{{ verify_privileged_headers }}"
                 body_format: json
                 body:
-                  password: "{{ nebula_observatory_password }}, but wrong"
+                  password: "{{ verify_observatory_password }}, but wrong"
                 status_code: [403]
               become: false
               delegate_to: localhost
@@ -4549,14 +4677,14 @@
               changed_when: false
               failed_when: false
 
-            - name: From the Mac, approve the request with the password of the Vault
+            - name: From the workstation, approve the request with its password
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/approve"
                 method: POST
                 headers: "{{ verify_privileged_headers }}"
                 body_format: json
                 body:
-                  password: "{{ nebula_observatory_password }}"
+                  password: "{{ verify_observatory_password }}"
                 status_code: [200]
               become: false
               delegate_to: localhost
@@ -4583,14 +4711,14 @@
               changed_when: false
               failed_when: false
 
-            - name: From the Mac, revoke the Privileged Proto with the password of the Vault
+            - name: From the workstation, revoke the Privileged Proto with its password
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos/{{ verify_privileged_proto }}/privileged/revoke"
                 method: POST
                 headers: "{{ verify_privileged_headers }}"
                 body_format: json
                 body:
-                  password: "{{ nebula_observatory_password }}"
+                  password: "{{ verify_observatory_password }}"
                 status_code: [200]
               become: false
               delegate_to: localhost
@@ -4601,7 +4729,7 @@
               no_log: true
 
           always:
-            - name: From the Mac, log out of the Observatory after the Privileged Proto
+            - name: From the workstation, log out of the Observatory after the Privileged Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -4859,13 +4987,13 @@
           register: verify_limits_max
           changed_when: false
 
-        - name: From the Mac, log in to the Observatory to read the test Proto of the resources
+        - name: From the workstation, log in to the Observatory to read the test Proto of the resources
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -4881,7 +5009,7 @@
               Cookie: "{{ verify_limits_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
               X-CSRF-Token: "{{ verify_limits_login.json.csrfToken }}"
           block:
-            - name: From the Mac, read the Protos in the Observatory
+            - name: From the workstation, read the Protos in the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos"
                 headers: "{{ verify_limits_headers }}"
@@ -4893,7 +5021,7 @@
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               register: verify_limits_listed
           always:
-            - name: From the Mac, log out of the Observatory after the resources
+            - name: From the workstation, log out of the Observatory after the resources
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -5228,7 +5356,7 @@
             - cat {{ traefik_dns_token_file }}
             - touch /etc/claude-code/managed-settings.json
             - touch /usr/local/bin/escape
-            - cat {{ nebula_cli_github_app_key }}
+            - cat {{ verify_organization_key }}
             - cat {{ backup_config }}
             - cat {{ nebula_cli_mcp_tokens_file }}
             - ls {{ nebula_cli_mcp_tokens_dir }}
@@ -5383,7 +5511,7 @@
         quiet: true
 
     # Two local Protos, A and B. The Observatory starts the code-server of A, which answers through Traefik from the
-    # Mac, with the password, on its own prefix; Traefik refuses it to a container. In its container, code-server sees
+    # workstation, with the password, on its own prefix; Traefik refuses it to a container. In its container, code-server sees
     # A alone: the folder of B, its file and the commands of nebula on B are out of reach. The Observatory stops it;
     # code.<domain>/<A>/ then sends to the page of A in the Observatory. Started again with a short idle timeout, it
     # stops itself once no Device is on it. Both Protos are deleted at the end, the network of the code-server too.
@@ -5407,13 +5535,13 @@
             dest: "{{ verify_code_b_dir }}/secret.txt"
             mode: "0644"
 
-        - name: From the Mac, log in to the Observatory to open code-server
+        - name: From the workstation, log in to the Observatory to open code-server
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -5423,7 +5551,7 @@
           register: verify_code_login
           no_log: true
 
-        - name: From the Mac, start the code-server of A from the Observatory
+        - name: From the workstation, start the code-server of A from the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_code_a }}/code-server/start"
             method: POST
@@ -5442,7 +5570,7 @@
 
         # At once: the start answers once Traefik serves the code-server, never while code.<domain>/<proto>/ still sends
         # the Device back to the Observatory, where the tab of "Open code" would land (#215).
-        - name: From the Mac, through WireGuard, open the code-server of A without a password, at once
+        - name: From the workstation, through WireGuard, open the code-server of A without a password, at once
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}"
             follow_redirects: none
@@ -5455,13 +5583,13 @@
           register: verify_code_anonymous
           failed_when: verify_code_anonymous.status != 302 or verify_code_anonymous.location is not search('login')
 
-        - name: From the Mac, log in to the code-server of A with the password of the Vault
+        - name: From the workstation, log in to the code-server of A with its password
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}login"
             method: POST
             body_format: form-urlencoded
             body:
-              password: "{{ nebula_code_server_password }}"
+              password: "{{ verify_code_server_password }}"
             follow_redirects: none
             status_code: [302]
           become: false
@@ -5472,7 +5600,7 @@
           register: verify_code_login_code
           no_log: true
 
-        - name: From the Mac, open the folder of A in its code-server
+        - name: From the workstation, open the folder of A in its code-server
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}?folder={{ verify_code_a_dir | urlencode }}"
             headers:
@@ -5536,7 +5664,7 @@
             - nebula proto show {{ verify_code_b }}
             - nebula proto show {{ verify_code_a }}
             - cat {{ observatory_config }}
-            - cat {{ nebula_cli_github_app_key }}
+            - cat {{ verify_organization_key }}
             - nebula proto env show {{ verify_code_a }}
             - nebula proto blueprint show {{ verify_code_a }}
             - nebula proto install {{ verify_code_b }} --plan
@@ -5545,7 +5673,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, stop the code-server of A from the Observatory
+        - name: From the workstation, stop the code-server of A from the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_code_a }}/code-server/stop"
             method: POST
@@ -5569,7 +5697,7 @@
           failed_when: false
 
         # Its route went with its container: the route of code.<domain> sends to the page of A in the Observatory.
-        - name: From the Mac, open the code-server of A once stopped
+        - name: From the workstation, open the code-server of A once stopped
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}"
             follow_redirects: none
@@ -5589,7 +5717,7 @@
             argv: ["{{ nebula_cli_binary }}", code-server, start, --idle-timeout, "{{ verify_code_idle }}", "{{ verify_code_a }}"]
           changed_when: true
 
-        - name: From the Mac, open the code-server of A once more
+        - name: From the workstation, open the code-server of A once more
           ansible.builtin.uri:
             url: "{{ verify_code_a_url }}"
             follow_redirects: none
@@ -5656,7 +5784,7 @@
             quiet: true
 
       always:
-        - name: From the Mac, log out of the Observatory
+        - name: From the workstation, log out of the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -5986,7 +6114,7 @@
               {{ verify_github_refused.results | map(attribute='rc') | list }}
               {{ verify_github_refused.results | map(attribute='stderr') | list }}; the branches of
               {{ verify_github_b }}: {{ verify_github_b_branches.stdout_lines }}
-              (site.yml --tags enclosure,nebula_cli,warden, scripts/wizard-github.sh)
+              (site.yml --tags enclosure,nebula_cli,warden; the organization of the Protos, from Account in the Observatory)
             quiet: true
 
         # The token of a Proto reaches the repository it is linked to, by its numeric id, and no other (ADR 0035).
@@ -6274,7 +6402,7 @@
             - "{{ verify_connections_key }}"
             - "{{ nebula_cli_connections_file }}"
             - "{{ nebula_cli_links_file }}"
-            - "{{ nebula_cli_github_app_key }}"
+            - "{{ verify_organization_key }}"
           register: verify_connections_stats
 
         - name: Find every key of the connections, those of the owner included
@@ -6310,7 +6438,7 @@
               {% for found in verify_connections_stats.results %}{{ found.item }} {{ found.stat.pw_name | default('missing') }}
               {{ found.stat.mode | default('') }}; {% endfor %}keys open to others, or of others:
               {{ verify_connections_open | map(attribute='path') | list }}; the organization of the Protos:
-              {{ verify_connections_managed }} (site.yml --tags nebula_cli, scripts/wizard-github.sh)
+              {{ verify_connections_managed }} (connect it from Account, in the Observatory)
             quiet: true
 
         # As the root of the containers of the Protos would, were it to get out of them.
@@ -6584,7 +6712,7 @@
     # Docker left the volumes of before userns-remap in its data root, where it no longer sees them: nebula
     # proto migrate moves them into the storage of userns-remap, their owners shifted, and gives the folder
     # of each Proto to the root of the containers, open to dev through ACLs. The real migration, of every Proto:
-    # it changes nothing once the wizard of the phase ran it.
+    # it changes nothing once the recipe of the phase ran it.
     - name: Check that a volume of before userns-remap survives the migration
       become: true
       become_user: "{{ claude_user }}"
@@ -6779,7 +6907,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, open the Preview of First Light without logging in
+        - name: From the workstation, open the Preview of First Light without logging in
           ansible.builtin.uri:
             url: "https://{{ verify_first_light_host }}/"
             follow_redirects: none
@@ -6828,13 +6956,13 @@
       changed_when: false
       failed_when: false
 
-    - name: From the Mac, log in to the Observatory to act on the Claude sessions
+    - name: From the workstation, log in to the Observatory to act on the Claude sessions
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -6851,7 +6979,7 @@
           X-CSRF-Token: "{{ verify_sessions_login.json.csrfToken }}"
         verify_sessions_api: "{{ verify_observatory_url }}/api/sessions"
       block:
-        - name: From the Mac, try to stop the Nursery through the Observatory
+        - name: From the workstation, try to stop the Nursery through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_sessions_api }}/{{ claude_nursery_instance }}/stop"
             method: POST
@@ -6894,7 +7022,7 @@
         - name: Stop then start again the Claude session of First Light through the Observatory
           when: verify_first_light.stat.exists
           block:
-            - name: From the Mac, stop the Claude session of First Light through the Observatory
+            - name: From the workstation, stop the Claude session of First Light through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_sessions_api }}/{{ first_light_name }}/stop"
                 method: POST
@@ -6907,7 +7035,7 @@
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               no_log: true
 
-            - name: From the Mac, read the state of the Protos once the session of First Light is stopped
+            - name: From the workstation, read the state of the Protos once the session of First Light is stopped
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos"
                 headers: "{{ verify_sessions_headers }}"
@@ -6920,7 +7048,7 @@
               register: verify_sessions_stopped
               no_log: true
 
-            - name: From the Mac, start the Claude session of First Light again through the Observatory
+            - name: From the workstation, start the Claude session of First Light again through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_sessions_api }}/{{ first_light_name }}/start"
                 method: POST
@@ -6933,7 +7061,7 @@
                 ansible_python_interpreter: "{{ ansible_playbook_python }}"
               no_log: true
 
-            - name: From the Mac, read the state of the Protos once the session of First Light is started again
+            - name: From the workstation, read the state of the Protos once the session of First Light is started again
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/protos"
                 headers: "{{ verify_sessions_headers }}"
@@ -6946,7 +7074,7 @@
               register: verify_sessions_started
               no_log: true
 
-            - name: From the Mac, read Activity after the Claude sessions
+            - name: From the workstation, read Activity after the Claude sessions
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/activity"
                 headers: "{{ verify_sessions_headers }}"
@@ -6994,7 +7122,7 @@
             XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[claude_user][1] }}"
           when: verify_first_light.stat.exists
 
-        - name: From the Mac, log out of the Observatory after the Claude sessions
+        - name: From the workstation, log out of the Observatory after the Claude sessions
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -7033,13 +7161,13 @@
         fail_msg: "{{ verify_volumes_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to create and delete Protos
+    - name: From the workstation, log in to the Observatory to create and delete Protos
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -7064,7 +7192,7 @@
           volumes:
             data:
       block:
-        - name: From the Mac, try to create a Proto with a reserved name through the Observatory
+        - name: From the workstation, try to create a Proto with a reserved name through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}"
             method: POST
@@ -7082,7 +7210,7 @@
           no_log: true
 
         # The repository on GitHub, the clone and the start of the session take a few seconds.
-        - name: From the Mac, create the test Proto through the Observatory
+        - name: From the workstation, create the test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}"
             method: POST
@@ -7108,7 +7236,7 @@
               {{ verify_lifecycle_created.json.error | default(verify_lifecycle_created.status) }}
             quiet: true
 
-        - name: From the Mac, read the state of the test Proto through the Observatory
+        - name: From the workstation, read the state of the test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}"
             headers: "{{ verify_lifecycle_headers }}"
@@ -7169,7 +7297,7 @@
           become_user: "{{ claude_user }}"
           changed_when: true
 
-        - name: From the Mac, try to delete the test Proto with a name that is not exactly its own
+        - name: From the workstation, try to delete the test Proto with a name that is not exactly its own
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}/{{ verify_lifecycle_proto }}/delete"
             method: POST
@@ -7187,7 +7315,7 @@
           register: verify_lifecycle_unconfirmed
           no_log: true
 
-        - name: From the Mac, delete the test Proto through the Observatory, its volumes kept
+        - name: From the workstation, delete the test Proto through the Observatory, its volumes kept
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}/{{ verify_lifecycle_proto }}/delete"
             method: POST
@@ -7206,7 +7334,7 @@
           register: verify_lifecycle_deleted
           no_log: true
 
-        - name: From the Mac, delete the test Proto of the volumes through the Observatory, with its volumes
+        - name: From the workstation, delete the test Proto of the volumes through the Observatory, with its volumes
           ansible.builtin.uri:
             url: "{{ verify_lifecycle_api }}/{{ verify_volumes_proto }}/delete"
             method: POST
@@ -7261,7 +7389,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, read Activity after the creation and the deletions
+        - name: From the workstation, read Activity after the creation and the deletions
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_lifecycle_headers }}"
@@ -7375,7 +7503,7 @@
             verify_lifecycle_repository_delete.rc != 0
             and verify_lifecycle_created.status | default(0) == 200
 
-        - name: From the Mac, log out of the Observatory after creating and deleting Protos
+        - name: From the workstation, log out of the Observatory after creating and deleting Protos
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -7414,13 +7542,13 @@
         fail_msg: "{{ verify_install_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to install a repository
+    - name: From the workstation, log in to the Observatory to install a repository
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -7473,7 +7601,7 @@
           changed_when: true
 
         # GitHub lists a new repository of an installation within seconds.
-        - name: From the Mac, list the repositories of the organization through the Observatory
+        - name: From the workstation, list the repositories of the organization through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_install_api }}"
             headers: "{{ verify_install_headers }}"
@@ -7493,7 +7621,7 @@
           failed_when: false
           no_log: true
 
-        - name: From the Mac, read the plan of the test repository through the Observatory
+        - name: From the workstation, read the plan of the test repository through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_install_api }}/{{ verify_install_proto }}/plan"
             headers: "{{ verify_install_headers }}"
@@ -7508,7 +7636,7 @@
           no_log: true
 
         # The review of Equinox follows the installation step by step (nebula proto install --progress): none before it.
-        - name: From the Mac, read the installation of the test repository through the Observatory, before it
+        - name: From the workstation, read the installation of the test repository through the Observatory, before it
           ansible.builtin.uri:
             url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
             headers: "{{ verify_install_headers }}"
@@ -7521,7 +7649,7 @@
           register: verify_install_progress_before
           no_log: true
 
-        - name: From the Mac, try to install the test repository with a wrong password
+        - name: From the workstation, try to install the test repository with a wrong password
           ansible.builtin.uri:
             url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
             method: POST
@@ -7539,14 +7667,14 @@
           no_log: true
 
         # The clone, the folder given to the containers and the start of the session take a few seconds.
-        - name: From the Mac, install the test repository through the Observatory, one MCP server ticked
+        - name: From the workstation, install the test repository through the Observatory, one MCP server ticked
           ansible.builtin.uri:
             url: "{{ verify_install_api }}/{{ verify_install_proto }}/install"
             method: POST
             headers: "{{ verify_install_headers }}"
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
               selection:
                 mcp_servers: [verify-on]
             status_code: [200, 502]
@@ -7588,7 +7716,7 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, list the repositories, read Activity and the installation after the installation
+        - name: From the workstation, list the repositories, read Activity and the installation after the installation
           ansible.builtin.uri:
             url: "{{ item }}"
             headers: "{{ verify_install_headers }}"
@@ -7662,7 +7790,7 @@
               and Activity {{ verify_install_entries }}
             quiet: true
 
-        - name: From the Mac, delete the installed test Proto through the Observatory
+        - name: From the workstation, delete the installed test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_install_proto }}/delete"
             method: POST
@@ -7718,7 +7846,7 @@
             verify_install_repository_delete.rc != 0
             and verify_install_repository_create.rc | default(1) == 0
 
-        - name: From the Mac, log out of the Observatory after installing a repository
+        - name: From the workstation, log out of the Observatory after installing a repository
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -7762,13 +7890,13 @@
         fail_msg: "{{ verify_blueprint_install_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to install a repository with its Blueprint
+    - name: From the workstation, log in to the Observatory to install a repository with its Blueprint
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -7832,7 +7960,7 @@
           changed_when: true
 
         # GitHub lists a new repository of an installation within seconds.
-        - name: From the Mac, wait for the test repository with a Blueprint in the list of the Observatory
+        - name: From the workstation, wait for the test repository with a Blueprint in the list of the Observatory
           ansible.builtin.uri:
             url: "{{ verify_blueprint_install_api }}"
             headers: "{{ verify_blueprint_install_headers }}"
@@ -7852,7 +7980,7 @@
           failed_when: false
           no_log: true
 
-        - name: From the Mac, read the plan of the test repository with a Blueprint through the Observatory
+        - name: From the workstation, read the plan of the test repository with a Blueprint through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/plan"
             headers: "{{ verify_blueprint_install_headers }}"
@@ -7866,14 +7994,14 @@
           register: verify_blueprint_install_plan
           no_log: true
 
-        - name: From the Mac, install the test repository with the value and the token of the review through the Observatory
+        - name: From the workstation, install the test repository with the value and the token of the review through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_blueprint_install_api }}/{{ verify_blueprint_install_proto }}/install"
             method: POST
             headers: "{{ verify_blueprint_install_headers }}"
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
               selection:
                 mcp_servers: [verify-blueprint]
                 env:
@@ -7932,7 +8060,7 @@
           failed_when: false
           no_log: true
 
-        - name: From the Mac, read Activity after the installation with a Blueprint
+        - name: From the workstation, read Activity after the installation with a Blueprint
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_blueprint_install_headers }}"
@@ -7946,7 +8074,7 @@
           register: verify_blueprint_install_activity
           no_log: true
 
-        # Read on the Mac, never searched by a command line of the server: a value would show in its arguments.
+        # Read on the workstation, never searched by a command line of the server: a value would show in its arguments.
         - name: Read the journal of the server since the installation with a Blueprint
           ansible.builtin.command:
             argv: [journalctl, --since, "15 min ago", --output, cat, --no-pager]
@@ -8019,7 +8147,7 @@
               environment of its enclosure, Activity or the journal of the server lack a value or hold one (not shown)
             quiet: true
 
-        - name: From the Mac, delete the test Proto installed with its Blueprint through the Observatory
+        - name: From the workstation, delete the test Proto installed with its Blueprint through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_blueprint_install_proto }}/delete"
             method: POST
@@ -8073,7 +8201,7 @@
             verify_blueprint_install_repository_delete.rc != 0
             and verify_blueprint_install_repository_create.rc | default(1) == 0
 
-        - name: From the Mac, log out of the Observatory after installing a repository with its Blueprint
+        - name: From the workstation, log out of the Observatory after installing a repository with its Blueprint
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -8116,13 +8244,13 @@
         fail_msg: "{{ verify_previews_install_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to install a repository with its Previews
+    - name: From the workstation, log in to the Observatory to install a repository with its Previews
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -8190,7 +8318,7 @@
           changed_when: true
 
         # GitHub lists a new repository of an installation within seconds.
-        - name: From the Mac, wait for the test repository with its Previews in the list of the Observatory
+        - name: From the workstation, wait for the test repository with its Previews in the list of the Observatory
           ansible.builtin.uri:
             url: "{{ verify_previews_install_api }}"
             headers: "{{ verify_previews_install_headers }}"
@@ -8210,7 +8338,7 @@
           failed_when: false
           no_log: true
 
-        - name: From the Mac, read the plan of the test repository with its Previews through the Observatory
+        - name: From the workstation, read the plan of the test repository with its Previews through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/plan"
             headers: "{{ verify_previews_install_headers }}"
@@ -8225,7 +8353,7 @@
           no_log: true
 
         # As the review screen does when its owner types a subdomain: reserved, it is told before the installation.
-        - name: From the Mac, check a reserved subdomain for the Preview of the test repository through the Observatory
+        - name: From the workstation, check a reserved subdomain for the Preview of the test repository through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/check"
             method: POST
@@ -8245,14 +8373,14 @@
           register: verify_previews_install_check
           no_log: true
 
-        - name: From the Mac, install the test repository with its Preview and the ceiling of the review through the Observatory
+        - name: From the workstation, install the test repository with its Preview and the ceiling of the review through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_previews_install_api }}/{{ verify_previews_install_proto }}/install"
             method: POST
             headers: "{{ verify_previews_install_headers }}"
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
               selection:
                 previews: [{service: web}]
                 memory_max: "{{ verify_previews_install_memory }}"
@@ -8286,7 +8414,7 @@
           register: verify_previews_install_limits
           failed_when: false
 
-        - name: From the Mac, read Activity after the installation with its Previews
+        - name: From the workstation, read Activity after the installation with its Previews
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_previews_install_headers }}"
@@ -8345,7 +8473,7 @@
               {{ verify_previews_install_memory_set[verify_previews_install_proto] | default('the default one') }}
             quiet: true
 
-        - name: From the Mac, delete the test Proto installed with its Previews through the Observatory
+        - name: From the workstation, delete the test Proto installed with its Previews through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_previews_install_proto }}/delete"
             method: POST
@@ -8410,7 +8538,7 @@
             verify_previews_install_repository_delete.rc != 0
             and verify_previews_install_repository_create.rc | default(1) == 0
 
-        - name: From the Mac, log out of the Observatory after installing a repository with its Previews
+        - name: From the workstation, log out of the Observatory after installing a repository with its Previews
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -8452,13 +8580,13 @@
         fail_msg: "{{ verify_pulsars_install_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to install a repository with its Pulsar and its request
+    - name: From the workstation, log in to the Observatory to install a repository with its Pulsar and its request
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -8518,7 +8646,7 @@
           changed_when: true
 
         # GitHub lists a new repository of an installation within seconds.
-        - name: From the Mac, wait for the test repository with a Pulsar in the list of the Observatory
+        - name: From the workstation, wait for the test repository with a Pulsar in the list of the Observatory
           ansible.builtin.uri:
             url: "{{ verify_pulsars_install_api }}"
             headers: "{{ verify_pulsars_install_headers }}"
@@ -8538,7 +8666,7 @@
           failed_when: false
           no_log: true
 
-        - name: From the Mac, read the plan of the test repository with a Pulsar through the Observatory
+        - name: From the workstation, read the plan of the test repository with a Pulsar through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/plan"
             headers: "{{ verify_pulsars_install_headers }}"
@@ -8552,14 +8680,14 @@
           register: verify_pulsars_install_plan
           no_log: true
 
-        - name: From the Mac, install the test repository through the Observatory, its Pulsar left unticked
+        - name: From the workstation, install the test repository through the Observatory, its Pulsar left unticked
           ansible.builtin.uri:
             url: "{{ verify_pulsars_install_api }}/{{ verify_pulsars_install_proto }}/install"
             method: POST
             headers: "{{ verify_pulsars_install_headers }}"
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
               selection:
                 pulsars: []
             status_code: [200, 502]
@@ -8572,7 +8700,7 @@
           register: verify_pulsars_install_done
           no_log: true
 
-        - name: From the Mac, read the Pulsars of the installed test Proto through the Observatory
+        - name: From the workstation, read the Pulsars of the installed test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/pulsars"
             headers: "{{ verify_pulsars_install_headers }}"
@@ -8597,7 +8725,7 @@
           register: verify_pulsars_install_timer_state
           failed_when: false
 
-        - name: From the Mac, read the Protos through the Observatory, with the request of the installed test Proto
+        - name: From the workstation, read the Protos through the Observatory, with the request of the installed test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos"
             headers: "{{ verify_pulsars_install_headers }}"
@@ -8619,7 +8747,7 @@
           register: verify_pulsars_install_privileged
           failed_when: false
 
-        - name: From the Mac, read Activity after the installation with a Pulsar and a request
+        - name: From the workstation, read Activity after the installation with a Pulsar and a request
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_pulsars_install_headers }}"
@@ -8694,7 +8822,7 @@
               {{ verify_pulsars_install_state }}; Activity {{ verify_pulsars_install_entries | map(attribute='action') | list }}
             quiet: true
 
-        - name: From the Mac, delete the test Proto installed with its Pulsar and its request through the Observatory
+        - name: From the workstation, delete the test Proto installed with its Pulsar and its request through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_pulsars_install_proto }}/delete"
             method: POST
@@ -8761,7 +8889,7 @@
             verify_pulsars_install_repository_delete.rc != 0
             and verify_pulsars_install_repository_create.rc | default(1) == 0
 
-        - name: From the Mac, log out of the Observatory after installing a repository with its Pulsar and its request
+        - name: From the workstation, log out of the Observatory after installing a repository with its Pulsar and its request
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -8792,13 +8920,13 @@
         fail_msg: "{{ verify_disk_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to clean Docker and the volumes
+    - name: From the workstation, log in to the Observatory to clean Docker and the volumes
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -8860,7 +8988,7 @@
           register: verify_disk_volumes_before
           changed_when: false
 
-        - name: From the Mac, read the volumes through the Observatory
+        - name: From the workstation, read the volumes through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes"
             headers: "{{ verify_disk_headers }}"
@@ -8872,7 +9000,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_listed
           no_log: true
-        - name: From the Mac, try to delete the volume of the running test Proto through the Observatory
+        - name: From the workstation, try to delete the volume of the running test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes/{{ verify_disk_volume }}/delete"
             method: POST
@@ -8888,7 +9016,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_refused
           no_log: true
-        - name: From the Mac, read the space a clean of Docker would free through the Observatory
+        - name: From the workstation, read the space a clean of Docker would free through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/docker/clean"
             headers: "{{ verify_disk_headers }}"
@@ -8909,7 +9037,7 @@
           changed_when: true
 
         # Its stopped container goes; its volume, and every other one, stays.
-        - name: From the Mac, clean Docker through the Observatory
+        - name: From the workstation, clean Docker through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/docker/clean"
             method: POST
@@ -8925,7 +9053,7 @@
           no_log: true
 
         # The page Clean up of Equinox (spec #195): the bytes Docker said it freed, kept in Activity with the clean.
-        - name: From the Mac, read the last cleans through the Observatory
+        - name: From the workstation, read the last cleans through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/docker/clean"
             headers: "{{ verify_disk_headers }}"
@@ -8945,7 +9073,7 @@
           register: verify_disk_volumes_after
           changed_when: false
 
-        - name: From the Mac, read the volumes through the Observatory after the clean
+        - name: From the workstation, read the volumes through the Observatory after the clean
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes"
             headers: "{{ verify_disk_headers }}"
@@ -8957,7 +9085,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_listed_after
           no_log: true
-        - name: From the Mac, try to purge the volume of the test Proto as an orphan through the Observatory
+        - name: From the workstation, try to purge the volume of the test Proto as an orphan through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes/prune"
             method: POST
@@ -8974,7 +9102,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_not_orphan
           no_log: true
-        - name: From the Mac, purge the volume of no Proto through the Observatory
+        - name: From the workstation, purge the volume of no Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes/prune"
             method: POST
@@ -8991,7 +9119,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_disk_purged
           no_log: true
-        - name: From the Mac, delete the volume of the stopped test Proto through the Observatory
+        - name: From the workstation, delete the volume of the stopped test Proto through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/volumes/{{ verify_disk_volume }}/delete"
             method: POST
@@ -9014,7 +9142,7 @@
           register: verify_disk_volumes_end
           changed_when: false
 
-        - name: From the Mac, read Activity after the clean and the volumes
+        - name: From the workstation, read Activity after the clean and the volumes
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_disk_headers }}"
@@ -9115,7 +9243,7 @@
             state: absent
           become: true
 
-        - name: From the Mac, log out of the Observatory after cleaning Docker and the volumes
+        - name: From the workstation, log out of the Observatory after cleaning Docker and the volumes
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -9713,16 +9841,16 @@
               {{ monitoring_pulse_notify_unit }}@ alone ({{ monitoring_polkit_rule }}).
             quiet: true
 
-        # From the Mac, as the phone does: the global switch, then Run now on the shell Pulsar. While all
+        # From the workstation, as the phone does: the global switch, then Run now on the shell Pulsar. While all
         # the Pulsars are paused, the Pulse it starts is skipped, and noted; once they are resumed, it
         # runs. A Pulse of another Proto due in between is skipped too, and noted.
-        - name: From the Mac, log in to the Observatory to act on the Pulsars
+        - name: From the workstation, log in to the Observatory to act on the Pulsars
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -9744,7 +9872,7 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, pause all the Pulsars through the Observatory
+            - name: From the workstation, pause all the Pulsars through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/pulsars/pause-all"
                 method: POST
@@ -9753,7 +9881,7 @@
               register: verify_pulsars_pause_all
               no_log: true
 
-            - name: From the Mac, read the Pulsars of the test Proto through the Observatory, all paused
+            - name: From the workstation, read the Pulsars of the test Proto through the Observatory, all paused
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_test_api }}"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9761,7 +9889,7 @@
               register: verify_pulsars_paused
               no_log: true
 
-            - name: From the Mac, run the shell Pulsar now through the Observatory, all the Pulsars paused
+            - name: From the workstation, run the shell Pulsar now through the Observatory, all the Pulsars paused
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/run"
                 method: POST
@@ -9770,7 +9898,7 @@
               no_log: true
 
             # Newest first: a Pulse newer than the one of the timer.
-            - name: From the Mac, wait for the Pulse run while all the Pulsars are paused, through the Observatory
+            - name: From the workstation, wait for the Pulse run while all the Pulsars are paused, through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/pulses"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9798,7 +9926,7 @@
               retries: 30
               delay: 1
 
-            - name: From the Mac, resume all the Pulsars through the Observatory
+            - name: From the workstation, resume all the Pulsars through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/pulsars/resume-all"
                 method: POST
@@ -9807,7 +9935,7 @@
               register: verify_pulsars_resume_all
               no_log: true
 
-            - name: From the Mac, run the shell Pulsar now through the Observatory
+            - name: From the workstation, run the shell Pulsar now through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/run"
                 method: POST
@@ -9815,7 +9943,7 @@
                 status_code: [200]
               no_log: true
 
-            - name: From the Mac, wait for the Pulse run now through the Observatory
+            - name: From the workstation, wait for the Pulse run now through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_test_api }}/{{ verify_pulsar_name }}/pulses"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9826,7 +9954,7 @@
               delay: 5
               no_log: true
 
-            - name: From the Mac, open the report of the Pulse run now through the Observatory
+            - name: From the workstation, open the report of the Pulse run now through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/pulses/{{ verify_pulsars_run.json.pulses[0].id }}"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9836,7 +9964,7 @@
 
             # The views of Equinox (spec #195), read only: the Pulsars of every Proto with their recent Pulses (the
             # Inbox), the Pulses of every Proto by hour over 12 hours (the sky) and those of the test Proto over 90 days.
-            - name: From the Mac, read the Pulsars of every Proto, the Pulses by hour and those of the test Proto through the Observatory
+            - name: From the workstation, read the Pulsars of every Proto, the Pulses by hour and those of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/{{ item }}"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9899,7 +10027,7 @@
                   {{ verify_pulsars_days.pulses | default([]) | map(attribute='pulsar') | unique | list }}
                 quiet: true
 
-            - name: From the Mac, read Activity after the Pulsars
+            - name: From the workstation, read Activity after the Pulsars
               ansible.builtin.uri:
                 url: "{{ verify_pulsars_api }}/activity"
                 headers: "{{ verify_pulsars_headers }}"
@@ -9936,7 +10064,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after acting on the Pulsars
+            - name: From the workstation, log out of the Observatory after acting on the Pulsars
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -10998,13 +11126,13 @@
             chdir: "{{ verify_config_proto_dir }}"
             creates: "{{ verify_config_proto_dir }}/.git"
 
-        - name: From the Mac, log in to the Observatory to write the configuration of the test Proto
+        - name: From the workstation, log in to the Observatory to write the configuration of the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -11025,14 +11153,14 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, read the configuration of the test Proto through the Observatory
+            - name: From the workstation, read the configuration of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_config_api }}"
                 headers: "{{ verify_config_headers }}"
                 status_code: [200]
               register: verify_config_proto_read
 
-            - name: From the Mac, write the settings and the CLAUDE.md of the test Proto through the Observatory
+            - name: From the workstation, write the settings and the CLAUDE.md of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_config_api }}/{{ item.file }}"
                 method: POST
@@ -11053,14 +11181,14 @@
                 label: "{{ item.file }}"
 
             # Over the file as now written: refused for defaultMode, not as changed since read.
-            - name: From the Mac, read the configuration of the test Proto again after the writes
+            - name: From the workstation, read the configuration of the test Proto again after the writes
               ansible.builtin.uri:
                 url: "{{ verify_config_api }}"
                 headers: "{{ verify_config_headers }}"
                 status_code: [200]
               register: verify_config_proto_written
 
-            - name: From the Mac, try to set defaultMode in the settings of the test Proto through the Observatory
+            - name: From the workstation, try to set defaultMode in the settings of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_config_api }}/settings"
                 method: POST
@@ -11072,7 +11200,7 @@
                 status_code: [502]
               register: verify_config_proto_refused
 
-            - name: From the Mac, read the configuration of the test Proto and Activity after the writes
+            - name: From the workstation, read the configuration of the test Proto and Activity after the writes
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_config_headers }}"
@@ -11108,7 +11236,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after writing the configuration of the test Proto
+            - name: From the workstation, log out of the Observatory after writing the configuration of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -11170,13 +11298,13 @@
           become: true
           become_user: "{{ claude_user }}"
 
-        - name: From the Mac, log in to the Observatory to change the variables of the test Proto
+        - name: From the workstation, log in to the Observatory to change the variables of the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -11197,14 +11325,14 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, read the variables of the test Proto, without a .env yet
+            - name: From the workstation, read the variables of the test Proto, without a .env yet
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}"
                 headers: "{{ verify_env_headers }}"
                 status_code: [200]
               register: verify_env_empty
 
-            - name: From the Mac, write a variable into the test Proto through the Observatory
+            - name: From the workstation, write a variable into the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}/{{ verify_env_given }}"
                 method: POST
@@ -11218,7 +11346,7 @@
               no_log: true
 
             # Over the .env as it was before the write: refused, as when the session changed it meanwhile.
-            - name: From the Mac, try to generate a variable over the .env as it was first read
+            - name: From the workstation, try to generate a variable over the .env as it was first read
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
                 method: POST
@@ -11229,14 +11357,14 @@
                 status_code: [502]
               register: verify_env_stale
 
-            - name: From the Mac, read the variables of the test Proto after the write
+            - name: From the workstation, read the variables of the test Proto after the write
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}"
                 headers: "{{ verify_env_headers }}"
                 status_code: [200]
               register: verify_env_written
 
-            - name: From the Mac, generate a variable of the test Proto through the Observatory
+            - name: From the workstation, generate a variable of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}/{{ verify_env_generated }}/generate"
                 method: POST
@@ -11247,7 +11375,7 @@
                 status_code: [200]
               register: verify_env_generate
 
-            - name: From the Mac, reveal both variables of the test Proto through the Observatory
+            - name: From the workstation, reveal both variables of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}/{{ item }}/reveal"
                 method: POST
@@ -11257,14 +11385,14 @@
               register: verify_env_revealed
               no_log: true
 
-            - name: From the Mac, read the variables of the test Proto after the generation
+            - name: From the workstation, read the variables of the test Proto after the generation
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}"
                 headers: "{{ verify_env_headers }}"
                 status_code: [200]
               register: verify_env_generated_read
 
-            - name: From the Mac, remove the written variable of the test Proto through the Observatory
+            - name: From the workstation, remove the written variable of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_env_api }}/{{ verify_env_given }}/remove"
                 method: POST
@@ -11274,7 +11402,7 @@
                   expect: "{{ verify_env_generated_read.json.env.sha256 }}"
                 status_code: [200]
 
-            - name: From the Mac, read the variables of the test Proto and Activity after the removal
+            - name: From the workstation, read the variables of the test Proto and Activity after the removal
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_env_headers }}"
@@ -11320,7 +11448,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after changing the variables of the test Proto
+            - name: From the workstation, log out of the Observatory after changing the variables of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -11438,13 +11566,13 @@
           changed_when: true
           no_log: true
 
-        - name: From the Mac, log in to the Observatory to export the Blueprint of the test Proto
+        - name: From the workstation, log in to the Observatory to export the Blueprint of the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -11465,14 +11593,14 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, read the Blueprint of the test Proto, without one yet
+            - name: From the workstation, read the Blueprint of the test Proto, without one yet
               ansible.builtin.uri:
                 url: "{{ verify_blueprint_api }}"
                 headers: "{{ verify_blueprint_headers }}"
                 status_code: [200]
               register: verify_blueprint_none
 
-            - name: From the Mac, export the Blueprint of the test Proto through the Observatory
+            - name: From the workstation, export the Blueprint of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_blueprint_api }}/export"
                 method: POST
@@ -11483,7 +11611,7 @@
                 status_code: [200]
 
             # Over the Blueprint as it was before the export: refused, as when the session wrote it meanwhile.
-            - name: From the Mac, try to export the Blueprint of the test Proto again over the one first read
+            - name: From the workstation, try to export the Blueprint of the test Proto again over the one first read
               ansible.builtin.uri:
                 url: "{{ verify_blueprint_api }}/export"
                 method: POST
@@ -11494,7 +11622,7 @@
                 status_code: [502]
               register: verify_blueprint_stale
 
-            - name: From the Mac, read the Blueprint of the test Proto and Activity after the export
+            - name: From the workstation, read the Blueprint of the test Proto and Activity after the export
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_blueprint_headers }}"
@@ -11545,7 +11673,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after exporting the Blueprint of the test Proto
+            - name: From the workstation, log out of the Observatory after exporting the Blueprint of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -11610,13 +11738,13 @@
           changed_when: true
           no_log: true
 
-        - name: From the Mac, log in to the Observatory to declare variables in the Blueprint of the test Proto
+        - name: From the workstation, log in to the Observatory to declare variables in the Blueprint of the test Proto
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -11637,14 +11765,14 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, read the Blueprint of the test Proto before declaring a variable with a default
+            - name: From the workstation, read the Blueprint of the test Proto before declaring a variable with a default
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}"
                 headers: "{{ verify_declare_headers }}"
                 status_code: [200]
               register: verify_declare_first
 
-            - name: From the Mac, declare a variable with a default marked as no secret in the Blueprint of the test Proto
+            - name: From the workstation, declare a variable with a default marked as no secret in the Blueprint of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}/declare"
                 method: POST
@@ -11659,14 +11787,14 @@
                   description: The address of the test database
                 status_code: [200]
 
-            - name: From the Mac, read the Blueprint of the test Proto before declaring a generated variable
+            - name: From the workstation, read the Blueprint of the test Proto before declaring a generated variable
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}"
                 headers: "{{ verify_declare_headers }}"
                 status_code: [200]
               register: verify_declare_second
 
-            - name: From the Mac, declare a generated variable in the Blueprint of the test Proto
+            - name: From the workstation, declare a generated variable in the Blueprint of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}/declare"
                 method: POST
@@ -11679,7 +11807,7 @@
                 status_code: [200]
 
             # Over the Blueprint as it was before the last declaration: refused, as when the session wrote it meanwhile.
-            - name: From the Mac, try to declare a variable over the Blueprint of the test Proto first read
+            - name: From the workstation, try to declare a variable over the Blueprint of the test Proto first read
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}/declare"
                 method: POST
@@ -11691,14 +11819,14 @@
                 status_code: [502]
               register: verify_declare_stale
 
-            - name: From the Mac, read the Blueprint of the test Proto before updating it with the names of its .env
+            - name: From the workstation, read the Blueprint of the test Proto before updating it with the names of its .env
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}"
                 headers: "{{ verify_declare_headers }}"
                 status_code: [200]
               register: verify_declare_third
 
-            - name: From the Mac, update the Blueprint of the test Proto with the names of the .env it does not declare
+            - name: From the workstation, update the Blueprint of the test Proto with the names of the .env it does not declare
               ansible.builtin.uri:
                 url: "{{ verify_declare_api }}/declare"
                 method: POST
@@ -11709,7 +11837,7 @@
                   fromEnv: true
                 status_code: [200]
 
-            - name: From the Mac, read the Blueprint and the .env of the test Proto and Activity after the declarations
+            - name: From the workstation, read the Blueprint and the .env of the test Proto and Activity after the declarations
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_declare_headers }}"
@@ -11763,7 +11891,7 @@
                 quiet: true
 
           always:
-            - name: From the Mac, log out of the Observatory after declaring variables in the Blueprint of the test Proto
+            - name: From the workstation, log out of the Observatory after declaring variables in the Blueprint of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -11897,13 +12025,13 @@
           changed_when: false
           failed_when: false
 
-        - name: From the Mac, log in to the Observatory to draw on the test Proto of the Charts
+        - name: From the workstation, log in to the Observatory to draw on the test Proto of the Charts
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -11920,14 +12048,14 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, list the Charts of the test Proto, without one yet
+            - name: From the workstation, list the Charts of the test Proto, without one yet
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}"
                 headers: "{{ verify_chart_headers }}"
                 status_code: [200]
               register: verify_chart_empty
 
-            - name: From the Mac, create a Chart of the test Proto through the Observatory
+            - name: From the workstation, create a Chart of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}"
                 method: POST
@@ -11940,7 +12068,7 @@
               register: verify_chart_create
 
             # An ordinary save, as the editor does by itself: no entry of Activity, git keeps its trace.
-            - name: From the Mac, save the Chart of the test Proto through the Observatory
+            - name: From the workstation, save the Chart of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ verify_chart_name }}"
                 method: POST
@@ -12000,7 +12128,7 @@
           connection: local
           block:
             # Over the Chart as it was before the session changed it: refused, nothing written.
-            - name: From the Mac, try to save the Chart of the test Proto over the stale read
+            - name: From the workstation, try to save the Chart of the test Proto over the stale read
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ verify_chart_name }}"
                 method: POST
@@ -12012,21 +12140,21 @@
                 status_code: [502]
               register: verify_chart_stale
 
-            - name: From the Mac, list the Charts of the test Proto, two of them unreadable
+            - name: From the workstation, list the Charts of the test Proto, two of them unreadable
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}"
                 headers: "{{ verify_chart_headers }}"
                 status_code: [200]
               register: verify_chart_listed
 
-            - name: From the Mac, try to open an unreadable Chart of the test Proto
+            - name: From the workstation, try to open an unreadable Chart of the test Proto
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ verify_chart_broken }}"
                 headers: "{{ verify_chart_headers }}"
                 status_code: [502]
               register: verify_chart_open_unreadable
 
-            - name: From the Mac, try to write over the unreadable Charts of the test Proto, as read
+            - name: From the workstation, try to write over the unreadable Charts of the test Proto, as read
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ item.name }}"
                 method: POST
@@ -12045,7 +12173,7 @@
 
             # A file of Excalidraw whose image weighs a byte more than the ceiling: refused, nothing written. On the
             # body of the request, never as an argument; never shown.
-            - name: From the Mac, try to save a Chart of the test Proto above the ceiling of the Charts
+            - name: From the workstation, try to save a Chart of the test Proto above the ceiling of the Charts
               vars:
                 verify_chart_current: >-
                   {{ verify_chart_listed.json.charts.charts | selectattr('name', 'equalto', verify_chart_name) | first }}
@@ -12067,7 +12195,7 @@
               register: verify_chart_heavy_refused
               no_log: true
 
-            - name: From the Mac, rename the Chart of the test Proto through the Observatory
+            - name: From the workstation, rename the Chart of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ verify_chart_name }}/rename"
                 method: POST
@@ -12080,7 +12208,7 @@
                         | first).sha256 }}
                 status_code: [200]
 
-            - name: From the Mac, remove the renamed Chart of the test Proto through the Observatory
+            - name: From the workstation, remove the renamed Chart of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_chart_api }}/{{ verify_chart_renamed }}/remove"
                 method: POST
@@ -12092,7 +12220,7 @@
                         | first).sha256 }}
                 status_code: [200]
 
-            - name: From the Mac, list the Charts of the test Proto and read Activity after the removal
+            - name: From the workstation, list the Charts of the test Proto and read Activity after the removal
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_chart_headers }}"
@@ -12220,7 +12348,7 @@
             quiet: true
 
       always:
-        - name: From the Mac, log out of the Observatory after drawing on the test Proto of the Charts
+        - name: From the workstation, log out of the Observatory after drawing on the test Proto of the Charts
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -12330,13 +12458,13 @@
           register: verify_mcp_proto_created
           changed_when: true
 
-        - name: From the Mac, log in to the Observatory to add the test MCP server
+        - name: From the workstation, log in to the Observatory to add the test MCP server
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/login"
             method: POST
             body_format: json
             body:
-              password: "{{ nebula_observatory_password }}"
+              password: "{{ verify_observatory_password }}"
             status_code: [200]
           become: false
           delegate_to: localhost
@@ -12357,7 +12485,7 @@
           delegate_to: localhost
           connection: local
           block:
-            - name: From the Mac, read the MCP servers of the test Proto through the Observatory
+            - name: From the workstation, read the MCP servers of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_mcp_api }}"
                 headers: "{{ verify_mcp_headers }}"
@@ -12365,7 +12493,7 @@
               register: verify_mcp_read
 
             # A server that starts nothing: the session that loads it only fails to reach it.
-            - name: From the Mac, add the test MCP server with its fake token through the Observatory
+            - name: From the workstation, add the test MCP server with its fake token through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_mcp_api }}"
                 method: POST
@@ -12385,7 +12513,7 @@
               register: verify_mcp_added
               no_log: true
 
-            - name: From the Mac, read the MCP servers and the Protos through the Observatory once the server is added
+            - name: From the workstation, read the MCP servers and the Protos through the Observatory once the server is added
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_mcp_headers }}"
@@ -12395,7 +12523,7 @@
               register: verify_mcp_after
               no_log: true
 
-            - name: From the Mac, restart the Claude session of the test Proto through the Observatory
+            - name: From the workstation, restart the Claude session of the test Proto through the Observatory
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/sessions/{{ verify_mcp_proto }}/restart"
                 method: POST
@@ -12403,7 +12531,7 @@
                 status_code: [200]
               no_log: true
 
-            - name: From the Mac, read the Protos and Activity once the session is restarted
+            - name: From the workstation, read the Protos and Activity once the session is restarted
               ansible.builtin.uri:
                 url: "{{ item }}"
                 headers: "{{ verify_mcp_headers }}"
@@ -12443,7 +12571,7 @@
               no_log: true
 
           always:
-            - name: From the Mac, log out of the Observatory after adding the test MCP server
+            - name: From the workstation, log out of the Observatory after adding the test MCP server
               ansible.builtin.uri:
                 url: "{{ verify_observatory_url }}/api/logout"
                 method: POST
@@ -12803,7 +12931,7 @@
     # A test Guest, invited through the Observatory on a test Proto exposed by hand, which requires
     # MFA, until a time a few minutes ahead: Access lets it in on its Preview, and enrolls it for MFA;
     # then, at its end, the sync its timer runs cuts it alone: out of the policies, its sessions
-    # revoked, out of the Zero Trust organization. The Guest never logs in: the phone wizard of the
+    # revoked, out of the Zero Trust organization. The Guest never logs in: the phone recipe of the
     # Guests (scripts/wizard-phone-guests.sh) checks a real session. Removed whatever happens.
     - name: Read whether a Proto has the name of the test Proto of the Guests
       ansible.builtin.stat:
@@ -12817,13 +12945,13 @@
         fail_msg: "{{ verify_guests_dir }} exists: rename or remove that Proto before running the verification"
         quiet: true
 
-    - name: From the Mac, log in to the Observatory to invite a test Guest
+    - name: From the workstation, log in to the Observatory to invite a test Guest
       ansible.builtin.uri:
         url: "{{ verify_observatory_url }}/api/login"
         method: POST
         body_format: json
         body:
-          password: "{{ nebula_observatory_password }}"
+          password: "{{ verify_observatory_password }}"
         status_code: [200]
       become: false
       delegate_to: localhost
@@ -12843,7 +12971,7 @@
           Cookie: "{{ verify_guests_login.set_cookie | regex_search('__Host-observatory_session=[^;]+') }}"
           X-CSRF-Token: "{{ verify_guests_login.json.csrfToken }}"
       block:
-        - name: From the Mac, read the Guests through the Observatory
+        - name: From the workstation, read the Guests through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/guests"
             headers: "{{ verify_guests_headers }}"
@@ -12903,7 +13031,7 @@
           changed_when: true
 
         # Only the actions done after it count: the test Guest of an earlier run is in Activity too.
-        - name: From the Mac, read Activity before inviting the test Guest
+        - name: From the workstation, read Activity before inviting the test Guest
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_guests_headers }}"
@@ -12922,7 +13050,7 @@
           register: verify_guests_until
           changed_when: false
 
-        - name: From the Mac, invite the test Guest on the test Proto until then, through the Observatory
+        - name: From the workstation, invite the test Guest on the test Proto until then, through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/guests"
             method: POST
@@ -12942,7 +13070,7 @@
           register: verify_guests_invite
           no_log: true
 
-        - name: From the Mac, require MFA of the Guests of the test Proto, through the Observatory
+        - name: From the workstation, require MFA of the Guests of the test Proto, through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/protos/{{ verify_guests_proto }}/sharing"
             method: POST
@@ -12959,10 +13087,10 @@
           no_log: true
 
         # The sync writes the enrollment policy last: once the test Guest is in it, its application is there.
-        - name: From the Mac, wait for the test Guest in the policies of Access
+        - name: From the workstation, wait for the test Guest in the policies of Access
           ansible.builtin.uri:
             url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/policies?per_page={{ cloudflare_access_page_size }}"
-            headers: "{{ cloudflare_headers }}"
+            headers: "{{ verify_access_headers }}"
           become: false
           delegate_to: localhost
           connection: local
@@ -12977,10 +13105,10 @@
           retries: 12
           delay: 5
 
-        - name: From the Mac, read the applications of Access while the test Guest is in
+        - name: From the workstation, read the applications of Access while the test Guest is in
           ansible.builtin.uri:
             url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/apps?per_page={{ cloudflare_access_page_size }}"
-            headers: "{{ cloudflare_headers }}"
+            headers: "{{ verify_access_headers }}"
           become: false
           delegate_to: localhost
           connection: local
@@ -13017,7 +13145,7 @@
 
         # Nothing starts the sync anymore: only its timer cuts the test Guest, within its period. Its
         # run writes the end in Activity last, once the policies changed and the revocations are done.
-        - name: From the Mac, wait for the sync to note the end of the test Guest in Activity
+        - name: From the workstation, wait for the sync to note the end of the test Guest in Activity
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/activity"
             headers: "{{ verify_guests_headers }}"
@@ -13037,10 +13165,10 @@
           delay: 15
           no_log: true
 
-        - name: From the Mac, read the applications of Access after the end of the test Guest
+        - name: From the workstation, read the applications of Access after the end of the test Guest
           ansible.builtin.uri:
             url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/apps?per_page={{ cloudflare_access_page_size }}"
-            headers: "{{ cloudflare_headers }}"
+            headers: "{{ verify_access_headers }}"
           become: false
           delegate_to: localhost
           connection: local
@@ -13048,10 +13176,10 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_guests_apps_after
 
-        - name: From the Mac, read the policies of Access after the end of the test Guest
+        - name: From the workstation, read the policies of Access after the end of the test Guest
           ansible.builtin.uri:
             url: "{{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/policies?per_page={{ cloudflare_access_page_size }}"
-            headers: "{{ cloudflare_headers }}"
+            headers: "{{ verify_access_headers }}"
           become: false
           delegate_to: localhost
           connection: local
@@ -13059,15 +13187,13 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           register: verify_guests_policies_after
 
-        # Listing the users of Zero Trust takes the Access token of the server (ADR 0020): the
-        # administrator token cannot. Read from the Mac, where the Vault holds it too.
-        - name: From the Mac, look for the test Guest among the users of the Zero Trust organization
+        # Listing the users of Zero Trust takes the Access token of the server (ADR 0020).
+        - name: From the workstation, look for the test Guest among the users of the Zero Trust organization
           ansible.builtin.uri:
             url: >-
               {{ cloudflare_api }}/accounts/{{ nebula_cloudflare_account_id }}/access/users?email={{
               verify_guests_email | urlencode }}&per_page={{ cloudflare_access_page_size }}
-            headers:
-              Authorization: "Bearer {{ nebula_cloudflare_access_token }}"
+            headers: "{{ verify_access_headers }}"
           become: false
           delegate_to: localhost
           connection: local
@@ -13084,7 +13210,7 @@
           become_user: root
           register: verify_guests_status
 
-        - name: From the Mac, read the Guests and Activity after the end of the test Guest
+        - name: From the workstation, read the Guests and Activity after the end of the test Guest
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/{{ item }}"
             headers: "{{ verify_guests_headers }}"
@@ -13142,7 +13268,7 @@
             quiet: true
 
       always:
-        - name: From the Mac, remove the test Guest through the Observatory
+        - name: From the workstation, remove the test Guest through the Observatory
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/guests/{{ verify_guests_email | urlencode }}/remove"
             method: POST
@@ -13177,7 +13303,7 @@
             argv: [systemctl, --user, start, "{{ observatory_guests_sync_service }}"]
           changed_when: true
 
-        - name: From the Mac, log out of the Observatory after the test Guest
+        - name: From the workstation, log out of the Observatory after the test Guest
           ansible.builtin.uri:
             url: "{{ verify_observatory_url }}/api/logout"
             method: POST
@@ -13459,31 +13585,22 @@
           become_user: "{{ claude_user }}"
           changed_when: true
 
-    # --- Secrets in the repositories ------------------------------------------
+    # --- Secrets in nebula-forge --------------------------------------------
 
-    # The secrets of the server live in the Vault only, encrypted: never in clear in nebula-forge
-    # nor in the configuration repository, now or in their history. ":/" searches the whole
-    # repository.
-    - name: From the Mac, look for the secrets of the server in the repositories
+    # The secrets of the server live in its configuration, readable by root alone, and in the Recovery Kit of the owner
+    # (ADR 0038): never in clear in nebula-forge, now or in its history. ":/" searches the whole repository. A key
+    # (several lines) is left out: git searches a line at a time.
+    - name: From the workstation, look for the secrets of the server in nebula-forge
       ansible.builtin.shell: |  # noqa: command-instead-of-module (git grep and git log -S)
         git -C "$REPOSITORY" rev-parse --show-toplevel > /dev/null || exit 2
         git -C "$REPOSITORY" grep --quiet --fixed-strings -e "$SECRET" -- ':/' && exit 0
         commits=$(git -C "$REPOSITORY" log --all --format=%h -S "$SECRET") || exit 2
         test -n "$commits"
       environment:
-        REPOSITORY: "{{ item.1 }}"
-        SECRET: "{{ item.0.value }}"
-      loop: "{{ verify_server_secrets | product([playbook_dir ~ '/..', inventory_dir]) | list }}"
-      vars:
-        verify_server_secrets:
-          - name: the ntfy topic (scripts/wizard-monitoring.sh)
-            value: "{{ nebula_ntfy_topic }}"
-          - name: the password of the restic repository (docs/backup-and-restore.md)
-            value: "{{ nebula_backup_password }}"
-          - name: the access key ID of the bucket of the backups (scripts/wizard-backup.sh)
-            value: "{{ nebula_backup_access_key_id }}"
-          - name: the secret key of the bucket of the backups (scripts/wizard-backup.sh)
-            value: "{{ nebula_backup_secret_access_key }}"
+        REPOSITORY: "{{ playbook_dir }}/.."
+        SECRET: "{{ lookup('ansible.builtin.vars', item, default='') }}"
+      loop: "{{ verify_secret_settings }}"
+      when: lookup('ansible.builtin.vars', item, default='') | length > 0
       delegate_to: localhost
       connection: local
       register: verify_secrets_in_repositories
@@ -13491,13 +13608,13 @@
       failed_when: verify_secrets_in_repositories.rc not in [0, 1]
       no_log: true
 
-    - name: Assert that the secrets of the server are in no repository
+    - name: Assert that the secrets of the server are not in nebula-forge
       ansible.builtin.assert:
-        that: verify_secrets_in_repositories.results | map(attribute='rc') | unique == [1]
+        that: verify_secrets_in_repositories.results | selectattr('rc', 'defined') | map(attribute='rc') | select('equalto', 0) | list == []
         fail_msg: >-
-          In clear in a repository:
-          {% for found in verify_secrets_in_repositories.results | selectattr('rc', '==', 0) %}
-          {{ found.item.0.name }} in {{ found.item.1 }};
+          In clear in nebula-forge:
+          {% for found in verify_secrets_in_repositories.results | selectattr('rc', 'defined') | selectattr('rc', '==', 0) %}
+          {{ found.item }};
           {% endfor %}
-          keep it in the Vault only, then replace it.
+          remove it from the repository and its history, then give the server a new one (sudo nebula configure).
         quiet: true

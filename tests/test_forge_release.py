@@ -645,8 +645,8 @@ class BuildRelease(unittest.TestCase):
 
     def test_the_repository_itself_leaves_the_files_of_the_maintainer_out(self):
         # A folder marked export-ignore is left out whole by git archive (see above), its files read unspecified.
-        paths = ["playbooks/verify.yml", "tests", "docs", "prototypes", ".github", "scripts/wizard-phone-pulsars.sh",
-                 "scripts/find-secret-files.py", "scripts/build-release.py"]
+        paths = ["playbooks/verify.yml", "playbooks/inventory/verify.yml", "ansible.cfg", "tests", "docs", "prototypes",
+                 ".github", "scripts/wizard-phone-pulsars.sh", "scripts/find-secret-files.py", "scripts/build-release.py"]
         result = subprocess.run(["git", "-C", str(ROOT), "check-attr", "export-ignore", "--", *paths],
                                 capture_output=True, text=True, check=True)
         for line in result.stdout.splitlines():
