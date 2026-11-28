@@ -1623,6 +1623,8 @@ const fr: Messages = {
   accountPage: {
     owner: "Propriétaire",
     noEmail: "Inconnu",
+    version: "Version de Nebula",
+    noVersion: "Inconnue",
     ownerHint: "L'email donné à l'installation. Lui et le mot de passe de l'Observatory se changent par l'assistant, depuis votre Mac.",
     device: "Ce Device",
     deviceHint: "La langue et le thème sont gardés sur ce Device seulement : chaque Device a les siens.",

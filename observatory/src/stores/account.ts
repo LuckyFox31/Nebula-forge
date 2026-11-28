@@ -8,13 +8,17 @@ import { api } from "@/lib/api";
 export const useAccountStore = defineStore("account", () => {
   // null until read, or where the Observatory does not know it.
   const email = ref<string | null>(null);
+  // The installed version of Nebula, for the page Account; null until read, or where unknown.
+  const version = ref<string | null>(null);
   const loaded = ref(false);
 
   /** Reads the account once; a failure leaves the email unknown, the pages showing it without. */
   async function load() {
     if (loaded.value) return;
     try {
-      email.value = (await api<Account>("/account")).email;
+      const account = await api<Account>("/account");
+      email.value = account.email;
+      version.value = account.version;
       loaded.value = true;
     } catch {
       // Unknown: the account block shows "Owner" until it is read on the next frame.
@@ -24,5 +28,5 @@ export const useAccountStore = defineStore("account", () => {
   /** The initial of the owner, as the avatar of the account shows it; N, of Nebula, without an email. */
   const initial = computed(() => (email.value?.trim()[0] ?? "N").toUpperCase());
 
-  return { email, loaded, initial, load };
+  return { email, version, loaded, initial, load };
 });

@@ -10,7 +10,7 @@ import { openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
 import { openStore } from "../server/store.ts";
 import { pastActivity } from "./activity.ts";
-import { DEMO_OWNER, seed, seedGuests } from "./data.ts";
+import { DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "./data.ts";
 import { CONNECT_PAGE, INSTALLED_PATH, RETURN_PATH } from "../shared/github.ts";
 import { DEMO_GITHUB, DEMO_INSTALL, installConnection } from "./github.ts";
 import { createDemoMetrics } from "./metrics.ts";
@@ -122,6 +122,7 @@ const app = createApp({
   disk: async () => metrics.disk(),
   // GitHub is faked by this server (DEMO_GITHUB): no real page of GitHub opens.
   githubUrl: "",
+  version: () => DEMO_VERSION,
 });
 
 // The cookie of the session is __Host- and Secure, which some browsers refuse over http://localhost:

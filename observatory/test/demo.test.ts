@@ -9,7 +9,7 @@ import { openStore, type Store } from "../server/store.ts";
 import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
-import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
+import { DEMO_OWNER, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
 import { pastActivity } from "../demo/activity.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
@@ -67,6 +67,7 @@ beforeEach(async () => {
     metrics: noMetrics,
     guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
     githubUrl: "",
+    version: () => DEMO_VERSION,
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -102,8 +103,8 @@ async function json<T>(path: string): Promise<T> {
 }
 
 describe("demo nebula CLI", () => {
-  it("gives the email of the owner to the page Account", async () => {
-    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER });
+  it("gives the email of the owner and the version of Nebula to the page Account", async () => {
+    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER, version: DEMO_VERSION });
   });
 
   it("gives Protos in every state, and the Nursery", async () => {
