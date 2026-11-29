@@ -177,6 +177,9 @@ if "python3-venv" in sys.argv:
     open(os.environ["FAKE_DIR"] + "/python3-venv", "w").close()
 if "ufw" in sys.argv and os.environ.get("FAKE_BIN"):
     shutil.copy(os.environ["FAKE_DIR"] + "/ufw", os.environ["FAKE_BIN"] + "/ufw")
+if "wireguard-tools" in sys.argv and os.environ.get("FAKE_BIN") and os.path.exists(os.environ["FAKE_DIR"] + "/wg"):
+    # wg, set aside by a test (FAKE_DIR/wg), comes with its package.
+    shutil.copy(os.environ["FAKE_DIR"] + "/wg", os.environ["FAKE_BIN"] + "/wg")
 """
 
 # The processes above the Forge (ps -eo pid=,ppid=,comm=): its parent is the Forge, under sudo, bash and the two
@@ -429,12 +432,21 @@ log("qrencode")
 print("QR-CODE " + base64.b64encode(sys.stdin.buffer.read()).decode())
 """
 
-# wg of the server, after the role wireguard: its peers are the public keys of the Devices of the configuration, plus
+# wg: genkey and pubkey make the keys, as the real one (the private key on its standard input, never an argument). On the
+# server, after the role wireguard: its peers are the public keys of the Devices of the configuration, plus
 # FAKE_WG_STALE (peers left by a reload that did not remove them), less those removed by wg set ... remove (noted in
 # FAKE_DIR/wg-removed). FAKE_WG_DOWN: the interface does not exist.
-FAKE_WG = LOGGER + """
+FAKE_WG = LOGGER + "sys.path.insert(0, " + repr(os.path.dirname(os.path.abspath(__file__))) + ")\n" + """
 import pathlib
 log("wg")
+if sys.argv[1:] in (["genkey"], ["pubkey"]):
+    # The keys the real wg would give (tests/x25519.py). FAKE_WG_KEYS_FAIL: wg cannot make one.
+    import x25519
+    if os.environ.get("FAKE_WG_KEYS_FAIL"):
+        print("wg: cannot read the random source", file=sys.stderr)
+        sys.exit(1)
+    print(x25519.private_key() if sys.argv[1] == "genkey" else x25519.public_key(sys.stdin.read()))
+    sys.exit(0)
 removed_file = pathlib.Path(os.environ["FAKE_DIR"]) / "wg-removed"
 removed = set(removed_file.read_text().split()) if removed_file.exists() else set()
 arguments = sys.argv[1:]

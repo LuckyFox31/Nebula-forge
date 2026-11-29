@@ -3,7 +3,8 @@
 A Device is a phone, a tablet or a computer of the owner, which reaches the server through WireGuard alone. For each,
 the owner chooses how it gets its access:
 
-    phone      the Forge makes the pair of keys in its memory (wgkeys.py) and shows the configuration once, as a QR code
+    phone      the Forge has wg make the pair of keys (wgkeys.py), keeps it in its memory, and shows the configuration
+               once, as a QR code
                to scan in the WireGuard app
     computer   the same, as a whole configuration file to import in the WireGuard app
     key        the owner pastes the public key of a tunnel made in the WireGuard app: the private key never passes

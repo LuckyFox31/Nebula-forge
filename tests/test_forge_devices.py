@@ -22,6 +22,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+import x25519  # noqa: E402
 from forge_support import FORGE, ROOT, SETTINGS, ForgeTest  # noqa: E402
 
 from nebula_forge import interact, wgkeys  # noqa: E402
@@ -30,8 +31,8 @@ NOT_YET = "the rest of the installation is not part of this release of the Forge
 CLEAR = interact.CLEAR_SCREEN
 PRIVATE_LINE = re.compile(r"^PrivateKey = ([A-Za-z0-9+/]{43}=)$", re.MULTILINE)
 # A public key made by the WireGuard app of a Device.
-APP_PRIVATE = wgkeys.private_key()
-APP_PUBLIC = wgkeys.public_key(APP_PRIVATE)
+APP_PRIVATE = x25519.private_key()
+APP_PUBLIC = x25519.public_key(APP_PRIVATE)
 TIMEOUT = 60
 
 
@@ -70,7 +71,7 @@ class DevicesTest(ForgeTest):
         return self.settings().get("nebula_devices", [])
 
     def server_public(self):
-        return wgkeys.public_key(self.settings()["nebula_wireguard_server_private_key"])
+        return x25519.public_key(self.settings()["nebula_wireguard_server_private_key"])
 
     def assertNowhereKept(self, private):
         """The private key of a Device: in no file of the server, no argument nor environment of a program, no
@@ -103,7 +104,7 @@ class Install(DevicesTest):
         [device] = self.devices()
         # Nothing to complete by hand: the tunnel is whole.
         self.assertEqual(device, {"name": "phone", "wireguard_ip": "10.8.0.2",
-                                  "wireguard_public_key": wgkeys.public_key(private)})
+                                  "wireguard_public_key": x25519.public_key(private)})
         self.assertEqual(values, {
             "PrivateKey": private, "Address": "10.8.0.2/32", "PublicKey": self.server_public(),
             "Endpoint": "203.0.113.10:443", "AllowedIPs": "10.8.0.0/24", "PersistentKeepalive": "25",
@@ -117,9 +118,26 @@ class Install(DevicesTest):
         [qrencode] = self.calls("qrencode")
         self.assertEqual(qrencode["argv"], ["-t", "ansiutf8", "-m", "2"])
         self.assertNowhereKept(private)
+        # The keys are those of wg itself, a private key on its standard input alone.
+        keys = [call["argv"] for call in self.calls("wg") if call["argv"][0] in ("genkey", "pubkey")]
+        self.assertEqual(keys, [["genkey"], ["pubkey"], ["genkey"], ["pubkey"]])
         self.assertNotIn(private, json.dumps(self.state()))
         self.assertAppliedWireGuard(result)
         self.assertIn("WireGuard runs on the server, at 10.8.0.1, for phone.", result.stdout)
+
+    def test_installs_wireguard_tools_when_wg_is_missing(self):
+        shutil.move(self.bin_dir / "wg", self.fake_dir / "wg")
+        result = self.install("\nphone\n1\n\ny\nn\n")
+        self.assertEqual(result.returncode, 1, result.output)
+        self.assertIn(NOT_YET, result.stderr)
+        self.assertIn("wireguard-tools", [call["argv"][-1] for call in self.calls("apt-get")])
+        self.assertTrue(wgkeys.is_key(self.devices()[0]["wireguard_public_key"]))
+
+    def test_a_key_wg_cannot_make_stops_the_step_without_a_device(self):
+        result = self.install("\nphone\n1\n\ny\nn\n", FAKE_WG_KEYS_FAIL="1")
+        self.assertEqual(result.returncode, 1, result.output)
+        self.assertIn("wg genkey failed: wg: cannot read the random source", result.stderr)
+        self.assertFalse(self.config_path.exists() and self.devices())
 
     def test_a_computer_gets_a_whole_configuration_file_shown_once(self):
         result = self.install("\nlaptop\n2\n\ny\nn\n")
@@ -132,7 +150,7 @@ class Install(DevicesTest):
             "Endpoint = 203.0.113.10:443\nAllowedIPs = 10.8.0.0/24\nPersistentKeepalive = 25\n"))
         self.assertNotIn(private, result.stdout[result.stdout.index(CLEAR):])
         self.assertEqual(self.calls("qrencode"), [])
-        self.assertEqual(self.devices()[0]["wireguard_public_key"], wgkeys.public_key(private))
+        self.assertEqual(self.devices()[0]["wireguard_public_key"], x25519.public_key(private))
         self.assertNowhereKept(private)
 
     def test_a_public_key_pasted_gives_a_configuration_without_private_key(self):
@@ -151,7 +169,7 @@ class Install(DevicesTest):
         first = self.install("\n")  # the public IP, then the input ends at the first name: the key of the server is made
         answers = [
             "Phone", "phone", "3", "not-a-key", APP_PUBLIC, "",  # a name, then a key, refused before the right ones
-            "y", "phone", "laptop", "3", APP_PUBLIC, self.server_public(), wgkeys.public_key(wgkeys.private_key()), "",
+            "y", "phone", "laptop", "3", APP_PUBLIC, self.server_public(), x25519.public_key(x25519.private_key()), "",
             "n",
         ]
         result = self.install("\n".join(answers) + "\n")
@@ -182,7 +200,7 @@ class Install(DevicesTest):
         first, second = (fields(configuration)["PrivateKey"] for configuration in scanned(result.stdout))
         self.assertNotEqual(first, second)
         self.assertIn("A new pair of keys is made for phone", result.stdout)
-        self.assertEqual(self.devices()[0]["wireguard_public_key"], wgkeys.public_key(second))
+        self.assertEqual(self.devices()[0]["wireguard_public_key"], x25519.public_key(second))
         # The second QR code comes after the screen was erased, and the screen is erased after it too.
         self.assertEqual(result.stdout.count(CLEAR), 2)
         for private in (first, second):
@@ -201,7 +219,7 @@ class Install(DevicesTest):
         self.assertNotIn("Public IP address", again.stdout)  # what was kept is not asked again
         [kept] = scanned(again.stdout)
         self.assertNotEqual(fields(lost)["PrivateKey"], fields(kept)["PrivateKey"])
-        self.assertEqual(self.devices()[0]["wireguard_public_key"], wgkeys.public_key(fields(kept)["PrivateKey"]))
+        self.assertEqual(self.devices()[0]["wireguard_public_key"], x25519.public_key(fields(kept)["PrivateKey"]))
         self.assertNowhereKept(fields(lost)["PrivateKey"])
         self.assertNowhereKept(fields(kept)["PrivateKey"])
         self.assertEqual(self.state()["devices"]["answers"], {"all_added": True})
@@ -269,7 +287,7 @@ class Configure(DevicesTest):
         self.assertEqual(result.returncode, 0, result.output)
         [private] = PRIVATE_LINE.findall(result.stdout)
         self.assertEqual(self.devices()[1], {"name": "laptop", "wireguard_ip": "10.8.0.3",
-                                             "wireguard_public_key": wgkeys.public_key(private)})
+                                             "wireguard_public_key": x25519.public_key(private)})
         self.assertNotIn(private, result.stdout[result.stdout.index(CLEAR):])
         self.assertIn("Endpoint = 203.0.113.10:443", result.stdout)
         self.assertAppliedWireGuard(result)
@@ -393,26 +411,10 @@ class Session(DevicesTest):
 
 
 class Keys(unittest.TestCase):
-    def test_follows_rfc_7748(self):
-        alice = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
-        self.assertEqual(wgkeys.x25519(alice).hex(),
-                         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
-        scalar = bytes.fromhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
-        point = bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
-        self.assertEqual(wgkeys.x25519(scalar, point).hex(),
-                         "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
-
-    @unittest.skipUnless(shutil.which("wg"), "wg is not installed here")
-    def test_gives_the_public_key_wg_gives(self):
-        for _ in range(5):
-            private = wgkeys.private_key()
-            expected = subprocess.run(["wg", "pubkey"], input=private, capture_output=True, text=True, check=True)
-            self.assertEqual(wgkeys.public_key(private), expected.stdout.strip())
-
     def test_refuses_what_is_not_a_key(self):
         for wrong in ("", "abc", "A" * 44, base64.b64encode(b"x" * 31).decode(), base64.b64encode(b"x" * 33).decode()):
             self.assertFalse(wgkeys.is_key(wrong), wrong)
-        self.assertTrue(wgkeys.is_key(wgkeys.private_key()))
+        self.assertTrue(wgkeys.is_key(x25519.private_key()))
 
 
 class Role(unittest.TestCase):
