@@ -17,6 +17,7 @@ import fcntl
 import io
 import json
 import os
+import pathlib
 import signal
 import stat
 import sys
@@ -36,6 +37,8 @@ class ForgeUpdateTest(ForgeTest):
     def setUp(self):
         super().setUp()
         self.make_checked_server()
+        # The application in the command itself: its session is proven apart (UpdateInItsSession).
+        self.env["NEBULA_FORGE_FOREGROUND"] = "1"
 
     def update(self, archive=None, **env):
         return self.forge("update", "--from", str(archive or self.make_archive()), **env)
@@ -365,6 +368,71 @@ def run(ctx):
 
 def migration(name, when):
     return {f"forge/nebula_forge/migrations/{name}.py": MIGRATION.format(name=name, when=when)}
+
+
+class UpdateInItsSession(ForgeUpdateTest):
+    """The application runs in a service of root, in a terminal of its own (session.py, as nebula install): the SSH
+    session of the owner cut by a role (WireGuard, sshd) never cuts Ansible, and sudo nebula update comes back to it."""
+
+    def setUp(self):
+        super().setUp()
+        del self.env["NEBULA_FORGE_FOREGROUND"]
+        self.env["NEBULA_FORGE_RUN_DIR"] = str(self.root / "run")
+        self.addCleanup(self.stop_service)
+
+    def stop_service(self):
+        pid = self.root / "run/update.pid"
+        if pid.exists():
+            try:
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def test_applies_in_a_service_of_root_whose_terminal_is_the_command(self):
+        self.write_config()
+        result = self.update(FAKE_PLAYBOOK_CHANGED="2")
+        output = (result.stdout + result.stderr).replace("\r\n", "\n")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("The base of the server is applied: 2 changed.", output)
+        self.assertIn(f"Checkup: {len(doctor.CHECKS)} passed", output)
+        [started] = self.calls("systemd-run")
+        self.assertIn("--unit=nebula-forge-update", started["argv"])
+        self.assertEqual(started["argv"][-2:], ["session", "update"])
+        command = started["argv"][started["argv"].index("--") + 1:]
+        self.assertEqual(command[1], "-I")
+        self.assertEqual(pathlib.Path(command[2]).resolve(), (self.release() / "forge/bin/nebula-forge").resolve())
+        self.assertEqual(self.state()["update"]["status"], "done")
+
+    def test_goes_on_when_the_command_is_cut_and_the_same_command_comes_back_to_it(self):
+        import subprocess
+        import time
+
+        self.write_config()
+        go_on = self.root / "go-on"
+        archive = self.make_archive()
+        environment = {**self.env, "FAKE_PLAYBOOK_WAIT_FOR": str(go_on)}
+        owner = subprocess.Popen([sys.executable, "-I", str(forge_support.FORGE), "update", "--from", str(archive)],
+                                 cwd=self.root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 60
+        log = self.fake_dir / "service.log"
+        while not any(call["argv"][:3] == ["-m", "ansible", "playbook"] for call in self.calls("playbook")) \
+                and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.calls("playbook"), "the roles never started")
+        owner.kill()  # the SSH session of the owner, cut by a role
+        owner.wait(timeout=10)
+        owner.stdin.close()
+        owner.stdout.close()
+        self.assertTrue((self.root / "run/update.sock").exists(), log.read_text() if log.exists() else "")
+        go_on.touch()
+        result = self.forge("update", input="")
+        output = (result.stdout + result.stderr).replace("\r\n", "\n")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("nebula: coming back to the update in progress.", output)
+        self.assertIn("The base of the server is applied", output)
+        self.assertEqual(len(self.calls("playbook")), 1, "the roles were applied once, never cut")
+        self.assertEqual(self.state()["update"]["status"], "done")
 
 
 class NewVersionTest(ForgeUpdateTest):

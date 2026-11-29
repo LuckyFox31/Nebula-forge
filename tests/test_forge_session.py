@@ -76,7 +76,7 @@ class SessionTest(ForgeTest):
         facts = [option.partition("=")[2] for option in options if option.startswith("--setenv=NEBULA_FORGE_SESSION_FACTS=")]
         self.assertEqual(json.loads(facts[0].partition("=")[2]),
                          {"ssh": True, "user": "ubuntu", "method": "publickey", "from": "198.51.100.7"})
-        self.assertEqual(service["argv"][service["argv"].index("--") + 1:][-2:], [str(FORGE), "session"])
+        self.assertEqual(service["argv"][service["argv"].index("--") + 1:][-3:], [str(FORGE), "session", "install"])
         self.wait_for_end_of_service()
         self.assertFalse((self.run_dir() / "install.sock").exists())
 

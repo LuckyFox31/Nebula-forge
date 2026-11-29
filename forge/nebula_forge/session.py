@@ -21,8 +21,13 @@ Frames on the socket: one byte of kind, four of length (big-endian), the payload
 Facts of the SSH session of the owner (preflight.ssh_session_facts) are read by his command and given to the service
 in its environment: the service, under systemd, is in no SSH session.
 
-For the tests alone, NEBULA_FORGE_FOREGROUND=1 runs the assistant in the command itself, on its standard input and
-output (sudo resets the environment: the owner never sets it).
+The application of a new version (update-apply, by sudo nebula update and --from) runs the same way, in a session of
+its own (unit nebula-forge-update, /run/nebula-forge/update.sock): a role that restarts WireGuard or sshd may cut the
+SSH session of the owner, never Ansible in the middle of the roles, whose handlers would be lost. sudo nebula update run
+again comes back to it while it runs, or shows how it ended.
+
+For the tests alone, NEBULA_FORGE_FOREGROUND=1 runs the assistant, or the application, in the command itself, on its
+standard input and output (ignored as root: paths.test_variable).
 """
 
 import fcntl
@@ -42,7 +47,13 @@ import tty
 from . import files, install, interact, paths, preflight, system
 from .errors import ForgeError
 
-UNIT = "nebula-forge-install"
+INSTALL, UPDATE = "install", "update"
+# The jobs that run in a session: the unit of each, and what the owner runs again to come back to it.
+JOBS = {
+    INSTALL: {"unit": "nebula-forge-install", "what": "the installation", "again": "sudo nebula install"},
+    UPDATE: {"unit": "nebula-forge-update", "what": "the update", "again": "sudo nebula update"},
+}
+UNIT = JOBS[INSTALL]["unit"]
 SOCKET_NAME = "install.sock"
 PID_NAME = "install.pid"
 REPLAY_LIMIT = 256 * 1024
@@ -56,8 +67,12 @@ STATUS = struct.Struct(">i")
 CLEAR = interact.CLEAR_SCREEN.encode()
 
 
-def socket_path():
-    return paths.run_dir() / SOCKET_NAME
+def socket_path(job=INSTALL):
+    return paths.run_dir() / f"{job}.sock"
+
+
+def pid_path(job=INSTALL):
+    return paths.run_dir() / f"{job}.pid"
 
 
 def send(connection, kind, payload=b""):
@@ -83,38 +98,39 @@ class Frames:
 
 # The command of the owner.
 
-def connect():
+def connect(job=INSTALL):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        connection.connect(str(socket_path()))
+        connection.connect(str(socket_path(job)))
     except OSError:
         connection.close()
         return None
     return connection
 
 
-def start():
-    """Starts the session of the installation as a service of root, with the facts of the SSH session of the owner."""
-    facts = preflight.ssh_session_facts()
+def start(job=INSTALL):
+    """Starts the session of a job as a service of root; that of the installation with the facts of the SSH session
+    of the owner. The service runs the Forge of this release: for an update, the release just unpacked."""
+    unit, what = JOBS[job]["unit"], JOBS[job]["what"]
+    options = []
+    if job == INSTALL:
+        options = [f"--setenv={preflight.FACTS_VARIABLE}={json.dumps(preflight.ssh_session_facts())}"]
     command = [
-        "systemd-run", f"--unit={UNIT}", "--quiet", "--collect", "--service-type=exec",
-        "--description=Installation of Nebula (sudo nebula install)",
-        f"--setenv={preflight.FACTS_VARIABLE}={json.dumps(facts)}",
+        "systemd-run", f"--unit={unit}", "--quiet", "--collect", "--service-type=exec",
+        f"--description={what.capitalize()} of Nebula ({JOBS[job]['again']})", *options,
         f"--setenv=TERM={os.environ.get('TERM') or 'xterm-256color'}", "--setenv=LANG=C.UTF-8",
-        "--", sys.executable, "-I", str(paths.forge_entry()), "session",
+        "--", sys.executable, "-I", str(paths.forge_entry()), "session", job,
     ]
     result = system.run(command)
     if not result.ok:
-        raise ForgeError(
-            f"the session of the installation could not start ({result.said()}): systemctl status {UNIT} tells why"
-        )
+        raise ForgeError(f"the session of {what} could not start ({result.said()}): systemctl status {unit} tells why")
     deadline = time.monotonic() + WAIT_FOR_SESSION
     while time.monotonic() < deadline:
-        connection = connect()
+        connection = connect(job)
         if connection is not None:
             return connection
         time.sleep(0.1)
-    raise ForgeError(f"the session of the installation did not open: journalctl -u {UNIT} tells why")
+    raise ForgeError(f"the session of {what} did not open: journalctl -u {unit} tells why")
 
 
 def window_size(descriptor):
@@ -127,14 +143,14 @@ def window_size(descriptor):
     return 24, 80
 
 
-def attach():
-    """Runs the assistant in its session, started if needed, and is its terminal until it ends or the owner leaves.
-    Returns the exit code of the assistant, or 0 when the owner leaves it running."""
-    connection = connect()
+def attach(job=INSTALL, connection=None):
+    """Runs the job in its session, started if needed, and is its terminal until it ends or the owner leaves. Returns
+    the exit code of the job, or 0 when the owner leaves it running."""
+    connection = connection or connect(job)
     if connection is None:
-        connection = start()
+        connection = start(job)
     else:
-        print("nebula: coming back to the installation in progress.", file=sys.stderr, flush=True)
+        print(f"nebula: coming back to {JOBS[job]['what']} in progress.", file=sys.stderr, flush=True)
     interactive = os.isatty(0)
     saved = termios.tcgetattr(0) if interactive else None
     resized = []
@@ -142,7 +158,7 @@ def attach():
     try:
         if interactive:
             tty.setraw(0)
-        return relay(connection, interactive, resized)
+        return relay(connection, interactive, resized, job)
     finally:
         if saved is not None:
             termios.tcsetattr(0, termios.TCSADRAIN, saved)
@@ -150,7 +166,7 @@ def attach():
         connection.close()
 
 
-def relay(connection, interactive, resized):
+def relay(connection, interactive, resized, job=INSTALL):
     send(connection, b"W", WINDOW.pack(*window_size(0 if interactive else 1)))
     frames = Frames()
     reading = True
@@ -173,8 +189,8 @@ def relay(connection, interactive, resized):
         if connection in ready:
             data = connection.recv(65536)
             if not data:
-                print("\r\nnebula: the session of the installation ended without its result: "
-                      f"journalctl -u {UNIT} tells why", file=sys.stderr, flush=True)
+                print(f"\r\nnebula: the session of {JOBS[job]['what']} ended without its result: "
+                      f"journalctl -u {JOBS[job]['unit']} tells why", file=sys.stderr, flush=True)
                 return 1
             quiet_since = time.monotonic()
             for kind, payload in frames.feed(data):
@@ -183,29 +199,48 @@ def relay(connection, interactive, resized):
                 elif kind == b"X":
                     return STATUS.unpack(payload)[0]
                 elif kind == b"B":
-                    leave("another terminal took the installation")
+                    leave(f"another terminal took {JOBS[job]['what']}", job)
                     return 0
-        if not reading and time.monotonic() - quiet_since > QUIET:
-            leave("the input ended")
+        # An update asks nothing: an input that ended (a pipe) leaves its terminal waiting for its end.
+        if not reading and job != UPDATE and time.monotonic() - quiet_since > QUIET:
+            leave("the input ended", job)
             return 0
 
 
-def leave(why):
-    print(f"\r\nnebula: {why}: the installation goes on in its session on the server; run sudo nebula install again "
-          "to come back to it.", file=sys.stderr, flush=True)
+def leave(why, job=INSTALL):
+    print(f"\r\nnebula: {why}: {JOBS[job]['what']} goes on in its session on the server; run {JOBS[job]['again']} "
+          "again to come back to it.", file=sys.stderr, flush=True)
 
 
 # The session, a service of root.
 
-def run_assistant():
-    """In the terminal of the session: the assistant, on that terminal."""
+def run_assistant(job=INSTALL):
+    """In the terminal of the session: the assistant, or the application of the update, on that terminal."""
     sys.stdin = open(0, "r", encoding="utf-8", errors="replace", closefd=False)
     sys.stdout = open(1, "w", encoding="utf-8", buffering=1, closefd=False)
     sys.stderr = open(2, "w", encoding="utf-8", buffering=1, closefd=False)
-    status = install.main(preflight.facts_from_environment())
+    if job == UPDATE:
+        status = run_update()
+    else:
+        status = install.main(preflight.facts_from_environment())
     sys.stdout.flush()
     sys.stderr.flush()
     return status
+
+
+def run_update():
+    """update-apply in the session, its errors said as the command says them (cli.py)."""
+    from . import update
+
+    try:
+        update.apply_release()
+    except ForgeError as error:
+        print(f"nebula: error: {error}", file=sys.stderr)
+        return error.status
+    except KeyboardInterrupt:
+        print("\nnebula: interrupted: run sudo nebula update again, it goes on without harm", file=sys.stderr)
+        return 130
+    return 0
 
 
 def remember_screen(screen, data):
@@ -221,11 +256,11 @@ def remember_screen(screen, data):
         del screen[:len(screen) - REPLAY_LIMIT]
 
 
-def serve():
+def serve(job=INSTALL):
     folder = files.private_folder(paths.run_dir())
-    path = folder / SOCKET_NAME
-    if connect() is not None:
-        raise ForgeError("the session of the installation is open already")
+    path = socket_path(job)
+    if connect(job) is not None:
+        raise ForgeError(f"the session of {JOBS[job]['what']} is open already")
     path.unlink(missing_ok=True)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     mask = os.umask(0o177)
@@ -234,13 +269,13 @@ def serve():
     finally:
         os.umask(mask)
     listener.listen(4)
-    (folder / PID_NAME).write_text(f"{os.getpid()}\n")
+    pid_path(job).write_text(f"{os.getpid()}\n")
     child, master = pty.fork()
     if child == 0:
         listener.close()
         status = 1
         try:
-            status = run_assistant()
+            status = run_assistant(job)
         except BaseException:
             traceback.print_exc()
         finally:
@@ -250,7 +285,7 @@ def serve():
     finally:
         listener.close()
         path.unlink(missing_ok=True)
-        (folder / PID_NAME).unlink(missing_ok=True)
+        pid_path(job).unlink(missing_ok=True)
 
 
 def serve_terminal(listener, master, child):

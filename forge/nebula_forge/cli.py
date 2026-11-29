@@ -40,8 +40,10 @@ def parse_arguments(argv):
     )
     configure.add_parser(commands)
     recovery.add_parser(commands)
-    # The session of the installation, started by install as a service of root (session.py): never typed.
-    commands.add_parser("session", add_help=False)
+    # The session of the installation, or of the application of an update, started as a service of root
+    # (session.py): never typed.
+    session_parser = commands.add_parser("session", add_help=False)
+    session_parser.add_argument("job", nargs="?", default="install", choices=("install", "update"))
     # Run by the units of systemd that open SSH to the public again while its switch to WireGuard is not proven
     # (ssh_switch.py): never typed.
     commands.add_parser("ssh-reopen", add_help=False)
@@ -92,11 +94,18 @@ def main(argv=None):
         if arguments.command == "session":
             from . import session
 
-            return session.serve()
+            return session.serve(arguments.job)
         if arguments.command == "ssh-reopen":
             from . import ssh_switch
 
             return ssh_switch.reopen_main()
+        if arguments.command == "update" and not arguments.check:
+            from . import session
+
+            # An update applying in its session: the same command comes back to it, whatever it was given.
+            connection = session.connect(session.UPDATE)
+            if connection is not None:
+                return session.attach(session.UPDATE, connection)
         if arguments.command == "update":
             if arguments.archive:
                 update.update_from_archive(arguments.archive)
@@ -105,7 +114,12 @@ def main(argv=None):
             else:
                 update.update()
         if arguments.command == update.APPLY_COMMAND:
-            update.apply_release()
+            from . import session
+
+            if paths.test_variable("NEBULA_FORGE_FOREGROUND"):
+                update.apply_release()
+            else:
+                return session.attach(session.UPDATE)
         if arguments.command == "configure":
             configure.run(arguments)
         if arguments.command == "export":

@@ -140,6 +140,12 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
     print("PLAY [Configure Nebula] *****")
     if os.environ.get("FAKE_PLAYBOOK_ECHO"):
         print("TASK [something] " + os.environ["FAKE_PLAYBOOK_ECHO"])
+    if os.environ.get("FAKE_PLAYBOOK_WAIT_FOR"):
+        # Holds the roles until the test lets them go on: the update is cut meanwhile.
+        print("TASK [waiting for the test]", flush=True)
+        deadline = time.monotonic() + 60
+        while not os.path.exists(os.environ["FAKE_PLAYBOOK_WAIT_FOR"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
     if os.environ.get("FAKE_PLAYBOOK_KILL_FORGE"):
         sys.stdout.flush()
         os.kill(os.getppid(), signal.SIGKILL)
