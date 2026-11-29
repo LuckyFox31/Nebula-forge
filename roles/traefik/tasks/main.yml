@@ -1,12 +1,12 @@
 ---
-- name: Check that the DNS token of Traefik is in the Vault
+- name: Check that the DNS token of Traefik is set
   ansible.builtin.assert:
     that:
       - nebula_cloudflare_dns_token is defined
       - nebula_cloudflare_dns_token | length > 0
     fail_msg: >-
-      vault_cloudflare_dns_token must be set in the Vault: scripts/wizard-code-server.sh walks
-      you through it.
+      nebula_cloudflare_dns_token, the Cloudflare token of Traefik (Zone > DNS > Edit), must be set in the
+      configuration of the installation.
     quiet: true
 
 - name: Create the configuration directories of Traefik

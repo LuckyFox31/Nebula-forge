@@ -1,3 +1,4 @@
+import type { AvailableVersion, BaseParts, RecoveryKitStatus } from "../../shared/account.ts";
 import { hasLostAccess, type Guest } from "../../shared/guests.ts";
 import type { DisconnectedAccount, GithubConnection } from "../../shared/github.ts";
 import type { Sample } from "../../shared/metrics.ts";
@@ -43,16 +44,46 @@ export interface SkySnapshot {
   connections: GithubConnection[] | null;
   /** The accounts the owner disconnected, on which Protos depend. */
   disconnected: DisconnectedAccount[];
+  /** The version sudo nebula update would propose (ADR 0040); null or absent when there is none, or not read yet. */
+  available?: AvailableVersion | null;
+  /** The last Recovery Kit against the configuration (#253); null or absent when the Forge did not say, or not read. */
+  recoveryKit?: RecoveryKitStatus | null;
+  /** Whether the backups and the alerts are set up (ADR 0038); null or absent when the Forge does not say, or not read yet. */
+  base?: BaseParts | null;
 }
 
 /**
  * The kinds of items of the Inbox, from the most serious to the least: a Proto that lost a container to
  * its ceiling (it broke), a request for a Privileged Proto (a session waits on the owner), a Proto near
- * its ceiling (it is about to break), a GitHub connection out of reach, a Proto out of reach of its own
- * repository, a Pulsar that keeps failing, a Guest whose access ended.
+ * its ceiling (it is about to break), the organization of the Protos not connected yet (no Proto can have a
+ * repository on GitHub), a GitHub connection out of reach, a Proto out of reach of its own repository, a
+ * Pulsar that keeps failing, a Guest whose access ended, backups then alerts not set up (nothing is broken,
+ * but nothing would save the data, nor tell the owner that something broke), a Recovery Kit to make again (the
+ * configuration changed since the last one: a rebuild would lose the change), a new version of Nebula (nothing
+ * is broken: the owner decides when to install it, over SSH).
  */
-export const INBOX_KINDS = ["memory-killed", "privilege-request", "memory-near", "github-connection", "github-repository", "pulsar-failing", "guest-lost"] as const;
+export const INBOX_KINDS = [
+  "memory-killed",
+  "privilege-request",
+  "memory-near",
+  "github-organization",
+  "github-connection",
+  "github-repository",
+  "pulsar-failing",
+  "guest-lost",
+  "backups-missing",
+  "alerts-missing",
+  "recovery-kit",
+  "version-available",
+] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
+
+/**
+ * The reminders of the Inbox: parts of the base the owner may have skipped on purpose at the installation (ADR 0038).
+ * They wait in the Inbox, and in its count, until they are set up, but never change the weather of the headline: an
+ * installation without them would stay calm for good, and the headline would no longer tell anything of the Protos.
+ */
+export const REMINDER_KINDS: readonly InboxKind[] = ["backups-missing", "alerts-missing"];
 
 /** A Pulsar is in the Inbox from this many failures in a row on. */
 export const FAILURE_STREAK = 3;
@@ -134,7 +165,56 @@ export interface GuestLostItem extends InboxBase {
   guest: Guest;
 }
 
-export type InboxItem = PrivilegeRequestItem | MemoryNearItem | MemoryKilledItem | GithubConnectionItem | GithubRepositoryItem | PulsarFailingItem | GuestLostItem;
+/**
+ * A new version of Nebula (ADR 0040): the owner installs it over SSH, with sudo nebula update, which shows its notes
+ * and asks first. The Observatory only says it, and links to its notes.
+ */
+export interface VersionAvailableItem extends InboxBase {
+  kind: "version-available";
+  available: AvailableVersion;
+}
+
+/**
+ * The organization of the Protos is not connected yet (ADR 0038): no Proto can have a repository on GitHub until the
+ * owner connects it, from Account, by the path of the GitHub connections.
+ */
+export interface GithubOrganizationItem extends InboxBase {
+  kind: "github-organization";
+}
+
+/** The backups are not set up: the owner sets them up over SSH, with sudo nebula configure backups. */
+export interface BackupsMissingItem extends InboxBase {
+  kind: "backups-missing";
+}
+
+/** The alerts on the phone are not set up: the owner sets them up over SSH, with sudo nebula configure alerts. */
+export interface AlertsMissingItem extends InboxBase {
+  kind: "alerts-missing";
+}
+
+/**
+ * The Recovery Kit to make again (#253): none was downloaded yet, or the configuration changed since the last one. The
+ * owner makes it over SSH, with sudo nebula export: the Observatory never sees a kit nor its passphrase.
+ */
+export interface RecoveryKitItem extends InboxBase {
+  kind: "recovery-kit";
+  /** When the last kit downloaded was made; null when none was. */
+  exportedAt: string | null;
+}
+
+export type InboxItem =
+  | PrivilegeRequestItem
+  | GithubOrganizationItem
+  | BackupsMissingItem
+  | AlertsMissingItem
+  | MemoryNearItem
+  | MemoryKilledItem
+  | GithubConnectionItem
+  | GithubRepositoryItem
+  | PulsarFailingItem
+  | GuestLostItem
+  | RecoveryKitItem
+  | VersionAvailableItem;
 
 /**
  * The states of the headline, from the most serious to the least: no fresh sample or Docker failing
@@ -252,11 +332,12 @@ export function readHeadline(snapshot: SkySnapshot, inbox: InboxItem[] = readInb
   if (fullest && fullest.share >= HEAVY_AT) return { state: "heavy", cause: "metric", fact: fullest };
   const near = fullestProto(protos);
   if (near) return { state: "heavy", cause: "proto", ...near };
-  if (inbox.length > 0) {
-    const kinds = INBOX_KINDS.map((kind) => ({ kind, count: inbox.filter((item) => item.kind === kind).length })).filter(
+  const waiting = inbox.filter((item) => !REMINDER_KINDS.includes(item.kind));
+  if (waiting.length > 0) {
+    const kinds = INBOX_KINDS.map((kind) => ({ kind, count: waiting.filter((item) => item.kind === kind).length })).filter(
       (kind) => kind.count > 0,
     );
-    return { state: "calm", count: inbox.length, kinds };
+    return { state: "calm", count: waiting.length, kinds };
   }
   if (snapshot.pulsars?.paused) return { state: "on-hold", ...pausedPulses(snapshot.pulsars) };
   if (protos.length === 0) return { state: "dawn" };
@@ -415,6 +496,11 @@ function readGithub(snapshot: SkySnapshot): InboxItem[] {
   const add = (item: Omit<GithubConnectionItem, "kind" | "id" | "since"> & { since?: number | null }) =>
     items.set(item.connection, { kind: "github-connection", id: `github-connection:${item.connection}`, since: null, ...item });
   const connections = snapshot.connections ?? [];
+  // Only once the connections are read: a list that could not be read hides nothing, and invents nothing.
+  const organization: InboxItem[] =
+    snapshot.connections !== null && !connections.some((each) => each.managed)
+      ? [{ kind: "github-organization", id: "github-organization", since: null }]
+      : [];
   for (const each of connections) {
     const cause = connectionLoss(each);
     if (cause) add({ connection: each.id, account: each.account, managed: each.managed, cause, protos: each.protos, error: each.error });
@@ -443,7 +529,7 @@ function readGithub(snapshot: SkySnapshot): InboxItem[] {
       });
     }
   }
-  return [...items.values(), ...own];
+  return [...organization, ...items.values(), ...own];
 }
 
 /** The items of the Inbox of a snapshot, sorted: by kind (INBOX_KINDS), then the oldest first, then by subject. */
@@ -479,6 +565,15 @@ export function readInbox(snapshot: SkySnapshot): InboxItem[] {
   for (const guest of snapshot.guests ?? []) {
     if (!hasLostAccess(guest, snapshot.now)) continue;
     items.push({ kind: "guest-lost", id: `guest-lost:${guest.email}`, since: Date.parse(guest.expiresAt!), guest });
+  }
+  if (snapshot.base && !snapshot.base.backups) items.push({ kind: "backups-missing", id: "backups-missing", since: null });
+  if (snapshot.base && !snapshot.base.alerts) items.push({ kind: "alerts-missing", id: "alerts-missing", since: null });
+  if (snapshot.recoveryKit?.stale) {
+    const { configChangedAt, exportedAt } = snapshot.recoveryKit;
+    items.push({ kind: "recovery-kit", id: `recovery-kit:${configChangedAt}`, since: Date.parse(configChangedAt), exportedAt });
+  }
+  if (snapshot.available) {
+    items.push({ kind: "version-available", id: `version-available:${snapshot.available.version}`, since: null, available: snapshot.available });
   }
   return items.sort(compare);
 }

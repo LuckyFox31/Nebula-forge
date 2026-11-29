@@ -9,4 +9,4 @@
   loop: "{{ monitoring_timers }}"
   loop_control:
     label: "{{ item.unit }}"
-  when: monitoring_units_installed
+  when: monitoring_units_installed and monitoring_enabled | bool

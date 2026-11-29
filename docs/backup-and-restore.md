@@ -1,8 +1,9 @@
 # Backups and restoration
 
 Nebula backs itself up every night with [restic](https://restic.net), to a bucket of an S3-compatible
-object storage: OVHcloud Object Storage with the wizard, any other S3-compatible storage by hand. Everything is encrypted on the server, with the password of the restic repository,
-before it leaves. Setting it up: `scripts/wizard-backup.sh`.
+object storage: OVHcloud Object Storage, or any other S3-compatible storage. Everything is encrypted on the server,
+with the password of the restic repository, before it leaves. Setting it up: during the installation, or later, in
+SSH on the server, `sudo nebula configure backups`, which also replaces the settings of the backups.
 
 ## What is backed up
 
@@ -26,7 +27,7 @@ Left out:
   `roles/backup/defaults/main.yml`), and every directory tagged as a cache (`CACHEDIR.TAG`). A Proto
   rebuilds them when it starts;
 - anonymous Docker volumes, and named volumes named after a dependency (`shop_node_modules`);
-- the claude.ai login of `dev`: log in again with `scripts/wizard-claude.sh`;
+- the claude.ai login of `dev`: the installation logs it in again; by hand, `sudo -iu dev claude auth login --claudeai`;
 - the keys of the GitHub Apps of the GitHub connections: after a restoration, Account in the Observatory lists each of
   them as to reconnect, by a new private key of its App or a new App, and its Protos keep their repositories.
 
@@ -109,18 +110,13 @@ retention forget the backups of the previous server. As long as the repository h
 the server was not restored, `nebula-backup` backs nothing up, forgets nothing, and fails, which
 notifies your phone every night (`sudo nebula-backup state` prints `awaiting-restore`).
 
-1. Reinstall the server, then run the installation wizard again, `scripts/wizard.sh`. With the same
-   Vault, the backup role finds the existing repository and keeps it.
-2. At its part 8, `scripts/wizard-backup.sh` lists the snapshots and restores the one you pick (the
-   latest, by default) in place: the Protos and the configuration of Claude. It then runs `site.yml`
-   for the configuration of Claude and the Nursery, and starts the Claude session of each Proto.
-   The installation created First Light again: if you had removed it, the wizard offers to remove
-   it again. By hand, as `dev`, with `XDG_RUNTIME_DIR` exported as below:
-
-   ```bash
-   systemctl --user disable --now claude-rc@first-light
-   cd ~/protos/first-light && docker compose down && cd && rm -rf ~/protos/first-light
-   ```
+1. Reinstall the server, then install it again (see the README): with your Recovery Kit, the assistant takes the
+   bucket, its keys and the password of the backups back from it; without one, answer that the bucket holds the
+   backups of a previous installation, and type the password of the backups.
+2. At the end of the installation, the assistant lists the snapshots and restores the one you pick (the latest, by
+   default) in place: the Protos and the configuration of Claude. It then applies the configuration of Claude and of
+   the nebula CLI again, and starts the Claude session of each Proto. The installation created First Light again: if
+   you had removed it, the assistant offers to remove it again.
 3. A snapshot of before userns-remap gives the Protos back to `dev`: `nebula proto migrate`, as `dev`,
    gives them to the root of the containers again. For each Proto, restore its Docker volumes as above,
    then start it, as `dev` (its Previews come back with it):
@@ -129,9 +125,10 @@ notifies your phone every night (`sudo nebula-backup state` prints `awaiting-res
    cd ~/protos/shop && docker compose up -d
    ```
 
-4. Run the verification playbook.
+4. Run the Checkup, `sudo nebula doctor`.
 
-By hand, on the server as `ops`, the same restoration reads:
+Declined at the installation, the restoration is offered again by `sudo nebula configure backups`, as long as the
+server awaits it. By hand, on the server as `ops`, it reads:
 
 ```bash
 sudo nebula-backup restic snapshots                       # pick a snapshot
@@ -139,7 +136,8 @@ sudo -u dev env XDG_RUNTIME_DIR=/run/user/$(id -u dev) systemctl --user stop 'cl
 sudo nebula-backup restore <snapshot>                     # or: latest
 ```
 
-Then run `site.yml` from the Mac, and start the session of each Proto again, as `dev`:
+Then start the session of each Proto again, as `dev`; the settings of Claude that Nebula enforces come back at the next
+application of the base (`sudo nebula configure backups` restores and applies them in one go):
 
 ```bash
 export XDG_RUNTIME_DIR=/run/user/$(id -u)                 # once per shell, after sudo -iu dev
@@ -150,28 +148,34 @@ To give the old backups up instead, and back the new server up from now on:
 `sudo nebula-backup start-fresh`. The retention forgets them over the following months.
 
 A server already in service before this check came is in the same state, with nothing to restore:
-run `sudo nebula-backup start-fresh` once on it, or `scripts/wizard-backup.sh`, which asks.
+run `sudo nebula-backup start-fresh` once on it, or `sudo nebula configure backups`, which asks.
 
 restic restores the numeric owners of the files. Should `dev` have another user id on the new server,
 give the restored files back with `sudo chown -R dev:dev /home/dev/protos /home/dev/.claude
 /home/dev/.claude.json`, minding the files a Proto's containers need under another owner.
 
-## Restore without the server, from the Mac
+## Restore without the server, from another computer
 
 The backups only need the repository, its password and the keys of the bucket: the server is not
-needed. Read the values from the configuration repository (`nebula_backup_repository` and
-`nebula_backup_region` in `main.yml`; the others with `ansible-vault view ../nebula-config/inventory/group_vars/nebula/vault.yml`), then:
+needed. Read the values from your Recovery Kit, on that computer (`nebula_backup_repository`,
+`nebula_backup_region`, `nebula_backup_password`, `nebula_backup_access_key_id` and `nebula_backup_secret_access_key`
+of its `settings`):
 
 ```bash
-brew install restic
+gpg --decrypt nebula-recovery-kit-<domain>-<date>.asc | less    # asks for the passphrase of the kit
+```
+
+Then, with restic installed (`brew install restic`, `sudo apt install restic`):
+
+```bash
 export RESTIC_REPOSITORY='s3:https://s3.<region>.io.cloud.ovh.net/<bucket>'
 export AWS_DEFAULT_REGION='<region>'
-read -rs RESTIC_PASSWORD && export RESTIC_PASSWORD               # vault_backup_password
-read -rs AWS_ACCESS_KEY_ID && export AWS_ACCESS_KEY_ID           # vault_backup_access_key_id
-read -rs AWS_SECRET_ACCESS_KEY && export AWS_SECRET_ACCESS_KEY   # vault_backup_secret_access_key
+read -rs RESTIC_PASSWORD && export RESTIC_PASSWORD               # nebula_backup_password
+read -rs AWS_ACCESS_KEY_ID && export AWS_ACCESS_KEY_ID           # nebula_backup_access_key_id
+read -rs AWS_SECRET_ACCESS_KEY && export AWS_SECRET_ACCESS_KEY   # nebula_backup_secret_access_key
 restic snapshots
 restic restore latest --target ~/nebula-restore --include /home/dev/protos/shop
 ```
 
-Without the password of the restic repository, the backups cannot be read by anyone: keep the
-password of your Vault somewhere safe besides the Mac.
+Without the password of the restic repository, the backups cannot be read by anyone: keep your Recovery Kit and its
+passphrase somewhere safe outside the server, or at least the password of the backups.

@@ -2,8 +2,8 @@
 - name: Harden the SSH server
   ansible.builtin.import_tasks: sshd.yml
 
-- name: Check that the connection in use goes through WireGuard
-  ansible.builtin.import_tasks: through-wireguard.yml
+- name: Check that SSH already listens on WireGuard alone
+  ansible.builtin.import_tasks: ssh-on-wireguard.yml
 
 - name: Close every incoming port but WireGuard
   ansible.builtin.import_tasks: firewall.yml

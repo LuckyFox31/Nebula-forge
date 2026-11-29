@@ -56,7 +56,7 @@ observatory_guests_sync_timer: "{{ nebula_cli_guests_sync_unit }}.timer"
 observatory_guests_sync_schedule: "*:0/5"
 # A failed sync alerts the phone through this system unit of the monitoring role, that dev may start.
 observatory_guests_alert_unit: "{{ monitoring_guests_alert_unit }}.service"
-# What playbooks/cloudflare.yml sets up in Access, that the sync reads or follows. Read from the
+# What the Forge sets up in Access, that the sync reads or follows. Read from the
 # defaults of the cloudflare role (observatory_cloudflare, tasks/configure.yml): one source for both.
 observatory_access:
   domain: "{{ nebula_domain }}"
@@ -87,12 +87,6 @@ observatory_ufw_comment: Observatory from Traefik
 observatory_former_ufw_comments:
   - Observatory from the proxy network
 observatory_port: 8090
-
-# scrypt parameters of the digest of the password: N = 2^15, r = 8, p = 1, about 32 MiB of memory.
-# Changing them changes the digest at the next run.
-observatory_scrypt_n: 32768
-observatory_scrypt_r: 8
-observatory_scrypt_p: 1
 
 # What the Observatory keeps when a Proto runs away (resources role, ADR 0032).
 observatory_memory_low: "{{ resources_observatory_memory_low }}"

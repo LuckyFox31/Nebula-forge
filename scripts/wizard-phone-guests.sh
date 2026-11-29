@@ -188,41 +188,33 @@ finish() {
 # open the Preview of another test Proto; once the test Proto requires MFA, it passes the second
 # factor too; and at the end of its 24 hours, it loses its access without anyone doing anything. The
 # wizard makes both test Protos, each with a Preview, and deletes them at the end. It checks from the
-# Mac what can be checked, through the API of the Observatory and WireGuard, and asks you for the
-# rest. It ends with a second run of Ansible, which must change nothing, and the verification
-# playbook. Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-observatory.sh.
+# workstation what can be checked, through the API of the Observatory and WireGuard, and asks you for the
+# rest. It ends with a second application by sudo nebula update, which must change nothing, and the verification
+# playbook. Run it from the workstation, connected to the WireGuard VPN, after sudo nebula install.
 #
 #   scripts/wizard-phone-guests.sh
 #
-# The wait for the end of the 24 hours may happen in this terminal, which keeps the Mac awake, or
+# The wait for the end of the 24 hours may happen in this terminal, which keeps the workstation awake, or
 # later: stop the wizard with Ctrl-C while it waits, then run it again once the access has ended; it
 # picks up there. Stopped at any other moment, it removes the Guest and the test Protos.
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 # An email as Access compares it: trimmed, in lowercase (macOS ships bash 3, without ${x,,}).
 lower() { printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'; }
 
-DOMAIN=$(inv nebula_domain)
-OWNER=$(lower "$(inv nebula_email)")
+DOMAIN=$(setting nebula_domain)
+OWNER=$(lower "$(setting nebula_email)")
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The test Protos of this run, each with a Preview on its own name: the Guest gets the first only.
 SHARED=phone-guests-shared
@@ -253,14 +245,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -278,9 +268,9 @@ if r is None or r == "" or r is False: sys.exit(1)
 print(r if not isinstance(r, (list, dict)) else json.dumps(r))'
 }
 
-# now_ms: the time of the Mac, in milliseconds, as Activity counts it.
+# now_ms: the time of the workstation, in milliseconds, as Activity counts it.
 now_ms() { printf '%s000\n' "$(date +%s)"; }
-# local_time MILLISECONDS: that time on the clock of the Mac.
+# local_time MILLISECONDS: that time on the clock of the workstation.
 local_time() { python3 -c 'import sys, time; print(time.strftime("%A %d %B, %H:%M", time.localtime(int(sys.argv[1]) / 1000)))' "$1"; }
 
 # guest FIELD: a field of the Guest of this run, as the Observatory shows it; fails when it is no Guest.
@@ -382,7 +372,7 @@ on_exit() {
     show_results
     say ""
     say "The Guest and the test Protos stay. Once the access of $GUEST has ended, $(local_time "$EXPIRES")"
-    say "on the clock of the Mac, run ${BOLD}scripts/wizard-phone-guests.sh${RESET} again: it picks up there."
+    say "on the clock of the workstation, run ${BOLD}scripts/wizard-phone-guests.sh${RESET} again: it picks up there."
   elif (( STARTED )) && ! (( CLEANED_UP )); then
     printf '\n'
     clean_up || warn "Remove by hand what is listed above."
@@ -410,9 +400,7 @@ show_results() {
   fi
 }
 
-for tool in ssh curl python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
 
 TOTAL_STAGES=10
@@ -430,26 +418,26 @@ step "once that Proto requires MFA, it passes the second factor too;"
 step "at the end of its 24 hours, it loses its access, without anyone doing anything."
 say ""
 say "The wizard makes both test Protos, ${BOLD}$SHARED${RESET} and ${BOLD}$OTHER${RESET}, and deletes them at the"
-say "end. Then, from the Mac, a second run of Ansible changes nothing, and the verification playbook"
+say "end. Then, from the workstation, a second application by sudo nebula update changes nothing, and the verification playbook"
 say "passes."
 note "Turn on WireGuard on the phone: the Observatory answers only through it. The Guest opens its"
 note "Previews from a private tab of the phone: the other tabs are signed in to Access as you."
-note "The wait for the end of the 24 hours happens here, the Mac kept awake, or in a later run."
+note "The wait for the end of the 24 hours happens here, the workstation kept awake, or in a later run."
 say ""
-say "First, the Observatory must run on the server, and let the Mac in:"
+say "First, the Observatory must run on the server, and let the workstation in:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if ! obs /guests >/dev/null; then
-  warn "The Observatory has no Guests: set the Access token with scripts/wizard-cloudflare.sh, then"
-  warn "apply site.yml."
+  warn "The Observatory has no Guests: give the server its Access token with sudo nebula configure cloudflare,"
+  warn "then apply this nebula-forge (sudo nebula update)."
   exit 1
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]], default=0)' || echo 0)
@@ -481,7 +469,7 @@ elif (( LEFT_PROTOS )); then
   clean_up || exit 1
   CLEANED_UP=0
 fi
-printf '  %s✓%s The Observatory runs, and the Mac is logged in.\n' "$GREEN" "$RESET"
+printf '  %s✓%s The Observatory runs, and the workstation is logged in.\n' "$GREEN" "$RESET"
 pause "Press Enter to continue"
 STARTED=1
 
@@ -491,7 +479,7 @@ if (( RESUME )); then
 else
   # ── Test Protos ────────────────────────────────────────────────────────
   stage "Two test Protos, each with a Preview"
-  say "From the Mac, as dev on the server, the wizard makes two test Protos, each a page that names"
+  say "From the workstation, as dev on the server, the wizard makes two test Protos, each a page that names"
   say "it, exposed on its own name:"
   step "${BOLD}$SHARED${RESET}, which the Guest gets: $SHARED_URL"
   step "${BOLD}$OTHER${RESET}, which it does not: $OTHER_URL"
@@ -606,7 +594,7 @@ if (( EXPIRES == 0 )) || [[ -z "$INVITED" ]]; then
   warn "$GUEST has no end to its access, or Activity holds no invitation of it: run the wizard again."
   exit 1
 fi
-say "The access of ${BOLD}$GUEST${RESET} ends ${BOLD}$(local_time "$EXPIRES")${RESET}, on the clock of the Mac. Nothing to"
+say "The access of ${BOLD}$GUEST${RESET} ends ${BOLD}$(local_time "$EXPIRES")${RESET}, on the clock of the workstation. Nothing to"
 say "do until then, in the Observatory or elsewhere: the sync of the Guests, on its timer, cuts it"
 say "within 5 minutes, ends its sessions and takes it out of Zero Trust."
 say ""
@@ -614,7 +602,7 @@ if (( FAILED )); then
   warn "$FAILED promise(s) did not hold already: the run cannot validate phase 10."
   confirm "Wait for the end of the access all the same?" || exit 1
 fi
-say "Leave this terminal open: it waits, and keeps the Mac awake. Or stop it now with Ctrl-C, and"
+say "Leave this terminal open: it waits, and keeps the workstation awake. Or stop it now with Ctrl-C, and"
 say "run ${BOLD}scripts/wizard-phone-guests.sh${RESET} again once the access has ended: it picks up here."
 say ""
 KEEP=1
@@ -679,7 +667,7 @@ if is_guest; then
 fi
 confirm "Does Activity, on the phone, show each action on the Guest?" || CLEANED=failed
 say ""
-say "From the Mac: both test Protos go, with their Previews."
+say "From the workstation: both test Protos go, with their Previews."
 if clean_up; then
   printf '  %s✓%s What this run left is removed.\n' "$GREEN" "$RESET"
 else
@@ -688,34 +676,30 @@ fi
 result "The Guest removed from the Observatory, in Activity, and the test Protos deleted" "$CLEANED"
 pause "Press Enter to continue"
 
-# ── Ansible ──────────────────────────────────────────────────────────────
-stage "Verification, then a second run of Ansible"
-say "From the Mac, through WireGuard:"
-step "the main playbook applies this version of nebula-forge, then, run a second time, must change"
-say "    nothing: ${BOLD}changed=0${RESET};"
+# ── Verification ─────────────────────────────────────────────────────────
+stage "Verification, then a second application"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update applies this version of nebula-forge, then, run a second time, must change"
+say "    nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula, a test Guest cut at its end among them."
 note "It takes a few minutes more than before: the test Guest waits for the timer of the sync."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml twice, then verify.yml, now?"; then
-  LOG=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml; then
-    warn "site.yml failed: read the message above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
-    warn "The second run of site.yml failed: read the message above."
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$LOG"; then
-    warn "The second run of site.yml changed something: read the changed tasks above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+if confirm "Apply it twice, then run verify.yml, now?"; then
+  if ! apply_once; then
+    :
+  elif ! apply_unchanged; then
+    :
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
-  rm -f "$LOG"
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml twice, the second with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge twice, the second with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to see the results"
 
 # ── Results ──────────────────────────────────────────────────────────────

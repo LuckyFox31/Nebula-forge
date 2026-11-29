@@ -1,13 +1,14 @@
 ---
-- name: Check that the password of code-server is in the Vault
+# The configuration of the server keeps the digest alone (ADR 0038), computed by the Forge.
+- name: Check that the digest of the password of code-server is set
   ansible.builtin.assert:
-    that:
-      - nebula_code_server_password is defined
-      - nebula_code_server_password | length >= 12
+    that: >-
+      nebula_code_server_password_digest is defined and nebula_code_server_password_digest is match('^[0-9a-f]{64}$')
     fail_msg: >-
-      vault_code_server_password must be set in the Vault, with 12 characters or more:
-      scripts/wizard-code-server.sh walks you through it.
+      nebula_code_server_password_digest, the SHA-256 digest of a password of 12 characters or more, must be set in
+      the configuration of the installation.
     quiet: true
+  no_log: true
 
 - name: Check that a code-server stops itself after more than a minute idle
   ansible.builtin.assert:

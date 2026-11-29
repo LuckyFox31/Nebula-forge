@@ -183,45 +183,37 @@ finish() {
 # STAGES: author this section. One stage() per step the human takes.
 
 
-# The network isolation of the Protos, from the Mac then the phone: the main playbook installs the
+# The network isolation of the Protos, from the workstation then the phone: sudo nebula update installs the
 # nebula CLI that knows nebula proto migrate, the migration moves the exposed Protos to their own
-# networks and reports the compose files the guard would refuse, a second run of Ansible changes
+# networks and reports the compose files the guard would refuse, a second application changes
 # nothing, and the verification playbook tries every escape from a container of a Proto. Then, on
 # the phone, everything works as before: a test Proto with hot reload, made by the wizard, opens
 # behind Access and shows a change live, and a Guest invited on it opens it with the code by email.
-# Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-phone-configurations.sh.
+# Run it from the workstation, connected to the WireGuard VPN, after scripts/wizard-phone-configurations.sh.
 #
 #   scripts/wizard-phone-isolation.sh
 #
 # Stopped at any moment, it removes the Guest and the test Proto of this run.
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 # An email as Access compares it: trimmed, in lowercase (macOS ships bash 3, without ${x,,}).
 lower() { printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'; }
 
-DOMAIN=$(inv nebula_domain)
-OWNER=$(lower "$(inv nebula_email)")
+DOMAIN=$(setting nebula_domain)
+OWNER=$(lower "$(setting nebula_email)")
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
 TRAEFIK=$(role_default traefik traefik_container)
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The test Proto of this run: a copy of First Light, whose dev server reloads the page when a file of
 # site/ is saved, exposed on its own name.
@@ -247,14 +239,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -361,26 +351,7 @@ show_results() {
   fi
 }
 
-# site_once: the main playbook; fails, having said why.
-site_once() {
-  ansible-playbook -i "$INVENTORY" playbooks/site.yml || { warn "site.yml failed: read the message above."; return 1; }
-}
-# site_unchanged: the main playbook again, which must change nothing; fails, having said why.
-site_unchanged() {
-  local log status=0
-  log=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$log"; then
-    warn "site.yml failed: read the message above."; status=1
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$log"; then
-    warn "This run of site.yml changed something: read the changed tasks above."; status=1
-  fi
-  rm -f "$log"
-  return "$status"
-}
-
-for tool in ssh curl tar python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools tar
 
 TOTAL_STAGES=9
 
@@ -392,11 +363,11 @@ say "Each exposed Proto gets its own network, shared with Traefik alone; the ent
 say "tunnel lets cloudflared alone in; code-server and the Observatory listen on a network of"
 say "Traefik alone; and the nebula CLI refuses a compose file that would give a container root."
 say ""
-say "From the Mac, through WireGuard:"
-step "the main playbook installs all of it, and the nebula CLI that knows ${BOLD}nebula proto migrate${RESET};"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update installs all of it, and the nebula CLI that knows ${BOLD}nebula proto migrate${RESET};"
 step "the migration moves your exposed Protos to their own networks, and lists the compose files"
 say "    the guard would refuse;"
-step "a second run of Ansible changes nothing, and the verification playbook tries every escape"
+step "a second application by sudo nebula update changes nothing, and the verification playbook tries every escape"
 say "    from a container of a Proto, and sees each refused."
 say "Then, on your phone, everything works as before:"
 step "a test Proto, ${BOLD}$PROTO${RESET}, opens behind Access and shows a change live;"
@@ -404,23 +375,23 @@ step "a Guest invited on it opens it with the code by email."
 say ""
 warn "Until the migration, the Previews of your exposed Protos may stop answering: Traefik, once"
 warn "recreated by Ansible, loses their networks. The wizard migrates right after the first run."
-note "Keep an SSH session to the server open while Ansible applies: the KVM console of the hosting"
+note "Keep an SSH session to the server open while sudo nebula update applies: the KVM console of the hosting"
 note "provider is the last resort."
 say ""
 say "First, the server and the Observatory must answer through WireGuard:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if ! obs /guests >/dev/null; then
-  warn "The Observatory has no Guests: set the Access token with scripts/wizard-cloudflare.sh, then"
-  warn "apply site.yml."
+  warn "The Observatory has no Guests: give the server its Access token with sudo nebula configure cloudflare,"
+  warn "then apply this nebula-forge (sudo nebula update)."
   exit 1
 fi
 if as_dev "test -e $PROTOS_DIR/$PROTO"; then
@@ -430,30 +401,30 @@ if as_dev "test -e $PROTOS_DIR/$PROTO"; then
   clean_up || exit 1
   CLEANED_UP=0
 fi
-printf '  %s✓%s The server answers, and the Mac is logged in to the Observatory.\n' "$GREEN" "$RESET"
+printf '  %s✓%s The server answers, and the workstation is logged in to the Observatory.\n' "$GREEN" "$RESET"
 pause "Press Enter to continue"
 STARTED=1
 
-# ── Ansible, first run ───────────────────────────────────────────────────
-stage "Apply the main playbook"
-say "From the Mac, the main playbook applies this version of nebula-forge: the fixed subnet of the"
+# ── sudo nebula update, first run ───────────────────────────────────────────────────
+stage "Apply this nebula-forge"
+say "From the workstation, sudo nebula update applies this version of nebula-forge: the fixed subnet of the"
 say "proxy network, the network of the services of the Devices, the filter of the entry point of"
 say "the tunnel, and the nebula CLI with its guard and ${BOLD}nebula proto migrate${RESET}."
 say ""
 APPLIED=failed
-if confirm "Run site.yml now?"; then
-  if site_once; then
-    printf '\n  %s✓%s site.yml applied.\n' "$GREEN" "$RESET"
+if confirm "Apply this nebula-forge now, by sudo nebula update?"; then
+  if apply_once; then
+    printf '\n  %s✓%s nebula-forge applied.\n' "$GREEN" "$RESET"
     APPLIED=held
   fi
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge")
 fi
 if [[ "$APPLIED" != held ]] && ! as_dev "$NEBULA proto migrate --help" >/dev/null 2>&1; then
-  warn "The nebula CLI of the server does not know nebula proto migrate: apply site.yml first."
+  warn "The nebula CLI of the server does not know nebula proto migrate: apply this nebula-forge first (sudo nebula update)."
   exit 1
 fi
-result "The main playbook installs the isolation of the Protos" "$APPLIED"
+result "sudo nebula update installs the isolation of the Protos" "$APPLIED"
 pause "Press Enter to continue"
 
 # ── Migration ────────────────────────────────────────────────────────────
@@ -511,10 +482,10 @@ fi
 result "The exposed Protos migrated, their Previews served as before" "$PREVIEWS_HELD"
 pause "Press Enter to continue"
 
-# ── Ansible, second run, then the verification ──────────────────────────
-stage "A second run of Ansible, then the verification"
-say "From the Mac, through WireGuard:"
-step "the main playbook, run again, must change nothing: ${BOLD}changed=0${RESET}, the networks of the Protos"
+# ── sudo nebula update, second run, then the verification ──────────────────────────
+stage "A second application, then the verification"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update, run again, must change nothing: ${BOLD}0 changed${RESET}, the networks of the Protos"
 say "    kept by Traefik;"
 step "the verification playbook checks every promise of Nebula; for this phase, from containers of"
 say "    test Protos: another Proto unreachable, ${BOLD}http://traefik:80${RESET} refused with the host of"
@@ -523,24 +494,24 @@ say "    of a privileged compose file refused, with why."
 note "It takes a while: every promise of Nebula is checked."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml again, then verify.yml, now?"; then
-  if ! site_unchanged; then
+if confirm "Apply it again, then run verify.yml, now?"; then
+  if ! apply_unchanged; then
     :
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml again, with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge again, with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to continue"
 
 # ── Test Proto ───────────────────────────────────────────────────────────
 stage "A Preview on the phone, as before"
-say "From the Mac, as dev on the server, the wizard makes a test Proto, ${BOLD}$PROTO${RESET}: a copy of First"
+say "From the workstation, as dev on the server, the wizard makes a test Proto, ${BOLD}$PROTO${RESET}: a copy of First"
 say "Light, whose dev server reloads the page when a file is saved, exposed on its own network."
 say ""
 PREVIEW=held
@@ -630,7 +601,7 @@ pause "Press Enter to continue"
 
 # ── Clean up, then results ───────────────────────────────────────────────
 stage "Clean up, then the results"
-say "From the Mac: the Guest of this run goes, then the test Proto, with its Preview and its network."
+say "From the workstation: the Guest of this run goes, then the test Proto, with its Preview and its network."
 CLEANED=held
 if clean_up; then
   if as_dev "docker network inspect proto-$PROTO" >/dev/null 2>&1; then

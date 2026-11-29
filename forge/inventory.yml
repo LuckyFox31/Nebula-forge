@@ -1,0 +1,8 @@
+---
+# The inventory of the Forge: this server, in a local connection (ADR 0038). It holds no setting of the installation:
+# playbooks/site.yml reads them from the configuration of the server. The host keeps its name, server, which the
+# recaps of Ansible show.
+nebula:
+  hosts:
+    server:
+      ansible_connection: local

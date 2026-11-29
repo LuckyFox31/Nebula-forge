@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import type { PulsarsOverview } from "../../shared/pulsars";
 import { api, errorMessage } from "@/lib/api";
 import { readSky, type SkySnapshot } from "@/lib/sky";
+import { useAccountStore } from "@/stores/account";
 import { useActionsStore } from "@/stores/actions";
 import { useGithubStore } from "@/stores/github";
 import { useGuestsStore } from "@/stores/guests";
@@ -19,7 +20,8 @@ import { useProtosStore } from "@/stores/protos";
 // history) so that the headline follows each sample on every page; the Pulsars of every Proto, which
 // no stream sends, are read here, once a minute (a Pulse ends on its own), when the Protos change and
 // after each action on a Pulsar; the GitHub connections too, which the server has GitHub read again when
-// its last reading is old (ADR 0035), and when the access of a Proto changes. A clock ticks every few
+// its last reading is old (ADR 0035), and when the access of a Proto changes; the account too, for a new
+// version of Nebula the Forge noted (ADR 0040). A clock ticks every few
 // seconds: a sample that stops coming is a lost signal within moments of its 3 minutes.
 
 /** How often the Pulsars and the GitHub connections are read again. */
@@ -36,6 +38,7 @@ export const useSkyStore = defineStore("sky", () => {
   const github = useGithubStore();
   const metrics = useMetricsStore();
   const actions = useActionsStore();
+  const account = useAccountStore();
   // null until first read.
   const pulsars = ref<PulsarsOverview | null>(null);
   const pulsarsError = ref("");
@@ -73,6 +76,9 @@ export const useSkyStore = defineStore("sky", () => {
       guests: guests.view?.guests ?? null,
       connections: github.connections,
       disconnected: github.disconnected,
+      available: account.available,
+      recoveryKit: account.recoveryKit,
+      base: account.base,
     };
     return override.value ? override.value(read) : read;
   });
@@ -120,12 +126,14 @@ export const useSkyStore = defineStore("sky", () => {
     if (users === 1) {
       void loadPulsars();
       void github.poll();
+      void account.refresh();
       if (guests.view === null) void guests.load();
       metrics.listenSamples();
       listening.value = Date.now();
       poller = setInterval(() => {
         void loadPulsars();
         void github.poll();
+        void account.refresh();
       }, REFRESH_MS);
       clock = setInterval(() => (now.value = Date.now()), CLOCK_MS);
     }

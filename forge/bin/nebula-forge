@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""The Forge: the commands of the base of a Nebula server (ADR 0038).
+
+The owner types nebula; the CLI of the server hands install, update, configure, export and doctor over to this file of
+the installed release (/opt/nebula-forge/release/forge/bin/nebula-forge). On a fresh server, the script of the
+bootstrap runs it directly. See forge/nebula_forge/cli.py for the commands.
+
+Only the Python standard library is used.
+"""
+
+import os
+import sys
+
+# Nothing written into the release, not even a cache of bytecode: nebula doctor changes nothing on the server.
+sys.dont_write_bytecode = True
+# The package next to this file, from the release it belongs to: never one from the environment (python -I).
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from nebula_forge.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

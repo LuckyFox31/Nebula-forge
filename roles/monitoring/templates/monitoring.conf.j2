@@ -1,8 +1,9 @@
 # Managed by Ansible (nebula-forge) — do not edit by hand
 # Settings of nebula-monitor ({{ monitoring_binary }}). The URL holds the ntfy topic, a secret
-# (ADR 0013): root alone reads this file.
+# (ADR 0013): root alone reads this file. Empty while the alerts are not set up (sudo nebula configure alerts): nothing
+# is sent then.
 [monitoring]
-ntfy_url = {{ monitoring_ntfy_server | regex_replace('/+$', '') }}/{{ monitoring_ntfy_topic }}
+ntfy_url = {{ (monitoring_ntfy_server | regex_replace('/+$', '') ~ '/' ~ monitoring_ntfy_topic) if monitoring_enabled | bool else '' }}
 # Mount points to watch, separated by spaces.
 disk_paths = {{ monitoring_disk_paths | join(' ') }}
 # Alert when a disk is fuller than this, in percent, then again every disk_repeat_hours.

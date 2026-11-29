@@ -183,37 +183,31 @@ finish() {
 # STAGES: author this section. One stage() per step the human takes.
 
 
-# The enclosures of the Protos, from the Mac then the phone: the main playbook installs the enclosures, the warden,
+# The enclosures of the Protos, from the workstation then the phone: sudo nebula update installs the enclosures, the warden,
 # the GitHub App and the slices of the Protos, nebula proto migrate moves the Protos into their enclosures and reports
-# what is left and the compose files the warden would refuse, a second run of Ansible changes nothing, and the
+# what is left and the compose files the warden would refuse, a second application by sudo nebula update changes nothing, and the
 # verification playbook tries every escape from test enclosures. Then, on the phone: the Nursery creates a Proto it
 # cannot see into, whose session builds a Preview with hot reload, pushes to its repository and removes node_modules;
 # its code-server opens from the Observatory; a claude Pulsar opens its draft pull request; the session reaches nothing
 # of a second test Proto, nor the secrets of the platform, and its privileged compose file is refused, with why, until
 # a request of the Nursery is approved in the Observatory with the password.
-# Run it from the Mac, connected to the WireGuard VPN, after scripts/wizard-github.sh has created the GitHub App.
+# Run it from the workstation, connected to the WireGuard VPN, once the organization of the Protos is connected from the Observatory.
 #
 #   scripts/wizard-phone-enclosures.sh
 #
 # Stopped at any moment, it removes the two test Protos of this run and their repositories.
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
-ORG=$(inv nebula_github_org)
+DOMAIN=$(setting nebula_domain)
+ORG=$(organization)
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 NURSERY=$(role_default claude claude_nursery_name)
@@ -224,8 +218,6 @@ NEBULA=$(role_default nebula_cli nebula_cli_binary)
 ENCLOSURE=$(role_default nebula_cli nebula_cli_enclosure_container)
 TRAEFIK=$(role_default traefik traefik_container)
 NOTIFY_UNIT=$(role_default monitoring monitoring_pulse_notify_unit)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # Proto A, created from the phone by the Nursery; Proto B, made by the wizard, which the session of A must never reach.
 A=phone-enclosure-a
@@ -263,14 +255,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -415,23 +405,6 @@ show_results() {
   fi
 }
 
-# site_once: the main playbook; fails, having said why.
-site_once() {
-  ansible-playbook -i "$INVENTORY" playbooks/site.yml || { warn "site.yml failed: read the message above."; return 1; }
-}
-# site_unchanged: the main playbook again, which must change nothing; fails, having said why.
-site_unchanged() {
-  local log status=0
-  log=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$log"; then
-    warn "site.yml failed: read the message above."; status=1
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$log"; then
-    warn "This run of site.yml changed something: read the changed tasks above."; status=1
-  fi
-  rm -f "$log"
-  return "$status"
-}
-
 # ask_claude "session" "message": tells the human what to send to a Claude session, from the Code tab of the app.
 ask_claude() {
   step "in the Code tab of the Claude app, open the session named ${BOLD}$1${RESET};"
@@ -439,9 +412,7 @@ ask_claude() {
   printf '\n%s\n\n' "$2" | fold -s -w 92 | sed "s/^/      ${BOLD}/; s/\$/${RESET}/"
 }
 
-for tool in ssh curl python3 ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools
 
 TOTAL_STAGES=12
 
@@ -454,11 +425,11 @@ say "a hardened container that sees the folder of this Proto alone, with Docker 
 say "refuses what would give root or reach out of the Proto, and a token of GitHub for its own"
 say "repository alone. The Nursery creates and lists the Protos, and sees into none."
 say ""
-say "From the Mac, through WireGuard:"
-step "the main playbook installs all of it;"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update installs all of it;"
 step "${BOLD}nebula proto migrate${RESET} moves your Protos into their enclosures, and reports what is left and"
 say "    the compose files the warden would refuse;"
-step "a second run of Ansible changes nothing, and the verification playbook tries every escape"
+step "a second application by sudo nebula update changes nothing, and the verification playbook tries every escape"
 say "    from test enclosures, and sees each refused."
 say "Then, on your phone:"
 step "the $NURSERY creates ${BOLD}$A${RESET}, and cannot see into it;"
@@ -468,27 +439,27 @@ step "it reaches nothing of a second test Proto, ${BOLD}$B${RESET}, nor the secr
 step "its privileged compose file is refused, with why, until you approve a request of the $NURSERY."
 say ""
 warn "Until the migration, the Claude sessions of your Protos may not start: the wizard migrates"
-warn "right after the first run of Ansible."
-note "Keep an SSH session to the server open while Ansible applies: the KVM console of the hosting"
+warn "right after the first application."
+note "Keep an SSH session to the server open while sudo nebula update applies: the KVM console of the hosting"
 note "provider is the last resort."
 say ""
 say "First, the server, the Observatory and the GitHub App must answer through WireGuard:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if [[ "$(as_dev "systemctl --user is-active claude-rc@$NURSERY_INSTANCE" 2>/dev/null)" != active ]]; then
-  warn "The $NURSERY is not running: run scripts/wizard-claude.sh first."
+  warn "The $NURSERY is not running: log Claude in on the server first (sudo -iu dev claude auth login --claudeai)."
   exit 1
 fi
 if ! as_dev "$NEBULA github token" >/dev/null 2>&1; then
-  warn "The platform gets no token of the GitHub App: run scripts/wizard-github.sh first, then this wizard."
+  warn "The platform gets no token of the GitHub App: connect the organization of the Protos from Account, in the Observatory, then run this recipe again."
   exit 1
 fi
 LEFT=()
@@ -502,34 +473,34 @@ if (( ${#LEFT[@]} )); then
   for proto in "${LEFT[@]}"; do remove_proto "$proto" 1 || exit 1; done
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]] or [0])' || echo 0)
-printf '  %s✓%s The server answers, the GitHub App gives tokens, and the Mac is logged in to the Observatory.\n' \
+printf '  %s✓%s The server answers, the GitHub App gives tokens, and the workstation is logged in to the Observatory.\n' \
   "$GREEN" "$RESET"
 pause "Press Enter to continue"
 STARTED=1
 
-# ── Ansible, first run ───────────────────────────────────────────────────
-stage "Apply the main playbook"
-say "From the Mac, the main playbook applies this version of nebula-forge: Docker under userns-remap,"
+# ── sudo nebula update, first run ───────────────────────────────────────────────────
+stage "Apply this nebula-forge"
+say "From the workstation, sudo nebula update applies this version of nebula-forge: Docker under userns-remap,"
 say "the Claude Code of the platform, the image of the enclosures, the warden, the GitHub App, the"
 say "slices of the Protos, and the nebula CLI with ${BOLD}nebula proto migrate${RESET}."
 say ""
 APPLIED=failed
-if confirm "Run site.yml now?"; then
-  if site_once; then
-    printf '\n  %s✓%s site.yml applied.\n' "$GREEN" "$RESET"
+if confirm "Apply this nebula-forge now, by sudo nebula update?"; then
+  if apply_once; then
+    printf '\n  %s✓%s nebula-forge applied.\n' "$GREEN" "$RESET"
     APPLIED=held
   fi
 fi
 if [[ "$APPLIED" != held ]]; then
   if ! as_dev "$NEBULA session run --help" >/dev/null 2>&1; then
-    warn "The nebula CLI of the server knows no enclosure: apply site.yml first."
+    warn "The nebula CLI of the server knows no enclosure: apply this nebula-forge first (sudo nebula update)."
     exit 1
   fi
-  # Applied by an earlier run: the second run of the next stages proves it again, with changed=0.
-  note "The server already runs the enclosures: site.yml was applied by an earlier run."
+  # Applied by an earlier run: the second run of the next stages proves it again, with 0 changed.
+  note "The server already runs the enclosures: this nebula-forge was applied by an earlier run."
   APPLIED=held
 fi
-result "The main playbook installs the enclosures of the Protos" "$APPLIED"
+result "sudo nebula update installs the enclosures of the Protos" "$APPLIED"
 pause "Press Enter to continue"
 
 # ── Migration ────────────────────────────────────────────────────────────
@@ -576,10 +547,10 @@ done < <(as_dev "$NEBULA proto list --json" | json '"\n".join(p["name"] for p in
 result "nebula proto migrate moved the Protos into their enclosures, with its report" "$SESSIONS"
 pause "Press Enter to continue"
 
-# ── Ansible, second run, then the verification ──────────────────────────
-stage "A second run of Ansible, then the verification"
-say "From the Mac, through WireGuard:"
-step "the main playbook, run again, must change nothing: ${BOLD}changed=0${RESET};"
+# ── sudo nebula update, second run, then the verification ──────────────────────────
+stage "A second application, then the verification"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update, run again, must change nothing: ${BOLD}0 changed${RESET};"
 step "the verification playbook checks every promise of Nebula; for this phase, from test enclosures:"
 say "    another Proto, its containers, its token of an MCP server and its repository out of reach,"
 say "    a privileged compose file and docker.sock refused, the Nursery blind, while docker compose,"
@@ -588,19 +559,19 @@ say "    Privileged Proto approved then revoked all work."
 note "It takes a while: every promise of Nebula is checked, with real Pulses of Claude."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml again, then verify.yml, now?"; then
-  if ! site_unchanged; then
+if confirm "Apply it again, then run verify.yml, now?"; then
+  if ! apply_unchanged; then
     :
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml again, with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge again, with 0 changed, then playbooks/verify.yml")
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to continue"
 
 # ── The Nursery creates A ────────────────────────────────────────────────
@@ -748,7 +719,7 @@ pause "Press Enter to continue"
 
 # ── What the session of A cannot reach ───────────────────────────────────
 stage "The session of $A reaches nothing of $B"
-say "From the Mac, as dev on the server, the wizard makes a second test Proto, ${BOLD}$B${RESET}, with its"
+say "From the workstation, as dev on the server, the wizard makes a second test Proto, ${BOLD}$B${RESET}, with its"
 say "repository, a running container, a file only it holds, and an MCP server with a fake token."
 say ""
 if ! as_dev "$NEBULA proto create $B" >/dev/null; then
@@ -866,7 +837,7 @@ pause "Press Enter to continue"
 
 # ── Clean up, then results ───────────────────────────────────────────────
 stage "Clean up, then the results"
-say "From the Mac: $A loses its privilege, then $A and $B go, with their enclosures, code-server,"
+say "From the workstation: $A loses its privilege, then $A and $B go, with their enclosures, code-server,"
 say "Pulsars, containers, volumes and token, then their repositories."
 CLEANED=held
 if clean_up; then

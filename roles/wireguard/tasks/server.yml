@@ -1,6 +1,6 @@
 ---
 # The kernel of Ubuntu 26.04 ships WireGuard: only the userspace tools are needed.
-# The peers are built from the public keys of the inventory only.
+# The peers are built from the public keys of the configuration of the installation only (ADR 0039).
 
 - name: Install the WireGuard tools
   ansible.builtin.apt:
@@ -49,6 +49,16 @@
   notify:
     - Reload systemd
     - Reload WireGuard
+
+# The Devices reach WireGuard before the switch of SSH, while the firewall the Forge turned on refuses what comes in
+# but SSH: the port is opened here. The rule is the one of the role security (same port, protocol and comment), which
+# finds it there.
+- name: Allow WireGuard on the public IP
+  community.general.ufw:
+    rule: allow
+    port: "{{ wireguard_port }}"
+    proto: udp
+    comment: WireGuard
 
 - name: Start WireGuard now and at boot
   ansible.builtin.systemd_service:

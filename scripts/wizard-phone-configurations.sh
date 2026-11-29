@@ -190,38 +190,30 @@ finish() {
 # used once the session is restarted as proposed; permissions.defaultMode locked. The wizard makes
 # both test Protos, local, each with its Claude session, a private repository of the test Skill in
 # the organization of the Protos, and the test MCP server, a small script that gives the fingerprint
-# of its token, never the token. It checks from the Mac what can be checked, through the API of the
+# of its token, never the token. It checks from the workstation what can be checked, through the API of the
 # Observatory, the nebula CLI and WireGuard, and asks you for the rest. At the end, the test Protos
 # and the repository go, the line added to the global CLAUDE.md is taken out again, and the skills
-# of Matt Pocock stay. It ends with a second run of Ansible, which must change nothing, and the
-# verification playbook. Run it from the Mac, connected to the WireGuard VPN, after
+# of Matt Pocock stay. It ends with a second application by sudo nebula update, which must change nothing, and the
+# verification playbook. Run it from the workstation, connected to the WireGuard VPN, after
 # scripts/wizard-phone-observatory.sh. Stopped halfway, it removes what it made all the same.
 #
 #   scripts/wizard-phone-configurations.sh
 #
-# The private configuration repository defaults to ../nebula-config next to nebula-forge;
-# set NEBULA_CONFIG to use another path.
+# It applies an archive of the HEAD of nebula-forge (or the one NEBULA_ARCHIVE names) by sudo nebula update --from,
+# and asks for the password of the Observatory once (or reads NEBULA_OBSERVATORY_PASSWORD).
 
-FORGE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG="$(cd "${NEBULA_CONFIG:-$FORGE/../nebula-config}" && pwd)"
-INVENTORY="$CONFIG/inventory"
-MAIN="$INVENTORY/group_vars/nebula/main.yml"
-VAULT="$INVENTORY/group_vars/nebula/vault.yml"
-cd "$FORGE"   # ansible.cfg, hence the Vault password from the Keychain
-
-# Reads a value of main.yml (python3 and PyYAML come with Ansible).
-inv() { python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]])' "$MAIN" "$1"; }
+# What the recipes share (scripts/wizard-phone-lib.sh): the settings of the server, read on the server, the
+# organization of the Protos, the password of the Observatory, the application by sudo nebula update.
+source "$(dirname "${BASH_SOURCE[0]}")/wizard-phone-lib.sh"
 # The settings of the roles (the same values Ansible uses).
 role_default() { sed -n "s/^$2: //p" "roles/$1/defaults/main.yml"; }
 
-DOMAIN=$(inv nebula_domain)
-ORG=$(inv nebula_github_org)
+DOMAIN=$(setting nebula_domain)
+ORG=$(organization)
 OBSERVATORY="nebula.$DOMAIN"
 DEV=$(role_default claude claude_user)
 OBSERVATORY_SERVICE=$(role_default observatory observatory_service)
 PROTOS_DIR=$(role_default nebula_cli nebula_cli_protos_dir)
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
-SERVER=ops@10.8.0.1
 
 # The skills of Matt Pocock, as the Observatory names their source.
 MATT=mattpocock/skills
@@ -279,14 +271,12 @@ obs() {
   curl --silent --show-error --fail --max-time 30 --cookie "$JAR" --cookie-jar "$JAR" "$@" \
     "https://$OBSERVATORY/api$path"
 }
-# obs_login: opens a session with the password of the Vault, which never shows nor goes on a
-# command line.
+# obs_login: opens a session with the password of the Observatory, which never shows nor goes on
+# a command line.
 obs_login() {
   local answer
-  answer=$(ansible-vault view "$VAULT" | python3 -c '
-import json, sys, yaml
-print(json.dumps({"password": str((yaml.safe_load(sys.stdin) or {}).get("vault_observatory_password", ""))}))' \
-    | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
+  ask_observatory_password
+  answer=$(observatory_login_body | obs /login --header 'Content-Type: application/json' --data-binary @-) || return 1
   CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])' <<< "$answer")
 }
 
@@ -525,9 +515,7 @@ show_results() {
   fi
 }
 
-for tool in ssh curl python3 shasum ansible-playbook ansible-vault; do
-  if ! command -v "$tool" >/dev/null 2>&1; then printf '%s is missing.\n' "$tool" >&2; exit 1; fi
-done
+need_tools shasum
 NEBULA=$(role_default nebula_cli nebula_cli_binary)
 
 TOTAL_STAGES=12
@@ -549,22 +537,22 @@ say ""
 say "The wizard makes two local test Protos, ${BOLD}$ONE${RESET} and ${BOLD}$TWO${RESET}, each with its Claude"
 say "session, and the private repository ${BOLD}$REPOSITORY${RESET} of the test Skill. At the end, they go,"
 say "and the line added to the global CLAUDE.md is taken out again; the skills of Matt Pocock stay."
-say "Then, from the Mac, a second run of Ansible changes nothing, and the verification playbook passes."
+say "Then, from the workstation, a second application by sudo nebula update changes nothing, and the verification playbook passes."
 note "Turn on WireGuard on the phone: the Observatory answers only through it."
 say ""
-say "First, the Observatory must run on the server, and let the Mac in:"
+say "First, the Observatory must run on the server, and let the workstation in:"
 if [[ "$(as_dev "systemctl --user is-active $OBSERVATORY_SERVICE" 2>/dev/null)" != active ]]; then
   warn "The Observatory is not running, or the server is out of reach: is the WireGuard tunnel active"
-  warn "on the Mac? Otherwise, run scripts/wizard-observatory.sh first."
+  warn "on the workstation? Otherwise, install it first (sudo nebula install)."
   exit 1
 fi
 if ! obs_login; then
-  warn "The Observatory refused the password of the Vault, or did not answer: read the error above."
-  warn "scripts/wizard-observatory.sh sets the password again."
+  warn "The Observatory refused the password, or did not answer: read the error above."
+  warn "sudo nebula configure password observatory sets another."
   exit 1
 fi
 if ! obs /configurations/global/skills >/dev/null; then
-  warn "The Observatory has no page Configurations: apply site.yml with this version of nebula-forge."
+  warn "The Observatory has no page Configurations: apply this version of nebula-forge (sudo nebula update)."
   exit 1
 fi
 if obs /configurations/global/skills | NAME="$SKILL" json 'any(s["name"] == os.environ["NAME"] for s in d["skills"])' >/dev/null; then
@@ -590,13 +578,13 @@ if (( LEFT )); then
 fi
 BASELINE=$(obs /activity | json 'max([e["at"] for e in d["entries"]], default=0)' || echo 0)
 MATT_BEFORE=$(matt_skills || true)
-printf '  %s✓%s The Observatory runs, and the Mac is logged in.\n' "$GREEN" "$RESET"
+printf '  %s✓%s The Observatory runs, and the workstation is logged in.\n' "$GREEN" "$RESET"
 pause "Press Enter to continue"
 STARTED=1
 
 # ── Test material ────────────────────────────────────────────────────────
 stage "Two test Protos, and a repository with a test Skill"
-say "From the Mac, as dev on the server, the wizard makes:"
+say "From the workstation, as dev on the server, the wizard makes:"
 step "${BOLD}$ONE${RESET} and ${BOLD}$TWO${RESET}, two local Protos, each with its Claude session;"
 step "${BOLD}$REPOSITORY${RESET}, private, in the organization of the Protos, with the Skill"
 say "    ${BOLD}$SKILL${RESET}, which answers a word of this run."
@@ -678,7 +666,7 @@ pause "Press Enter to continue"
 
 # ── Modified in place, then updated ──────────────────────────────────────
 stage "The Skill modified in place, updated after the warning"
-say "From the Mac, the wizard:"
+say "From the workstation, the wizard:"
 step "modifies $SKILL in place, in $ONE, as Claude or you could;"
 step "pushes a newer version of it to $REPOSITORY, which answers another word."
 say ""
@@ -826,7 +814,7 @@ say ""
 LOCKED=held
 confirm "Did the Observatory show permissions.defaultMode locked, and keep Save disabled for another value?" || LOCKED=failed
 say ""
-say "From the Mac, the wizard tries the same through the API of the Observatory, past the form: the"
+say "From the workstation, the wizard tries the same through the API of the Observatory, past the form: the"
 say "nebula CLI must refuse it, and leave the settings as they are."
 REFUSAL=$(mktemp)
 STATUS=$(obs /configurations/global/claude | python3 -c '
@@ -847,7 +835,7 @@ fi
 rm -f "$REFUSAL"
 until_activity config-settings "" "try it" failed || LOCKED=failed
 if [[ "$(global_claude 'json.loads(c["settings"]["text"] or "{}").get("permissions", {}).get("defaultMode")')" != auto ]]; then
-  warn "The global settings.json does not hold permissions.defaultMode: auto. Run site.yml: it sets it again."
+  warn "The global settings.json does not hold permissions.defaultMode: auto. Apply nebula-forge again (sudo nebula update): it sets it again."
   LOCKED=failed
 else
   printf '  %s✓%s permissions.defaultMode is still auto.\n' "$GREEN" "$RESET"
@@ -871,7 +859,7 @@ if skill_field "$ONE" name >/dev/null 2>&1 || as_dev "test -e $PROTOS_DIR/$ONE/.
 fi
 confirm "Does Activity, on the phone, show each action of this run?" || CLEANED=failed
 say ""
-say "From the Mac: the line of this run leaves the global CLAUDE.md, the test MCP server and its token"
+say "From the workstation: the line of this run leaves the global CLAUDE.md, the test MCP server and its token"
 say "go, then both test Protos and $REPOSITORY. The skills of Matt Pocock stay."
 if clean_up; then
   printf '  %s✓%s What this run left is removed.\n' "$GREEN" "$RESET"
@@ -887,39 +875,35 @@ note "them from the Observatory when it suits you."
 result "The test Skill removed from the Observatory, in Activity, and the test material deleted" "$CLEANED"
 pause "Press Enter to continue"
 
-# ── Ansible ──────────────────────────────────────────────────────────────
-stage "Verification, then a second run of Ansible"
-say "From the Mac, through WireGuard:"
-step "the main playbook applies this version of nebula-forge, then, run a second time, must change"
-say "    nothing: ${BOLD}changed=0${RESET}; the skills of Matt Pocock and your global configuration stay;"
+# ── Verification ─────────────────────────────────────────────────────────
+stage "Verification, then a second application"
+say "From the workstation, through WireGuard:"
+step "sudo nebula update applies this version of nebula-forge, then, run a second time, must change"
+say "    nothing: ${BOLD}0 changed${RESET}; the skills of Matt Pocock and your global configuration stay;"
 step "the verification playbook checks every promise of Nebula, the Skills, the configuration of"
 say "    Claude, the MCP servers and the plugins among them."
 say ""
 ANSIBLE=failed
-if confirm "Run site.yml twice, then verify.yml, now?"; then
-  LOG=$(mktemp)
-  if ! ansible-playbook -i "$INVENTORY" playbooks/site.yml; then
-    warn "site.yml failed: read the message above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/site.yml | tee "$LOG"; then
-    warn "The second run of site.yml failed: read the message above."
-  elif ! grep -qE '^server +: .*changed=0[[:space:]]' "$LOG"; then
-    warn "The second run of site.yml changed something: read the changed tasks above."
-  elif ! ansible-playbook -i "$INVENTORY" playbooks/verify.yml; then
+if confirm "Apply it twice, then run verify.yml, now?"; then
+  if ! apply_once; then
+    :
+  elif ! apply_unchanged; then
+    :
+  elif ! run_verify; then
     warn "verify.yml failed: read the message above."
   else
-    printf '\n  %s✓%s A second run of site.yml changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
+    printf '\n  %s✓%s A second application changes nothing, and verify.yml passes.\n' "$GREEN" "$RESET"
     ANSIBLE=held
   fi
-  rm -f "$LOG"
 else
-  SKIPPED+=("ansible-playbook -i $INVENTORY playbooks/site.yml twice, the second with changed=0, then playbooks/verify.yml")
+  SKIPPED+=("sudo nebula update --from an archive of nebula-forge twice, the second with 0 changed, then playbooks/verify.yml")
 fi
 if ! as_dev "$NEBULA skill list --global --json" | SOURCE="$MATT" \
     json 'any((s["source"] or "").lower() == os.environ["SOURCE"] for s in d["skills"])' >/dev/null; then
   warn "The skills of Matt Pocock are gone."
   ANSIBLE=failed
 fi
-result "A second run of Ansible gives changed=0, and the verification playbook passes" "$ANSIBLE"
+result "A second application gives 0 changed, and the verification playbook passes" "$ANSIBLE"
 pause "Press Enter to see the results"
 
 # ── Results ──────────────────────────────────────────────────────────────

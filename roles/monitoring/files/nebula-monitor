@@ -20,6 +20,9 @@ it went back below the threshold in between. A failed notification makes the com
 alert is then sent again by the next run. Notifications go over IPv4 when the server has it (see
 connect_ipv4_first).
 Messages hold no sensitive data: never the topic, the domain or an address.
+While the alerts are not set up (sudo nebula configure alerts), the address of ntfy in the settings is
+empty: every command then sends nothing, says so, and succeeds, so that the units that start it never
+fail for that.
 Its settings are read from /etc/nebula/monitoring.conf, or from the file named by
 NEBULA_MONITOR_CONFIG. Only the Python standard library is used.
 """
@@ -215,6 +218,9 @@ def main():
     arguments = parser.parse_args()
     try:
         config = load_config()
+        if not config["ntfy_url"].strip():
+            print("nebula-monitor: the alerts are not set up (sudo nebula configure alerts): nothing was sent")
+            return
         if arguments.command == "disk":
             check_disks(config, arguments.threshold)
         elif arguments.command == "failed":

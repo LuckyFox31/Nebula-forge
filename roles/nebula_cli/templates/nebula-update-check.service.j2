@@ -1,0 +1,30 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+# Started by {{ nebula_cli_update_check_unit }}.timer. It reads the releases of Nebula on GitHub, anonymously, and
+# writes the version sudo nebula update would propose in /etc/nebula/forge-status.json, for the Observatory. It
+# downloads nothing and installs nothing: the owner alone updates, with sudo nebula update (ADR 0040).
+# Its output goes to the journal: journalctl -u {{ nebula_cli_update_check_unit }}
+[Unit]
+Description=Nebula: look for a new version, without installing it
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists={{ nebula_cli_forge_entry }}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I {{ nebula_cli_forge_entry }} update --check
+# Root for its files alone: no capability, no new privilege, the system read only but for the folders it writes in
+# (the status, the lock of the Forge).
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/nebula -/var/lib/nebula-forge
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0022
+Nice=10

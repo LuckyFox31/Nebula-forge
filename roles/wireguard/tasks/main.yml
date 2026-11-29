@@ -1,9 +1,6 @@
 ---
-- name: Check the WireGuard settings of the inventory
+- name: Check the WireGuard settings of the configuration
   ansible.builtin.import_tasks: checks.yml
 
 - name: Set up the WireGuard server
   ansible.builtin.import_tasks: server.yml
-
-- name: Show the client configuration of each Device
-  ansible.builtin.import_tasks: clients.yml

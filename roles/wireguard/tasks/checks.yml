@@ -1,17 +1,25 @@
 ---
-# Fails before touching the server when the inventory would give a broken WireGuard network.
+# Fails before touching the server when the configuration of the installation would give a broken WireGuard network.
 # Keys are 32 bytes in base64: 43 characters and a trailing "=".
 
 - name: Define the format of a WireGuard key
   ansible.builtin.set_fact:
     wireguard_key_pattern: '^[A-Za-z0-9+/]{43}=$'
 
-- name: Check that the server private key comes from the Vault
+- name: Check the private key of the server
   ansible.builtin.assert:
     that: nebula_wireguard_server_private_key is match(wireguard_key_pattern)
     fail_msg: >-
-      vault_wireguard_server_private_key is not a WireGuard key. Generate one with
-      "wg genkey" (brew install wireguard-tools) and store it with ansible-vault edit.
+      nebula_wireguard_server_private_key is not a WireGuard key: the configuration of the
+      installation needs the one "wg genkey" gives.
+    quiet: true
+
+- name: Check that there is at least one Device
+  ansible.builtin.assert:
+    that: nebula_devices | default([]) | length > 0
+    fail_msg: >-
+      No Device in nebula_devices: nothing could reach the server through WireGuard. Add one with
+      sudo nebula configure devices add.
     quiet: true
 
 - name: Check each Device
@@ -23,9 +31,9 @@
       - item.wireguard_private_key is not defined
     fail_msg: >-
       Device {{ item.name | default('?') }}: name must use lowercase letters, digits and dashes;
-      wireguard_ip must be in 10.8.0.2-10.8.0.254; wireguard_public_key must be the public key
-      shown by the WireGuard app of the Device (create the tunnel there first). A Device private
-      key never goes in the inventory.
+      wireguard_ip must be in 10.8.0.2-10.8.0.254; wireguard_public_key must be a public key of
+      WireGuard. The server never keeps the private key of a Device (ADR 0039): sudo nebula
+      configure devices adds and removes them.
     quiet: true
   loop: "{{ nebula_devices }}"
   loop_control:

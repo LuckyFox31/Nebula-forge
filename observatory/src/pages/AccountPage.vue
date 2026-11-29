@@ -27,7 +27,7 @@ import { useSessionStore } from "@/stores/session";
 // The page Account (spec #195): the email of the owner, the only data of an account; the language and the
 // theme of this Device, kept on it; the GitHub connections (ADR 0035); and signing out this Device, or
 // every Device after a confirmation, a lost phone being signed out. The password of the Observatory is
-// changed by the wizard, never here (ADR 0017).
+// changed by sudo nebula configure password observatory, never here (ADR 0017).
 const { t, locale } = useI18n();
 const account = useAccountStore();
 const session = useSessionStore();
@@ -67,6 +67,21 @@ async function logout(everywhere: boolean) {
         <div class="flex flex-wrap items-baseline gap-3 border-y border-line py-3">
           <MonoLabel as="dt">{{ t("accountPage.owner") }}</MonoLabel>
           <dd class="ml-auto min-w-0 font-display text-lg font-semibold break-all md:text-[22px]">{{ account.email ?? t("accountPage.noEmail") }}</dd>
+        </div>
+        <div class="flex flex-wrap items-baseline gap-3 border-b border-line py-3">
+          <MonoLabel as="dt">{{ t("accountPage.version") }}</MonoLabel>
+          <dd class="ml-auto min-w-0 font-mono text-sm break-all">{{ account.version ?? t("accountPage.noVersion") }}</dd>
+        </div>
+        <div v-if="account.available" class="flex flex-wrap items-baseline gap-3 border-b border-line py-3">
+          <MonoLabel as="dt">{{ t("accountPage.available") }}</MonoLabel>
+          <dd class="ml-auto flex min-w-0 flex-col items-end gap-1 text-right">
+            <span class="font-mono text-sm break-all">{{ account.available.version }}</span>
+            <span class="text-sm text-mute">
+              {{ account.available.major ? t("inbox.versionAvailable.descriptionMajor") : t("inbox.versionAvailable.description") }}
+              <code class="font-mono">sudo nebula update</code>
+            </span>
+            <a :href="account.available.url" class="text-sm underline underline-offset-2">{{ t("inbox.versionAvailable.notes") }}</a>
+          </dd>
         </div>
       </dl>
       <p class="text-[15px] leading-relaxed text-mute">{{ t("accountPage.ownerHint") }}</p>

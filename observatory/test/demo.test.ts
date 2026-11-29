@@ -9,8 +9,9 @@ import { openStore, type Store } from "../server/store.ts";
 import { updateDemoState, writeDemoState } from "../demo/state.ts";
 import { runDemoCommand } from "../demo/cli.ts";
 import { installDuration, installProgress } from "../demo/repositories.ts";
-import { DEMO_OWNER, seed, seedGuests } from "../demo/data.ts";
+import { DEMO_AVAILABLE, DEMO_BASE, DEMO_OWNER, DEMO_RECOVERY_KIT, DEMO_VERSION, seed, seedGuests } from "../demo/data.ts";
 import { pastActivity } from "../demo/activity.ts";
+import type { Account } from "../shared/account.ts";
 import type { GuestsView } from "../shared/guests.ts";
 import type { CleanEstimate, CleanView, Volume } from "../shared/docker.ts";
 import type { ProtosState } from "../shared/protos.ts";
@@ -67,6 +68,10 @@ beforeEach(async () => {
     metrics: noMetrics,
     guests: { file: process.env.NEBULA_DEMO_GUESTS, ownerEmail: DEMO_OWNER, startSync: async () => {} },
     githubUrl: "",
+    version: () => DEMO_VERSION,
+    available: () => DEMO_AVAILABLE,
+    recoveryKit: () => DEMO_RECOVERY_KIT,
+    base: () => DEMO_BASE,
   });
   const response = await request("/api/login", { method: "POST", body: { password: vector.password } });
   session = {
@@ -102,8 +107,14 @@ async function json<T>(path: string): Promise<T> {
 }
 
 describe("demo nebula CLI", () => {
-  it("gives the email of the owner to the page Account", async () => {
-    expect(await json<{ email: string | null }>("/api/account")).toEqual({ email: DEMO_OWNER });
+  it("gives the email of the owner, the version of Nebula and a new one to the page Account", async () => {
+    expect(await json<{ email: string | null }>("/api/account")).toEqual({
+      email: DEMO_OWNER,
+      version: DEMO_VERSION,
+      available: DEMO_AVAILABLE,
+      recoveryKit: DEMO_RECOVERY_KIT,
+      base: DEMO_BASE,
+    });
   });
 
   it("gives Protos in every state, and the Nursery", async () => {
@@ -163,7 +174,8 @@ describe("demo nebula CLI", () => {
     const { guests } = await json<GuestsView>("/api/guests");
     expect(pulsars.pulsars.map((pulsar) => pulsar.proto)).toEqual(expect.arrayContaining(["shop", "atlas", "blog", "first-light"]));
     const { connections, disconnected = [] } = await json<GithubConnections>("/api/github/connections");
-    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected });
+    const { available, recoveryKit, base } = await json<Account>("/api/account");
+    const inbox = readInbox({ now: Date.now(), sample: null, listening: null, protos, pulsars, guests, connections, disconnected, available, recoveryKit, base });
     // The account disconnected on purpose, on which notes depends, is one of them.
     expect(protos.find((proto) => proto.name === "notes")!.github_access).toMatchObject({ state: "lost", cause: "disconnected" });
     expect(inbox.filter((item) => item.kind === "github-connection").map((item) => [item.account, item.protos])).toEqual([
@@ -171,7 +183,8 @@ describe("demo nebula CLI", () => {
       ["restored-org", []],
       ["octocat", ["sketch"]],
     ]);
-    expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS));
+    // But the organization of the Protos to connect: it is, in the demo (NEBULA_DEMO_FIRST_LAUNCH shows the Observatory before).
+    expect(new Set(inbox.map((item) => item.kind))).toEqual(new Set(INBOX_KINDS.filter((kind) => kind !== "github-organization")));
     // The failures of health-check go through a skipped Pulse.
     const failing = inbox.find((item) => item.kind === "pulsar-failing");
     expect(failing).toMatchObject({ proto: "atlas", pulsar: "health-check", failures: 3 });
@@ -723,7 +736,7 @@ describe("demo nebula CLI", () => {
     const listed = await json<RepositoryList>("/api/repositories");
     const shown = (account: string, name: string) => listed.repositories.find((each) => each.account === account && each.name === name);
     expect(shown("acme-studio", "atlas")?.status).toBe("installable");
-    expect(shown("acme-studio", "nebula-config")?.status).toBe("forbidden");
+    expect(shown("acme-studio", "nebula-forge")?.status).toBe("forbidden");
     expect(shown("nebula-protos", "atlas")?.status).toBe("proto");
     expect(listed.connections.filter((each) => each.error).map((each) => each.account)).toEqual(["octocat", "design-lab", "old-client", "restored-org", "side-project"]);
     const plan = async (name: string, repository: string) => (await json<{ plan: InstallPlan }>(`/api/repositories/${name}/plan?repository=${encodeURIComponent(repository)}`)).plan;
@@ -878,6 +891,55 @@ describe("the GitHub connections of the demo", () => {
     const state = /action="\/github\/demo\?state=([^"]+)"/.exec(await (await request(page)).text())![1]!;
     expect((await request("/api/github/connections/return", { method: "POST", body: { code: "demo", state } })).status).toBe(200);
     expect((await list()).find((each) => each.id === restored)).toMatchObject({ state: "pending-install", level: "read" });
+  });
+});
+
+describe("the demo at its first launch", () => {
+  const first = () => {
+    const previous = process.env.NEBULA_DEMO_FIRST_LAUNCH;
+    process.env.NEBULA_DEMO_FIRST_LAUNCH = "1";
+    try {
+      return seed(Date.now());
+    } finally {
+      if (previous === undefined) delete process.env.NEBULA_DEMO_FIRST_LAUNCH;
+      else process.env.NEBULA_DEMO_FIRST_LAUNCH = previous;
+    }
+  };
+  const run = (state: ReturnType<typeof seed>, ...args: string[]) => {
+    const previous = process.env.NEBULA_DEMO_FIRST_LAUNCH;
+    process.env.NEBULA_DEMO_FIRST_LAUNCH = "1";
+    try {
+      return runDemoCommand(state, args, Date.now());
+    } finally {
+      if (previous === undefined) delete process.env.NEBULA_DEMO_FIRST_LAUNCH;
+      else process.env.NEBULA_DEMO_FIRST_LAUNCH = previous;
+    }
+  };
+
+  it("connects nothing: the Inbox asks for the organization of the Protos, and a Proto is local until it is connected", () => {
+    const state = first();
+    const { connections } = JSON.parse(run(state, "github", "connection", "list", "--json")) as GithubConnections;
+    expect(connections).toEqual([]);
+    expect(readInbox({ now: Date.now(), sample: null, listening: null, protos: [], pulsars: null, guests: null, connections, disconnected: [] })).toEqual([
+      { kind: "github-organization", id: "github-organization", since: null },
+    ]);
+    expect(() => run(state, "proto", "create", "--", "journal")).toThrow(/not connected yet.*--local/);
+    run(state, "proto", "create", "--local", "--", "journal");
+    expect(state.protos.find((proto) => proto.name === "journal")).toMatchObject({ github: null });
+  });
+
+  it("connects the organization of the Protos by the path of any connection, a single one, never disconnected", () => {
+    const state = first();
+    const start = JSON.parse(run(state, "github", "connection", "start", "--json", "--kind=organization", "--level=read", "--organization", "--", "my-protos")) as { id: string };
+    const made = JSON.parse(runDemoCommand(state, ["github", "connection", "complete", "--json", "--", start.id], Date.now(), "demo")) as { id: string };
+    expect(made).toMatchObject({ id: "organization", managed: true, state: "pending-install" });
+    expect(() => run(state, "github", "connection", "start", "--json", "--kind=organization", "--organization", "--", "other")).toThrow(/connected already/);
+    expect(() => run(state, "github", "connection", "disconnect", "--json", "--", "organization")).toThrow(/never disconnected/);
+    installConnection(state, "organization");
+    const { connections } = JSON.parse(run(state, "github", "connection", "list", "--json")) as GithubConnections;
+    expect(connections).toMatchObject([{ id: "organization", account: "my-protos", managed: true, level: "full", create_repositories: true, state: "active", creation_refusal: null }]);
+    run(state, "proto", "create", "--", "journal");
+    expect(state.protos.find((proto) => proto.name === "journal")).toMatchObject({ github: "https://github.com/my-protos/journal" });
   });
 });
 

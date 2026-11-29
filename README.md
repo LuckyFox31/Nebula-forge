@@ -5,7 +5,9 @@ device: your Mac, another computer or your phone. Claude Code runs on the server
 you talk to it from the Claude app, claude.ai or Claude Desktop, and watch what it builds live in
 your browser.
 
-`nebula-forge`, this repository, builds the whole server with Ansible, from a fresh Ubuntu install.
+`nebula-forge`, this repository, builds the whole server from a fresh Ubuntu install: one command pasted in an SSH
+session downloads a published version, checks where it comes from, and opens an assistant in the terminal. Ansible
+does the work underneath, on the server itself; you never run it.
 
 > **Not to be confused with [slackhq/nebula](https://github.com/slackhq/nebula)**, the overlay
 > networking tool. This Nebula is unrelated: it uses WireGuard for its private network.
@@ -37,7 +39,7 @@ production: when a Proto is ready, deploy it elsewhere.
 
 | Service | Reached through | Public exposure |
 |---|---|---|
-| SSH, administration, Ansible | WireGuard only | None |
+| SSH, administration (`sudo nebula ...`) | WireGuard only | None |
 | code-server of a Proto (`code.<domain>/<proto>/`), Observatory (`nebula.<domain>`) | WireGuard only (their DNS points to `10.8.0.1`) | None |
 | Previews (`<name>.<domain>`) | Cloudflare Tunnel, behind Cloudflare Access | Through Cloudflare only |
 | Claude | Remote Control (outgoing connection), or SSH through WireGuard | None |
@@ -46,9 +48,9 @@ The only port open on the public IP is the UDP port of WireGuard (443 by default
 phone, other computers) join a private WireGuard network, `10.8.0.0/24`, with the server at
 `10.8.0.1`. The tunnel is partial: only that network goes through it.
 
-Ansible always runs from your Mac. The settings and secrets of your installation never go in this
-repository: they live in a **private configuration repository** of your own (`nebula-config`), with
-the secrets encrypted by Ansible Vault and the Vault password in the macOS Keychain.
+Everything runs on the server: no Mac, no Ansible and no configuration repository on your side. The settings and
+secrets of your installation never go in this repository: they live on the server, in a file root alone reads
+(`/etc/nebula/forge/config.json`), and in your **Recovery Kit**, an encrypted file you keep outside the server.
 
 ## Requirements
 
@@ -66,126 +68,78 @@ the secrets encrypted by Ansible Vault and the Vault password in the macOS Keych
 
 - **A domain on Cloudflare**: its DNS must be managed by Cloudflare (the free plan is enough), since
   the Previews go through a Cloudflare Tunnel and Cloudflare Access. Use a domain dedicated to Nebula:
-  the wizard creates a wildcard record on it.
-- **Cloudflare Zero Trust**, free plan (the wizard walks you through turning it on).
-- **A GitHub account**. Nebula asks you to create a GitHub organization dedicated to your Protos
-  (free), and creates a GitHub App there in one click: the server reaches that organization, and the
+  the assistant creates a wildcard record on it.
+- **Cloudflare Zero Trust**, free plan, turned on, and an administrator token for the installation alone: the
+  assistant says which permissions, then asks you to revoke it.
+- **A GitHub account**, and a GitHub organization dedicated to your Protos (free): the Observatory creates a GitHub
+  App there in one click, after the installation: the server reaches that organization, and the
   accounts you connect yourself later, on the repositories you choose, installed as Protos under the
   name you choose; the session of each Proto reaches only the repository of its Proto.
 - **A Claude subscription** (Pro or Max). Remote Control needs a claude.ai login: an API key does not
   do.
-- **An S3-compatible object storage** for the backups. The wizard walks you through OVHcloud Object
-  Storage; any other S3-compatible storage works.
+- **An S3-compatible object storage** for the backups (OVHcloud Object Storage, or any other S3-compatible
+  storage): a bucket and the keys of a user limited to it. The assistant can also leave the backups for later.
 - Two-factor authentication on all of these accounts, and on your hosting provider and your mailbox.
 
-**A Mac**, to run Ansible. Nebula reads the Vault password from the macOS Keychain, so the
-installation runs from macOS only. Install:
-
-```bash
-brew install ansible wireguard-tools gh
-python3 -m pip install pyyaml
-```
-
 **Your Devices**: the [WireGuard](https://www.wireguard.com/install/) app on each of them, and on
-your phone the Claude app and the [ntfy](https://ntfy.sh) app.
+your phone the Claude app and the [ntfy](https://ntfy.sh) app. Any computer with an SSH client starts the
+installation: macOS, Linux or Windows.
 
 ## Installation
 
-Expect an hour or two for a first installation, mostly waiting for Ansible.
+Expect an hour or so for a first installation, mostly waiting for the server.
 
-1. **Clone this repository** on your Mac. The wizard creates your configuration repository next to
-   it, in `../nebula-config` (set `NEBULA_CONFIG` to choose another path):
-
-   ```bash
-   git clone https://github.com/LuckyFox31/Nebula-forge.git nebula-forge
-   cd nebula-forge
-   ```
-
-2. **Run the installation wizard**, from the root of `nebula-forge`:
+1. **Reinstall the server** with Ubuntu 26.04 LTS and your SSH key, as your hosting provider offers it.
+2. **Log in over SSH** with that key, as the user your provider gives you, and paste:
 
    ```bash
-   scripts/wizard.sh
+   sudo python3 -c "$(curl -fsSL https://github.com/LuckyFox31/Nebula-forge/releases/latest/download/nebula-bootstrap.py)"
    ```
 
-   It walks you through every step that only a human can do, in order, and runs Ansible between
-   them:
+   The bootstrap downloads the latest version of Nebula, checks its attestation of provenance (it was built by the
+   workflow of this repository, from its tag), and only then runs it. `--release 1.2.0-rc.1` picks another version.
 
-   1. checks the tools of your Mac and installs the pinned Ansible collections;
-   2. creates your private configuration repository from `inventory.example/`, stores the Vault
-      password in the Keychain and encrypts `vault.yml`;
-   3. asks for your domain, your email and your Devices, and finds the SSH key of your Mac;
-   4. reminds you to turn on two-factor authentication everywhere, and DNSSEC on your domain;
-   5. has you reinstall the server with Ubuntu 26.04 LTS and your SSH key, then asks for its public
-      IP and initial user, and, if your hosting provider filters traffic with a network firewall,
-      which rules it needs;
-   6. then runs one wizard per service, each of which you can also run alone later:
+3. **Follow the assistant**, in the terminal. It runs in a session of the server that survives a cut of SSH: run the
+   same command again, or `sudo nebula install`, and it comes back to where it was. In order, it:
 
-      | Wizard | What it does |
-      |---|---|
-      | `scripts/wizard-wireguard.sh` | WireGuard keys of the server and of each Device, bootstrap of the server, tunnels on the Devices |
-      | *(base system)* | `site.yml` limited to the base roles: users, firewall, SSH moved to WireGuard, Docker |
-      | `scripts/wizard-cloudflare.sh` | Zero Trust, Cloudflare tokens, tunnel, wildcard DNS and Access |
-      | `scripts/wizard-code-server.sh` | DNS token of Traefik, password of code-server |
-      | `scripts/wizard-github.sh` | organization of the Protos and its GitHub App, development tools |
-      | `scripts/wizard-claude.sh` | Claude Code on the server, its claude.ai login, the Nursery and First Light |
-      | `scripts/wizard-observatory.sh` | password of the Observatory, its build on the server, first login |
-      | `scripts/wizard-monitoring.sh` | ntfy topic of the alerts, subscription on your phone, test alert |
-      | `scripts/wizard-backup.sh` | bucket and keys of the backups, restoration of a previous server, first backup and a real restoration |
+   1. checks the server: Ubuntu 26.04 LTS, root, an SSH session opened by key, a fresh server; it offers to turn off
+      password logins, the login of root and to turn on the firewall, and stops if you refuse;
+   2. asks whether you have a Recovery Kit, to rebuild a previous installation (see below);
+   3. makes the WireGuard key of each Device, shown once as a QR code for a phone or as a file for a computer; the
+      server keeps the public key alone;
+   4. sets up Cloudflare with an administrator token it holds in memory only (the tunnel, the wildcard DNS record,
+      Access with MFA), keeps two limited tokens, then asks you to revoke the administrator token;
+   5. moves SSH to WireGuard: it waits until it sees you log in as `ops` through WireGuard, then closes the public
+      access, and opens it again by itself if no new login comes; it deletes the initial user of your provider;
+   6. sets the passwords of the Observatory and of code-server, offers the alerts on your phone and the backups, logs
+      Claude in with your claude.ai account, then applies everything;
+   7. runs the Checkup, then shows your addresses, the passwords it generated and your Recovery Kit, once.
 
-   7. runs the whole `site.yml`, then `verify.yml`, which checks every promise of Nebula: no TCP port
-      on the public IP, SSH through WireGuard only, no container reachable from the Internet, every
-      Preview behind Access, Claude, alerts and backups working;
-   8. commits your configuration repository. Push it to a **private** repository of your personal
-      GitHub account (not the organization of the Protos), for instance:
+   Keep the SSH session open while it runs: if you ever lock yourself out, the rescue console of your hosting provider
+   gets you back in.
 
-      ```bash
-      gh repo create nebula-config --private --source ../nebula-config --push
-      ```
+4. **Connect the organization of the Protos** from the Observatory, on its first launch (Account): it creates a
+   private GitHub App on a GitHub organization dedicated to your Protos. Until then, Protos are local.
 
-   You can stop the wizard at any time and run it again: what is already in your configuration is
-   kept, and a value is never replaced without your confirmation.
+The assistant never sees the public IP of the server from the outside: to check that no TCP port answers there, run
+`scripts/scan-tcp-ports.py <public IP>` from a Device, off WireGuard; the Checkup reminds you of it.
 
-3. **Try it from your phone**: `scripts/wizard-phone.sh` walks you through creating a Proto from the
-   Nursery, exposing a Preview, watching the hot reload and answering a permission request. Then
-   `scripts/wizard-phone-observatory.sh` walks you through driving Nebula from the Observatory: the
-   metrics, a Proto and its Claude session, a Preview, the live logs, code-server, cleaning Docker
-   and the volumes, and Activity. Last, `scripts/wizard-phone-pulsars.sh` walks you through the
-   Pulsars of First Light: a claude Pulsar run now that opens a draft pull request and notifies your
-   phone, a shell Pulsar that runs on its schedule, and the switch that pauses them all. Then
-   `scripts/wizard-phone-guests.sh` walks you through the Guests, with a second email address of
-   yours: a Guest opens the Preview of the Proto you share with it, with the code by email alone,
-   but not that of another Proto; it passes MFA on a Proto that requires it; and it loses its access
-   alone at the end of its 24 hours. Then `scripts/wizard-phone-configurations.sh` walks you
-   through the Configurations: the skills of Matt Pocock installed globally, a Skill of another
-   repository on a single Proto, used in its session, then updated after it was modified in place,
-   the global CLAUDE.md, an MCP server with its token, used once its session is restarted, and
-   permissions.defaultMode, locked. Then `scripts/wizard-phone-isolation.sh` moves a Nebula
-   installed before the network isolation of the Protos to it: it applies Ansible, runs
-   `nebula proto migrate` and shows its report, checks that a second run of Ansible changes nothing
-   and that the verification passes, then that a Preview, its hot reload and a Guest work from your
-   phone as before. Then `scripts/wizard-phone-enclosures.sh` moves your Protos into their
-   enclosures: it applies Ansible, runs `nebula proto migrate` and shows its report, checks that a
-   second run of Ansible changes nothing and that the verification passes, then walks you through
-   the enclosures from your phone: the Nursery creates a Proto it cannot see into; its session
-   builds a Preview with hot reload, pushes to its repository and removes `node_modules`; its
-   code-server opens from the Observatory; a claude Pulsar opens its draft pull request; the session
-   reaches nothing of another Proto nor the secrets of the platform; and its privileged compose file
-   is refused, with why, until you approve a request of the Nursery in the Observatory. Last,
-   `scripts/wizard-phone-github.sh` links the Protos of a Nebula installed before the GitHub
-   connections to their repositories (set `nebula_forge_repository` and `nebula_config_repository` in
-   your configuration first: `site.yml` refuses to run without), then walks you through them, on a
-   second organization of GitHub made for the test: you connect it from your phone on a single
-   repository, which installs as a Proto and pushes, while another one stays out of reach; a Proto is
-   created in it from the Observatory, then by the Nursery; a repository withdrawn shows in the Inbox,
-   and all resumes once it is given back; then you disconnect it, and the cleanup follows.
+### The Recovery Kit
 
-While Ansible changes SSH, the firewall or WireGuard, keep an SSH session open in another terminal
-(`ssh ops@10.8.0.1`). If you ever lock yourself out, the rescue console of your hosting provider gets
-you back in.
+A file encrypted with a passphrase shown once, which holds the whole configuration of the installation and its
+secrets, the keys of the GitHub Apps included: with it and your backups, a new server becomes your Nebula again. It
+never goes in the backups, which it unlocks. Download it where the assistant says (`scp ops@10.8.0.1:<file> .`), keep
+it and its passphrase outside the server (a password manager), and make a new one after each change of the
+configuration: the Observatory tells you when it is out of date.
 
-Keep three things safe outside your Mac: the **Vault password** (in a password manager), your
-**configuration repository**, and the **credentials of your object storage**. With them, a new server
-becomes your Nebula again.
+```bash
+sudo nebula export                  # a new Recovery Kit, with a new passphrase
+gpg --decrypt nebula-recovery-kit-<domain>-<date>.asc   # opened by hand, on another computer
+```
+
+To rebuild, reinstall a server, copy the kit to it (`scp`, while SSH is still public), paste the same command and answer
+yes to the Recovery Kit: the assistant takes the whole configuration back, makes new keys for the Devices, asks for a
+new Cloudflare administrator token and the login of Claude, then restores the backup you choose.
 
 ## Everyday use
 
@@ -287,48 +241,74 @@ becomes your Nebula again.
   ```
 
   The subdomains `code`, `nebula`, `dash`, `vpn` and `admin`, and the name `nursery`, are reserved.
-- **Change a setting**: edit your configuration repository, then apply from the root of
-  `nebula-forge`. Never change the server by hand: `nebula-forge` is the source of truth.
+- **The base of the server**, in SSH as `ops`, through WireGuard. Never change the server by hand: `nebula-forge`
+  is the source of truth, applied by these commands alone.
 
   ```bash
-  ansible-vault edit ../nebula-config/inventory/group_vars/nebula/vault.yml
-  ansible-playbook -i ../nebula-config/inventory playbooks/site.yml
-  ansible-playbook -i ../nebula-config/inventory playbooks/verify.yml
+  sudo nebula update                       # the next version: its attestation checked, its notes shown, applied
+                                           # once you confirm, then the Checkup; nothing ever updates by itself
+  sudo nebula update --check               # whether a version is available (the Observatory says it too)
+  sudo nebula configure devices [add [<name>] | remove <name>]
+                                           # the Devices of WireGuard: a new one gets its QR code or its file
+  sudo nebula configure cloudflare         # the tunnel, the DNS and Access again, with a new administrator token
+  sudo nebula configure backups            # set up or replace the backups
+  sudo nebula configure alerts             # set up the alerts on your phone, or give them a new topic
+  sudo nebula configure password observatory|code-server
+  sudo nebula export                       # a new Recovery Kit
+  nebula doctor [--json]                   # the Checkup: reads the server, changes nothing; more with sudo
   ```
 
 - **Backups and restoration**: see [docs/backup-and-restore.md](docs/backup-and-restore.md).
 
-## Configuration reference
+## Secrets on the server
 
-[`inventory.example/`](inventory.example/) holds every setting of an installation, each one
-commented: `group_vars/nebula/main.yml` for the settings, `group_vars/nebula/vault.yml` for the
-secrets, and `group_vars/nebula/cloudflare.yml`, the identifiers that `playbooks/cloudflare.yml`
-writes for you (commit it with the rest). The wizard copies it into your configuration repository
-and fills it in with you.
-
-Secrets that reach the server are limited tokens only: the Cloudflare tunnel, a DNS-only Cloudflare
-token, the private key of the GitHub App of the organization of the Protos (readable by the platform,
-never by the enclosure of a Proto, which only gets a one-hour token of its own repository), that of
-the GitHub App of each account you connect from the Observatory, kept the same way and never backed
-up, the ntfy
-topic and the backup credentials. One is wider: the Access token of the Observatory, which invites Guests on the Previews.
-Cloudflare scopes it to the whole account, so prefer a Cloudflare account dedicated to Nebula;
-`verify.yml` checks that the Access settings of `cloudflare.yml` are intact. The passwords of code-server and of the Observatory never reach it: only their
-digests do, readable by `dev` only. The Cloudflare administrator token and the Vault password never
-leave your Mac. The `dev` user, which runs Claude, is in the `docker` group and therefore effectively
-root on the server: never put production secrets on it.
+The configuration of the installation, `/etc/nebula/forge/config.json`, is readable by root alone; the Forge alone
+writes it, and the Recovery Kit is its encrypted copy. Secrets that reach the server are limited tokens only: the
+Cloudflare tunnel, a DNS-only Cloudflare token, the private key of the GitHub App of the organization of the Protos
+(readable by the platform, never by the enclosure of a Proto, which only gets a one-hour token of its own repository),
+that of the GitHub App of each account you connect from the Observatory, kept the same way and never backed up, the
+ntfy topic and the backup credentials. One is wider: the Access token of the Observatory, which invites Guests on the
+Previews. Cloudflare scopes it to the whole account, so prefer a Cloudflare account dedicated to Nebula. The passwords
+of code-server and of the Observatory are never kept: only their digests are. The Cloudflare administrator token is
+never written on the server: the assistant holds it in memory the time it needs it. The private key of a Device is
+never kept either: shown once, then forgotten. The `dev` user, which runs the platform, is in the `docker` group and
+therefore effectively root on the server: never put production secrets on it.
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `playbooks/` | `bootstrap.yml` (first run, fresh server), `cloudflare.yml` (Cloudflare API, from the Mac), `site.yml` (full configuration), `verify.yml` (checks, changes nothing lasting) |
-| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `traefik`, `cloudflare`, `cloudflared`, `devtools`, `code_server`, `platform_tools`, `claude`, `nebula_cli`, `observatory`, `first_light`, `monitoring`, `backup` |
-| `observatory/` | the Observatory: Vue 3 interface and Hono server in TypeScript, built on the server by the `observatory` role. Its tests (Vitest), types and build run in a container: `scripts/observatory-npm.sh run check`; `run demo` shows it on the Mac with sample data. See `observatory/README.md` |
-| `scripts/` | the installation wizards and their helpers |
-| `inventory.example/` | every setting of an installation, commented |
+| `forge/` | the Forge: the bootstrap, the assistant, `update`, `configure`, `export` and `doctor` (Python, standard library), and the pinned Ansible it runs on the server |
+| `playbooks/` | `site.yml` (the whole server, applied by the Forge alone), `verify.yml` (the proof of the maintainer, never shipped) |
+| `roles/` | one role per responsibility: `base`, `users`, `security`, `wireguard`, `docker`, `resources`, `traefik`, `cloudflared`, `devtools`, `code_server`, `platform_tools`, `enclosure`, `warden`, `claude`, `nebula_cli`, `observatory`, `first_light`, `monitoring`, `backup`; `cloudflare` holds no tasks, only the names of what the Forge sets at Cloudflare |
+| `observatory/` | the Observatory: Vue 3 interface and Hono server in TypeScript, built on the server by the `observatory` role. Its tests (Vitest), types and build run in a container: `scripts/observatory-npm.sh run check`; `run demo` shows it on a workstation with sample data. See `observatory/README.md` |
+| `scripts/` | the scan of the public IP from a Device, the build of a version, and the tools of the maintainer |
 | `tests/` | tests of the Python filters and scripts: `python3 -m unittest discover tests` |
 | `docs/` | user documentation, and the design records (in French) |
+
+## For the maintainer
+
+Nothing here is shipped to a server: the archive of a version leaves it out (`.gitattributes`).
+
+- **A version** is a tag `v1.x.y` (or a pre-version `v1.x.y-rc.n`): the workflow `.github/workflows/release.yml`
+  builds the archive (`scripts/build-release.py`), attests it and publishes it with the bootstrap. A pre-version is
+  installed on a fresh server before each version.
+- **Your own work**, on a server of yours: `scripts/build-release.py --tag v$(cat VERSION) --output dist`, copy the
+  archive to the server, then `sudo nebula update --from <archive>`, which applies it without checking it.
+- **The proof**, `playbooks/verify.yml`, from a workstation (Linux or macOS) that is a Device, on WireGuard, its SSH
+  key one of `ops`: neither Vault nor configuration repository. It reads the settings in the configuration of the
+  server with sudo, the organization of the Protos in its connections, and asks for the passwords of the Observatory
+  and of code-server (or reads `NEBULA_OBSERVATORY_PASSWORD` and `NEBULA_CODE_SERVER_PASSWORD`):
+
+  ```bash
+  ansible-galaxy collection install -r requirements.yml   # once: the pinned collections, in .ansible/collections
+  ansible-playbook playbooks/verify.yml                   # ansible.cfg names its inventory, playbooks/inventory/verify.yml
+  ```
+
+- **The recipes of the phone**, `scripts/wizard-phone*.sh`, validate a phase in real conditions: each applies an
+  archive of the HEAD of `nebula-forge` by `sudo nebula update --from`, twice, the second with `0 changed`, runs
+  `verify.yml`, then walks you through the phone.
+- **Tests**: `python3 -m unittest discover tests`, `ansible-lint`, and `scripts/observatory-npm.sh run check`.
 
 ## License
 

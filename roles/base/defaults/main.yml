@@ -1,5 +1,5 @@
 ---
-# Set nebula_timezone and nebula_swap_size_mb in the inventory to change them.
+# nebula_timezone and nebula_swap_size_mb of the configuration of the installation change them.
 base_timezone: "{{ nebula_timezone | default('Europe/Paris') }}"
 
 # Size of /swapfile, in megabytes. It is created once: changing it later has no effect

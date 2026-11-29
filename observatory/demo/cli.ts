@@ -10,7 +10,7 @@ import { changeMcp, forgetProtoMcp, showMcp } from "./mcp.ts";
 import { changeEnv, envApplied, forgetProtoEnv, revealEnv, showEnv } from "./env.ts";
 import { forgetProtoCharts, listCharts, removeChart, renameChart, showChart, writeChart } from "./charts.ts";
 import { declareBlueprint, exportBlueprint, forgetProtoBlueprint, showBlueprint } from "./blueprint.ts";
-import { completeConnection, createInAccount, disconnectAccount, githubAccess, listConnections, reconnectAccount, reconnectWithKey, refreshConnections, startConnection } from "./github.ts";
+import { completeConnection, createInAccount, NO_ORGANIZATION_CREATION, disconnectAccount, githubAccess, listConnections, reconnectAccount, reconnectWithKey, refreshConnections, startConnection } from "./github.ts";
 import type { ConnectionKind, ConnectionLevel } from "../shared/github.ts";
 import { addMarketplace, changePlugin, forgetProtoPlugins, removeMarketplace, showPlugins } from "./plugins.ts";
 import type { PluginVerb } from "../shared/plugins.ts";
@@ -62,7 +62,11 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "proto create": {
       const account = option("account");
       if (account !== undefined) return json(createInAccount(state, names[0]!, account, (repository) => createProto(state, names[0]!, repository)));
-      return createProto(state, names[0]!);
+      if (flags.includes("--local")) return createProto(state, names[0]!, null);
+      // As the real CLI: no repository on GitHub while the organization of the Protos is not connected (ADR 0038).
+      const home = listConnections(state).connections.find((each) => each.managed);
+      if (!home) throw new DemoError(NO_ORGANIZATION_CREATION);
+      return createProto(state, names[0]!, `${home.account}/${names[0]}`);
     }
     case "proto delete":
       return deleteProto(state, names[0]!, flags.includes("--volumes"));
@@ -149,7 +153,9 @@ export function runDemoCommand(state: DemoState, args: string[], now: number, in
     case "github connection refresh":
       return json(refreshConnections(state, now));
     case "github connection start":
-      return json(startConnection(state, names[0]!, option("kind") as ConnectionKind, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now));
+      return json(
+        startConnection(state, names[0]!, option("kind") as ConnectionKind, option("level") as ConnectionLevel, flags.includes("--create-repositories"), now, flags.includes("--organization")),
+      );
     case "github connection disconnect":
       return json(disconnectAccount(state, names[0]!, flags.includes("--forget"), now));
     case "github connection reconnect":
@@ -284,7 +290,8 @@ function subdomains(state: DemoState): Map<string, string> {
   return taken;
 }
 
-function createProto(state: DemoState, name: string, repository = `nebula-protos/${name}`): string {
+/** A local Proto has no repository: null. */
+function createProto(state: DemoState, name: string, repository: string | null = `nebula-protos/${name}`): string {
   checkLabel(name);
   if (state.protos.some((proto) => proto.name === name)) throw new DemoError(`a Proto named '${name}' already exists in /home/dev/protos`);
   const owner = subdomains(state).get(name);
@@ -297,7 +304,7 @@ function createProto(state: DemoState, name: string, repository = `nebula-protos
     error: null,
     previews: [],
     session: "active",
-    github: `https://github.com/${repository}`,
+    github: repository === null ? null : `https://github.com/${repository}`,
     memory: { limit: DEMO_PROTO_MEMORY, custom: false, default: DEMO_PROTO_MEMORY, used: null, oom_kills: 0 },
     ports: {},
   });

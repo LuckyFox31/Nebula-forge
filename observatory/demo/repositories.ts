@@ -172,7 +172,7 @@ export function seedRepositories(names: string[]): DemoRepository[] {
     },
     // The name of a Proto of the demo: another is chosen on its review.
     { name: "atlas", account: "acme-studio", description: "The maps of the studio, not the Proto atlas", archived: false, brings: NOTHING },
-    { name: "nebula-config", account: "acme-studio", description: "The configuration of this Nebula", archived: false, brings: NOTHING },
+    { name: "nebula-forge", account: "acme-studio", description: "The repository this Nebula is built from", archived: false, brings: NOTHING },
   ];
 }
 
@@ -201,7 +201,7 @@ function installability(state: DemoState, repository: DemoRepository): [Reposito
   const { name, archived } = repository;
   if (repository.account) {
     const proto = protoOf(state, repository);
-    if (name === "nebula-config") return ["forbidden", "never a Proto: Nebula is built from it, and a session that writes in it could change the whole server (ADR 0035)"];
+    if (name === "nebula-forge") return ["forbidden", "never a Proto: Nebula is built from it, and a session that writes in it could change the whole server (ADR 0035)"];
     if (proto) return ["proto", `it is the repository of the Proto ${proto}: a repository is that of a single Proto`];
     return archived ? ["archived", "it is archived: unarchive it on GitHub to install it"] : ["installable", null];
   }

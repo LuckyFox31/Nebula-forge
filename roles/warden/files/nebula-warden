@@ -94,8 +94,14 @@ its refusals are written in Activity on its Proto. Its nebula (role pulse) is re
 the runner of nebula alone decides what leaves the clone, and pushes with the token of the repository, which the Pulse
 never gets. Each refusal is written in Activity, with the origin pulse.
 
+The commands of the base of the server (nebula install, update, configure, export and doctor, the Forge, ADR 0038)
+are refused to every enclosure, the session, the code-server, the Nursery and a Pulse, with exit status 6, a reason of
+their own and an entry in Activity: the owner alone runs them, in SSH on the server.
+
 Its settings are read from /etc/nebula/warden.conf, or from the file named by NEBULA_WARDEN_CONFIG. It runs as
-a user unit of dev (warden role). Only the Python standard library is used.
+a user unit of dev (warden role). nebula-warden --version prints the installed version of Nebula, that of the
+nebula CLI and the Observatory (ADR 0040), read from /etc/nebula/version (or NEBULA_VERSION_FILE). Only the Python
+standard library is used.
 """
 
 import argparse
@@ -120,6 +126,8 @@ import time
 import urllib.parse
 
 CONFIG_FILE = "/etc/nebula/warden.conf"
+# The installed version of Nebula, the same for the CLI, the warden and the Observatory (ADR 0040).
+VERSION_FILE = "/etc/nebula/version"
 
 # A Proto name is also a subdomain and a systemd instance (nebula CLI); the Nursery is never a Proto.
 NAME_PATTERN = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -203,6 +211,18 @@ CONNECTION_REASON = ("the GitHub connections are managed by the owner of Nebula 
 TOKEN_MARGIN = 10 * 60
 # Why anything else is refused, unless a reason of its own is below.
 NOTHING_ELSE = "nebula offers nothing else here"
+# The commands of the base of the server, handed over to the Forge (ADR 0038): its owner alone runs them, in SSH, root
+# for all but doctor, which reads the server itself, never from inside an enclosure.
+BASE_COMMANDS = ("install", "update", "configure", "export", "doctor")
+BASE_REASON = ("the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure: "
+               "sudo nebula {command} there")
+# The commands of the Forge that nobody types: the Forge itself runs them, as root (the reopening of SSH, the second
+# half of an update). Refused for the same reason.
+FORGE_COMMANDS = ("ssh-reopen", "update-apply")
+FORGE_REASON = ("the base of the server is managed by its owner alone, in SSH on the server, never from an enclosure: "
+                "the Forge runs nebula {command} itself")
+BASE_REASONS = {**{command: BASE_REASON.format(command=command) for command in BASE_COMMANDS},
+                **{command: FORGE_REASON.format(command=command) for command in FORGE_COMMANDS}}
 # What the platform alone does, and why: refused in an enclosure, whatever follows.
 PLATFORM_COMMANDS = {
     "guests": "the Guests are managed from the Observatory alone",
@@ -217,6 +237,8 @@ PLATFORM_COMMANDS = {
               "removes those of the Proto",
     "chart": "the Charts are managed from the Observatory alone; the session reads and writes the files of .nebula/charts "
              "in its folder itself",
+    # The commands of the base of the server (ADR 0038): the Forge, run by its owner as root, in SSH; never an enclosure.
+    **BASE_REASONS,
 }
 PLATFORM_PROTO_ACTIONS = {
     "create": "the Protos are created by the Nursery",
@@ -1745,9 +1767,11 @@ def nursery_command(_, arguments):
 
 def pulse_command(name, arguments):
     """Refuses whatever a Pulse asks, but its help: raises Answer."""
-    if not [argument for argument in arguments if not argument.startswith("-")]:
+    words = [argument for argument in arguments if not argument.startswith("-")]
+    if not words:
         raise Answer(0, stdout=f"nebula in the Pulse {name}: {PULSE_REASON}.\n")
-    raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Pulse {name}: {PULSE_REASON}.")
+    reason = BASE_REASONS.get(words[0], PULSE_REASON)
+    raise Answer(REFUSED_STATUS, stderr=f"nebula {shlex.join(arguments)} is refused in the Pulse {name}: {reason}.")
 
 
 class Role:
@@ -2010,7 +2034,18 @@ class Warden:
             self.close(name, gone=False)
 
 
+def installed_version():
+    """The installed version of Nebula, or "unknown" on a server installed before the versions."""
+    try:
+        return pathlib.Path(os.environ.get("NEBULA_VERSION_FILE", VERSION_FILE)).read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def main():
+    if sys.argv[1:] == ["--version"]:
+        print(f"nebula-warden {installed_version()}")
+        return
     warden = Warden(load_config())
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: warden.stopping.set())

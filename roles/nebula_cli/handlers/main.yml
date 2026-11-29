@@ -1,4 +1,12 @@
 ---
+# A restarted timer reads its new schedule. In --check mode on a fresh server, the timer is not written.
+- name: Restart the timer that looks for a new version
+  ansible.builtin.systemd_service:
+    name: "{{ nebula_cli_update_check_unit }}.timer"
+    state: restarted
+    daemon_reload: true
+  when: nebula_cli_update_check_timer.stat.exists | default(false)
+
 # The timers of the Pulsars then read the new templates. In --check mode on a fresh server, dev has
 # no service manager yet.
 - name: Reload the units of dev

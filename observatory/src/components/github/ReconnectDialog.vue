@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId, watch } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowRight, ExternalLink, LoaderCircle, TriangleAlert } from "@lucide/vue";
 import { type ConnectionLevel, DEFAULT_CONNECTION_LEVEL, type GithubConnection, type LostAccount } from "../../../shared/github";
@@ -33,6 +33,8 @@ const password = ref("");
 const error = ref("");
 const busy = ref(false);
 const done = ref<GithubConnection | null>(null);
+/** The organization of the Protos (ADR 0038): its new App has what the Protos need, whatever is asked. */
+const isOrganization = computed(() => shown.value !== null && "managed" in shown.value && shown.value.managed);
 
 watch(account, (now) => {
   key.value = "";
@@ -124,8 +126,9 @@ async function reconnect() {
         </div>
 
         <template v-else>
-          <LevelFieldset v-model="level" />
-          <div v-if="shown.kind === 'organization'" class="grid gap-2">
+          <p v-if="isOrganization" class="m-0 rounded-xl bg-raise-2 px-3.5 py-3 text-[13px] leading-normal text-mute">{{ t("github.organization.what") }}</p>
+          <LevelFieldset v-if="!isOrganization" v-model="level" />
+          <div v-if="shown.kind === 'organization' && !isOrganization" class="grid gap-2">
             <div class="flex items-start gap-3 px-1">
               <Checkbox :id="`${id}-create`" class="mt-0.5" :model-value="createRepositories" :aria-describedby="`${id}-create-hint`" @update:model-value="(on) => (createRepositories = on === true)" />
               <div class="flex min-w-0 flex-col gap-1">

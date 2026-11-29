@@ -1,0 +1,12 @@
+# Managed by Ansible (nebula-forge) — do not edit by hand
+[Unit]
+Description=Nebula: look for a new version, on schedule
+
+[Timer]
+OnCalendar={{ nebula_cli_update_check_schedule }}
+RandomizedDelaySec=6h
+# A check missed while the server was off happens at boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

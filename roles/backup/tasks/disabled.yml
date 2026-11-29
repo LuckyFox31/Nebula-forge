@@ -1,0 +1,18 @@
+---
+# A server whose configuration holds no backup runs none, and keeps none of their secrets.
+- name: Check whether the timer of the backup is installed
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ backup_unit }}.timer"
+  register: backup_disabled_timer_file
+
+- name: Stop the timer of the backup
+  ansible.builtin.systemd_service:
+    name: "{{ backup_unit }}.timer"
+    enabled: false
+    state: stopped
+  when: backup_disabled_timer_file.stat.exists
+
+- name: Remove the settings of nebula-backup
+  ansible.builtin.file:
+    path: "{{ backup_config }}"
+    state: absent

@@ -1,3 +1,4 @@
+import type { AvailableVersion, BaseParts, RecoveryKitStatus } from "../shared/account.ts";
 import type { ProtoGithubAccess } from "../shared/protos.ts";
 import type { GuestsState } from "../shared/guests.ts";
 import type { PulseReport, PulseStatus } from "../shared/pulsars.ts";
@@ -344,6 +345,29 @@ export function seed(now: number): DemoState {
 
 /** The email of the owner of the Nebula of the demo: never a Guest. */
 export const DEMO_OWNER = "you@example.com";
+/** The version of Nebula the demo says is installed, as /etc/nebula/version would (ADR 0040). */
+export const DEMO_VERSION = "1.0.0";
+/** The version the demo says sudo nebula update would propose, as /etc/nebula/forge-status.json would. */
+/**
+ * Whether the backups and the alerts are set up, as the Forge notes it (ADR 0038): both were skipped at the
+ * installation, so that the Inbox reminds them.
+ */
+export const DEMO_BASE: BaseParts = { backups: false, alerts: false };
+
+export const DEMO_AVAILABLE: AvailableVersion = {
+  version: "1.1.0",
+  major: false,
+  prerelease: false,
+  url: "https://github.com/LuckyFox31/Nebula-forge/releases/tag/v1.1.0",
+  checkedAt: null,
+};
+
+/** The Recovery Kit of the demo, made before the last change of its configuration: the Inbox asks for a new one. */
+export const DEMO_RECOVERY_KIT: RecoveryKitStatus = {
+  configChangedAt: "2026-11-20T09:12:00Z",
+  exportedAt: "2026-11-02T18:40:00Z",
+  stale: true,
+};
 
 /**
  * The Guests the demo starts with, around a time, one per kind of row of the timeline of the page
