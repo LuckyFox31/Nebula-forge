@@ -1888,7 +1888,9 @@
         - name: Assert that the Observatory gives the email of the owner as the account
           ansible.builtin.assert:
             that:
-              - verify_observatory_account.json.keys() | list == ['email']
+              # The account, and what the Forge notes for it (status.py): never a secret.
+              - verify_observatory_account.json.keys() | sort == ['available', 'base', 'email', 'recoveryKit', 'version']
+              - verify_observatory_account.json.base.values() | reject('boolean') | list == []
               - verify_observatory_account.json.email == observatory_access.ownerEmail
             fail_msg: >-
               the account of the Observatory is {{ verify_observatory_account.json | default(verify_observatory_account.status) }},
@@ -2182,29 +2184,44 @@
             ansible_python_interpreter: auto_silent
           register: verify_observatory_memory
 
-        # MemoryCurrent counts the page cache of the files it reads too (its assets, its databases), which the
-        # kernel takes back when it needs it: the memory of the Observatory is the rest.
-        - name: Read the memory of the Observatory by kind
-          ansible.builtin.slurp:
-            src: "/sys/fs/cgroup{{ verify_observatory_memory.status.ControlGroup }}/memory.stat"
+        # memory.current counts the page cache of the files it reads too (its assets, its databases), which the
+        # kernel takes back when it needs it: the memory of the Observatory is the rest. Read until it is at rest:
+        # right after the requests above, it still holds what Node has not collected yet, and the commands of
+        # nebula it ran, which are counted with it.
+        - name: Read the memory of the Observatory, once at rest
+          ansible.builtin.command:
+            argv:
+              - cat
+              - "/sys/fs/cgroup{{ verify_observatory_memory.status.ControlGroup }}/memory.current"
+              - "/sys/fs/cgroup{{ verify_observatory_memory.status.ControlGroup }}/memory.stat"
           vars:
             ansible_python_interpreter: auto_silent
-          register: verify_observatory_memory_stat
+            verify_observatory_now: >-
+              {{ (verify_observatory_memory_read.stdout_lines | default(['0']) | first) | int
+                 - (verify_observatory_memory_read.stdout | default('') | regex_search('(?m)^file ([0-9]+)$', '\1')
+                    | default(['0'], true) | first) | int }}
+          register: verify_observatory_memory_read
+          changed_when: false
+          failed_when: false
+          until: verify_observatory_memory_read.rc == 0 and verify_observatory_now | int < 100 * 1000 * 1000
+          retries: 24
+          delay: 5
 
         - name: Assert that the Observatory uses less than 100 MB of memory
           vars:
+            verify_observatory_current: "{{ verify_observatory_memory_read.stdout_lines | default(['']) | first }}"
             verify_observatory_page_cache: >-
-              {{ (verify_observatory_memory_stat.content | b64decode | regex_search('(?m)^file ([0-9]+)$', '\1')
+              {{ (verify_observatory_memory_read.stdout | default('') | regex_search('(?m)^file ([0-9]+)$', '\1')
                   | default(['0'], true) | first) | int }}
-            verify_observatory_used: >-
-              {{ verify_observatory_memory.status.MemoryCurrent | int - verify_observatory_page_cache | int }}
+            verify_observatory_used: "{{ verify_observatory_current | int - verify_observatory_page_cache | int }}"
           ansible.builtin.assert:
             that:
-              - verify_observatory_memory.status.MemoryCurrent | default('') is match('^[0-9]+$')
+              - verify_observatory_current is match('^[0-9]+$')
               - verify_observatory_used | int < 100 * 1000 * 1000
             fail_msg: >-
-              {{ observatory_service }} uses {{ verify_observatory_used }} bytes of memory, out of the page cache
-              of its files ({{ verify_observatory_page_cache }} bytes): more than 100 MB
+              {{ observatory_service }} still uses {{ verify_observatory_used }} bytes of memory after two minutes
+              at rest, out of the page cache of its files ({{ verify_observatory_page_cache }} bytes): more than
+              100 MB
             quiet: true
 
         - name: From the workstation, log out of the Observatory without the CSRF token
