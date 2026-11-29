@@ -25,7 +25,6 @@ the password of the backups when the Forge generated it, from the configuration.
 """
 
 import json
-import os
 
 from . import alerts, apply, backups, config, logins, paths, recovery, status, system
 from .errors import ForgeError
@@ -56,7 +55,7 @@ ALERTS_TESTED = "alerts_tested"
 
 
 def claude():
-    return os.environ.get("NEBULA_FORGE_CLAUDE") or CLAUDE
+    return paths.test_variable("NEBULA_FORGE_CLAUDE", CLAUDE)
 
 
 def as_dev(*argv):

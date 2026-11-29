@@ -40,7 +40,7 @@ import re
 import sys
 import time
 
-from . import apply, config, files, paths, preflight, system
+from . import apply, config, files, network, paths, preflight, system
 from .errors import ForgeError
 
 NAME = "ssh-switch"
@@ -50,8 +50,8 @@ EXPLANATION = (
     "WireGuard, and opens it again by itself if no connection comes after that."
 )
 
-SERVER = "10.8.0.1"
-SSH_PORT = "22"
+SERVER = network.SERVER_ADDRESS
+SSH_PORT = network.SSH_PORT
 DEVICES_NETWORK = "10.8.0.0/24"
 INTERFACE = "wg0"
 OPS = "ops"
@@ -106,7 +106,7 @@ ENDPOINT = re.compile(r"^\[?(?P<host>[^\]]*?)\]?:(?P<port>\d+|\*)$")
 def delay(name):
     variable, default = DELAY_VARIABLES[name]
     try:
-        return float(os.environ.get(variable) or default)
+        return float(paths.test_variable(variable, default))
     except ValueError:
         return float(default)
 
@@ -344,14 +344,6 @@ def listen_text():
     return text
 
 
-def write_public(path, text):
-    """A file of the system readable by all, 0644, written whole or not at all."""
-    temporary = path.with_name(f".{path.name}.nebula-forge")
-    temporary.write_text(text)
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
-
-
 def check_sshd():
     result = system.run(["sshd", "-t"])
     return None if result.ok else result.said()
@@ -370,13 +362,13 @@ def close_ssh():
     path = listen_file()
     previous = path.read_text() if path.exists() else None
     path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write_public(path, listen_text())
+    files.write_public(path, listen_text())
     refused = check_sshd()
     if refused:
         if previous is None:
             path.unlink()
         else:
-            write_public(path, previous)
+            files.write_public(path, previous)
         raise ForgeError(f"sshd -t refuses the configuration of SSH on WireGuard ({refused}): it was put back as it "
                          "was and SSH was not restarted")
     restart_ssh()
@@ -438,7 +430,7 @@ def arm(deadline):
     """The reopening, in systemd: a timer at the deadline, and the same service at every boot."""
     folder = paths.systemd_dir()
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write_public(unit_path(SERVICE), UNIT_HEADER + (
+    files.write_public(unit_path(SERVICE), UNIT_HEADER + (
         "[Unit]\n"
         "Description=Nebula: open SSH to the public again while its switch to WireGuard is not proven\n"
         "After=ssh.socket ufw.service\n"
@@ -450,7 +442,7 @@ def arm(deadline):
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     ))
-    write_public(unit_path(TIMER), UNIT_HEADER + (
+    files.write_public(unit_path(TIMER), UNIT_HEADER + (
         "[Unit]\n"
         "Description=Nebula: the end of the delay of the switch of SSH to WireGuard\n"
         "\n"
@@ -596,9 +588,9 @@ def check_can_switch():
         raise ForgeError(f"SSH listens on the port {', '.join(ports)}: Nebula keeps it on the port {SSH_PORT} of "
                          "WireGuard; set Port 22 in the configuration of SSH, then run the same command again; nothing "
                          "was closed")
-    if not system.run(["systemctl", "is-active", "--quiet", "ssh.socket"]).ok:
-        raise ForgeError("SSH is not started by ssh.socket, as on Ubuntu 26.04 LTS: the Forge cannot move it to "
-                         "WireGuard (systemctl enable --now ssh.socket); nothing was closed")
+    if not system.run(["systemctl", "is-active", "--quiet", network.SSH_SOCKET]).ok:
+        raise ForgeError(f"SSH is not started by {network.SSH_SOCKET}, as on Ubuntu 26.04 LTS: the Forge cannot move "
+                         f"it to WireGuard (systemctl enable --now {network.SSH_SOCKET}); nothing was closed")
 
 
 def close(ui):
@@ -613,8 +605,8 @@ def close(ui):
         close_ssh()
         close_public_firewall()
         listening = preflight.sshd_settings().get("listenaddress", [])
-        if listening != [f"{SERVER}:{SSH_PORT}"]:
-            raise ForgeError(f"sshd -T says ListenAddress {', '.join(listening)}, not {SERVER}:{SSH_PORT} alone")
+        if listening != [network.SSH_ENDPOINT]:
+            raise ForgeError(f"sshd -T says ListenAddress {', '.join(listening)}, not {network.SSH_ENDPOINT} alone")
         heard = listeners()
         if heard != {SERVER}:
             raise ForgeError(f"SSH listens on {', '.join(sorted(heard)) or 'nothing'}, not on {SERVER} alone")
@@ -758,7 +750,7 @@ def delete_initial_user(ui, user):
 
 
 def switched():
-    return preflight.sshd_settings().get("listenaddress", []) == [f"{SERVER}:{SSH_PORT}"]
+    return preflight.sshd_settings().get("listenaddress", []) == [network.SSH_ENDPOINT]
 
 
 def run(ctx):

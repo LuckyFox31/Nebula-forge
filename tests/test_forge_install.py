@@ -50,7 +50,8 @@ class InstallTest(ForgeTest):
     def assertNothingChanged(self, result):
         self.assertEqual(result.returncode, 1, result.output)
         self.assertFalse(self.sshd_file().exists())
-        self.assertEqual(self.calls("systemctl"), [])
+        # systemctl reads alone: whether ssh.socket runs.
+        self.assertEqual([call["argv"] for call in self.calls("systemctl") if call["argv"][0] != "is-active"], [])
         self.assertEqual([call["argv"] for call in self.calls("ufw")], [["status"]] * len(self.calls("ufw")))
         self.assertEqual([call for call in self.calls("timedatectl") if call["argv"][0] != "show"], [])
         self.assertEqual(self.calls("apt-get"), [])
@@ -83,6 +84,14 @@ class Conditions(InstallTest):
                        "Nebula installs on a fresh server alone"),
             "web port": ({"FAKE_SS": 'LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=812,fd=6))\n'},
                          "Something already listens on the TCP port 443 (nginx)", "Remove what listens there"),
+            "another port of ssh": ({"FAKE_SSHD": json.dumps({"port": ["2222"]})},
+                                    "SSH listens on the port 2222: Nebula keeps it on the port 22 alone",
+                                    "Set Port 22 alone in /etc/ssh/sshd_config"),
+            "a second port of ssh": ({"FAKE_SSHD": json.dumps({"port": ["22", "2222"]})},
+                                     "SSH listens on the port 22, 2222", "systemctl restart ssh.socket"),
+            "no ssh.socket": ({"FAKE_SYSTEMCTL_REFUSE": json.dumps([["is-active", "--quiet", "ssh.socket"]])},
+                              "SSH is not started by ssh.socket, as on Ubuntu 26.04 LTS",
+                              "Run systemctl enable --now ssh.socket"),
         }
         for name, (change, what, fix) in cases.items():
             with self.subTest(name):
@@ -173,7 +182,8 @@ class Corrections(InstallTest):
         for line in ("PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no"):
             self.assertIn(f"\n{line}\n", f"\n{written}")
         self.assertEqual(oct(self.sshd_file().stat().st_mode & 0o777), "0o644")
-        order = [(call["program"], call["argv"]) for call in self.calls() if call["program"] in ("sshd", "systemctl")]
+        order = [(call["program"], call["argv"]) for call in self.calls() if call["program"] in ("sshd", "systemctl")
+                 and call["argv"][:1] != ["is-active"]]
         check = order.index(("sshd", ["-t"]))
         reload = order.index(("systemctl", ["try-reload-or-restart", "ssh.service"]))
         self.assertLess(check, reload)
@@ -191,13 +201,13 @@ class Corrections(InstallTest):
         self.assertIn(["set-ntp", "true"], [call["argv"] for call in self.calls("timedatectl")])
         self.assertIn("Corrected.", result.stdout)
 
-    def test_opens_every_port_of_ssh_before_the_firewall(self):
+    def test_another_port_of_ssh_stops_the_installation_before_the_firewall_and_the_devices(self):
         self.env.update(FAKE_UFW_ACTIVE="", FAKE_SSHD=json.dumps({"port": ["22", "2222"]}))
         result = self.install("y\n")
-        self.assertReachedTheEndOfThisRelease(result)
-        ufw = [call["argv"][:2] for call in self.calls("ufw") if call["argv"] != ["status"]]
-        self.assertEqual(ufw[:2], [["allow", "22/tcp"], ["allow", "2222/tcp"]])
-        self.assertEqual(ufw[-1], ["--force", "enable"])
+        self.assertNothingChanged(result)
+        self.assertIn("SSH listens on the port 22, 2222", result.stdout)
+        self.assertEqual([call["argv"] for call in self.calls("ufw") if call["argv"] != ["status"]], [])
+        self.assertNotIn("install", self.state())
 
     def test_installs_ufw_when_it_is_missing(self):
         (self.bin_dir / "ufw").unlink()
@@ -241,7 +251,7 @@ class Corrections(InstallTest):
         self.assertIn("sshd -t refuses the configuration of SSH with the correction", result.stderr)
         self.assertIn("it was put back as it was and SSH was not reloaded", result.stderr)
         self.assertEqual(self.sshd_file().read_text(), "# from a previous correction\nPermitRootLogin no\n")
-        self.assertEqual(self.calls("systemctl"), [])
+        self.assertEqual([call for call in self.calls("systemctl") if call["argv"][0] != "is-active"], [])
 
     def test_says_when_another_file_of_sshd_keeps_the_old_value(self):
         self.env["FAKE_SSHD"] = json.dumps({"passwordauthentication": ["yes"]})

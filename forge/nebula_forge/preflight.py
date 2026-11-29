@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-from . import paths, system
+from . import files, network, paths, sshd, system
 from .errors import ForgeError
 
 NAME = "preflight"
@@ -90,12 +90,7 @@ def sshd_settings():
     result = system.run(["sshd", "-T"])
     if not result.ok:
         raise ForgeError(f"sshd -T cannot read the configuration of SSH: {result.said()}; fix it, then run again")
-    settings = {}
-    for line in result.stdout.splitlines():
-        key, _, value = line.strip().partition(" ")
-        if key:
-            settings.setdefault(key.lower(), []).append(value.strip())
-    return settings
+    return sshd.parse_effective(result.stdout)
 
 
 def first(settings, key, default=""):
@@ -109,15 +104,15 @@ def home_of(user):
 
 
 def authorized_key_files(settings, user, home):
-    files = []
+    found = []
     for value in settings.get("authorizedkeysfile", [".ssh/authorized_keys"]):
         for pattern in value.split():
             if pattern.lower() == "none":
                 continue
             path = pattern.replace("%%", "\0").replace("%h", home).replace("%u", user).replace("%U", "")
             path = path.replace("\0", "%")
-            files.append(path if path.startswith("/") else os.path.join(home, path))
-    return files
+            found.append(path if path.startswith("/") else os.path.join(home, path))
+    return found
 
 
 def count_keys(path):
@@ -180,6 +175,19 @@ def blocking_conditions(ctx, settings):
         found.append((f"Your SSH session was opened by {facts['method']}, not with a key.",
                       f"Add your public key to ~/.ssh/authorized_keys of {user} (ssh-copy-id {user}@<server>, from "
                       "your computer), open a new SSH session with it, then run the same command in it."))
+    ports = settings.get("port", [network.SSH_PORT])
+    if ports != [network.SSH_PORT]:
+        found.append((f"SSH listens on the port {', '.join(ports)}: Nebula keeps it on the port {network.SSH_PORT} "
+                      "alone, the one the switch moves to WireGuard.",
+                      f"Set Port {network.SSH_PORT} alone in /etc/ssh/sshd_config and /etc/ssh/sshd_config.d, then "
+                      f"systemctl daemon-reload and systemctl restart {network.SSH_SOCKET}; keep this session open, "
+                      f"check that a new SSH session opens on the port {network.SSH_PORT}, then run the same command "
+                      "in it."))
+    if not system.run(["systemctl", "is-active", "--quiet", network.SSH_SOCKET]).ok:
+        found.append((f"SSH is not started by {network.SSH_SOCKET}, as on Ubuntu 26.04 LTS: the Forge moves SSH to "
+                      "WireGuard through it.",
+                      f"Run systemctl enable --now {network.SSH_SOCKET}; keep this session open, check that a new SSH "
+                      "session opens, then run the same command in it."))
     if user:
         home = home_of(user)
         files = authorized_key_files(settings, user, home) if home else []
@@ -268,17 +276,13 @@ def write_sshd(values):
         elif key is not None:
             lines.append(line)
     lines += [" ".join(pair) for key, pair in wanted.items() if key not in kept]
-    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-    temporary = path.with_name(f".{SSHD_FILE}.new")
-    temporary.write_text(SSHD_HEADER + "\n".join(lines) + "\n")
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
+    files.write_public(path, SSHD_HEADER + "\n".join(lines) + "\n")
     check = system.run(["sshd", "-t"])
     if not check.ok:
         if previous is None:
             path.unlink()
         else:
-            path.write_text(previous)
+            files.write_public(path, previous)
         raise ForgeError(
             f"sshd -t refuses the configuration of SSH with the correction ({check.said()}): it was put back as it "
             "was and SSH was not reloaded; fix the configuration of SSH, then run the same command again"

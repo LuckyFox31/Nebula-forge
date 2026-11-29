@@ -25,7 +25,6 @@ The resume state never holds a secret: state.py refuses a Secret, and the config
 one (config.py).
 """
 
-import os
 import sys
 
 from . import checkup, cloudflare, config, devices, final, finish, paths, preflight, rebuild, ssh_switch, status
@@ -169,7 +168,7 @@ def installed(state):
 
 
 def steps_to_run(steps):
-    last = os.environ.get(LAST_STEP_VARIABLE)
+    last = paths.test_variable(LAST_STEP_VARIABLE)
     names = [step.NAME for step in steps]
     if not last:
         return steps

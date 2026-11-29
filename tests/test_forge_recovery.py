@@ -12,10 +12,14 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
 """
 
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -33,6 +37,24 @@ CONNECTION_KEY = "-----BEGIN RSA PRIVATE KEY-----\nTHEKEYOFTHEAPPOFACONNECTEDACC
 ORGANIZATION_KEY = "-----BEGIN RSA PRIVATE KEY-----\nTHEKEYOFTHEAPPOFTHEORGANIZATION\n-----END RSA PRIVATE KEY-----\n"
 LEGACY_KEY = "-----BEGIN RSA PRIVATE KEY-----\nTHEKEYOFTHEAPPINETCNEBULA\n-----END RSA PRIVATE KEY-----\n"
 DOWNLOADED, NOT_DOWNLOADED = "\ny\n", "\nn\n"
+# The GitHub connections as the CLI keeps them (connections.json): the organization of the Protos and a connected
+# account, each with its key; one more whose key was lost (needs-key), one disconnected.
+CONNECTED = {
+    "organization": {"account": "protos-of-the-test", "account_id": 4242, "kind": "organization", "app_id": 123456,
+                     "slug": "nebula-protos-of-the-test", "level": "full", "create_repositories": True,
+                     "connected_at": "2026-11-20T10:00:00Z", "state": "active"},
+    "5d1e0c9a8b7f": {"account": "another-account", "account_id": 5151, "kind": "user", "app_id": 654321,
+               "slug": "nebula-another-account", "level": "contribute", "create_repositories": False,
+               "connected_at": "2026-11-21T10:00:00Z", "state": "active"},
+}
+LOST_KEY = {"0a1b2c3d4e5f": {"account": "lost-key", "account_id": 6161, "kind": "user", "app_id": 777,
+                             "slug": "nebula-lost", "level": "read", "create_repositories": False,
+                             "connected_at": "2026-11-22T10:00:00Z", "state": "needs-key"}}
+DISCONNECTED = {"9f8e7d6c5b4a": {"account": "gone", "account_id": 7171, "kind": "user", "app_id": 888,
+                                 "slug": "nebula-gone", "level": "read", "create_repositories": False,
+                                 "disconnected_at": "2026-11-23T10:00:00Z", "uninstalled": True}}
+# recovery.connections_fingerprint of three keys, as observatory/test/account.test.ts computes it too.
+FINGERPRINT_VECTOR = "f6eb29ee8c506b549de04ba2e09adcf178caee24b704031b0a8d1b45d0d0f66c"
 DEVICES = "\nphone\n1\n\ny\nn\n"
 OBSERVATORY = "nebula-observatory.service"
 NURSERY = "claude-rc@nursery.service"
@@ -53,10 +75,16 @@ class RecoveryTest(ForgeTest):
         keys = self.root / "home/dev/.config/nebula/connection-keys"
         keys.mkdir(parents=True)
         keys.chmod(0o700)
-        for name, key in (("organization", ORGANIZATION_KEY), ("5d1e0c", CONNECTION_KEY)):
+        for name, key in (("organization", ORGANIZATION_KEY), ("5d1e0c9a8b7f", CONNECTION_KEY)):
             (keys / f"{name}.pem").write_text(key)
             (keys / f"{name}.pem").chmod(0o600)
+        self.connections_path().write_text(json.dumps(
+            {"connections": {**CONNECTED, **LOST_KEY}, "disconnected": DISCONNECTED, "requests": {}}))
+        self.connections_path().chmod(0o600)
         return configuration
+
+    def connections_path(self):
+        return self.root / "home/dev/.config/nebula/connections.json"
 
     def export(self, answers=DOWNLOADED, **env):
         result = self.forge("export", input=answers, **env)
@@ -108,7 +136,9 @@ class Export(RecoveryTest):
         document = self.open_kit(kit, self.phrase(result.stdout))
         self.assertEqual(document["settings"], configuration.settings)
         self.assertEqual(document["config_changed_at"], configuration.changed_at)
-        self.assertEqual(document["connection_keys"], {"organization": ORGANIZATION_KEY, "5d1e0c": CONNECTION_KEY})
+        self.assertEqual(document["connection_keys"], {"organization": ORGANIZATION_KEY, "5d1e0c9a8b7f": CONNECTION_KEY})
+        # With the entry of each of its keys, that the CLI knows them without a backup: not those without a key.
+        self.assertEqual(document["connections"], CONNECTED)
         # The key of the organization in the configuration: no copy of it from /etc/nebula.
         self.assertEqual(document["settings"]["nebula_github_app_private_key"], SETTINGS["nebula_github_app_private_key"])
         self.assertNotIn("github_app_key", document)
@@ -143,6 +173,11 @@ class Export(RecoveryTest):
         self.assertEqual(status["recovery_kit"]["config_changed_at"], configuration.changed_at)
         self.assertEqual(status["config_changed_at"], configuration.changed_at)
         self.assertRegex(status["recovery_kit"]["exported_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        # The fingerprint of the connections it holds, which the Observatory compares with the server: no key.
+        self.assertEqual(status["recovery_kit"]["connections_fingerprint"],
+                         recovery.connections_fingerprint({"organization": "", "5d1e0c9a8b7f": ""}, CONNECTED))
+        self.assertNotIn("PRIVATE KEY", self.status_path.read_text())
+        self.assertNotIn("protos-of-the-test", self.status_path.read_text())
         self.assertEqual(self.status_path.stat().st_mode & 0o777, 0o644)
         self.assertNotIn(self.phrase(result.stdout), self.status_path.read_text())
 
@@ -166,6 +201,21 @@ class Export(RecoveryTest):
                              "a-new-password-of-the-owner\n", NEBULA_FORGE_RELEASE_DIR=str(ROOT))
         self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
         self.assertGreater(self.status()["config_changed_at"], self.status()["recovery_kit"]["config_changed_at"])
+
+    def test_the_fingerprint_of_the_connections_is_the_one_of_the_observatory(self):
+        entries = {"organization": {"app_id": 101}, "5d1e0c": {"app_id": "202"}}
+        keys = {"organization": "", "5d1e0c": "", "nokey-entry-missing": ""}
+        self.assertEqual(recovery.connections_fingerprint(keys, entries), FINGERPRINT_VECTOR)
+        changed = dict(entries, **{"5d1e0c": {"app_id": 203}})
+        self.assertNotEqual(recovery.connections_fingerprint(keys, changed), FINGERPRINT_VECTOR)
+
+    def test_an_unreadable_list_of_connections_makes_no_kit(self):
+        self.installed_server()
+        self.connections_path().write_text("{")
+        result = self.export(NOT_DOWNLOADED)
+        self.assertEqual(result.returncode, 1, result.output)
+        self.assertIn("connections.json, cannot be read", result.stderr)
+        self.assertEqual(self.kits(), [])
 
     def test_refused_on_a_server_not_installed_or_whose_installation_runs(self):
         result = self.export()
@@ -375,6 +425,76 @@ class RebuildToTheEnd(RebuildTest):
         self.assertLess(result.stdout.index(phrase), result.stdout.rindex(CLEAR))
         self.assertNotIn(phrase, result.stdout[result.stdout.rindex(CLEAR):])
         self.assertEqual(self.status()["recovery_kit"]["config_changed_at"], self.status()["config_changed_at"])
+
+
+class ConnectionsFromTheKit(RecoveryTest):
+    """A server rebuilt from a kit, without a backup restored: the organization of the Protos is known to the CLI again,
+    its key and its entry back, without connecting it again; what the server already has is never replaced."""
+
+    def kit_document(self):
+        self.installed_server()
+        result = self.export(NOT_DOWNLOADED)
+        self.assertEqual(result.returncode, 0, result.output)
+        document = self.open_kit(self.kits()[0], self.phrase(result.stdout))
+        # A new server: nothing of the configuration of dev yet.
+        shutil.rmtree(self.root / "home/dev/.config")
+        return document
+
+    def place(self, document):
+        with self.forge_environment():
+            recovery.stage_keys(document)
+            output = io.StringIO()
+            placed = recovery.place_staged(interact.Terminal(input=io.StringIO(""), output=output))
+        return placed, output.getvalue()
+
+    def cli_connections(self):
+        path = ROOT / "roles/nebula_cli/files/nebula"
+        loader = importlib.machinery.SourceFileLoader("nebula_cli_for_the_kit", str(path))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("nebula_cli_for_the_kit", loader))
+        loader.exec_module(cli)
+        config = {"connections_file": self.connections_path(),
+                  "connection_keys_dir": self.root / "home/dev/.config/nebula/connection-keys",
+                  "github_org": "", "github_app_id": "", "github_app_key": None}
+        return cli, config
+
+    def test_the_cli_knows_the_organization_again_without_a_backup(self):
+        placed, said = self.place(self.kit_document())
+        self.assertIn("/home/dev/.config/nebula/connections.json", placed)
+        self.assertIn("are back in place", said)
+        path = self.connections_path()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(path.read_text()), {"connections": CONNECTED, "disconnected": {}, "requests": {}})
+        cli, config = self.cli_connections()
+        organization = cli.find_connection("organization", config)
+        self.assertEqual((organization.account, organization.app_id, organization.managed),
+                         ("protos-of-the-test", "123456", True))
+        self.assertEqual(organization.key, config["connection_keys_dir"] / "organization.pem")
+        self.assertEqual(organization.key.read_text(), ORGANIZATION_KEY)
+        self.assertEqual(cli.find_connection("5d1e0c9a8b7f", config).account, "another-account")
+        self.assertFalse((self.config_path.parent / "recovery-files.json").exists())
+
+    def test_what_the_server_has_is_kept_as_it_is(self):
+        document = self.kit_document()
+        path = self.connections_path()
+        path.parent.mkdir(parents=True)
+        known = {"connections": {"organization": {**CONNECTED["organization"], "app_id": 999}},
+                 "disconnected": {"5d1e0c9a8b7f": DISCONNECTED["9f8e7d6c5b4a"]}, "requests": {}}
+        path.write_text(json.dumps(known))
+        self.place(document)
+        self.assertEqual(json.loads(path.read_text()), known)
+        # A file that cannot be read is left alone, the keys put back all the same.
+        path.write_text("{")
+        (self.root / "home/dev/.config/nebula/connection-keys/organization.pem").unlink()
+        placed, _ = self.place(document)
+        self.assertEqual(path.read_text(), "{")
+        self.assertIn("/home/dev/.config/nebula/connection-keys/organization.pem", placed)
+
+    def test_a_kit_whose_connections_are_not_those_of_its_keys_is_refused(self):
+        document = self.kit_document()
+        document["connections"]["someone-else"] = {"app_id": 1}
+        with self.assertRaisesRegex(recovery.KitRefused, "not those of its keys"):
+            recovery.check_document(document)
 
 
 class FirstLightRemovedBefore(RebuildTest):

@@ -13,9 +13,11 @@ writes its own top-level keys through update(); the others stay as they are.
      "backups": {"configured": false},          whether the backups are set up: skipped at the installation, added by
      "alerts": {"configured": true},            sudo nebula configure backups, alerts (the Inbox reminds them, #251)
      "config_changed_at": "...Z",              when the configuration last changed (its forge_changed_at)
-     "recovery_kit": {"exported_at": "...Z",   when the last Recovery Kit downloaded was made (recovery.py), and the
-                      "config_changed_at": "...Z"}   date of the configuration it holds: the Inbox asks for a new one
-                                               while they differ, or while there is none (#253)
+     "recovery_kit": {"exported_at": "...Z",   when the last Recovery Kit downloaded was made (recovery.py), the
+                      "config_changed_at": "...Z",   date of the configuration it holds, and the fingerprint of the
+                      "connections_fingerprint": "<sha256>"}   GitHub connections it holds (ids and Apps, no key):
+                                               the Inbox asks for a new one while either differs from the server, or
+                                               while there is none (#253)
 """
 
 import datetime

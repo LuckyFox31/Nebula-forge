@@ -33,7 +33,7 @@ FORGE_ENTRY = "forge/bin/nebula-forge"
 # Never in the archive (ADR 0040, #245): the same paths as the export-ignore of .gitattributes, checked once more.
 LEFT_OUT = ("playbooks/verify.yml", "playbooks/inventory/verify.yml", "ansible.cfg", "tests/", "docs/", "prototypes/",
             ".github/", "scripts/find-secret-files.py", "scripts/build-release.py")
-LEFT_OUT_PATTERN = re.compile(r"scripts/wizard-phone-[^/]*\.sh")
+LEFT_OUT_PATTERN = re.compile(r"scripts/wizard-phone(-[^/]*)?\.sh")
 # What the Forge needs in the archive to apply it (forge/nebula_forge/update.py, apply.py, #244).
 NEEDED = ("VERSION", FORGE_ENTRY, "forge/nebula_forge/__init__.py", "forge/ansible.cfg", "forge/inventory.yml",
           "forge/requirements-ansible.txt", "requirements.yml", "playbooks/site.yml")

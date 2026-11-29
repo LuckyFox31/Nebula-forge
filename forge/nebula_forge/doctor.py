@@ -30,14 +30,14 @@ import pwd
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, paths
+from . import config, network, paths, sshd
+from . import system as launcher
 from .errors import ForgeError
 
 PASS, FAIL, WARNING, UNKNOWN = "pass", "fail", "warning", "unknown"
@@ -45,9 +45,9 @@ RESULTS = (PASS, WARNING, FAIL, UNKNOWN)
 FAILED_STATUS = 1
 
 # What the base of the server sets (CLAUDE.md: WireGuard 10.8.0.0/24, the server at 10.8.0.1, interface wg0).
-WIREGUARD_ADDRESS = "10.8.0.1"
+WIREGUARD_ADDRESS = network.SERVER_ADDRESS
 WIREGUARD_INTERFACE = "wg0"
-SSH_PORT = "22"
+SSH_PORT = network.SSH_PORT
 # The roles security, docker and traefik: what they write, and what the Checkup expects of it.
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 UFW_CONF = "/etc/ufw/ufw.conf"
@@ -160,7 +160,7 @@ class System:
 
     def __init__(self):
         self.root = paths.running_as_root()
-        self.prefix = os.environ.get("NEBULA_FORGE_SYSTEM_ROOT", "")
+        self.prefix = paths.system_root()
         self._cache = {}
 
     def path(self, path):
@@ -183,12 +183,9 @@ class System:
         program = shutil.which(argv[0], path=search)
         answer = None
         if program is not None:
-            try:
-                done = subprocess.run([program, *argv[1:]], capture_output=True, text=True, timeout=PROGRAM_TIMEOUT,
-                                      stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
+            done = launcher.run([program, *argv[1:]], timeout=PROGRAM_TIMEOUT)
+            if not done.timed_out and done.returncode not in (126, 127):
                 answer = (done.returncode, done.stdout, done.stderr)
-            except (OSError, subprocess.TimeoutExpired):
-                answer = None
         self._cache[argv] = answer
         return answer
 
@@ -331,14 +328,9 @@ def sshd_settings(system):
     if system.root:
         text = system.output("sshd", "-T")
         if text is not None:
-            settings, listen = {}, []
-            for line in text.splitlines():
-                keyword, _, value = line.partition(" ")
-                if keyword == "listenaddress":
-                    listen.append(value)
-                else:
-                    settings.setdefault(keyword, value.strip())
-            return settings, listen, "sshd -T"
+            settings = sshd.parse_effective(text)
+            listen = settings.pop("listenaddress", [])
+            return {keyword: values[0] for keyword, values in settings.items()}, listen, "sshd -T"
     read = sshd_from_files(system)
     if read is None:
         return None
@@ -394,7 +386,7 @@ def listeners(system):
     return found
 
 
-@check("ssh-listen", f"SSH listens on WireGuard alone ({WIREGUARD_ADDRESS}:{SSH_PORT})")
+@check("ssh-listen", f"SSH listens on WireGuard alone ({network.SSH_ENDPOINT})")
 def check_ssh_listen(system):
     read, sockets = sshd_settings(system), listeners(system)
     if sockets is None:
@@ -614,9 +606,11 @@ def account_ids():
         dev = (entry.pw_uid, entry.pw_gid)
     except KeyError:
         dev = (None, None)
-    dev_uid = int(os.environ["NEBULA_FORGE_DEV_UID"]) if os.environ.get("NEBULA_FORGE_DEV_UID") else dev[0]
-    dev_gid = int(os.environ["NEBULA_FORGE_DEV_GID"]) if os.environ.get("NEBULA_FORGE_DEV_GID") else dev[1]
-    container = int(os.environ.get("NEBULA_FORGE_CONTAINER_ROOT_ID") or CONTAINER_ROOT_ID)
+    dev_uid = paths.test_variable("NEBULA_FORGE_DEV_UID")
+    dev_gid = paths.test_variable("NEBULA_FORGE_DEV_GID")
+    dev_uid = int(dev_uid) if dev_uid else dev[0]
+    dev_gid = int(dev_gid) if dev_gid else dev[1]
+    container = int(paths.test_variable("NEBULA_FORGE_CONTAINER_ROOT_ID", CONTAINER_ROOT_ID))
     return {"uid": {ROOT: paths.root_uid(), DEV: dev_uid}, "gid": {DEV: dev_gid, CONTAINER: container}}
 
 
@@ -687,7 +681,7 @@ def check_dnssec(system):
     domain = system.domain()
     if domain is None:
         return UNKNOWN, f"the domain of the installation could not be read ({NEBULA_CONF}).", False
-    base = os.environ.get("NEBULA_FORGE_DNS_URL") or DNS_URL
+    base = paths.test_variable("NEBULA_FORGE_DNS_URL", DNS_URL)
     request = urllib.request.Request(f"{base}?{urllib.parse.urlencode({'name': domain, 'type': 'DS'})}",
                                      headers={"Accept": "application/dns-json"})
     try:

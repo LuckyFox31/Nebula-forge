@@ -76,7 +76,7 @@ class SessionTest(ForgeTest):
         facts = [option.partition("=")[2] for option in options if option.startswith("--setenv=NEBULA_FORGE_SESSION_FACTS=")]
         self.assertEqual(json.loads(facts[0].partition("=")[2]),
                          {"ssh": True, "user": "ubuntu", "method": "publickey", "from": "198.51.100.7"})
-        self.assertEqual(service["argv"][service["argv"].index("--") + 1:][-2:], [str(FORGE), "session"])
+        self.assertEqual(service["argv"][service["argv"].index("--") + 1:][-3:], [str(FORGE), "session", "install"])
         self.wait_for_end_of_service()
         self.assertFalse((self.run_dir() / "install.sock").exists())
 
@@ -174,6 +174,72 @@ class SessionTest(ForgeTest):
             session.remember_screen(screen, b"Your key: a-private-key-shown-once\n" + clear[:cut])
             session.remember_screen(screen, clear[cut:] + b"Did phone import its tunnel?")
             self.assertEqual(bytes(screen), clear + b"Did phone import its tunnel?", cut)
+
+
+
+class SecretTypedAhead(unittest.TestCase):
+    """A token typed before the question that asks it without echo: the terminal echoed it as it came, so it is dropped
+    and erased from the screen (and from what the session shows again), then the answer is typed without echo."""
+
+    def test_what_was_typed_before_a_secret_is_dropped_and_erased(self):
+        import io
+        import threading
+
+        from nebula_forge import interact
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        typed = os.fdopen(slave, "r", closefd=True)
+        self.addCleanup(typed.close)
+        output = io.StringIO()
+        ui = interact.Terminal(input=typed, output=output)
+        os.write(master, b"token-typed-too-early")
+        echoed = b""
+        deadline = time.monotonic() + TIMEOUT
+        while b"token-typed-too-early" not in echoed and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                echoed += os.read(master, 4096)
+        self.assertIn(b"token-typed-too-early", echoed, "the terminal echoes what comes before the question")
+        answer = {}
+        thread = threading.Thread(target=lambda: answer.setdefault("value", ui.secret("Cloudflare token")))
+        thread.start()
+        while "(hidden)" not in output.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.write(master, b"the-real-token\n")
+        thread.join(TIMEOUT)
+        self.assertEqual(answer["value"].reveal(), "the-real-token")
+        said = output.getvalue()
+        self.assertIn(interact.CLEAR_SCREEN, said)
+        self.assertLess(said.index(interact.CLEAR_SCREEN), said.index("(hidden)"))
+        self.assertIn("What was typed before this question was discarded", said)
+        time.sleep(0.2)
+        after = b""
+        while select.select([master], [], [], 0.1)[0]:
+            after += os.read(master, 4096)
+        self.assertNotIn(b"the-real-token", after, "the answer is typed without echo")
+
+    def test_a_secret_with_nothing_typed_ahead_is_asked_as_before(self):
+        import io
+        import threading
+
+        from nebula_forge import interact
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        typed = os.fdopen(slave, "r", closefd=True)
+        self.addCleanup(typed.close)
+        output = io.StringIO()
+        ui = interact.Terminal(input=typed, output=output)
+        answer = {}
+        thread = threading.Thread(target=lambda: answer.setdefault("value", ui.secret("Cloudflare token")))
+        thread.start()
+        deadline = time.monotonic() + TIMEOUT
+        while "(hidden)" not in output.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.write(master, b"the-real-token\n")
+        thread.join(TIMEOUT)
+        self.assertEqual(answer["value"].reveal(), "the-real-token")
+        self.assertNotIn(interact.CLEAR_SCREEN, output.getvalue())
 
 
 if __name__ == "__main__":

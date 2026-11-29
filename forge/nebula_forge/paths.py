@@ -1,7 +1,10 @@
 """Where the Forge keeps its files on the server.
 
 Each path can be replaced by a variable of the environment, so that the tests run the Forge in a temporary folder,
-as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a server, the defaults apply.
+as they do with the CLI (NEBULA_CONFIG). These variables (NEBULA_FORGE_*, NEBULA_VERSION_FILE) exist for the tests
+alone, and every module of the Forge reads them through test_variable() below, which ignores them all when the
+process is really root: sudo resets the environment, but sudo -E, an env_keep or root in SSH would otherwise let them
+choose what the Forge downloads, trusts or writes. The tests run unprivileged (NEBULA_FORGE_ROOT_UID).
 
     /etc/nebula/forge/config.json      NEBULA_FORGE_CONFIG   the configuration of the installation, root 0600, folder 0700
     /var/lib/nebula-forge/state.json   NEBULA_FORGE_STATE    the resume state, without a secret, root 0600; its lock next to it
@@ -21,6 +24,11 @@ as they do with the CLI (NEBULA_CONFIG). sudo resets the environment: on a serve
 import os
 import pathlib
 
+# The one reader of the variables of the tests (NEBULA_FORGE_*, NEBULA_VERSION_FILE): test_variable(name, default)
+# gives default when the process is really root (release.really_root), whatever its environment holds. It lives in
+# release.py, the bootstrap, which runs alone without this package and must ignore them too.
+from .release import really_root, test_variable  # noqa: F401
+
 CONFIG_FILE = "/etc/nebula/forge/config.json"
 STATE_FILE = "/var/lib/nebula-forge/state.json"
 FORGE_DIR = "/opt/nebula-forge"
@@ -34,7 +42,7 @@ SYSTEMD_DIR = "/etc/systemd/system"
 
 
 def _path(variable, default):
-    return pathlib.Path(os.environ.get(variable) or default)
+    return pathlib.Path(test_variable(variable, default))
 
 
 def config_file():
@@ -60,7 +68,7 @@ def venv_dir():
 
 
 def system_python():
-    return os.environ.get("NEBULA_FORGE_PYTHON") or SYSTEM_PYTHON
+    return test_variable("NEBULA_FORGE_PYTHON", SYSTEM_PYTHON)
 
 
 def run_dir():
@@ -97,7 +105,7 @@ def forge_entry():
 def root_uid():
     """The user that counts as root: 0 on a server. The tests give their own, to run the Forge unprivileged; it opens
     nothing, since such a user can write none of the files of root anyway."""
-    return int(os.environ.get("NEBULA_FORGE_ROOT_UID") or 0)
+    return int(test_variable("NEBULA_FORGE_ROOT_UID", 0))
 
 
 def running_as_root():
@@ -106,4 +114,9 @@ def running_as_root():
 
 def system_path(path):
     """A path of the system the Forge reads, behind NEBULA_FORGE_SYSTEM_ROOT in the tests (as the Checkup does)."""
-    return pathlib.Path(os.environ.get("NEBULA_FORGE_SYSTEM_ROOT", "") + str(path))
+    return pathlib.Path(system_root() + str(path))
+
+
+def system_root():
+    """The prefix of the paths of the system the Forge reads: empty on a server (NEBULA_FORGE_SYSTEM_ROOT)."""
+    return test_variable("NEBULA_FORGE_SYSTEM_ROOT", "")

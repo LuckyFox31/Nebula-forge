@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActivityStore, openActivityStore } from "../server/activity.ts";
 import { createApp } from "../server/app.ts";
-import { readRecoveryKit } from "../server/recovery-kit.ts";
+import { connectionsFingerprint, readRecoveryKit } from "../server/recovery-kit.ts";
 import { readAvailable, readBaseParts, readVersion } from "../server/version.ts";
 import { openStore, type Store } from "../server/store.ts";
 import type { Account } from "../shared/account.ts";
@@ -19,6 +19,10 @@ const vector = JSON.parse(readFileSync(new URL("./password-vector.json", import.
   password: string;
   digest: string;
 };
+
+// The fingerprint of the GitHub connections a Recovery Kit holds, as tests/test_forge_recovery.py computes it.
+const FINGERPRINT_VECTOR = "f6eb29ee8c506b549de04ba2e09adcf178caee24b704031b0a8d1b45d0d0f66c";
+const EMPTY_FINGERPRINT = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 
 const HOST = "nebula.example.com";
 const OWNER = "owner@example.com";
@@ -210,7 +214,7 @@ describe("the account of the owner", () => {
     status({ config_changed_at: "2026-11-28T10:00:00Z" });
     expect(await read()).toEqual({ configChangedAt: "2026-11-28T10:00:00Z", exportedAt: null, stale: true });
     // Exported from the configuration as it is.
-    const kit = { exported_at: "2026-11-28T10:05:00Z", config_changed_at: "2026-11-28T10:00:00Z" };
+    const kit = { exported_at: "2026-11-28T10:05:00Z", config_changed_at: "2026-11-28T10:00:00Z", connections_fingerprint: EMPTY_FINGERPRINT };
     status({ config_changed_at: "2026-11-28T10:00:00Z", recovery_kit: kit });
     expect(await read()).toEqual({ configChangedAt: "2026-11-28T10:00:00Z", exportedAt: "2026-11-28T10:05:00Z", stale: false });
     // The configuration changed since, by sudo nebula configure.
@@ -220,6 +224,62 @@ describe("the account of the owner", () => {
       writeFileSync(statusFile, broken);
       expect(await read()).toBeNull();
     }
+  });
+
+  it("says the Recovery Kit is stale once the GitHub connections changed since it was made", async () => {
+    const statusFile = join(directory, "forge-status.json");
+    // Not those of the fake CLI, which keeps its own connections.json in the same folder.
+    const connectionsFile = join(directory, "dev-config/connections.json");
+    const keysDir = join(directory, "dev-config/connection-keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+    const connect = (id: string, appId: number) => {
+      const state = existsSync(connectionsFile) ? JSON.parse(readFileSync(connectionsFile, "utf8")) : { connections: {}, disconnected: {}, requests: {} };
+      state.connections[id] = { account: `account-${id}`, account_id: 1, kind: "organization", app_id: appId, slug: `app-${id}` };
+      writeFileSync(connectionsFile, JSON.stringify(state));
+      writeFileSync(join(keysDir, `${id}.pem`), "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----\n");
+    };
+    connect("organization", 101);
+    const fingerprint = () => connectionsFingerprint(connectionsFile, keysDir);
+    const kit = (held: string | undefined) =>
+      writeFileSync(statusFile, JSON.stringify({ forge_status: 1, config_changed_at: "2026-11-28T10:00:00Z",
+        recovery_kit: { exported_at: "2026-11-28T10:05:00Z", config_changed_at: "2026-11-28T10:00:00Z", ...(held === undefined ? {} : { connections_fingerprint: held }) } }));
+    const stale = () => readRecoveryKit(statusFile, fingerprint)?.stale;
+    kit(fingerprint()!);
+    expect(stale()).toBe(false);
+    // A connection added from Account.
+    connect("5d1e0c9a8b7f", 202);
+    expect(stale()).toBe(true);
+    kit(fingerprint()!);
+    expect(stale()).toBe(false);
+    // Connected again by another App.
+    connect("5d1e0c9a8b7f", 303);
+    expect(stale()).toBe(true);
+    kit(fingerprint()!);
+    // Disconnected: its key is gone.
+    rmSync(join(keysDir, "5d1e0c9a8b7f.pem"));
+    expect(stale()).toBe(true);
+    kit(fingerprint()!);
+    expect(stale()).toBe(false);
+    // A kit noted before the kit held its connections; connections that cannot be read never make it stale alone.
+    kit(undefined);
+    expect(stale()).toBe(true);
+    kit(fingerprint()!);
+    writeFileSync(connectionsFile, "{");
+    expect(fingerprint()).toBeNull();
+    expect(stale()).toBe(false);
+  });
+
+  it("computes the fingerprint of the connections as the Forge does at the export", () => {
+    // The vector of tests/test_forge_recovery.py (recovery.connections_fingerprint): the same on both sides.
+    // Not those of the fake CLI, which keeps its own connections.json in the same folder.
+    const connectionsFile = join(directory, "dev-config/connections.json");
+    const keysDir = join(directory, "dev-config/connection-keys");
+    mkdirSync(keysDir, { recursive: true });
+    writeFileSync(connectionsFile, JSON.stringify({ connections: { organization: { app_id: 101 }, "5d1e0c": { app_id: "202" } }, disconnected: {}, requests: {} }));
+    for (const name of ["organization", "5d1e0c", "nokey-entry-missing"]) writeFileSync(join(keysDir, `${name}.pem`), "key");
+    writeFileSync(join(keysDir, "not a key.pem"), "key");
+    expect(connectionsFingerprint(connectionsFile, keysDir)).toBe(FINGERPRINT_VECTOR);
+    expect(connectionsFingerprint(join(directory, "none.json"), join(directory, "none"))).toBe(EMPTY_FINGERPRINT);
   });
 
   it("offers no route that updates Nebula", async () => {

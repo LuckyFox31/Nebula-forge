@@ -8,11 +8,16 @@ Run from the root of nebula-forge (standard library only; pytest runs them too):
     python3 -m unittest discover tests
 """
 
+import importlib.machinery
+import importlib.util
 import json
 import os
+import pathlib
+import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -71,6 +76,92 @@ class HandOverTest(ForgeTest):
 
         entry = f"{paths.FORGE_DIR}/release/{FORGE.relative_to(ROOT).as_posix()}"
         self.assertIn(f'FORGE_ENTRY = "{entry}"', CLI.read_text())
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class TestVariablesAsRoot(unittest.TestCase):
+    """The variables of the tests (NEBULA_FORGE_*, NEBULA_VERSION_FILE) are ignored when the process is really root:
+    sudo -E, an env_keep or root in SSH never moves what the Forge reads, downloads or trusts. The decision is the
+    effective uid (release.really_root), replaced here in the process alone: no variable makes a root process honour
+    them."""
+
+    VARIABLES = {
+        "NEBULA_FORGE_CONFIG": "/tmp/elsewhere/config.json",
+        "NEBULA_FORGE_STATE": "/tmp/elsewhere/state.json",
+        "NEBULA_FORGE_DIR": "/tmp/elsewhere/forge",
+        "NEBULA_FORGE_RELEASE_DIR": "/tmp/elsewhere/release",
+        "NEBULA_FORGE_PYTHON": "/tmp/elsewhere/python",
+        "NEBULA_FORGE_RUN_DIR": "/tmp/elsewhere/run",
+        "NEBULA_FORGE_STATUS": "/tmp/elsewhere/status.json",
+        "NEBULA_FORGE_SYSTEM_ROOT": "/tmp/elsewhere",
+        "NEBULA_FORGE_ROOT_UID": "4242",
+        "NEBULA_FORGE_GH": "/tmp/elsewhere/gh",
+        "NEBULA_FORGE_GITHUB_API": "http://127.0.0.1:1",
+        "NEBULA_FORGE_CLOUDFLARE_API": "http://127.0.0.1:1",
+        "NEBULA_FORGE_LAST_STEP": "preflight",
+        "NEBULA_FORGE_FOREGROUND": "1",
+        "NEBULA_VERSION_FILE": "/tmp/elsewhere/version",
+        "NEBULA_FORGE_ENTRY": "/tmp/elsewhere/nebula-forge",
+    }
+
+    def setUp(self):
+        from nebula_forge import cloudflare, paths, release
+
+        self.paths, self.release, self.cloudflare = paths, release, cloudflare
+        patcher = mock.patch.dict(os.environ, self.VARIABLES)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def as_root(self, really):
+        return mock.patch.object(self.release, "really_root", return_value=really)
+
+    def test_the_package_ignores_them_when_really_root(self):
+        with self.as_root(True):
+            self.assertEqual(str(self.paths.config_file()), self.paths.CONFIG_FILE)
+            self.assertEqual(str(self.paths.state_file()), self.paths.STATE_FILE)
+            self.assertEqual(str(self.paths.release_dir()), f"{self.paths.FORGE_DIR}/release")
+            self.assertEqual(self.paths.system_python(), self.paths.SYSTEM_PYTHON)
+            self.assertEqual(str(self.paths.version_file()), self.paths.VERSION_FILE)
+            self.assertEqual(str(self.paths.system_path("/etc/ssh")), "/etc/ssh")
+            self.assertEqual(self.paths.root_uid(), 0)
+            self.assertEqual(self.cloudflare.api_base(), self.cloudflare.API)
+            self.assertIsNone(self.paths.test_variable("NEBULA_FORGE_FOREGROUND"))
+            self.assertIsNone(self.paths.test_variable("NEBULA_FORGE_LAST_STEP"))
+
+    def test_the_package_reads_them_unprivileged(self):
+        with self.as_root(False):
+            self.assertEqual(str(self.paths.config_file()), "/tmp/elsewhere/config.json")
+            self.assertEqual(self.paths.root_uid(), 4242)
+            self.assertEqual(self.cloudflare.api_base(), "http://127.0.0.1:1")
+
+    def test_the_bootstrap_alone_ignores_them_when_really_root(self):
+        bootstrap = load("nebula_bootstrap_alone", ROOT / "forge/nebula_forge/release.py")
+        with mock.patch.object(bootstrap.os, "geteuid", return_value=0):
+            self.assertIsNone(bootstrap.test_variable("NEBULA_FORGE_GH"))
+            self.assertEqual(bootstrap.test_variable("NEBULA_FORGE_GITHUB_API", bootstrap.GITHUB_API),
+                             bootstrap.GITHUB_API)
+            self.assertIsNone(bootstrap.installation(), "the state and configuration of the tests were read")
+        self.assertEqual(bootstrap.test_variable("NEBULA_FORGE_GH"), "/tmp/elsewhere/gh")
+
+    def test_the_cli_hands_over_to_the_installed_forge_when_really_root(self):
+        cli = load("nebula_cli_for_the_guard", CLI)
+        with mock.patch.object(cli.os, "geteuid", return_value=0):
+            self.assertEqual(cli.forge_entry(), cli.FORGE_ENTRY)
+        with mock.patch.object(cli.os, "geteuid", return_value=1000):
+            self.assertEqual(cli.forge_entry(), "/tmp/elsewhere/nebula-forge")
+
+    def test_no_module_of_the_forge_reads_them_but_through_the_one_reader(self):
+        reader = re.compile(r"(os\.environ(\.get)?|os\.getenv)\s*[\(\[]\s*[\"'](NEBULA_FORGE_|NEBULA_VERSION_FILE)")
+        for path in sorted((ROOT / "forge").rglob("*.py")) + [ROOT / "forge/bin/nebula-forge"]:
+            with self.subTest(path.name):
+                self.assertIsNone(reader.search(path.read_text()), f"{path} reads a variable of the tests itself")
+        self.assertRegex(pathlib.Path(CLI).read_text(), r"if os\.geteuid\(\) == 0:\n        return FORGE_ENTRY")
 
 
 if __name__ == "__main__":

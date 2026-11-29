@@ -73,7 +73,7 @@ def run(ctx):
     ui.clear_screen()
     made.phrase = None
     finish.shown(ctx)
-    recovery.downloaded(ui, made.path, made.configuration)
+    recovery.downloaded(ui, made)
     ui.say()
     ui.say(f"Nebula is installed: the Observatory is at https://nebula.{settings['nebula_domain']}, from a Device. sudo "
            f"nebula configure changes a setting, sudo nebula update applies a new version, sudo nebula export makes a "

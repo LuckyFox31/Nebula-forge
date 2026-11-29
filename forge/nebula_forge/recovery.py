@@ -14,8 +14,11 @@ What it holds, as JSON, encrypted:
      "github_app_key": "-----BEGIN...",    the key of the GitHub App of the organization of the Protos where the server
                                            holds it outside the configuration, /etc/nebula/github-app.pem (a server
                                            whose configuration lost nebula_github_app_private_key); absent otherwise
-     "connection_keys": {"<id>": "..."}}   the key of each GitHub App of ~dev/.config/nebula/connection-keys (ADR 0035),
+     "connection_keys": {"<id>": "..."},   the key of each GitHub App of ~dev/.config/nebula/connection-keys (ADR 0035),
                                            the organization of the Protos among them (#251): never in the backups
+     "connections": {"<id>": {...}}}       the entry of ~dev/.config/nebula/connections.json of each key the kit holds
+                                           (its account, its App...): without it the CLI knows no connection, and the
+                                           key put back would serve nothing on a server whose backups are not restored
 
 The encryption is OpenPGP, by GnuPG (gpg, installed by apt when the server lacks it): symmetric, AES-256, the
 passphrase stretched by the iterated and salted S2K of OpenPGP (SHA-512, the highest count), the message integrity
@@ -31,16 +34,21 @@ The passphrase is generated (30 letters and digits, about 148 bits), shown once 
 screen; the server never keeps it. The kit itself is written for ops alone (0600) in its home, which no backup holds:
 the owner copies it to a Device through WireGuard (scp ops@10.8.0.1:<name> .), then the Forge removes it from the
 server once he says it is downloaded. Only then is the export noted in /etc/nebula/forge-status.json, with the date of
-the configuration it holds: the Observatory asks for a new one once the configuration changed (status.py).
+the configuration it holds and the fingerprint of the GitHub connections it holds (connections_fingerprint: their ids
+and Apps, never a key): the Observatory asks for a new one once the configuration changed, or a connection was added,
+connected again by another App, or removed since (status.py, observatory/server/recovery-kit.ts).
 
 A server rebuilt from a kit (rebuild.py) takes its settings back but those of the previous server itself (its address,
 its initial user and the SSH keys it authorized, its Devices and the WireGuard key they knew): those are asked again,
 with the administrator token of Cloudflare and the login of Claude, which a kit never holds. The keys of the GitHub Apps
 wait, root alone, in /etc/nebula/forge/recovery-files.json until the base of the server exists (the user dev, its
-home): the step finish puts them back with their owners and modes (place_staged), then removes that file.
+home): the step finish puts them back with their owners and modes (place_staged), with the entries of their connections
+in connections.json (an entry already there is kept as it is), then removes that file. A backup restored afterwards
+(restore.py) puts back its own connections.json over them: it knows more, and wins.
 """
 
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -50,7 +58,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import config, files, paths, status, system
+from . import config, files, network, paths, status, system
 from .errors import ForgeError
 from .interact import Secret
 
@@ -59,7 +67,7 @@ FORMAT_KEY = "nebula_recovery_kit"
 # Where the owner downloads the kit from, through WireGuard: the one user that opens an SSH session (#248).
 OPS = "ops"
 DEV = "dev"
-SERVER_ADDRESS = "10.8.0.1"
+SERVER_ADDRESS = network.SERVER_ADDRESS
 KIT_PREFIX = "nebula-recovery-kit-"
 KIT_SUFFIX = ".asc"
 # The passphrase: groups of letters and digits that cannot be read one for another (no 0/o, 1/l/i).
@@ -69,6 +77,7 @@ PHRASE = re.compile(rf"^[{PHRASE_ALPHABET}]{{{PHRASE_GROUP_LENGTH}}}(-[{PHRASE_A
 # The keys of the GitHub Apps of the server (ADR 0028, 0035).
 GITHUB_APP_KEY = "/etc/nebula/github-app.pem"
 CONNECTION_KEYS = "/home/dev/.config/nebula/connection-keys"
+CONNECTIONS = "/home/dev/.config/nebula/connections.json"
 CONNECTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 PRIVATE_KEY = re.compile(r"-----BEGIN (RSA |EC )?PRIVATE KEY-----")
 # The settings of the previous server itself, never taken from a kit: asked again on the new one.
@@ -186,8 +195,44 @@ def github_app_key_file():
     return paths.system_path(GITHUB_APP_KEY)
 
 
+def connections_file():
+    return paths.system_path(CONNECTIONS)
+
+
+def read_connections():
+    """The state of the GitHub connections the CLI keeps ({"connections", "disconnected", "requests"}); empty when there
+    is none. ForgeError when it cannot be read: a kit without the entries of its keys would not reconnect them."""
+    path = connections_file()
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {"connections": {}, "disconnected": {}, "requests": {}}
+    except (OSError, ValueError) as error:
+        raise ForgeError(f"the GitHub connections, {CONNECTIONS}, cannot be read ({error}): a Recovery Kit without them "
+                         "would not connect them again; fix the file, or connect them again, then run the same command "
+                         "again") from None
+    if not isinstance(state, dict) or not isinstance(state.get("connections", {}), dict):
+        raise ForgeError(f"the GitHub connections, {CONNECTIONS}, are not a state of the CLI nebula")
+    state.setdefault("connections", {})
+    return state
+
+
+def connections_fingerprint(keys, entries):
+    """What the kit holds of the GitHub connections, without a secret: the SHA-256 of the ids of its keys, each with the
+    App of its entry, in order. The Observatory computes the same from the server as it is
+    (observatory/server/recovery-kit.ts): one connection added, connected again by another App, or removed since the
+    export, and the kit is stale."""
+    held = sorted([name, str(entries[name]["app_id"]) if isinstance(entries.get(name), dict)
+                   and entries[name].get("app_id") is not None else None] for name in keys)
+    return hashlib.sha256(json.dumps(held, separators=(",", ":")).encode()).hexdigest()
+
+
+def kit_fingerprint(document):
+    return connections_fingerprint(document.get("connection_keys", {}), document.get("connections", {}))
+
+
 def read_keys(settings):
-    """The keys of the GitHub Apps the server holds outside the configuration."""
+    """The keys of the GitHub Apps the server holds outside the configuration, with the entries of their connections."""
     held = {}
     legacy = github_app_key_file()
     if legacy.is_file() and not settings.get("nebula_github_app_private_key"):
@@ -200,6 +245,10 @@ def read_keys(settings):
                 keys[path.stem] = path.read_text()
     if keys:
         held["connection_keys"] = keys
+        entries = read_connections()["connections"]
+        known = {name: entries[name] for name in keys if isinstance(entries.get(name), dict)}
+        if known:
+            held["connections"] = known
     return held
 
 
@@ -247,6 +296,10 @@ def check_document(document):
             isinstance(name, str) and CONNECTION_ID.match(name) and isinstance(key, str) and PRIVATE_KEY.search(key)
             for name, key in keys.items()):
         raise KitRefused("the keys of the GitHub connections in this Recovery Kit are not private keys")
+    entries = document.get("connections", {})
+    if not isinstance(entries, dict) or not all(
+            name in keys and isinstance(entry, dict) for name, entry in entries.items()):
+        raise KitRefused("the GitHub connections in this Recovery Kit are not those of its keys")
     return document
 
 
@@ -271,12 +324,6 @@ def user_entry(user):
     return int(fields[2]), int(fields[3]), pathlib.Path(fields[5])
 
 
-def give_to(path, uid, gid):
-    # The tests run the Forge unprivileged, where no file can be given away: root alone does.
-    if os.geteuid() == 0:
-        os.chown(path, uid, gid)
-
-
 def place_for_download(name, data):
     """Writes the kit in the home of ops, for ops alone, removing an older one; returns its path."""
     entry = user_entry(OPS)
@@ -288,19 +335,7 @@ def place_for_download(name, data):
         raise ForgeError(f"the home of {OPS}, {home}, does not exist: the base of the server is not applied")
     remove_downloads(home)
     path = home / name
-    temporary = home / f".{name}.new"
-    temporary.unlink(missing_ok=True)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(data)
-            file.flush()
-            os.fsync(file.fileno())
-        give_to(temporary, uid, gid)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    files.write_file(path, data, 0o600, owner=(uid, gid))
     return path
 
 
@@ -319,13 +354,14 @@ def remove_downloads(home=None):
 
 
 class Made:
-    """A Recovery Kit made, waiting on the server to be downloaded: its path, its passphrase (in memory alone) and the
-    configuration it holds."""
+    """A Recovery Kit made, waiting on the server to be downloaded: its path, its passphrase (in memory alone), the
+    configuration it holds and the fingerprint of its GitHub connections."""
 
-    def __init__(self, path, phrase, configuration):
+    def __init__(self, path, phrase, configuration, fingerprint):
         self.path = path
         self.phrase = phrase
         self.configuration = configuration
+        self.fingerprint = fingerprint
 
 
 def make(ui):
@@ -336,8 +372,9 @@ def make(ui):
     name = file_name(configuration.settings, document["exported_at"])
     ui.say("Encrypting the Recovery Kit...")
     data = encrypt(document, phrase, f"Nebula Recovery Kit, exported {document['exported_at']}")
+    fingerprint = kit_fingerprint(document)
     del document
-    return Made(place_for_download(name, data), phrase, configuration)
+    return Made(place_for_download(name, data), phrase, configuration, fingerprint)
 
 
 def export(ui):
@@ -349,7 +386,7 @@ def export(ui):
     ui.pause("Press Enter once the Recovery Kit is downloaded and its passphrase kept: the screen is then erased.")
     ui.clear_screen()
     made.phrase = None
-    return downloaded(ui, made.path, made.configuration)
+    return downloaded(ui, made)
 
 
 def show_kit(ui, path, phrase):
@@ -374,12 +411,13 @@ def show_download(ui, path):
            f"opens it: gpg --decrypt {path.name}")
 
 
-def downloaded(ui, path, configuration):
+def downloaded(ui, made):
     """After the screen was erased: removes the kit from the server once the owner downloaded it, and notes the export
     for the Observatory. A kit not downloaded stays, and the export is not noted."""
+    path = made.path
     if ui.confirm(f"Did you download {path.name} to a Device, and keep its passphrase?", default=None):
         path.unlink(missing_ok=True)
-        note_export(configuration)
+        note_export(made.configuration, made.fingerprint)
         ui.say("The Recovery Kit is removed from the server. sudo nebula export makes a new one, with a new passphrase, "
                "when the configuration changes: the Inbox of the Observatory says when.")
         return True
@@ -388,9 +426,10 @@ def downloaded(ui, path, configuration):
     return False
 
 
-def note_export(configuration):
+def note_export(configuration, fingerprint):
     status.update(config_changed_at=configuration.changed_at,
-                  recovery_kit={"exported_at": now(), "config_changed_at": configuration.changed_at})
+                  recovery_kit={"exported_at": now(), "config_changed_at": configuration.changed_at,
+                                "connections_fingerprint": fingerprint})
 
 
 # A kit given to a new server (rebuild.py).
@@ -409,7 +448,7 @@ def staging_file():
 
 def stage_keys(document):
     """Keeps the keys of the GitHub Apps of a kit, root alone, until the base of the server exists."""
-    keys = {name: document[name] for name in ("github_app_key", "connection_keys") if document.get(name)}
+    keys = {name: document[name] for name in ("github_app_key", "connection_keys", "connections") if document.get(name)}
     if keys:
         files.write_private(staging_file(), json.dumps(keys, indent=2) + "\n")
     return keys
@@ -448,6 +487,8 @@ def place_staged(ui):
         # As the CLI keeps them: dev, 0600, in a folder 0700 (ADR 0035).
         if _place(folder / f"{name}.pem", key, 0o600, uid, gid, folder_mode=0o700):
             placed.append(f"{CONNECTION_KEYS}/{name}.pem")
+    if _place_connections(keys.get("connections", {}), uid, gid):
+        placed.append(CONNECTIONS)
     staging_file().unlink(missing_ok=True)
     if placed:
         ui.say("The keys of the GitHub Apps from the Recovery Kit are back in place: " + ", ".join(placed) + ".")
@@ -458,24 +499,43 @@ def _place(path, text, mode, uid, gid, folder_mode):
     if path.exists():
         return False
     if folder_mode is not None:
-        # The folders missing on the way (~/.config/nebula/connection-keys), dev's, for dev alone.
-        missing = [folder for folder in (path.parent, *path.parent.parents) if not folder.exists()]
-        for folder in reversed(missing):
-            folder.mkdir(mode=folder_mode)
-            give_to(folder, uid, gid)
-    temporary = path.with_name(f".{path.name}.new")
-    temporary.unlink(missing_ok=True)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        with os.fdopen(descriptor, "w") as file:
-            file.write(text)
-        os.chmod(temporary, mode)
-        give_to(temporary, uid, gid)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+        _make_folders(path.parent, folder_mode, uid, gid)
+    files.write_file(path, text, mode, owner=(uid, gid))
     return True
+
+
+def _place_connections(entries, uid, gid):
+    """Adds the entries of the connections a kit brought to connections.json, as the CLI keeps it (dev, 0600); an
+    entry of the same id already there, connected or disconnected, is kept as it is, and a file that cannot be read is
+    left alone. Returns whether something was added."""
+    if not entries:
+        return False
+    path = connections_file()
+    if path.exists():
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return False
+        if not isinstance(state, dict) or not isinstance(state.get("connections"), dict):
+            return False
+    else:
+        state = {"connections": {}, "disconnected": {}, "requests": {}}
+        _make_folders(path.parent, 0o700, uid, gid)
+    taken = set(state["connections"]) | set(state.get("disconnected") or {})
+    added = {name: entry for name, entry in sorted(entries.items()) if name not in taken}
+    if not added:
+        return False
+    state["connections"].update(added)
+    files.write_file(path, json.dumps(state, indent=2) + "\n", 0o600, owner=(uid, gid))
+    return True
+
+
+def _make_folders(folder, mode, uid, gid):
+    """The folders missing on the way (~/.config/nebula/connection-keys), dev's, for dev alone."""
+    missing = [each for each in (folder, *folder.parents) if not each.exists()]
+    for each in reversed(missing):
+        each.mkdir(mode=mode)
+        files.give_to(each, uid, gid)
 
 
 # sudo nebula export.

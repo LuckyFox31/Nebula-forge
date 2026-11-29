@@ -1,8 +1,10 @@
 """The keys of WireGuard, computed in the memory of the Forge: X25519 (RFC 7748), in Python alone.
 
-The private key of a Device never reaches a file, a log nor another program (ADR 0039): the Forge computes its pair
-itself rather than running wg genkey and wg pubkey. A key is 32 bytes, written in base64 (44 characters, the last "="),
-as WireGuard writes them.
+The private key of a Device never reaches a file nor a log (ADR 0039): the Forge computes its pair itself rather than
+running wg genkey and wg pubkey, and the only program it reaches is qrencode, on its standard input (never as an
+argument), which draws the QR code of the configuration of the Device (devices.py). A key is 32 bytes, written in
+base64 (44 characters, the last "="), as WireGuard writes them. The vectors of RFC 7748 (sections 5.2 and 6.1) prove
+the computation (tests/test_forge_wgkeys.py).
 
 The arithmetic is not constant in time: it runs once per key, on the server, with nobody to time it from outside.
 """
@@ -16,13 +18,18 @@ A24 = 121665
 BASE_POINT = 9
 
 
-def _decode_scalar(raw):
-    """A private key clamped as RFC 7748 says (section 5), as an integer."""
+def _clamp(raw):
+    """32 bytes clamped as RFC 7748 says (section 5), as wg genkey clamps a private key."""
     scalar = bytearray(raw)
     scalar[0] &= 248
     scalar[31] &= 127
     scalar[31] |= 64
-    return int.from_bytes(scalar, "little")
+    return bytes(scalar)
+
+
+def _decode_scalar(raw):
+    """A private key clamped, as an integer."""
+    return int.from_bytes(_clamp(raw), "little")
 
 
 def _x25519(scalar, u):
@@ -75,11 +82,7 @@ def is_key(key):
 
 def private_key():
     """A new private key, from the random source of the system, clamped as wg genkey does."""
-    raw = bytearray(os.urandom(32))
-    raw[0] &= 248
-    raw[31] &= 127
-    raw[31] |= 64
-    return base64.b64encode(bytes(raw)).decode()
+    return base64.b64encode(_clamp(os.urandom(32))).decode()
 
 
 def public_key(private):

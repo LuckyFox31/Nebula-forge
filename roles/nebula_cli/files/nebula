@@ -350,7 +350,8 @@ CONFIG_FILE = "/etc/nebula/nebula.conf"
 VERSION_FILE = "/etc/nebula/version"
 
 # The commands of the base of the server, handed over to the Forge of the installed release (ADR 0038) before
-# nebula.conf is read: a fresh server has none yet. NEBULA_FORGE_ENTRY replaces the path for the tests.
+# nebula.conf is read: a fresh server has none yet. NEBULA_FORGE_ENTRY replaces the path for the tests alone: it is
+# ignored when the CLI really runs as root (sudo -E, an env_keep, root in SSH), as the Forge ignores its own.
 FORGE_COMMANDS = ("install", "update", "configure", "export", "doctor")
 FORGE_ENTRY = "/opt/nebula-forge/release/forge/bin/nebula-forge"
 
@@ -6957,11 +6958,32 @@ def read_environment(config, *git_settings):
     return github_environment(token, *git_settings)
 
 
+def anonymous_environment():
+    """git reading a public repository of GitHub without any token, while the organization of the Protos is not
+    connected (ADR 0038): gh reads nothing without a token, git clones a public repository over HTTPS as anyone does.
+    No credential helper answers, and git asks no question: a private repository is refused."""
+    environment = git_environment((GITHUB_HOST_HELPER, ""), ("credential.helper", ""))
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        environment.pop(name, None)
+    return environment
+
+
+def is_anonymous(environment):
+    """Whether an environment of source_environment reads without a token: by git alone, never by gh."""
+    return "GH_TOKEN" not in environment
+
+
+def github_url(repository):
+    return f"{GITHUB_WEB}/{repository}"
+
+
 def source_environment(repository, config, read_organization=None):
     """gh and git reading a repository of GitHub, and why its owner gives no token of it, or None: with a token of it
     alone when a connection, that of the organization of the Protos included, owns and grants it (ADR 0035), else as
-    read_environment, which the public ones need no connection for. read_organization: read_environment, of which the
-    caller keeps the answer. A repository of Nebula itself is refused, the token of the organization too."""
+    read_environment, which the public ones need no connection for; while the organization of the Protos is not
+    connected, anonymously, by git alone (anonymous_environment): the public repositories still read. read_organization:
+    read_environment, of which the caller keeps the answer. A repository of Nebula itself is refused, the token of the
+    organization too."""
     refuse_forbidden(repository, config)
     try:
         return github_environment(read_token(repository, config)), None
@@ -6969,8 +6991,9 @@ def source_environment(repository, config, read_organization=None):
         reason = str(error)
     try:
         return (read_organization or functools.partial(read_environment, config))(), reason
-    except NoOrganization as error:
-        raise NoOrganization(f"{error}" + (f". {reason}" if reason else "")) from None
+    except NoOrganization:
+        return anonymous_environment(), (f"{reason}; " if reason else "") + (
+            f"only the public repositories are read, anonymously, while {NO_ORGANIZATION}")
 
 
 def clone_source(source, folder, config):
@@ -6980,12 +7003,17 @@ def clone_source(source, folder, config):
     At a commit, the whole history is cloned, then the commit checked out: a shallow clone takes only a
     branch or a tag."""
     at_commit = source.ref is not None and COMMIT_REF.fullmatch(source.ref) is not None
-    command = ["gh", "repo", "clone", source.repository, str(folder), "--", "--quiet"]
+    environment, reason = source_environment(source.repository, config)
+    if is_anonymous(environment):
+        command = ["git", "clone", "--quiet"]
+    else:
+        command = ["gh", "repo", "clone", source.repository, str(folder), "--", "--quiet"]
     if at_commit:
         command.append("--no-checkout")
     else:
         command += ["--depth", "1"] + (["--branch", source.ref] if source.ref else [])
-    environment, reason = source_environment(source.repository, config)
+    if is_anonymous(environment):
+        command += ["--", github_url(source.repository), str(folder)]
     result = subprocess.run(command, capture_output=True, text=True, env=environment)
     if result.returncode != 0 and source.ref and "not found in upstream" in result.stderr:
         raise NebulaError(
@@ -7367,13 +7395,35 @@ def level_skills(proto, config):
 
 def latest_commit(repository, ref, environment):
     """The current commit of a branch or tag of a repository of GitHub (ref None: its default branch),
-    read through its API with a token that reads, nothing cloned; raises with what GitHub says."""
+    read through its API with a token that reads, nothing cloned; raises with what GitHub says. Anonymously (no
+    token), by git ls-remote: a branch, else the commit a tag points to; a commit is itself."""
+    if is_anonymous(environment):
+        return anonymous_latest_commit(repository, ref, environment)
     endpoint = f"repos/{repository}/commits/{urllib.parse.quote(ref or 'HEAD', safe='')}"
     result = subprocess.run(["gh", "api", endpoint, "--jq", ".sha"], capture_output=True, text=True,
                             env=environment)
     commit = result.stdout.strip()
     if result.returncode != 0 or not COMMIT_REF.fullmatch(commit):
         raise NebulaError(result.stderr.strip() or f"GitHub gave no commit for {repository}")
+    return commit
+
+
+def anonymous_latest_commit(repository, ref, environment):
+    if ref is not None and COMMIT_REF.fullmatch(ref) and len(ref) == 40:
+        return ref
+    names = ["HEAD"] if ref is None else [f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}"]
+    result = subprocess.run(["git", "ls-remote", "--", github_url(repository), *(["HEAD"] if ref is None else [ref])],
+                            capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        raise NebulaError(result.stderr.strip() or f"git cannot read {repository}")
+    found = {}
+    for line in result.stdout.splitlines():
+        commit, _, name = line.partition("\t")
+        if COMMIT_REF.fullmatch(commit):
+            found.setdefault(name.strip(), commit)
+    commit = next((found[name] for name in names if name in found), None)
+    if commit is None:
+        raise NebulaError(f"{repository} has no branch or tag {ref}" if ref else f"{repository} has no default branch")
     return commit
 
 
@@ -12326,9 +12376,16 @@ def parse_arguments():
     return arguments
 
 
+def forge_entry():
+    """The Forge of the installed release; NEBULA_FORGE_ENTRY for the tests, never when the CLI is really root."""
+    if os.geteuid() == 0:
+        return FORGE_ENTRY
+    return os.environ.get("NEBULA_FORGE_ENTRY") or FORGE_ENTRY
+
+
 def hand_over_to_the_forge(arguments):
     """Runs the Forge in place of nebula, with the same arguments: it refuses itself what needs root."""
-    entry = os.environ.get("NEBULA_FORGE_ENTRY") or FORGE_ENTRY
+    entry = forge_entry()
     if not os.path.isfile(entry):
         print(f"nebula: error: the Forge is not installed on this server: {entry} is missing", file=sys.stderr)
         return 1

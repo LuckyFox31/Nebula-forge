@@ -219,7 +219,9 @@ class Install(DevicesTest):
         self.assertEqual(len(self.calls("playbook")), 2)
 
     def test_stops_when_wireguard_does_not_run(self):
-        result = self.install(f"\ntablet\n3\n{APP_PUBLIC}\n\nn\n", FAKE_SYSTEMCTL_INACTIVE="1")
+        # WireGuard alone: ssh.socket runs, as the conditions of the installation ask.
+        inactive = json.dumps([["is-active", "--quiet", "wg-quick@wg0.service"]])
+        result = self.install(f"\ntablet\n3\n{APP_PUBLIC}\n\nn\n", FAKE_SYSTEMCTL_REFUSE=inactive)
         self.assertEqual(result.returncode, 1, result.output)
         self.assertIn("WireGuard does not run after it was applied: systemctl status wg-quick@wg0.service tells why",
                       result.stderr)

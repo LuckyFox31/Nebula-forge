@@ -33,7 +33,9 @@ Exit codes: 0 never here (the Forge replaces the process); 1 on any error, nothi
 For the tests, environment variables replace the addresses and paths: NEBULA_FORGE_GITHUB_API (the API of GitHub),
 NEBULA_FORGE_GH (a gh to use instead of the pinned one), NEBULA_FORGE_GH_DOWNLOAD (the releases of the GitHub CLI),
 NEBULA_FORGE_RELEASE_DIR (the folder of the platform), NEBULA_FORGE_STATE and NEBULA_FORGE_CONFIG (the state and the
-configuration of the Forge). Plain http is accepted for the loopback address alone.
+configuration of the Forge). Plain http is accepted for the loopback address alone. They are read by test_variable()
+alone, which ignores them when the process is really root (as paths.py of the package does): sudo -E, an env_keep or
+root in SSH never chooses the gh that checks the attestation, nor where the releases come from.
 
 Only the Python standard library is used.
 """
@@ -108,6 +110,25 @@ KEPT_VARIABLES = ("PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PRO
 
 class ReleaseError(Exception):
     """A version that cannot be downloaded, checked or unpacked: nothing of it is run."""
+
+
+def really_root():
+    """Whether the process is really root, by its effective uid: never from the environment."""
+    return os.geteuid() == 0
+
+
+def running_as_root():
+    """Whether the bootstrap may install: root. Its own function, so that the tests run it as root unprivileged."""
+    return os.geteuid() == 0
+
+
+def test_variable(variable, default=None):
+    """The value of a variable of the tests (NEBULA_FORGE_*, NEBULA_VERSION_FILE), or default: always default when the
+    process is really root, whatever its environment holds. The one reader of these variables, for the bootstrap and
+    for the package (paths.test_variable)."""
+    if really_root():
+        return default
+    return os.environ.get(variable) or default
 
 
 def parse_version(text):
@@ -192,7 +213,7 @@ def sha256_of(path):
 def find_release(version=None, api=None, repository=REPOSITORY):
     """The release of version, or the latest stable one: {"version", "prerelease", "archive", "bundle"}, the last two
     the addresses of their downloads. GitHub never gives a pre-version as the latest; it is refused here too."""
-    api = (api or os.environ.get("NEBULA_FORGE_GITHUB_API") or GITHUB_API).rstrip("/")
+    api = (api or test_variable("NEBULA_FORGE_GITHUB_API", GITHUB_API)).rstrip("/")
     if version is None:
         release = fetch_json(f"{api}/repos/{repository}/releases/latest")
         if release is None:
@@ -242,7 +263,7 @@ def release_url(version, repository=REPOSITORY):
 def list_releases(api=None, repository=REPOSITORY):
     """Every published version of Nebula, read anonymously from GitHub: [{"version", "prerelease", "notes"}], the
     drafts and the tags that are not versions left out. ReleaseError when GitHub cannot be read."""
-    api = (api or os.environ.get("NEBULA_FORGE_GITHUB_API") or GITHUB_API).rstrip("/")
+    api = (api or test_variable("NEBULA_FORGE_GITHUB_API", GITHUB_API)).rstrip("/")
     found = []
     for page in range(1, RELEASES_PAGES + 1):
         batch = fetch_json(f"{api}/repos/{repository}/releases?per_page={RELEASES_PER_PAGE}&page={page}")
@@ -347,13 +368,13 @@ def upgrading_section(archive, version):
 
 def obtain_gh(workdir):
     """A gh to check attestations with: the pinned one, downloaded into workdir and checked against its SHA-256."""
-    if given := os.environ.get("NEBULA_FORGE_GH"):
+    if given := test_variable("NEBULA_FORGE_GH"):
         return given
     machine = MACHINES.get(platform.machine().lower())
     if machine is None or not sys.platform.startswith("linux"):
         raise ReleaseError(f"no pinned GitHub CLI for {sys.platform} on {platform.machine()}")
     name = f"gh_{GH_VERSION}_linux_{machine}"
-    base = (os.environ.get("NEBULA_FORGE_GH_DOWNLOAD") or GH_DOWNLOAD).rstrip("/")
+    base = test_variable("NEBULA_FORGE_GH_DOWNLOAD", GH_DOWNLOAD).rstrip("/")
     archive = pathlib.Path(workdir) / f"{name}.tar.gz"
     download(f"{base}/v{GH_VERSION}/{name}.tar.gz", archive)
     if sha256_of(archive) != GH_SHA256[machine]:
@@ -477,7 +498,7 @@ def unpack(archive, version=None, release_dir=None, required=(FORGE_ENTRY,)):
     checked, then renamed onto it, the installed one moved aside first and put back if the rename fails; a Forge cut
     between the two renames finds it back at its next run. The SHA-256 of the archive is noted in the release
     (ARCHIVE_MARK): the same archive is not unpacked twice. sudo nebula update uses this function too."""
-    release_dir = pathlib.Path(release_dir or os.environ.get("NEBULA_FORGE_RELEASE_DIR") or RELEASE_DIR)
+    release_dir = pathlib.Path(release_dir or test_variable("NEBULA_FORGE_RELEASE_DIR", RELEASE_DIR))
     name = pathlib.Path(archive).name
     release_dir.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     restore_cut_release(release_dir)
@@ -553,8 +574,8 @@ def parse_release(text):
 def installation(state_file=None, config_file=None):
     """What the Forge left on this server: "installed", "in-progress" or None, read before anything is replaced. The
     state is the one of the Forge (state.py, the entry "install"), read here without importing it."""
-    state_file = pathlib.Path(state_file or os.environ.get("NEBULA_FORGE_STATE") or STATE_FILE)
-    config_file = pathlib.Path(config_file or os.environ.get("NEBULA_FORGE_CONFIG") or CONFIG_FILE)
+    state_file = pathlib.Path(state_file or test_variable("NEBULA_FORGE_STATE", STATE_FILE))
+    config_file = pathlib.Path(config_file or test_variable("NEBULA_FORGE_CONFIG", CONFIG_FILE))
     status = None
     if state_file.exists():
         try:
@@ -591,14 +612,14 @@ def resume(release_dir, arguments):
 
 def bootstrap(argv):
     arguments = parse_arguments(argv)
-    if os.geteuid() != 0:
+    if not running_as_root():
         raise ReleaseError("the installation of Nebula needs root: paste the line with sudo")
     found = installation()
     if found == "installed":
         raise ReleaseError("Nebula is already installed on this server: sudo nebula update installs a new version, "
                            "and the installed one was not replaced")
     if found == "in-progress":
-        release_dir = pathlib.Path(os.environ.get("NEBULA_FORGE_RELEASE_DIR") or RELEASE_DIR)
+        release_dir = pathlib.Path(test_variable("NEBULA_FORGE_RELEASE_DIR", RELEASE_DIR))
         if (release_dir / FORGE_ENTRY).is_file():
             resume(release_dir, arguments)
     with tempfile.TemporaryDirectory(prefix="nebula-bootstrap-") as workdir:

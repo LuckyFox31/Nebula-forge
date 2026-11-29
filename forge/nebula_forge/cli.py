@@ -19,24 +19,18 @@ failed, 2 usage, 130 interrupted.
 """
 
 import argparse
-import os
 import sys
 
 from . import configure, doctor, install, paths, recovery, update
 from .errors import ForgeError, NotRoot
 
 ROOT_COMMANDS = ("install", "update", "configure", "export", "session", "ssh-reopen", update.APPLY_COMMAND)
-# The commands the CLI and the bootstrap hand over, that this release of the Forge does not hold yet: refused with a
-# clear message, never with an error of usage.
-NOT_YET = {}
 INTERRUPTED_STATUS = 130
 
 
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(prog="nebula", description="Install and update the base of a Nebula server.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="{install,update,configure,export,doctor}")
-    for command, purpose in NOT_YET.items():
-        commands.add_parser(command, description=f"{purpose.capitalize()}.", add_help=False)
     commands.add_parser(
         "install",
         help="install Nebula on this server",
@@ -46,8 +40,10 @@ def parse_arguments(argv):
     )
     configure.add_parser(commands)
     recovery.add_parser(commands)
-    # The session of the installation, started by install as a service of root (session.py): never typed.
-    commands.add_parser("session", add_help=False)
+    # The session of the installation, or of the application of an update, started as a service of root
+    # (session.py): never typed.
+    session_parser = commands.add_parser("session", add_help=False)
+    session_parser.add_argument("job", nargs="?", default="install", choices=("install", "update"))
     # Run by the units of systemd that open SSH to the public again while its switch to WireGuard is not proven
     # (ssh_switch.py): never typed.
     commands.add_parser("ssh-reopen", add_help=False)
@@ -89,25 +85,27 @@ def main(argv=None):
                 f"nebula {arguments.command} changes the base of the server: it runs as root alone. "
                 f"Run it with sudo: sudo nebula {arguments.command} ..."
             )
-        if arguments.command in NOT_YET:
-            raise ForgeError(
-                f"nebula {arguments.command} ({NOT_YET[arguments.command]}) is not part of this release of the Forge "
-                f"yet: nothing was changed"
-            )
         if arguments.command == "install":
             from . import preflight, session
 
-            if os.environ.get("NEBULA_FORGE_FOREGROUND"):
+            if paths.test_variable("NEBULA_FORGE_FOREGROUND"):
                 return install.main(preflight.ssh_session_facts())
             return session.attach()
         if arguments.command == "session":
             from . import session
 
-            return session.serve()
+            return session.serve(arguments.job)
         if arguments.command == "ssh-reopen":
             from . import ssh_switch
 
             return ssh_switch.reopen_main()
+        if arguments.command == "update" and not arguments.check:
+            from . import session
+
+            # An update applying in its session: the same command comes back to it, whatever it was given.
+            connection = session.connect(session.UPDATE)
+            if connection is not None:
+                return session.attach(session.UPDATE, connection)
         if arguments.command == "update":
             if arguments.archive:
                 update.update_from_archive(arguments.archive)
@@ -116,7 +114,12 @@ def main(argv=None):
             else:
                 update.update()
         if arguments.command == update.APPLY_COMMAND:
-            update.apply_release()
+            from . import session
+
+            if paths.test_variable("NEBULA_FORGE_FOREGROUND"):
+                update.apply_release()
+            else:
+                return session.attach(session.UPDATE)
         if arguments.command == "configure":
             configure.run(arguments)
         if arguments.command == "export":

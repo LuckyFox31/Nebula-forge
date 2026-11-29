@@ -1,4 +1,11 @@
-"""Files of root that only root reads: written whole or not at all, never readable by another user, even for an instant."""
+"""The files the Forge writes: whole or not at all (a temporary file next to them, flushed to the disk, then renamed onto
+them), and never readable by another user than their owner while they are written, even for an instant.
+
+    write_private(path, text)                    root alone, 0600, in a folder for root alone (0700)
+    write_public(path, text)                     root, readable by all, 0644: never a secret
+    write_file(path, data, mode, owner=None)     in a folder that exists, with that mode, given to owner (uid, gid)
+                                                 once whole, before it takes its place
+"""
 
 import os
 import pathlib
@@ -34,18 +41,33 @@ def write_public(path, text):
     _write(path.parent, path, text, mode=0o644)
 
 
-def _write(folder, path, text, mode=None):
+def write_file(path, data, mode, owner=None):
+    """Writes a file (text or bytes) atomically in its folder, which exists, with mode; owner, (uid, gid), receives it
+    before it takes its place (root alone gives a file away: the tests run unprivileged, where it stays theirs)."""
+    path = pathlib.Path(path)
+    _write(path.parent, path, data, mode=mode, owner=owner)
+
+
+def give_to(path, uid, gid):
+    """Gives a file or a folder to uid and gid: root alone can; the tests, unprivileged, keep it."""
+    if paths.really_root():
+        os.chown(path, uid, gid)
+
+
+def _write(folder, path, data, mode=None, owner=None):
     for leftover in folder.glob(f"{TEMPORARY_PREFIX}{path.name}.*"):
         leftover.unlink(missing_ok=True)
     # mkstemp creates the file 0600: the content is never readable by another user.
     descriptor, temporary = tempfile.mkstemp(dir=folder, prefix=f"{TEMPORARY_PREFIX}{path.name}.")
     try:
-        with os.fdopen(descriptor, "w") as file:
-            file.write(text)
+        with os.fdopen(descriptor, "wb" if isinstance(data, bytes) else "w") as file:
+            file.write(data)
             file.flush()
             os.fsync(file.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
+        if owner is not None:
+            give_to(temporary, *owner)
         os.replace(temporary, path)
     except BaseException:
         pathlib.Path(temporary).unlink(missing_ok=True)

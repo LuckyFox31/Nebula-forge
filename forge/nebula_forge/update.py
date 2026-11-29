@@ -17,9 +17,12 @@ Once the new release is in /opt/nebula-forge/release, it runs the Forge of that 
 update-apply, in its place (os.execv): the roles, the migrations and the Checkup are those of the new version. Every
 version of the Forge keeps the command update-apply, without arguments: it is how an older Forge hands over.
 
-update-apply installs the Ansible of the release (apply.ensure_ansible), plays the migrations before the roles, applies
-playbooks/site.yml, plays the migrations after the roles (migrations/), writes the version for the Observatory, then
-runs the Checkup (doctor.run_checkup).
+update-apply runs the application in a session of its own, a service of root (session.py, unit nebula-forge-update),
+of which the command is the terminal: a role that restarts WireGuard or sshd may cut the SSH session of the owner,
+never Ansible in the middle of the roles; sudo nebula update run again comes back to it. There, it installs the Ansible
+of the release (apply.ensure_ansible), plays the migrations before the roles, applies playbooks/site.yml, plays the
+migrations after the roles (migrations/), writes the version for the Observatory, then runs the Checkup
+(doctor.run_checkup).
 
 Every step is in the resume state, under "update" the update in progress ({"from_version", "to", "verified",
 "next"}), and under release, ansible, apply and migration:<name> its steps. An update cut anywhere is taken up by the

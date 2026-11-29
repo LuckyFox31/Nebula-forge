@@ -37,6 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import network, paths
 from .errors import ForgeError
 from .interact import Secret
 
@@ -55,7 +56,7 @@ TIMEOUT = 30
 TUNNEL_NAME = "nebula"
 TUNNEL_ORIGIN = "http://traefik:80"
 WIREGUARD_HOSTS = ("code", "nebula")
-WIREGUARD_ADDRESS = "10.8.0.1"
+WIREGUARD_ADDRESS = network.SERVER_ADDRESS
 APP_NAME = "Nebula Previews"
 OWNER_POLICY = "Nebula owner"
 ENROLLMENT_POLICY = "Nebula owner, MFA enrollment"
@@ -275,7 +276,7 @@ def access_drift(state, wanted_access):
 def api_base():
     """The API of Cloudflare; NEBULA_FORGE_CLOUDFLARE_API replaces it for the tests (a fake Cloudflare, served
     locally). sudo resets the environment: on a server, the real one is used."""
-    return (os.environ.get("NEBULA_FORGE_CLOUDFLARE_API") or API).rstrip("/")
+    return paths.test_variable("NEBULA_FORGE_CLOUDFLARE_API", API).rstrip("/")
 
 
 class Api:
