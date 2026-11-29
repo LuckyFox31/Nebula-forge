@@ -718,6 +718,23 @@ def processes(user):
     return result.stdout.strip().splitlines() or ["(a process)"]
 
 
+def deleted_at_the_end(user):
+    """Whether the step deletes the initial user, with its home, once the switch is proven."""
+    if user in KEPT_USERS:
+        return False
+    found = account(user)
+    return found is not None and found[0] >= FIRST_UID
+
+
+def warn_of_the_deletion(ui, user):
+    """Said before the owner confirms anything of the step: what is in the home of the initial user is lost with it."""
+    if not deleted_at_the_end(user):
+        return
+    home = preflight.home_of(user) or f"the home of {user}"
+    ui.say(f"At the end of this step, the initial user {user} is deleted, and {home} with all it holds: {OPS} becomes "
+           f"the only user that opens an SSH session. Copy elsewhere what you want to keep of {home} before you go on.")
+
+
 def delete_initial_user(ui, user):
     if user in KEPT_USERS:
         if user == "root":
@@ -757,6 +774,7 @@ def run(ctx):
     ui = ctx.ui
     remind(ui)
     user = initial_user(ctx)
+    warn_of_the_deletion(ui, user)
     ensure_ops_keys(ctx, user)
     ui.say(f"Giving these keys to {OPS}...")
     apply_users()

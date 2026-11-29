@@ -215,6 +215,10 @@ class Switch(SwitchTest):
         # The initial user, logged out, is deleted.
         self.assertEqual(self.argvs("userdel"), [["--remove", "ubuntu"]])
         self.assertIn("The initial user ubuntu is deleted, with its home.", out)
+        # Warned before anything was confirmed: what the home holds is lost with the user.
+        warning = out.index("At the end of this step, the initial user ubuntu is deleted, and ")
+        self.assertIn("with all it holds", out[warning:])
+        self.assertLess(warning, out.index("Give these keys to ops?"))
 
     def test_deletes_every_rule_that_lets_ssh_in_from_the_public(self):
         self.env["FAKE_UFW_RULES"] = json.dumps([["OpenSSH"], ["22"], ["22/tcp", "comment", UFW_COMMENT],
@@ -473,6 +477,7 @@ class InitialUser(SwitchTest):
         self.assertEqual(self.argvs("userdel"), [])
         self.assertEqual(self.argvs("pgrep"), [])
         self.assertIn("root is the user of your host: it is kept, its SSH login refused.", result.stdout)
+        self.assertNotIn("At the end of this step, the initial user", result.stdout)
 
     def test_never_deletes_ops_dev_nor_a_user_of_the_system(self):
         for user, env in (("ops", {}), ("dev", {}), ("daemon", {"FAKE_UID": "1"})):
