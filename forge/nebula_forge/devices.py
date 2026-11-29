@@ -28,7 +28,7 @@ import ipaddress
 import json
 import re
 
-from . import apply, config, paths, system, wgkeys
+from . import apply, config, network, paths, system, wgkeys
 from .errors import ForgeError
 
 NAME = "devices"
@@ -46,7 +46,7 @@ CONFIGURE_TAGS = ("wireguard",)
 # The network of Nebula is fixed (CLAUDE.md, role wireguard): the server is 10.8.0.1, the Devices route this network
 # alone (partial tunnel), and the server keeps the port of WireGuard, 443/udp by default.
 NETWORK = ipaddress.ip_network("10.8.0.0/24")
-SERVER_ADDRESS = ipaddress.ip_address("10.8.0.1")
+SERVER_ADDRESS = ipaddress.ip_address(network.SERVER_ADDRESS)
 FIRST_DEVICE, LAST_DEVICE = 2, 254
 DEFAULT_PORT = 443
 INTERFACE = "wg0"

@@ -37,7 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, paths
+from . import config, network, paths
 from .errors import ForgeError
 
 PASS, FAIL, WARNING, UNKNOWN = "pass", "fail", "warning", "unknown"
@@ -45,9 +45,9 @@ RESULTS = (PASS, WARNING, FAIL, UNKNOWN)
 FAILED_STATUS = 1
 
 # What the base of the server sets (CLAUDE.md: WireGuard 10.8.0.0/24, the server at 10.8.0.1, interface wg0).
-WIREGUARD_ADDRESS = "10.8.0.1"
+WIREGUARD_ADDRESS = network.SERVER_ADDRESS
 WIREGUARD_INTERFACE = "wg0"
-SSH_PORT = "22"
+SSH_PORT = network.SSH_PORT
 # The roles security, docker and traefik: what they write, and what the Checkup expects of it.
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 UFW_CONF = "/etc/ufw/ufw.conf"
@@ -394,7 +394,7 @@ def listeners(system):
     return found
 
 
-@check("ssh-listen", f"SSH listens on WireGuard alone ({WIREGUARD_ADDRESS}:{SSH_PORT})")
+@check("ssh-listen", f"SSH listens on WireGuard alone ({network.SSH_ENDPOINT})")
 def check_ssh_listen(system):
     read, sockets = sshd_settings(system), listeners(system)
     if sockets is None:

@@ -37,7 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import paths
+from . import network, paths
 from .errors import ForgeError
 from .interact import Secret
 
@@ -56,7 +56,7 @@ TIMEOUT = 30
 TUNNEL_NAME = "nebula"
 TUNNEL_ORIGIN = "http://traefik:80"
 WIREGUARD_HOSTS = ("code", "nebula")
-WIREGUARD_ADDRESS = "10.8.0.1"
+WIREGUARD_ADDRESS = network.SERVER_ADDRESS
 APP_NAME = "Nebula Previews"
 OWNER_POLICY = "Nebula owner"
 ENROLLMENT_POLICY = "Nebula owner, MFA enrollment"

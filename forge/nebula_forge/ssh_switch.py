@@ -40,7 +40,7 @@ import re
 import sys
 import time
 
-from . import apply, config, files, paths, preflight, system
+from . import apply, config, files, network, paths, preflight, system
 from .errors import ForgeError
 
 NAME = "ssh-switch"
@@ -50,8 +50,8 @@ EXPLANATION = (
     "WireGuard, and opens it again by itself if no connection comes after that."
 )
 
-SERVER = "10.8.0.1"
-SSH_PORT = "22"
+SERVER = network.SERVER_ADDRESS
+SSH_PORT = network.SSH_PORT
 DEVICES_NETWORK = "10.8.0.0/24"
 INTERFACE = "wg0"
 OPS = "ops"
@@ -588,9 +588,9 @@ def check_can_switch():
         raise ForgeError(f"SSH listens on the port {', '.join(ports)}: Nebula keeps it on the port {SSH_PORT} of "
                          "WireGuard; set Port 22 in the configuration of SSH, then run the same command again; nothing "
                          "was closed")
-    if not system.run(["systemctl", "is-active", "--quiet", "ssh.socket"]).ok:
-        raise ForgeError("SSH is not started by ssh.socket, as on Ubuntu 26.04 LTS: the Forge cannot move it to "
-                         "WireGuard (systemctl enable --now ssh.socket); nothing was closed")
+    if not system.run(["systemctl", "is-active", "--quiet", network.SSH_SOCKET]).ok:
+        raise ForgeError(f"SSH is not started by {network.SSH_SOCKET}, as on Ubuntu 26.04 LTS: the Forge cannot move "
+                         f"it to WireGuard (systemctl enable --now {network.SSH_SOCKET}); nothing was closed")
 
 
 def close(ui):
@@ -605,8 +605,8 @@ def close(ui):
         close_ssh()
         close_public_firewall()
         listening = preflight.sshd_settings().get("listenaddress", [])
-        if listening != [f"{SERVER}:{SSH_PORT}"]:
-            raise ForgeError(f"sshd -T says ListenAddress {', '.join(listening)}, not {SERVER}:{SSH_PORT} alone")
+        if listening != [network.SSH_ENDPOINT]:
+            raise ForgeError(f"sshd -T says ListenAddress {', '.join(listening)}, not {network.SSH_ENDPOINT} alone")
         heard = listeners()
         if heard != {SERVER}:
             raise ForgeError(f"SSH listens on {', '.join(sorted(heard)) or 'nothing'}, not on {SERVER} alone")
@@ -750,7 +750,7 @@ def delete_initial_user(ui, user):
 
 
 def switched():
-    return preflight.sshd_settings().get("listenaddress", []) == [f"{SERVER}:{SSH_PORT}"]
+    return preflight.sshd_settings().get("listenaddress", []) == [network.SSH_ENDPOINT]
 
 
 def run(ctx):

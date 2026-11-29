@@ -58,7 +58,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import config, files, paths, status, system
+from . import config, files, network, paths, status, system
 from .errors import ForgeError
 from .interact import Secret
 
@@ -67,7 +67,7 @@ FORMAT_KEY = "nebula_recovery_kit"
 # Where the owner downloads the kit from, through WireGuard: the one user that opens an SSH session (#248).
 OPS = "ops"
 DEV = "dev"
-SERVER_ADDRESS = "10.8.0.1"
+SERVER_ADDRESS = network.SERVER_ADDRESS
 KIT_PREFIX = "nebula-recovery-kit-"
 KIT_SUFFIX = ".asc"
 # The passphrase: groups of letters and digits that cannot be read one for another (no 0/o, 1/l/i).
