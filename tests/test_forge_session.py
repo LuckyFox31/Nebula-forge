@@ -64,6 +64,23 @@ class SessionTest(ForgeTest):
         result.output = (result.stdout + result.stderr).replace("\r\n", "\n")
         return result
 
+    def test_tells_needrestart_to_leave_its_session_alone_before_it_starts(self):
+        # Ubuntu restarts, after its automatic upgrades, the services that use an upgraded library: never this one.
+        folder = self.root / "etc/needrestart/conf.d"
+        folder.mkdir(parents=True)
+        result = self.install(NEBULA_FORGE_SYSTEM_ROOT=str(self.root))
+        self.assertEqual(result.returncode, 1, result.output)
+        rule = (folder / "nebula-forge.conf").read_text()
+        self.assertIn("$nrconf{override_rc}{qr(^nebula-forge-(install|update)\\.service$)} = 0;\n", rule)
+        self.assertEqual((folder / "nebula-forge.conf").stat().st_mode & 0o777, 0o644)
+        self.wait_for_end_of_service()
+
+    def test_writes_nothing_for_needrestart_where_it_is_not_installed(self):
+        result = self.install(NEBULA_FORGE_SYSTEM_ROOT=str(self.root))
+        self.assertEqual(result.returncode, 1, result.output)
+        self.assertFalse((self.root / "etc/needrestart").exists())
+        self.wait_for_end_of_service()
+
     def test_runs_the_assistant_in_a_service_of_root_with_the_facts_of_the_ssh_session(self):
         result = self.install()
         self.assertEqual(result.returncode, 1, result.output)
