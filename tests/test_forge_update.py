@@ -72,6 +72,20 @@ class UpdateTest(ForgeUpdateTest):
         self.assertApplied(result)
         self.assertIn(f"WARNING: {archive} is a local archive: nebula does not verify where it comes from.", result.stderr)
 
+    def test_reads_the_recap_ansible_colors_in_a_terminal(self):
+        self.write_config()
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()), FAKE_PLAYBOOK_CHANGED="3")
+        self.assertEqual(code, 0, written)
+        self.assertIn("\x1b[0;33mchanged=3", written)
+        self.assertIn("The base of the server is applied: 3 changed.", written)
+        self.assertNotIn("the roles were not all applied", written)
+
+    def test_a_failed_task_is_still_seen_under_the_colors_of_a_terminal(self):
+        self.write_config()
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()), FAKE_PLAYBOOK_FAILS="1")
+        self.assertEqual(code, 1, written)
+        self.assertIn("the roles were not all applied (exit code 2 of Ansible)", written)
+
     def test_applies_the_roles_of_the_release_in_a_local_connection(self):
         self.write_config()
         result = self.update(FAKE_PLAYBOOK_CHANGED="3")

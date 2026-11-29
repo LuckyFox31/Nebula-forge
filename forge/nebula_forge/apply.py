@@ -35,6 +35,8 @@ RECAP = re.compile(
     r"^(?P<host>\S+)\s+:\s+ok=(?P<ok>\d+)\s+changed=(?P<changed>\d+)\s+unreachable=(?P<unreachable>\d+)\s+"
     r"failed=(?P<failed>\d+)"
 )
+# The colors Ansible writes in a terminal (ANSIBLE_FORCE_COLOR): its recap is read without them.
+COLOR = re.compile(r"\x1b\[[0-9;]*m")
 MASK = "********"
 # Lines shown from a failed installation step: pip and ansible-galaxy print no secret.
 FAILURE_LINES = 20
@@ -180,7 +182,7 @@ def run_playbook(release, configuration, tags=()):
         for line in process.stdout:
             sys.stdout.write(mask(line))
             sys.stdout.flush()
-            match = RECAP.match(line)
+            match = RECAP.match(COLOR.sub("", line))
             if match:
                 recap = Recap(match["host"], *(int(match[key]) for key in ("ok", "changed", "unreachable", "failed")))
         status = process.wait()

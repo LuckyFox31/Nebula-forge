@@ -164,8 +164,14 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
         version_file.parent.mkdir(parents=True, exist_ok=True)
         version_file.write_text(pathlib.Path("VERSION").read_text())
     print("PLAY RECAP *****")
-    print(f"server                     : ok=42   changed={changed}    unreachable=0    failed={failed}    "
-          "skipped=3    rescued=0    ignored=0")
+    if os.environ.get("ANSIBLE_FORCE_COLOR"):
+        # As Ansible colors its recap in a terminal.
+        print(f"\\x1b[0;33mserver\\x1b[0m                     : \\x1b[0;32mok=42  \\x1b[0m "
+              f"\\x1b[0;33mchanged={changed}   \\x1b[0m unreachable=0    \\x1b[0;31mfailed={failed}   \\x1b[0m "
+              "\\x1b[0;36mskipped=3   \\x1b[0m rescued=0    ignored=0   ")
+    else:
+        print(f"server                     : ok=42   changed={changed}    unreachable=0    failed={failed}    "
+              "skipped=3    rescued=0    ignored=0")
     sys.exit(2 if failed else 0)
 sys.exit(2)
 """
@@ -1249,6 +1255,33 @@ class ForgeTest(unittest.TestCase):
             [sys.executable, "-I", str(FORGE), *arguments],
             capture_output=True, text=True, input=input, cwd=self.root, env={**self.env, **env},
         )
+
+    def forge_in_a_terminal(self, *arguments, **env):
+        """Runs the Forge with a terminal as its output, as the owner sees it: (exit code, what it wrote)."""
+        import pty
+
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-I", str(FORGE), *arguments], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
+                cwd=self.root, env={**self.env, **env},
+            )
+            os.close(slave)
+            slave = None
+            written = b""
+            while True:
+                try:
+                    piece = os.read(master, 65536)
+                except OSError:
+                    break
+                if not piece:
+                    break
+                written += piece
+            return process.wait(), written.decode(errors="replace").replace("\r\n", "\n")
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
 
     def calls(self, program=None):
         if not self.log.exists():
