@@ -133,8 +133,8 @@ class Finish(FinishTest):
         self.assertRegex(settings["nebula_code_server_password_digest"], r"^[0-9a-f]{64}$")
         for skipped in ("nebula_ntfy_topic", "nebula_backup_repository", "nebula_backup_password"):
             self.assertNotIn(skipped, settings)
-        # The whole base, Claude logged in by a link and a code, the whole base again for the Nursery and First Light.
-        self.assertEqual(self.tags(), [None, None])
+        # The whole base, Claude logged in by a link and a code, then the two roles that waited for it alone.
+        self.assertEqual(self.tags(), [None, "claude,first_light"])
         logins = [call["argv"] for call in self.calls("claude") if call["argv"][:2] == ["auth", "login"]]
         self.assertEqual(logins, [["auth", "login", "--claudeai"]])
         self.assertIn("https://claude.ai/oauth/authorize", result.stdout)
@@ -285,15 +285,23 @@ class Finish(FinishTest):
         self.assertEndOfThisRelease(second)
         self.assertEqual({name: self.settings()[name] for name in settings}, settings)
         self.assertNotIn("Generate the password", second.stdout)
-        # Claude logged in already, a cut after the login applies the base once more, without logging in again.
+        # Claude logged in already, a cut after the login applies what waited for it once more, without logging in
+        # again: the whole base was applied by this installation.
         third_state = self.state()
         third_state["finish"]["status"] = "running"
         self.state_path.write_text(json.dumps({"forge_state": 1, "steps": third_state}))
         runs = len(self.playbooks())
         third = self.install("")
         self.assertEndOfThisRelease(third)
-        self.assertEqual(self.tags()[runs:], [None])
+        self.assertEqual(self.tags()[runs:], ["claude,first_light"])
         self.assertEqual(len([call for call in self.calls("claude") if call["argv"][:2] == ["auth", "login"]]), 1)
+
+    def test_claude_logged_in_before_the_installation_applied_anything_the_whole_base_is_applied(self):
+        (self.fake_dir / "claude-logged-in").touch()
+        result = self.install(SKIP_BOTH)
+        self.assertEndOfThisRelease(result)
+        self.assertEqual(self.tags(), [None])
+        self.assertEqual([call for call in self.calls("claude") if call["argv"][:2] == ["auth", "login"]], [])
 
     def test_a_nursery_that_does_not_run_stops_the_installation(self):
         refused = [["--user", "is-active", "--quiet", NURSERY]]
@@ -350,7 +358,7 @@ class WholeEnd(FinishTest):
         self.assertNotIn(observatory, self.config_path.read_text())
         self.assertFalse(any(name.endswith("_unshown") for name in self.state()["finish"].get("answers", {})))
         # No password generated again: the memory of the Forge held them from the step finish to the final screen.
-        self.assertEqual(self.tags(), [None, None])
+        self.assertEqual(self.tags(), [None, "claude,first_light"])
 
     def test_a_password_lost_with_a_forge_stopped_before_it_was_shown_is_made_again(self):
         first = self.install(SKIP_BOTH, NEBULA_FORGE_LAST_STEP="finish")

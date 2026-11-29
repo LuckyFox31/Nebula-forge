@@ -35,3 +35,11 @@ platform_tools_playwright_browsers:
   - chromium
 # npm of Node LTS (devtools role), that installs Playwright.
 platform_tools_npm: /usr/bin/npm
+
+# What an install leaves: Ansible starts one when any is missing, and checks them all once it ended.
+platform_tools_paths:
+  - "{{ platform_tools_claude_binary }}"
+  - "{{ platform_tools_playwright_dir }}/package"
+  - "{{ platform_tools_playwright_chromium }}"
+# How long Ansible waits for an install it started, in seconds.
+platform_tools_install_timeout: 1200

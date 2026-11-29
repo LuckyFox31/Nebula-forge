@@ -40,7 +40,7 @@ import re
 import sys
 import time
 
-from . import apply, config, files, network, paths, preflight, system
+from . import apply, config, files, network, paths, preflight, sshd, system
 from .errors import ForgeError
 
 NAME = "ssh-switch"
@@ -345,7 +345,7 @@ def listen_text():
 
 
 def check_sshd():
-    result = system.run(["sshd", "-t"])
+    result = sshd.run("-t")
     return None if result.ok else result.said()
 
 

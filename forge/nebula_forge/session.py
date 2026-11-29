@@ -44,7 +44,7 @@ import time
 import traceback
 import tty
 
-from . import files, install, interact, paths, preflight, system
+from . import files, install, interact, paths, preflight, style, system
 from .errors import ForgeError
 
 INSTALL, UPDATE = "install", "update"
@@ -54,6 +54,16 @@ JOBS = {
     UPDATE: {"unit": "nebula-forge-update", "what": "the update", "again": "sudo nebula update"},
 }
 UNIT = JOBS[INSTALL]["unit"]
+# needrestart, which Ubuntu runs after its automatic upgrades (unattended-upgrades), restarts the services that use a
+# library it upgraded: a session of the Forge is never one of them, or an upgrade of Ubuntu would cut the assistant in
+# the middle of a step. Its settings are read from this folder, when needrestart is installed.
+NEEDRESTART_FOLDER = "/etc/needrestart/conf.d"
+NEEDRESTART_FILE = "nebula-forge.conf"
+NEEDRESTART_RULE = (
+    "# Written by nebula (nebula-forge): do not edit by hand\n"
+    "# needrestart never restarts a session of the Forge: sudo nebula install, sudo nebula update.\n"
+    "$nrconf{override_rc}{qr(^nebula-forge-(install|update)\\.service$)} = 0;\n"
+)
 SOCKET_NAME = "install.sock"
 PID_NAME = "install.pid"
 REPLAY_LIMIT = 256 * 1024
@@ -108,6 +118,21 @@ def connect(job=INSTALL):
     return connection
 
 
+def keep_from_needrestart():
+    """Tells needrestart to leave the sessions of the Forge alone, before one starts. Nothing where needrestart is not
+    installed."""
+    folder = paths.system_path(NEEDRESTART_FOLDER)
+    if not folder.is_dir():
+        return
+    path = folder / NEEDRESTART_FILE
+    try:
+        if path.read_text() == NEEDRESTART_RULE:
+            return
+    except OSError:
+        pass
+    files.write_public(path, NEEDRESTART_RULE)
+
+
 def start(job=INSTALL):
     """Starts the session of a job as a service of root; that of the installation with the facts of the SSH session
     of the owner. The service runs the Forge of this release: for an update, the release just unpacked."""
@@ -121,6 +146,7 @@ def start(job=INSTALL):
         f"--setenv=TERM={os.environ.get('TERM') or 'xterm-256color'}", "--setenv=LANG=C.UTF-8",
         "--", sys.executable, "-I", str(paths.forge_entry()), "session", job,
     ]
+    keep_from_needrestart()
     result = system.run(command)
     if not result.ok:
         raise ForgeError(f"the session of {what} could not start ({result.said()}): systemctl status {unit} tells why")
@@ -235,7 +261,7 @@ def run_update():
     try:
         update.apply_release()
     except ForgeError as error:
-        print(f"nebula: error: {error}", file=sys.stderr)
+        print(style.error_line(sys.stderr, error), file=sys.stderr)
         return error.status
     except KeyboardInterrupt:
         print("\nnebula: interrupted: run sudo nebula update again, it goes on without harm", file=sys.stderr)

@@ -65,5 +65,25 @@ class EffectiveConfiguration(unittest.TestCase):
             "port": ["22", "2222"], "listenaddress": ["10.8.0.1:22", "[::1]:22"], "permitrootlogin": ["no"]})
 
 
+class PrivilegeSeparationFolder(unittest.TestCase):
+    def test_sshd_is_asked_with_its_folder_made_when_ssh_service_is_stopped(self):
+        import pathlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            (pathlib.Path(root) / "run").mkdir()
+            seen = []
+
+            def fake(argv, **_):
+                seen.append((argv, (pathlib.Path(root) / "run/sshd").is_dir()))
+                return system.Result(0, "", "")
+
+            with mock.patch.dict(os.environ, {"NEBULA_FORGE_SYSTEM_ROOT": root}), mock.patch.object(system, "run", fake):
+                sshd.run("-T")
+                sshd.run("-t")  # there already: asked all the same
+            self.assertEqual(seen, [(["sshd", "-T"], True), (["sshd", "-t"], True)])
+            self.assertEqual((pathlib.Path(root) / "run/sshd").stat().st_mode & 0o777, 0o755)
+
+
 if __name__ == "__main__":
     unittest.main()

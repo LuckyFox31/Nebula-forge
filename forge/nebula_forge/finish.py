@@ -8,8 +8,9 @@ Once SSH goes through WireGuard alone, the Forge:
     3. applies the whole base of the server (playbooks/site.yml), unless Claude is logged in already;
     4. logs Claude in, by a link and a code: claude auth login, as dev, in the terminal of the owner, whose code goes to
        Claude alone, never through the Forge;
-    5. applies the base again: the Nursery starts, and First Light is created, once, as a local Proto (the organization
-       of the Protos is connected afterwards, from the Observatory);
+    5. applies the two roles that waited for Claude (claude, first_light), or the whole base when it was not applied by
+       this installation: the Nursery starts, and First Light is created, once, as a local Proto (the organization of
+       the Protos is connected afterwards, from the Observatory);
     6. checks that the Observatory and the Nursery run and that First Light was created;
     7. puts back the keys of the GitHub Apps a Recovery Kit brought (recovery.place_staged, #253); when the bucket of
        the backups holds those of a previous server, proposes to restore one of them (restore.py), and otherwise keeps
@@ -52,6 +53,9 @@ LOGIN_ATTEMPTS = 3
 # Answers of the step, in the resume state: short facts, never a secret.
 UNSHOWN = "{}_password_unshown"  # observatory, code-server, backups: a generated password waits for the final screen
 ALERTS_TESTED = "alerts_tested"
+BASE_APPLIED = "base_applied"  # the whole base was applied by this installation, before Claude was logged in
+# The roles that wait for the login of Claude: the Nursery (claude) and First Light. Everything else is applied before.
+AFTER_LOGIN_TAGS = ("claude", "first_light")
 
 
 def claude():
@@ -94,11 +98,11 @@ def log_claude_in(ui):
     raise ForgeError("Claude is not logged in: run sudo nebula install again to log it in; what was done stays")
 
 
-def apply_base(ui, why):
+def apply_base(ui, why, tags=()):
     ui.say(why)
     release = paths.release_dir()
     apply.ensure_ansible(release)
-    return apply.run_playbook(release, config.read())
+    return apply.run_playbook(release, config.read(), tags=tags)
 
 
 def dev_uid():
@@ -142,10 +146,17 @@ def run(ctx):
     if not claude_logged_in():
         apply_base(ui, "Applying the whole base of the server: Docker, Traefik, the Observatory, the tools of the "
                        "Protos... The first time takes a while.")
+        ctx.remember(BASE_APPLIED, True)
         ui.say()
         ui.say("Now Claude: the Nursery and the sessions of the Protos run with your account of claude.ai.")
         log_claude_in(ui)
-    apply_base(ui, "Applying the base again: the Nursery starts, and First Light is created.")
+    if ctx.remembered(BASE_APPLIED):
+        # The whole base was applied by this installation: only what waited for Claude is left.
+        apply_base(ui, "Now that Claude is logged in: the Nursery starts, and First Light is created.",
+                   tags=AFTER_LOGIN_TAGS)
+    else:
+        # Claude logged in before this installation applied anything: the whole base, once.
+        apply_base(ui, "Applying the whole base of the server: the Nursery starts, and First Light is created.")
     check_end()
     ui.say(f"The Observatory and the Nursery run, and First Light is created, at {FIRST_LIGHT_DIR}.")
     # The keys of the GitHub Apps a Recovery Kit brought (rebuild.py), now that dev and its home exist.

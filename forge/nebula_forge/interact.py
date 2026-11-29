@@ -6,6 +6,7 @@ session of the installation (session.py) and the tests see the same thing. In th
 of the standard input, read in order, and a secret one too.
 
     ui.say(text)                          a line
+    ui.ok(text), ui.warn(text)            a line marked as done, or as to be read before going on
     ui.ask(question, default, check)      an answer; check(answer) returns the value kept, or raises ValueError with
                                           what is wrong, and the question is asked again
     ui.confirm(question, default)         yes or no
@@ -22,6 +23,7 @@ When the input ends before an answer (a pipe, in the tests), NoAnswer stops the 
 import contextlib
 import sys
 
+from . import style as styles
 from .errors import ForgeError
 
 # Erases what the terminal keeps above the screen (3J), then the screen (H, 2J). session.py looks for it.
@@ -59,6 +61,8 @@ class Terminal:
         self.input = input or sys.stdin
         self.output = output or sys.stdout
         self._echo_was_turned_off = False
+        # Colors and marks in a terminal alone: a pipe (the tests, a copied output) reads the plain sentences.
+        self.style = styles.Style(self.output)
 
     def write(self, text):
         self.output.write(text)
@@ -69,10 +73,35 @@ class Terminal:
 
     def heading(self, number, total, title, explanation):
         """The title of a step of the assistant, and the sentence that explains it."""
+        style = self.style
         self.say()
-        self.say(f"== Step {number} of {total}: {title} ==")
-        self.say(explanation)
+        if style.enabled:
+            done, left = style.rule * number, style.rule * (total - number)
+            self.say(f"{style.cyan(done)}{style.dim(left)}  {style.dim(f'Step {number} of {total}')}")
+            self.say(style.paint(title, "bold", "cyan"))
+            self.say(style.dim(explanation))
+        else:
+            self.say(f"== Step {number} of {total}: {title} ==")
+            self.say(explanation)
         self.say()
+
+    def ok(self, text):
+        """Something done, or right."""
+        self.say(f"{self.style.green(self.style.ok)} {text}" if self.style.enabled else text)
+
+    def warn(self, text):
+        """Something the owner has to read before going on."""
+        self.say(f"{self.style.yellow(self.style.warning)} {self.style.yellow(text)}" if self.style.enabled else text)
+
+    def wrong(self, text):
+        """An answer that is refused, with what is wrong."""
+        self.say(f"{self.style.red(self.style.error)} {self.style.red(text)}" if self.style.enabled else text)
+
+    def _question(self, question, hint=""):
+        style = self.style
+        if not style.enabled:
+            return question, hint
+        return f"{style.cyan('?')} {style.bold(question)}", style.dim(hint)
 
     def _read(self, prompt):
         self.write(prompt)
@@ -85,23 +114,23 @@ class Terminal:
         return line.rstrip("\r\n")
 
     def ask(self, question, default=None, check=None):
-        hint = f" [{default}]" if default not in (None, "") else ""
+        question, hint = self._question(question, f" [{default}]" if default not in (None, "") else "")
         while True:
             answer = self._read(f"{question}{hint}: ").strip()
             if not answer and default not in (None, ""):
                 answer = str(default)
             if not answer:
-                self.say("An answer is needed.")
+                self.wrong("An answer is needed.")
                 continue
             if check is None:
                 return answer
             try:
                 return check(answer)
             except ValueError as error:
-                self.say(f"{error}")
+                self.wrong(f"{error}")
 
     def confirm(self, question, default=None):
-        hint = {True: "[Y/n]", False: "[y/N]", None: "[y/n]"}[default]
+        question, hint = self._question(question, {True: "[Y/n]", False: "[y/N]", None: "[y/n]"}[default])
         while True:
             answer = self._read(f"{question} {hint} ").strip().lower()
             if not answer and default is not None:
@@ -110,22 +139,23 @@ class Terminal:
                 return True
             if answer in NO:
                 return False
-            self.say("Answer y (yes) or n (no).")
+            self.wrong("Answer y (yes) or n (no).")
 
     def secret(self, question, check=None):
+        question, hint = self._question(question, " (hidden)")
         while True:
             with self._no_echo():
-                answer = self._read(f"{question} (hidden): ").strip()
+                answer = self._read(f"{question}{hint}: ").strip()
             if self._echo_was_turned_off:
                 self.say()
             if not answer:
-                self.say("An answer is needed.")
+                self.wrong("An answer is needed.")
                 continue
             if check is not None:
                 try:
                     check(answer)
                 except ValueError as error:
-                    self.say(f"{error}")
+                    self.wrong(f"{error}")
                     continue
             return Secret(answer)
 
@@ -181,7 +211,7 @@ class Terminal:
         return typed_ahead
 
     def pause(self, text="Press Enter to go on."):
-        self._read(f"{text} ")
+        self._read(f"{self.style.dim(text)} ")
 
     def clear_screen(self):
         self.write(CLEAR_SCREEN)

@@ -407,7 +407,8 @@ class RebuildToTheEnd(RebuildTest):
         self.assertIn(["--user", "stop", "claude-rc@*"], units)
         self.assertIn(["--user", "enable", "--now", "claude-rc@shop"], units)
         tags = [call["argv"][call["argv"].index("--tags") + 1] for call in self.calls("playbook") if "--tags" in call["argv"]]
-        self.assertEqual(tags, ["claude,nebula_cli"])
+        # After the login of Claude, the two roles that waited for it; after the restoration, those it changed.
+        self.assertEqual(tags, ["claude,first_light", "claude,nebula_cli"])
         self.assertEqual(self.state()["finish"]["answers"]["backups_previous_server"], "restored")
         # The keys of the GitHub Apps back, for dev alone, and no longer waiting in the configuration folder.
         keys = self.root / "home/dev/.config/nebula/connection-keys"

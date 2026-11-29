@@ -87,7 +87,7 @@ def facts_from_environment():
 
 def sshd_settings():
     """The effective configuration of sshd (sshd -T), lowercase keys; a key given several times keeps each value."""
-    result = system.run(["sshd", "-T"])
+    result = sshd.run("-T")
     if not result.ok:
         raise ForgeError(f"sshd -T cannot read the configuration of SSH: {result.said()}; fix it, then run again")
     return sshd.parse_effective(result.stdout)
@@ -277,7 +277,7 @@ def write_sshd(values):
             lines.append(line)
     lines += [" ".join(pair) for key, pair in wanted.items() if key not in kept]
     files.write_public(path, SSHD_HEADER + "\n".join(lines) + "\n")
-    check = system.run(["sshd", "-t"])
+    check = sshd.run("-t")
     if not check.ok:
         if previous is None:
             path.unlink()
@@ -369,4 +369,4 @@ def run(ctx):
     if "clock" in accepted:
         ui.say("Synchronizing the clock...")
         synchronize_clock()
-    ui.say("Corrected.")
+    ui.ok("Corrected.")

@@ -15,12 +15,13 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
 
-from . import paths
+from . import paths, progress
 from .errors import ApplyError
 
 REQUIREMENTS = "forge/requirements-ansible.txt"
@@ -35,6 +36,8 @@ RECAP = re.compile(
     r"^(?P<host>\S+)\s+:\s+ok=(?P<ok>\d+)\s+changed=(?P<changed>\d+)\s+unreachable=(?P<unreachable>\d+)\s+"
     r"failed=(?P<failed>\d+)"
 )
+# The colors Ansible writes in a terminal (ANSIBLE_FORCE_COLOR): its recap is read without them.
+COLOR = re.compile(r"\x1b\[[0-9;]*m")
 MASK = "********"
 # Lines shown from a failed installation step: pip and ansible-galaxy print no secret.
 FAILURE_LINES = 20
@@ -157,9 +160,27 @@ def _masker(secrets):
     return mask
 
 
+def _lines(pipe, idle, every=1.0):
+    """The lines a program writes, as they come, without their end; idle() is called each time nothing came for
+    `every` seconds, so that the owner sees the time go on during a long task."""
+    descriptor, pending = pipe.fileno(), b""
+    while True:
+        if not select.select([descriptor], [], [], every)[0]:
+            idle()
+            continue
+        piece = os.read(descriptor, 65536)
+        if not piece:
+            break
+        *whole, pending = (pending + piece).split(b"\n")
+        for line in whole:
+            yield line.decode(errors="replace").rstrip("\r")
+    if pending:
+        yield pending.decode(errors="replace").rstrip("\r")
+
+
 def run_playbook(release, configuration, tags=()):
-    """Applies playbooks/site.yml of the release on this server, from the configuration. Prints what Ansible prints;
-    returns its recap. The handlers run even after a failed task (--force-handlers), so that a change already made
+    """Applies playbooks/site.yml of the release on this server, from the configuration. Shows its progress
+    (progress.py: the roles one by one in a terminal, what Ansible prints elsewhere); returns its recap. The handlers run even after a failed task (--force-handlers), so that a change already made
     restarts its service."""
     venv = paths.venv_dir()
     command = [
@@ -174,15 +195,20 @@ def run_playbook(release, configuration, tags=()):
     recap = None
     process = subprocess.Popen(
         [str(part) for part in command], cwd=release, env=environment(release, venv),
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
+    display = progress.display(sys.stdout)
     try:
-        for line in process.stdout:
-            sys.stdout.write(mask(line))
-            sys.stdout.flush()
-            match = RECAP.match(line)
-            if match:
-                recap = Recap(match["host"], *(int(match[key]) for key in ("ok", "changed", "unreachable", "failed")))
+        try:
+            for line in _lines(process.stdout, display.tick):
+                line = mask(line)
+                display.line(line)
+                match = RECAP.match(COLOR.sub("", line))
+                if match:
+                    recap = Recap(match["host"],
+                                  *(int(match[key]) for key in ("ok", "changed", "unreachable", "failed")))
+        finally:
+            display.close()
         status = process.wait()
     except KeyboardInterrupt:
         # Ansible stops at the end of its task: it is given the time to.

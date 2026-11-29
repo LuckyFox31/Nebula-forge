@@ -140,6 +140,9 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
     print("PLAY [Configure Nebula] *****")
     if os.environ.get("FAKE_PLAYBOOK_ECHO"):
         print("TASK [something] " + os.environ["FAKE_PLAYBOOK_ECHO"])
+    for line in json.loads(os.environ.get("FAKE_PLAYBOOK_LINES", "[]")):
+        # What the roles print, as the test wrote it.
+        print(line)
     if os.environ.get("FAKE_PLAYBOOK_WAIT_FOR"):
         # Holds the roles until the test lets them go on: the update is cut meanwhile.
         print("TASK [waiting for the test]", flush=True)
@@ -164,8 +167,14 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
         version_file.parent.mkdir(parents=True, exist_ok=True)
         version_file.write_text(pathlib.Path("VERSION").read_text())
     print("PLAY RECAP *****")
-    print(f"server                     : ok=42   changed={changed}    unreachable=0    failed={failed}    "
-          "skipped=3    rescued=0    ignored=0")
+    if os.environ.get("ANSIBLE_FORCE_COLOR"):
+        # As Ansible colors its recap in a terminal.
+        print(f"\\x1b[0;33mserver\\x1b[0m                     : \\x1b[0;32mok=42  \\x1b[0m "
+              f"\\x1b[0;33mchanged={changed}   \\x1b[0m unreachable=0    \\x1b[0;31mfailed={failed}   \\x1b[0m "
+              "\\x1b[0;36mskipped=3   \\x1b[0m rescued=0    ignored=0   ")
+    else:
+        print(f"server                     : ok=42   changed={changed}    unreachable=0    failed={failed}    "
+              "skipped=3    rescued=0    ignored=0")
     sys.exit(2 if failed else 0)
 sys.exit(2)
 """
@@ -1079,6 +1088,9 @@ class ForgeTest(unittest.TestCase):
             "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.root / "home"),
             "LANG": "C.UTF-8",
+            # The plain sentences, even where the Forge writes to a terminal (its session): forge_in_a_terminal
+            # alone reads the colors.
+            "NO_COLOR": "1",
             "NEBULA_FORGE_CONFIG": str(self.config_path),
             "NEBULA_FORGE_STATE": str(self.state_path),
             "NEBULA_FORGE_DIR": str(self.forge_dir),
@@ -1249,6 +1261,35 @@ class ForgeTest(unittest.TestCase):
             [sys.executable, "-I", str(FORGE), *arguments],
             capture_output=True, text=True, input=input, cwd=self.root, env={**self.env, **env},
         )
+
+    def forge_in_a_terminal(self, *arguments, **env):
+        """Runs the Forge with a terminal as its output, as the owner sees it, colors included: (exit code, what it
+        wrote)."""
+        import pty
+
+        environment = {name: value for name, value in {**self.env, **env}.items() if name != "NO_COLOR"}
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-I", str(FORGE), *arguments], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
+                cwd=self.root, env=environment,
+            )
+            os.close(slave)
+            slave = None
+            written = b""
+            while True:
+                try:
+                    piece = os.read(master, 65536)
+                except OSError:
+                    break
+                if not piece:
+                    break
+                written += piece
+            return process.wait(), written.decode(errors="replace").replace("\r\n", "\n")
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
 
     def calls(self, program=None):
         if not self.log.exists():

@@ -18,6 +18,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import signal
 import stat
 import sys
@@ -71,6 +72,60 @@ class UpdateTest(ForgeUpdateTest):
         result = self.update(archive)
         self.assertApplied(result)
         self.assertIn(f"WARNING: {archive} is a local archive: nebula does not verify where it comes from.", result.stderr)
+
+    def test_reads_the_recap_ansible_colors_in_a_terminal(self):
+        self.write_config()
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()), FAKE_PLAYBOOK_CHANGED="3")
+        self.assertEqual(code, 0, written)
+        self.assertIn("The base of the server is applied: 3 changed.", written)
+        self.assertNotIn("the roles were not all applied", written)
+
+    def test_a_failed_task_is_still_seen_under_the_colors_of_a_terminal(self):
+        self.write_config()
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()), FAKE_PLAYBOOK_FAILS="1")
+        self.assertEqual(code, 1, written)
+        self.assertIn("the roles were not all applied (exit code 2 of Ansible)", written)
+        self.assertIn("\x1b[1;31mnebula: error:\x1b[0m", written)
+
+    def test_shows_the_roles_one_by_one_in_a_terminal_never_the_output_of_ansible(self):
+        self.write_config()
+        lines = ["TASK [Gathering Facts] ****", "ok: [server]",
+                 "TASK [base : Install the packages] ****", "\x1b[0;33mchanged: [server]\x1b[0m",
+                 "TASK [base : Set the timezone] ****", "ok: [server]",
+                 "TASK [docker : Install Docker] ****", "ok: [server]",
+                 "RUNNING HANDLER [docker : Restart Docker] ****", "changed: [server]"]
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()),
+                                                 FAKE_PLAYBOOK_CHANGED="2", FAKE_PLAYBOOK_LINES=json.dumps(lines))
+        self.assertEqual(code, 0, written)
+        plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", written)
+        self.assertRegex(plain, r"✓ preparation +1 task · \d+s\n")
+        self.assertRegex(plain, r"✓ base +2 tasks · 1 changed · \d+s\n")
+        self.assertRegex(plain, r"✓ docker +1 task · \d+s\n")
+        self.assertRegex(plain, r"✓ restarts +1 task · 1 changed · \d+s\n")
+        self.assertRegex(plain, r"5 tasks in \d+s\n")
+        self.assertIn("base › Install the packages", plain)
+        for hidden in ("TASK [", "PLAY RECAP", "ok: [server]", "ok=42"):
+            self.assertNotIn(hidden, plain)
+        self.assertIn("The base of the server is applied: 2 changed.", plain)
+
+    def test_a_task_that_fails_is_shown_whole_in_a_terminal_its_secrets_masked(self):
+        self.write_config()
+        secret = SECRETS["nebula_cloudflare_dns_token"]
+        lines = ["TASK [base : Install the packages] ****", "ok: [server]",
+                 "TASK [backup : Read the bucket] ****", "fatal: [server]: FAILED! => ", "    msg: |-",
+                 f"        no such bucket with {secret}",
+                 "TASK [monitoring : Probe] ****", "fatal: [server]: FAILED! => ", "    msg: refused", "...ignoring"]
+        code, written = self.forge_in_a_terminal("update", "--from", str(self.make_archive()),
+                                                 FAKE_PLAYBOOK_FAILS="1", FAKE_PLAYBOOK_LINES=json.dumps(lines))
+        self.assertEqual(code, 1, written)
+        plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", written)
+        self.assertIn("TASK [backup : Read the bucket] ****\nfatal: [server]: FAILED! => \n    msg: |-\n"
+                      "        no such bucket with ********\n", plain)
+        self.assertNotIn(secret, written)
+        self.assertRegex(plain, r"✗ backup +1 task · \d+s\n")
+        # A failure the role ignores is none: its task is not shown.
+        self.assertNotIn("msg: refused", plain)
+        self.assertRegex(plain, r"✓ monitoring +1 task · \d+s\n")
 
     def test_applies_the_roles_of_the_release_in_a_local_connection(self):
         self.write_config()
