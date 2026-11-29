@@ -33,3 +33,7 @@ security_sysctl:
   # Hide kernel addresses and the kernel log from unprivileged users.
   kernel.kptr_restrict: 2
   kernel.dmesg_restrict: 1
+
+# The folder of privilege separation of sshd, which ssh.service makes when it starts and removes when it stops: sshd -t
+# and sshd -T refuse to answer without it (tasks/sshd-folder.yml).
+security_sshd_runtime_dir: /run/sshd

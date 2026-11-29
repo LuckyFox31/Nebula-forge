@@ -1,0 +1,13 @@
+---
+# sshd -t and sshd -T refuse to answer without /run/sshd, the folder ssh.service makes when it starts and removes when
+# it stops. With ssh.socket, the service is stopped while sessions stay open (an upgrade of Ubuntu restarts it, the
+# socket starts it again at the next connection): the folder is made as the service would, before sshd is asked. It is
+# no part of the configuration of the server: making it is never a change.
+- name: Make the folder sshd needs to check its configuration
+  ansible.builtin.file:
+    path: "{{ security_sshd_runtime_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false

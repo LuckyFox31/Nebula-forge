@@ -84,6 +84,9 @@ SWITCH_DELAY = 5 * 60
 LOGOUT_WAIT = 30 * 60
 MARGIN = 2 * 60
 POLL = 2.0
+# The processes of the initial user shown while the Forge waits for them to end, and the width of each.
+SHOWN_PROCESSES = 8
+SHOWN_WIDTH = 100
 # For the tests alone (sudo resets the environment): the delays above, in seconds.
 DELAY_VARIABLES = {
     "proof": ("NEBULA_FORGE_SSH_PROOF_WAIT", PROOF_WAIT),
@@ -718,6 +721,14 @@ def processes(user):
     return result.stdout.strip().splitlines() or ["(a process)"]
 
 
+def shown(running):
+    """The processes to show: the first ones, each on one short line, then how many more there are."""
+    lines = [line if len(line) <= SHOWN_WIDTH else line[:SHOWN_WIDTH - 3] + "..." for line in running[:SHOWN_PROCESSES]]
+    if len(running) > SHOWN_PROCESSES:
+        lines.append(f"(and {len(running) - SHOWN_PROCESSES} more)")
+    return lines
+
+
 def deleted_at_the_end(user):
     """Whether the step deletes the initial user, with its home, once the switch is proven."""
     if user in KEPT_USERS:
@@ -754,7 +765,13 @@ def delete_initial_user(ui, user):
                "WireGuard:")
         ui.say(f"    ssh {OPS}@{SERVER}")
         ui.say(f"    sudo python3 -I {paths.release_dir() / 'forge/bin/nebula-forge'} install")
-        ui.say(f"The Forge waits up to {minutes(delay('logout'))}; it never stops a process of {user}.")
+        ui.say(f"The Forge waits up to {minutes(delay('logout'))}; it never stops a process of {user}. These hold "
+               "it now:")
+        for line in shown(processes(user)):
+            ui.say(f"    {line}")
+        ui.say(f"A process may outlive its session (the helper of a terminal or of an editor). From the session of "
+               f"{OPS}, this closes every session of {user} and stops what they left:")
+        ui.say(f"    sudo loginctl terminate-user {user}")
         left = wait_for(lambda: True if not processes(user) else None, delay("logout"))
         if left is None:
             running = processes(user)
