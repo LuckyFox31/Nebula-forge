@@ -1888,7 +1888,9 @@
         - name: Assert that the Observatory gives the email of the owner as the account
           ansible.builtin.assert:
             that:
-              - verify_observatory_account.json.keys() | list == ['email']
+              # The account, and what the Forge notes for it (status.py): never a secret.
+              - verify_observatory_account.json.keys() | sort == ['available', 'base', 'email', 'recoveryKit', 'version']
+              - verify_observatory_account.json.base.values() | reject('boolean') | list == []
               - verify_observatory_account.json.email == observatory_access.ownerEmail
             fail_msg: >-
               the account of the Observatory is {{ verify_observatory_account.json | default(verify_observatory_account.status) }},
