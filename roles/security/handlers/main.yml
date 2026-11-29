@@ -1,6 +1,18 @@
 ---
 # The complete configuration is validated before every reload: a broken sshd_config
 # must never reach the running server.
+- name: Make the folder sshd needs to check its configuration
+  ansible.builtin.file:
+    path: "{{ security_sshd_runtime_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+  listen:
+    - Reload sshd
+    - Move SSH to WireGuard
+
 - name: Validate the complete sshd configuration
   ansible.builtin.command: /usr/sbin/sshd -t
   changed_when: false

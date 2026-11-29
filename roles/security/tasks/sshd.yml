@@ -3,6 +3,9 @@
 # The drop-in is named 00-* because sshd keeps the first value it reads for each setting,
 # so it wins over the files installed by cloud-init or the hosting provider.
 
+- name: Let sshd check its configuration while ssh.service is stopped
+  ansible.builtin.import_tasks: sshd-folder.yml
+
 - name: Harden the SSH server configuration
   ansible.builtin.template:
     src: 00-nebula.conf.j2
