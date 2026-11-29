@@ -124,7 +124,8 @@ def restore(ui, found):
            "server holds now. The sessions of Claude stop meanwhile.")
     if not system.run(as_dev_in_its_manager("stop", "claude-rc@*")).ok:
         ui.say("The sessions of Claude did not all stop: the files they write may come out mixed.")
-    system.run([BACKUP_COMMAND, "restore", snapshot], check=True, what=f"Restoring the snapshot {snapshot}")
+    system.run([BACKUP_COMMAND, "restore", snapshot], check=True, what=f"Restoring the snapshot {snapshot}",
+               timeout=None)
     ui.say(f"The snapshot {snapshot} is restored: this server backs up from now on.")
     check_owners(ui)
     offer_first_light_removal(ui, snapshot)

@@ -30,14 +30,14 @@ import pwd
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, network, paths
+from . import config, network, paths, sshd
+from . import system as launcher
 from .errors import ForgeError
 
 PASS, FAIL, WARNING, UNKNOWN = "pass", "fail", "warning", "unknown"
@@ -183,12 +183,9 @@ class System:
         program = shutil.which(argv[0], path=search)
         answer = None
         if program is not None:
-            try:
-                done = subprocess.run([program, *argv[1:]], capture_output=True, text=True, timeout=PROGRAM_TIMEOUT,
-                                      stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
+            done = launcher.run([program, *argv[1:]], timeout=PROGRAM_TIMEOUT)
+            if not done.timed_out and done.returncode not in (126, 127):
                 answer = (done.returncode, done.stdout, done.stderr)
-            except (OSError, subprocess.TimeoutExpired):
-                answer = None
         self._cache[argv] = answer
         return answer
 
@@ -331,14 +328,9 @@ def sshd_settings(system):
     if system.root:
         text = system.output("sshd", "-T")
         if text is not None:
-            settings, listen = {}, []
-            for line in text.splitlines():
-                keyword, _, value = line.partition(" ")
-                if keyword == "listenaddress":
-                    listen.append(value)
-                else:
-                    settings.setdefault(keyword, value.strip())
-            return settings, listen, "sshd -T"
+            settings = sshd.parse_effective(text)
+            listen = settings.pop("listenaddress", [])
+            return {keyword: values[0] for keyword, values in settings.items()}, listen, "sshd -T"
     read = sshd_from_files(system)
     if read is None:
         return None

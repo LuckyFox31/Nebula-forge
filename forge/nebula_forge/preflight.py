@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-from . import files, network, paths, system
+from . import files, network, paths, sshd, system
 from .errors import ForgeError
 
 NAME = "preflight"
@@ -90,12 +90,7 @@ def sshd_settings():
     result = system.run(["sshd", "-T"])
     if not result.ok:
         raise ForgeError(f"sshd -T cannot read the configuration of SSH: {result.said()}; fix it, then run again")
-    settings = {}
-    for line in result.stdout.splitlines():
-        key, _, value = line.strip().partition(" ")
-        if key:
-            settings.setdefault(key.lower(), []).append(value.strip())
-    return settings
+    return sshd.parse_effective(result.stdout)
 
 
 def first(settings, key, default=""):
