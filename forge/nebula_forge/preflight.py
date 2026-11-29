@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-from . import files, paths, system
+from . import files, network, paths, system
 from .errors import ForgeError
 
 NAME = "preflight"
@@ -180,6 +180,19 @@ def blocking_conditions(ctx, settings):
         found.append((f"Your SSH session was opened by {facts['method']}, not with a key.",
                       f"Add your public key to ~/.ssh/authorized_keys of {user} (ssh-copy-id {user}@<server>, from "
                       "your computer), open a new SSH session with it, then run the same command in it."))
+    ports = settings.get("port", [network.SSH_PORT])
+    if ports != [network.SSH_PORT]:
+        found.append((f"SSH listens on the port {', '.join(ports)}: Nebula keeps it on the port {network.SSH_PORT} "
+                      "alone, the one the switch moves to WireGuard.",
+                      f"Set Port {network.SSH_PORT} alone in /etc/ssh/sshd_config and /etc/ssh/sshd_config.d, then "
+                      f"systemctl daemon-reload and systemctl restart {network.SSH_SOCKET}; keep this session open, "
+                      f"check that a new SSH session opens on the port {network.SSH_PORT}, then run the same command "
+                      "in it."))
+    if not system.run(["systemctl", "is-active", "--quiet", network.SSH_SOCKET]).ok:
+        found.append((f"SSH is not started by {network.SSH_SOCKET}, as on Ubuntu 26.04 LTS: the Forge moves SSH to "
+                      "WireGuard through it.",
+                      f"Run systemctl enable --now {network.SSH_SOCKET}; keep this session open, check that a new SSH "
+                      "session opens, then run the same command in it."))
     if user:
         home = home_of(user)
         files = authorized_key_files(settings, user, home) if home else []
