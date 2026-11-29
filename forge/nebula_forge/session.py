@@ -44,7 +44,7 @@ import time
 import traceback
 import tty
 
-from . import files, install, interact, paths, preflight, system
+from . import files, install, interact, paths, preflight, style, system
 from .errors import ForgeError
 
 INSTALL, UPDATE = "install", "update"
@@ -261,7 +261,7 @@ def run_update():
     try:
         update.apply_release()
     except ForgeError as error:
-        print(f"nebula: error: {error}", file=sys.stderr)
+        print(style.error_line(sys.stderr, error), file=sys.stderr)
         return error.status
     except KeyboardInterrupt:
         print("\nnebula: interrupted: run sudo nebula update again, it goes on without harm", file=sys.stderr)

@@ -21,7 +21,7 @@ failed, 2 usage, 130 interrupted.
 import argparse
 import sys
 
-from . import configure, doctor, install, paths, recovery, update
+from . import configure, doctor, install, paths, recovery, style, update
 from .errors import ForgeError, NotRoot
 
 ROOT_COMMANDS = ("install", "update", "configure", "export", "session", "ssh-reopen", update.APPLY_COMMAND)
@@ -127,7 +127,7 @@ def main(argv=None):
         if arguments.command == "doctor":
             return doctor.main(arguments.json)
     except ForgeError as error:
-        print(f"nebula: error: {error}", file=sys.stderr)
+        print(style.error_line(sys.stderr, error), file=sys.stderr)
         return error.status
     except KeyboardInterrupt:
         print("\nnebula: interrupted: run the same command again, it starts again without harm", file=sys.stderr)

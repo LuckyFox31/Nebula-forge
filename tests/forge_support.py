@@ -140,6 +140,9 @@ if arguments[:3] == ["-m", "ansible", "playbook"]:
     print("PLAY [Configure Nebula] *****")
     if os.environ.get("FAKE_PLAYBOOK_ECHO"):
         print("TASK [something] " + os.environ["FAKE_PLAYBOOK_ECHO"])
+    for line in json.loads(os.environ.get("FAKE_PLAYBOOK_LINES", "[]")):
+        # What the roles print, as the test wrote it.
+        print(line)
     if os.environ.get("FAKE_PLAYBOOK_WAIT_FOR"):
         # Holds the roles until the test lets them go on: the update is cut meanwhile.
         print("TASK [waiting for the test]", flush=True)
@@ -1085,6 +1088,9 @@ class ForgeTest(unittest.TestCase):
             "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.root / "home"),
             "LANG": "C.UTF-8",
+            # The plain sentences, even where the Forge writes to a terminal (its session): forge_in_a_terminal
+            # alone reads the colors.
+            "NO_COLOR": "1",
             "NEBULA_FORGE_CONFIG": str(self.config_path),
             "NEBULA_FORGE_STATE": str(self.state_path),
             "NEBULA_FORGE_DIR": str(self.forge_dir),
@@ -1257,14 +1263,16 @@ class ForgeTest(unittest.TestCase):
         )
 
     def forge_in_a_terminal(self, *arguments, **env):
-        """Runs the Forge with a terminal as its output, as the owner sees it: (exit code, what it wrote)."""
+        """Runs the Forge with a terminal as its output, as the owner sees it, colors included: (exit code, what it
+        wrote)."""
         import pty
 
+        environment = {name: value for name, value in {**self.env, **env}.items() if name != "NO_COLOR"}
         master, slave = pty.openpty()
         try:
             process = subprocess.Popen(
                 [sys.executable, "-I", str(FORGE), *arguments], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
-                cwd=self.root, env={**self.env, **env},
+                cwd=self.root, env=environment,
             )
             os.close(slave)
             slave = None

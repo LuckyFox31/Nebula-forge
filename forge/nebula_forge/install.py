@@ -27,7 +27,7 @@ one (config.py).
 
 import sys
 
-from . import checkup, cloudflare, config, devices, final, finish, paths, preflight, rebuild, ssh_switch, status
+from . import checkup, cloudflare, config, devices, final, finish, paths, preflight, rebuild, ssh_switch, status, style
 from .errors import ForgeError
 from .interact import Secret, Terminal
 from .state import DONE, RUNNING, State
@@ -193,7 +193,7 @@ def run(ui, facts, steps=None):
         for number, step in enumerate(steps, 1):
             ui.heading(number, len(steps), step.TITLE, step.EXPLANATION)
             if state.status(step.NAME) == DONE:
-                ui.say("Done already.")
+                ui.ok("Done already.")
                 continue
             context = Context(ui, state, step.NAME, facts)
             with state.step(step.NAME):
@@ -212,7 +212,7 @@ def main(facts, ui=None):
     try:
         run(ui, facts)
     except ForgeError as error:
-        print(f"nebula: error: {error}", file=sys.stderr, flush=True)
+        print(style.error_line(sys.stderr, error), file=sys.stderr, flush=True)
         return error.status
     except KeyboardInterrupt:
         print("\nnebula: interrupted: run sudo nebula install again, it goes on where it stopped, with the answers "

@@ -369,4 +369,4 @@ def run(ctx):
     if "clock" in accepted:
         ui.say("Synchronizing the clock...")
         synchronize_clock()
-    ui.say("Corrected.")
+    ui.ok("Corrected.")
