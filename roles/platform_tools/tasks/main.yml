@@ -83,17 +83,17 @@
 - name: Check whether Claude Code, Playwright and the path of its Chromium are installed
   ansible.builtin.stat:
     path: "{{ item }}"
-  loop:
-    - "{{ platform_tools_claude_binary }}"
-    - "{{ platform_tools_playwright_dir }}/package"
-    - "{{ platform_tools_playwright_chromium }}"
+  loop: "{{ platform_tools_paths }}"
   register: platform_tools_installed
 
-# Once only: the timer updates them from then on. The service is a oneshot: started, it has run.
-- name: Install Claude Code and the browsers of Playwright now
+# Once only: the timer updates them from then on. Started without waiting for its end: the downloads go on while the
+# next roles are applied (the image of the enclosures), and the claude role, the first to run Claude Code, waits for
+# them (wait.yml).
+- name: Start the install of Claude Code and of the browsers of Playwright
   ansible.builtin.systemd_service:
     name: "{{ platform_tools_unit }}.service"
     state: started
+    no_block: true
     daemon_reload: true
   when:
     - platform_tools_units_installed

@@ -10,7 +10,11 @@ RUN apt-get update; \
     apt-get install --yes --no-install-recommends {{ enclosure_packages | join(' ') }}; \
     rm -rf /var/lib/apt/lists/*
 
-# gh, Node LTS and the clients of Docker, from their own repositories, as on the server (devtools and docker roles).
+ADD --checksum={{ enclosure_code_server_checksum }} {{ enclosure_code_server_url }} /tmp/code-server.deb
+
+# One transaction of apt for the rest: gh, Node LTS and the clients of Docker, from their own repositories, as on the
+# server (devtools and docker roles); the libraries of the Chromium of Playwright, the browser of the tooling of Claude
+# (devtools role); code-server.
 RUN codename=$(. /etc/os-release && echo "$VERSION_CODENAME"); \
     install -d -m 0755 /etc/apt/keyrings; \
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
@@ -24,17 +28,8 @@ RUN codename=$(. /etc/os-release && echo "$VERSION_CODENAME"); \
     printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\nComponents: stable\nSigned-By: /etc/apt/keyrings/docker.asc\n' "$codename" \
       > /etc/apt/sources.list.d/docker.sources; \
     apt-get update; \
-    apt-get install --yes --no-install-recommends gh "nodejs={{ enclosure_node_major }}.*" {{ enclosure_docker_packages | join(' ') }}; \
-    rm -rf /var/lib/apt/lists/*
-
-# The libraries of the Chromium of Playwright, the browser of the tooling of Claude (devtools role).
-RUN apt-get update; \
-    apt-get install --yes --no-install-recommends {{ enclosure_playwright_packages | join(' ') }}; \
-    rm -rf /var/lib/apt/lists/*
-
-ADD --checksum={{ enclosure_code_server_checksum }} {{ enclosure_code_server_url }} /tmp/code-server.deb
-RUN apt-get update; \
-    apt-get install --yes --no-install-recommends /tmp/code-server.deb; \
+    apt-get install --yes --no-install-recommends gh "nodejs={{ enclosure_node_major }}.*" {{ enclosure_docker_packages | join(' ') }} \
+      {{ enclosure_playwright_packages | join(' ') }} /tmp/code-server.deb; \
     rm -rf /var/lib/apt/lists/* /tmp/code-server.deb
 
 RUN ln -s {{ enclosure_claude_binary }} /usr/local/bin/claude

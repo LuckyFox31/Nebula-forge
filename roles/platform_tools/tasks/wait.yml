@@ -1,0 +1,33 @@
+---
+# The end of the install this role started without waiting for it (main.yml), asked by the first role that runs the
+# tools: the claude role. The service is a oneshot: activating while it runs, whoever started it, Ansible or its timer.
+- name: Wait for the end of the install of Claude Code and of the browsers of Playwright
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=ActiveState
+      - --value
+      - "{{ platform_tools_unit }}.service"
+  register: platform_tools_state
+  changed_when: false
+  check_mode: false
+  until: platform_tools_state.stdout | trim != 'activating'
+  retries: "{{ (platform_tools_install_timeout / 5) | int }}"
+  delay: 5
+
+- name: Check what the install of the tools left
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ platform_tools_paths }}"
+  register: platform_tools_left
+
+# On a fresh server in --check mode, nothing was installed.
+- name: Check that Claude Code, Playwright and its Chromium are installed
+  ansible.builtin.assert:
+    that: platform_tools_left.results | map(attribute='stat.exists') is all
+    fail_msg: >-
+      The install of the tools of the platform did not end well: read journalctl -u {{ platform_tools_unit }},
+      then apply the roles again.
+    quiet: true
+  when: not ansible_check_mode

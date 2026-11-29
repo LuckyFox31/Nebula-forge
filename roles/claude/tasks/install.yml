@@ -9,6 +9,13 @@
   loop: "{{ claude_native_install_paths }}"
   notify: Restart the Claude sessions
 
+# Its install goes on while the roles before this one are applied: this role is the first to run it.
+- name: Wait for the tools of the platform
+  ansible.builtin.import_role:
+    name: platform_tools
+    tasks_from: wait
+  tags: platform_tools
+
 # On a fresh server in --check mode, the platform has not installed it yet.
 - name: Check whether Claude Code is installed
   ansible.builtin.stat:
