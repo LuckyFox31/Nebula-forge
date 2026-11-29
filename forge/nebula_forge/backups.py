@@ -37,6 +37,9 @@ NO_REGION = "none"
 # The exit codes of restic (0.17 and later).
 RESTIC_NO_REPOSITORY = 10
 RESTIC_WRONG_PASSWORD = 12
+# Seconds restic has to read the bucket: a wrong endpoint answers nothing. READ_TIMEOUT_VARIABLE, for the tests alone.
+READ_TIMEOUT = 120
+READ_TIMEOUT_VARIABLE = "NEBULA_FORGE_BUCKET_READ_TIMEOUT"
 # What nebula-backup state says (roles/backup/files/nebula-backup).
 IN_SERVICE, NEW, AWAITING_RESTORE = "in-service", "new", "awaiting-restore"
 BACKUP_COMMAND = "nebula-backup"
@@ -91,12 +94,27 @@ def masked(text, settings):
     return text
 
 
-def read_bucket(settings):
+def read_timeout():
+    try:
+        return float(paths.test_variable(READ_TIMEOUT_VARIABLE, READ_TIMEOUT))
+    except ValueError:
+        return float(READ_TIMEOUT)
+
+
+def read_bucket(settings, say=None):
     """Reads the bucket with restic: "exists" when it holds backups that open with the password, "empty" when it holds
-    none; otherwise a ForgeError says why, without a secret."""
+    none; otherwise a ForgeError says why, without a secret. say is told what takes long: the install of restic, which
+    waits for another apt to end, then the reading, given up after READ_TIMEOUT."""
+    say = say or (lambda text: None)
     if system.which("restic") is None:
+        say("Installing restic... (when Ubuntu installs its own updates, this waits for them to end: up to "
+            f"{system.APT_LOCK_MINUTES} minutes)")
         system.apt_install("restic")
-    result = system.run(["restic", "--no-cache", "cat", "config"], env=restic_environment(settings))
+    say("Reading the bucket...")
+    timeout = read_timeout()
+    result = system.run(["restic", "--no-cache", "cat", "config"], env=restic_environment(settings), timeout=timeout)
+    if result.timed_out:
+        raise ForgeError(f"the storage did not answer in {timeout:g} seconds: check its endpoint and its region")
     if result.ok:
         return "exists"
     if result.returncode == RESTIC_NO_REPOSITORY:
@@ -129,9 +147,8 @@ def ask_settings(ui):
             settings["nebula_backup_password"] = secrets.token_urlsafe(GENERATED_PASSWORD_BYTES)
         if not settings["nebula_backup_region"]:
             del settings["nebula_backup_region"]
-        ui.say("Reading the bucket...")
         try:
-            found = read_bucket(settings)
+            found = read_bucket(settings, say=ui.say)
             if previous and found == "empty":
                 raise ForgeError("the bucket holds no backups of Nebula")
             if not previous and found == "exists":

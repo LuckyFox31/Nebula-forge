@@ -16,7 +16,9 @@ import subprocess
 from . import paths
 from .errors import ForgeError
 
-APT_LOCK = ["-o", "DPkg::Lock::Timeout=900"]
+# Minutes an apt of the Forge waits for another apt to end.
+APT_LOCK_MINUTES = 15
+APT_LOCK = ["-o", f"DPkg::Lock::Timeout={APT_LOCK_MINUTES * 60}"]
 # Seconds a program that asks nothing has to answer, unless its caller gives another delay.
 DEFAULT_TIMEOUT = 600
 TIMED_OUT = 124

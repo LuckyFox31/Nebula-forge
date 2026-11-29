@@ -255,6 +255,15 @@ class Finish(FinishTest):
                 self.assertNotIn("nebula_backup_repository", self.settings())
                 self.assertEqual(self.state()["finish"]["answers"]["backups"], "skipped")
 
+    def test_a_storage_that_answers_nothing_is_given_up(self):
+        result = self.install(GENERATE_BOTH + SKIP_ALERTS + NEW_BUCKET + "n\n", FAKE_RESTIC="silent",
+                              NEBULA_FORGE_BUCKET_READ_TIMEOUT="1")
+        self.assertEndOfThisRelease(result)
+        self.assertIn("Reading the bucket...", result.stdout)
+        self.assertIn("The bucket cannot be used: the storage did not answer in 1 seconds: check its endpoint and its "
+                      "region.", result.stdout)
+        self.assertEqual(self.state()["finish"]["answers"]["backups"], "skipped")
+
     def test_a_previous_bucket_without_backups_is_asked_again(self):
         result = self.install(GENERATE_BOTH + SKIP_ALERTS + PREVIOUS_BUCKET + "y\n" + NEW_BUCKET[2:])
         self.assertEndOfThisRelease(result)

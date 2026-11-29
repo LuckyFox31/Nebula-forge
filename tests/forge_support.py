@@ -532,12 +532,15 @@ else:
 """
 
 # restic --no-cache cat config: FAKE_RESTIC says what the bucket holds: empty (exit 10, the default), exists (0), wrong
-# (12, the password does not open it) or error (1). It notes the names of the variables of restic it was given, never
+# (12, the password does not open it), error (1) or silent (it answers nothing). It notes the names of the variables of restic it was given, never
 # their values.
 FAKE_RESTIC = LOGGER + """
 names = sorted(name for name in os.environ if name.startswith(("RESTIC_", "AWS_")))
 log("restic", variables=names)
 answer = os.environ.get("FAKE_RESTIC", "empty")
+if answer == "silent":
+    import time
+    time.sleep(30)
 if answer == "error":
     print("Fatal: unable to open repository: Access Denied", file=sys.stderr)
 sys.exit({"exists": 0, "empty": 10, "wrong": 12, "error": 1}[answer])

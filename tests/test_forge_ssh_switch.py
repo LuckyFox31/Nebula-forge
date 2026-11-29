@@ -443,6 +443,9 @@ class InitialUser(SwitchTest):
         result = self.install(FAKE_USER_PROCESSES="3")
         self.assertSwitched(result)
         self.assertIn("Close every session of ubuntu", result.stdout)
+        # What holds the user is shown, with the command that closes it: the Forge never runs it itself.
+        self.assertIn("    4242 sshd-session: ubuntu@pts/0", result.stdout)
+        self.assertIn("    sudo loginctl terminate-user ubuntu", result.stdout)
         self.assertGreaterEqual(len(self.calls("pgrep")), 4)
         calls = self.ordered()
         self.assertLess(max(index for index, call in enumerate(calls) if call[0] == "pgrep"),
