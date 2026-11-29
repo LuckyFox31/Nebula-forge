@@ -8,26 +8,38 @@
   ansible.builtin.set_fact:
     observatory_digest: "{{ observatory_source | observatory_sources_digest(observatory_files) }}"
 
-- name: Create the directories of the sources of the Observatory
+- name: Create the directories of the Observatory
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     owner: root
     group: root
     mode: "0755"
-  loop: >-
-    {{ [observatory_dir, observatory_app_dir, observatory_source_dir]
-       + (observatory_files | map('dirname') | select | unique
-          | map('regex_replace', '^', observatory_source_dir ~ '/') | list) }}
+  loop:
+    - "{{ observatory_dir }}"
+    - "{{ observatory_app_dir }}"
+    - "{{ observatory_source_dir }}"
 
+# One rsync for the hundreds of files of the sources, where a copy per file took a module each. The list is the one
+# the digest is made from; a file is compared by its content, and rsync prints a line per file or folder it changes.
 - name: Copy the sources of the Observatory
-  ansible.builtin.copy:
-    src: "{{ observatory_source }}/{{ item }}"
-    dest: "{{ observatory_source_dir }}/{{ item }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop: "{{ observatory_files }}"
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - --files-from=-
+      - --checksum
+      - --copy-links
+      - --perms
+      - --owner
+      - --group
+      - --chmod=D0755,F0644
+      - --chown=root:root
+      - --itemize-changes
+      - "{{ observatory_source }}/"
+      - "{{ observatory_source_dir }}/"
+    stdin: "{{ observatory_files | join('\n') }}"
+  register: observatory_copy
+  changed_when: observatory_copy.stdout | trim | length > 0
 
 # A file removed from the sources must not stay in the build.
 - name: Find the sources of the Observatory on the server
